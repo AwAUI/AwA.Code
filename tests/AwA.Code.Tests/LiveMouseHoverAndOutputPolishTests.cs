@@ -424,30 +424,31 @@ public sealed class LiveMouseHoverAndOutputPolishTests : IDisposable
         float approxLineHeight = editor.LineHeightPx is > 0 ? (float)editor.LineHeightPx : MathF.Max(16f, (float)editor.FontSize * 1.35f);
         float approxCharWidth = MathF.Max(6f, (float)editor.FontSize * 0.6f);
 
-        // Probe Y far to the right of left-aligned CodeLens pills (e.g. "1 reference") while staying left
-        // of any right-side minimap so vertical probing never clicks a CodeLens command or opens the References panel.
-        float probeX = MathF.Min(rect.Right - 160f, MathF.Max(rect.X + 480f, rect.X + rect.Width * 0.55f));
-        float targetY = -1f;
-        float estimatedY = rect.Y + (lineNumber - 0.5f) * approxLineHeight;
-        for (int dy = 0; dy <= (int)rect.Height; dy += 8)
+        // Probe Y strictly inside the line-number gutter column (past the ~22px breakpoint glyph margin
+        // and strictly left of the content area) so probing NEVER clicks a CodeLens ViewZone row!
+        // Scan downward to capture the bottom of the line's vertical band (strictly on the code line
+        // itself rather than any CodeLens ViewZone above it).
+        float lineNumberGutterX = rect.X + 34f;
+        float firstMatchY = -1f;
+        float lastMatchY = -1f;
+        for (float candY = rect.Y + 6f; candY <= rect.Bottom - 6f; candY += 4f)
         {
-            foreach (float candY in dy == 0 ? new[] { estimatedY } : new[] { estimatedY + dy, estimatedY - dy })
+            host.ClickAt(new Point(lineNumberGutterX, candY));
+            host.Frame();
+            if (editor.GetPosition() is { } p && p.LineNumber == lineNumber)
             {
-                if (candY < rect.Y + 4f || candY > rect.Bottom - 4f)
-                    continue;
-                host.ClickAt(new Point(probeX, candY));
-                host.Frame();
-                if (editor.GetPosition() is { } p && p.LineNumber == lineNumber)
-                {
-                    targetY = candY;
-                    break;
-                }
+                if (firstMatchY < 0f)
+                    firstMatchY = candY;
+                lastMatchY = candY;
             }
-            if (targetY >= 0f)
+            else if (firstMatchY >= 0f)
+            {
                 break;
+            }
         }
 
-        Assert.True(targetY >= 0f, $"Could not locate screen Y for line {lineNumber} inside editor rect {rect}.");
+        Assert.True(firstMatchY >= 0f && lastMatchY >= firstMatchY, $"Could not locate screen Y for line {lineNumber} inside editor rect {rect}.");
+        float targetY = MathF.Max(firstMatchY, lastMatchY - MathF.Min(6f, approxLineHeight * 0.35f));
 
         // Scan X along targetY to find a screen coordinate whose hit-tested column lies within [startCol, endCol].
         int midCol = (startCol + endCol) / 2;
@@ -456,7 +457,7 @@ public sealed class LiveMouseHoverAndOutputPolishTests : IDisposable
         {
             foreach (float candX in dx == 0 ? new[] { estimatedX } : new[] { estimatedX + dx, estimatedX - dx })
             {
-                if (candX < rect.X + 24f || candX > rect.Right - 140f)
+                if (candX < rect.X + 56f || candX > rect.Right - 140f)
                     continue;
                 var pt = new Point(candX, targetY);
                 host.ClickAt(pt);

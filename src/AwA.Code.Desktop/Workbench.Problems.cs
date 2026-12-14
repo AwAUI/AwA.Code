@@ -400,7 +400,7 @@ public sealed partial class Workbench
 
         ShowNotificationOnUi(
             NotificationSeverity.Info,
-            $"已复制问题消息：{formatted}",
+            "已复制问题消息",
             source: "问题");
         return formatted;
     }

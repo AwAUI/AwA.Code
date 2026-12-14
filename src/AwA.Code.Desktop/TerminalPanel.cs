@@ -12,6 +12,141 @@ using Text = AwAUI.UI.Text;
 namespace AwA.Code.Desktop;
 
 /// <summary>
+/// Theme-reactive chrome palette for the integrated terminal panel (VS Code Dark Modern, Light Modern, High Contrast).
+/// </summary>
+internal readonly record struct TerminalChromeColors(
+    string SurfaceBg,
+    string ChromeBg,
+    string BarBg,
+    string LinksBarBg,
+    string Border,
+    string ControlBg,
+    string ControlBorder,
+    string ControlText,
+    string Text,
+    string TextMuted,
+    string TextSubtle,
+    string RowActiveBg,
+    string RowActiveText,
+    string FindToggleActiveBg,
+    string FindToggleActiveText,
+    string FindNoMatchText,
+    string ExitFailBg,
+    string ExitFailBorder,
+    string ExitFailText,
+    string ExitOkBg,
+    string ExitOkBorder,
+    string ExitOkText,
+    string SessionBadgeBg,
+    string SessionBadgeFailText,
+    string SessionBadgeOkText,
+    string LinkBg,
+    string LinkBorder,
+    string LinkText,
+    string PrimaryBtnText)
+{
+    public static readonly TerminalChromeColors DarkModern = new(
+        SurfaceBg: "#1f1f1f",
+        ChromeBg: "#181818",
+        BarBg: "#252526",
+        LinksBarBg: "#1c1c1e",
+        Border: "#2b2b2b",
+        ControlBg: "#2d2d30",
+        ControlBorder: "#3e3e42",
+        ControlText: "#e0e0e0",
+        Text: "#cccccc",
+        TextMuted: "#9d9d9d",
+        TextSubtle: "#858585",
+        RowActiveBg: "#37373d",
+        RowActiveText: "#ffffff",
+        FindToggleActiveBg: "#37373d",
+        FindToggleActiveText: "#ffffff",
+        FindNoMatchText: "#f48771",
+        ExitFailBg: "#3e1f1e",
+        ExitFailBorder: "#633131",
+        ExitFailText: "#ffb8b3",
+        ExitOkBg: "#2d2d30",
+        ExitOkBorder: "#3e3e42",
+        ExitOkText: "#cccccc",
+        SessionBadgeBg: "#252526",
+        SessionBadgeFailText: "#f14c4c",
+        SessionBadgeOkText: "#9d9d9d",
+        LinkBg: "#1f2a38",
+        LinkBorder: "#2b4c73",
+        LinkText: "#4daafc",
+        PrimaryBtnText: "#ffffff");
+
+    public static readonly TerminalChromeColors LightModern = new(
+        SurfaceBg: "#ffffff",
+        ChromeBg: "#f8f8f8",
+        BarBg: "#f3f3f3",
+        LinksBarBg: "#f8f8f8",
+        Border: "#e5e5e5",
+        ControlBg: "#ffffff",
+        ControlBorder: "#d0d0d0",
+        ControlText: "#1f1f1f",
+        Text: "#3b3b3b",
+        TextMuted: "#616161",
+        TextSubtle: "#6e6e6e",
+        RowActiveBg: "#e4e6f1",
+        RowActiveText: "#1f1f1f",
+        FindToggleActiveBg: "#e4e6f1",
+        FindToggleActiveText: "#1f1f1f",
+        FindNoMatchText: "#a1260d",
+        ExitFailBg: "#fdecec",
+        ExitFailBorder: "#e5a6a6",
+        ExitFailText: "#a1260d",
+        ExitOkBg: "#e8e8e8",
+        ExitOkBorder: "#d0d0d0",
+        ExitOkText: "#3b3b3b",
+        SessionBadgeBg: "#e8e8e8",
+        SessionBadgeFailText: "#cd3131",
+        SessionBadgeOkText: "#616161",
+        LinkBg: "#eef6ff",
+        LinkBorder: "#b3d7f7",
+        LinkText: "#005fb8",
+        PrimaryBtnText: "#ffffff");
+
+    public static readonly TerminalChromeColors HighContrast = new(
+        SurfaceBg: "#000000",
+        ChromeBg: "#000000",
+        BarBg: "#000000",
+        LinksBarBg: "#000000",
+        Border: "#6fc3df",
+        ControlBg: "#000000",
+        ControlBorder: "#6fc3df",
+        ControlText: "#ffffff",
+        Text: "#ffffff",
+        TextMuted: "#e5e5e5",
+        TextSubtle: "#d4d4d4",
+        RowActiveBg: "#264f78",
+        RowActiveText: "#ffffff",
+        FindToggleActiveBg: "#264f78",
+        FindToggleActiveText: "#ffffff",
+        FindNoMatchText: "#ff6b6b",
+        ExitFailBg: "#000000",
+        ExitFailBorder: "#f48771",
+        ExitFailText: "#ff9e9e",
+        ExitOkBg: "#000000",
+        ExitOkBorder: "#6fc3df",
+        ExitOkText: "#ffffff",
+        SessionBadgeBg: "#000000",
+        SessionBadgeFailText: "#ff6b6b",
+        SessionBadgeOkText: "#ffffff",
+        LinkBg: "#000000",
+        LinkBorder: "#6fc3df",
+        LinkText: "#75beff",
+        PrimaryBtnText: "#ffffff");
+
+    public static TerminalChromeColors ForThemeKind(string themeKind) => themeKind switch
+    {
+        "light" => LightModern,
+        "hc" => HighContrast,
+        _ => DarkModern,
+    };
+}
+
+/// <summary>
 /// Header action strip for the integrated Terminal tab inside the bottom panel
 /// (<c>+</c> new terminal, clear terminal output, kill active terminal).
 /// </summary>
@@ -28,6 +163,12 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
     protected override Node Build()
     {
         _ = owner.TerminalListRevisionState.Value;
+        _ = owner.AppearanceRevisionState.Value;
+        var effectiveTheme = owner.EffectiveColorThemeIdOnUi;
+        var terminalTheme = Workbench.ResolveTerminalThemeKind(effectiveTheme);
+        owner.SyncTerminalPalettesForCurrentThemeOnUi();
+        var chrome = TerminalChromeColors.ForThemeKind(terminalTheme);
+
         var activeId = owner.ActiveTerminalIdState.Value;
         var findOpen = owner.TerminalFindOpenState.Value;
         var hasActive = !string.IsNullOrEmpty(activeId) && owner.GetActiveTerminalInstance() is not null;
@@ -64,7 +205,7 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
         }
         else if (findOpen)
         {
-            findButton.Style = "background:#37373d;color:#ffffff;";
+            findButton.Style = $"background:{chrome.FindToggleActiveBg};color:{chrome.FindToggleActiveText};";
         }
 
         var clearButton = Workbench.ActionButton(
@@ -112,6 +253,7 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
             ],
         };
         container.Attributes["data-slot"] = "terminal-header-actions";
+        container.Attributes["data-terminal-theme"] = terminalTheme;
         return container;
     }
 }
@@ -150,6 +292,11 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         _ = owner.AppearanceRevisionState.Value;
         _ = owner.SettingsUiRevisionState.Value;
         _ = owner.TerminalOutputRevisionState.Value;
+        var effectiveTheme = owner.EffectiveColorThemeIdOnUi;
+        var terminalTheme = Workbench.ResolveTerminalThemeKind(effectiveTheme);
+        owner.SyncTerminalPalettesForCurrentThemeOnUi();
+        var chrome = TerminalChromeColors.ForThemeKind(terminalTheme);
+
         var focusRequestRev = owner.TerminalFocusRequestRevisionState.Value;
         var findOpen = owner.TerminalFindOpenState.Value;
         var findQuery = owner.TerminalFindQueryState.Value;
@@ -219,27 +366,28 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         if (instances.Count == 0 || active is null)
         {
-            return BuildEmptyState();
+            return BuildEmptyState(chrome, terminalTheme);
         }
 
         var mainChildren = new NodeList(4);
         if (findOpen)
         {
-            mainChildren.Add(BuildFindBar(findQuery, findMatchCount, findSelectedIdx));
+            mainChildren.Add(BuildFindBar(findQuery, findMatchCount, findSelectedIdx, chrome));
         }
         if (showExitedBanner)
         {
-            mainChildren.Add(BuildExitedBanner(active, activeState, activeExitCode));
+            mainChildren.Add(BuildExitedBanner(active, activeState, activeExitCode, chrome));
         }
         if (showLinksBar)
         {
-            mainChildren.Add(BuildDetectedLinksBar(detectedLinks));
+            mainChildren.Add(BuildDetectedLinksBar(detectedLinks, chrome));
         }
 
         var terminalViewRest = new AttributeDictionary
         {
             ["style"] = "background:transparent;width:100%;height:100%;flex:1;min-width:0;min-height:0;",
             ["data-terminal-id"] = active.TerminalId,
+            ["data-terminal-theme"] = terminalTheme,
             ["data-terminal-font-size"] = fontSize.ToString(CultureInfo.InvariantCulture),
             ["data-terminal-font-family"] = fontFamily,
             ["data-terminal-cursor-style"] = cursorStyle,
@@ -248,9 +396,11 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         };
 
         var capturedActive = active;
+        // Key includes terminalTheme so TerminalView remounts with a fresh TerminalRowCache on theme change
+        // (TerminalRowCache does not hash Palette; TerminalView.OnUnmount leaves externally passed Backend alive).
         var terminalView = new TerminalView
         {
-            Key = active.TerminalId,
+            Key = $"{active.TerminalId}:{terminalTheme}",
             Backend = active.Backend,
             FontSize = fontSize,
             FontFamily = fontFamily,
@@ -272,7 +422,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         {
             Ref = viewportRef,
             TabIndex = 0,
-            Style = "display:flex;flex:1;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;background:#1f1f1f;outline:none;",
+            Style = $"display:flex;flex:1;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;background:{chrome.SurfaceBg};outline:none;",
             OnPointerDown = _ => FocusTerminalSurface(),
             OnFocusIn = _ =>
             {
@@ -296,7 +446,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         var mainColumn = new Div
         {
-            Style = "display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;overflow:hidden;background:#1f1f1f;",
+            Style = $"display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;overflow:hidden;background:{chrome.SurfaceBg};",
             OnKeyDownCapture = HandlePanelShortcutKeyDownCapture,
             Children = mainChildren,
         };
@@ -305,15 +455,16 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         var rootChildren = new NodeList(2) { mainColumn };
         if (showSidebar)
         {
-            rootChildren.Add(BuildSessionSidebar(instances, active.TerminalId));
+            rootChildren.Add(BuildSessionSidebar(instances, active.TerminalId, chrome));
         }
 
         var root = new Div
         {
-            Style = "display:flex;flex-direction:row;flex:1;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;background:#1f1f1f;",
+            Style = $"display:flex;flex-direction:row;flex:1;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;background:{chrome.SurfaceBg};color:{chrome.Text};",
             Children = rootChildren,
         };
         root.Attributes["data-slot"] = "terminal-panel";
+        root.Attributes["data-terminal-theme"] = terminalTheme;
         root.Attributes["data-active-terminal-id"] = active.TerminalId;
         root.Attributes["data-terminal-count"] = instances.Count.ToString(CultureInfo.InvariantCulture);
         root.Attributes["data-terminal-state"] = activeState.ToString().ToLowerInvariant();
@@ -322,7 +473,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         return root;
     }
 
-    private Node BuildEmptyState()
+    private Node BuildEmptyState(in TerminalChromeColors chrome, string terminalTheme)
     {
         var createBtn = Workbench.ActionButton(
             "新建终端",
@@ -330,12 +481,12 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             owner.TriggerCreateTerminalSessionFromUi,
             Workbench.Glyph(ArcIcons.Plus, 13),
             new Text("新建终端"));
-        createBtn.Style = "height:22px;padding:0 10px;border-radius:3px;font-size:12px;color:#ffffff;gap:5px;";
+        createBtn.Style = $"height:22px;padding:0 10px;border-radius:3px;font-size:12px;color:{chrome.PrimaryBtnText};gap:5px;";
         createBtn.Attributes["data-slot"] = "terminal-empty-new";
 
         var empty = new Div
         {
-            Style = "display:flex;flex-direction:row;align-items:center;gap:10px;flex:1;min-width:0;min-height:0;padding:12px 16px;background:#1f1f1f;color:#9d9d9d;font-size:12px;",
+            Style = $"display:flex;flex-direction:row;align-items:center;gap:10px;flex:1;min-width:0;min-height:0;padding:12px 16px;background:{chrome.SurfaceBg};color:{chrome.TextMuted};font-size:12px;",
             Children =
             [
                 Workbench.Glyph(ArcIcons.Terminal, 15),
@@ -344,13 +495,15 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             ],
         };
         empty.Attributes["data-slot"] = "terminal-empty";
+        empty.Attributes["data-terminal-theme"] = terminalTheme;
         return empty;
     }
 
     private Node BuildExitedBanner(
         ManagedTerminalInstance instance,
         TerminalSessionState state,
-        int? exitCode)
+        int? exitCode,
+        in TerminalChromeColors chrome)
     {
         var isFailure = state == TerminalSessionState.Faulted || (exitCode.HasValue && exitCode.Value != 0);
         var badgeText = state == TerminalSessionState.Faulted && !exitCode.HasValue
@@ -358,8 +511,8 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             : $"已退出 ({(exitCode ?? 0).ToString(CultureInfo.InvariantCulture)})";
 
         var badgeStyle = isFailure
-            ? "display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:3px;font-size:11px;background:#3e1f1e;border:1px solid #633131;color:#ffb8b3;flex-shrink:0;"
-            : "display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:3px;font-size:11px;background:#2d2d30;border:1px solid #3e3e42;color:#cccccc;flex-shrink:0;";
+            ? $"display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:3px;font-size:11px;background:{chrome.ExitFailBg};border:1px solid {chrome.ExitFailBorder};color:{chrome.ExitFailText};flex-shrink:0;"
+            : $"display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:3px;font-size:11px;background:{chrome.ExitOkBg};border:1px solid {chrome.ExitOkBorder};color:{chrome.ExitOkText};flex-shrink:0;";
 
         var badge = new Div
         {
@@ -377,7 +530,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             () => owner.TriggerRestartTerminalFromUi(capturedId),
             Workbench.Glyph(ArcIcons.RotateCw, 12),
             new Text("重启"));
-        restartBtn.Style = "height:20px;padding:0 8px;border-radius:3px;background:#2d2d30;border:1px solid #3e3e42;font-size:11px;color:#e0e0e0;gap:4px;";
+        restartBtn.Style = $"height:20px;padding:0 8px;border-radius:3px;background:{chrome.ControlBg};border:1px solid {chrome.ControlBorder};font-size:11px;color:{chrome.ControlText};gap:4px;";
         restartBtn.Attributes["data-slot"] = "terminal-action-restart";
 
         var bannerChildren = new NodeList
@@ -390,7 +543,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         var banner = new Div
         {
-            Style = "display:flex;flex-direction:row;align-items:center;gap:8px;height:26px;flex-shrink:0;padding:0 10px;background:#252526;border-bottom:1px solid #2b2b2b;font-size:12px;color:#9d9d9d;",
+            Style = $"display:flex;flex-direction:row;align-items:center;gap:8px;height:26px;flex-shrink:0;padding:0 10px;background:{chrome.BarBg};border-bottom:1px solid {chrome.Border};font-size:12px;color:{chrome.TextMuted};",
             Children = bannerChildren,
         };
         banner.Attributes["data-slot"] = "terminal-exited-banner";
@@ -398,7 +551,10 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         return banner;
     }
 
-    private Node BuildSessionSidebar(IReadOnlyList<ManagedTerminalInstance> instances, string activeId)
+    private Node BuildSessionSidebar(
+        IReadOnlyList<ManagedTerminalInstance> instances,
+        string activeId,
+        in TerminalChromeColors chrome)
     {
         var rows = new NodeList(instances.Count);
         for (int i = 0; i < instances.Count; i++)
@@ -421,11 +577,11 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                     ? exitCode.Value.ToString(CultureInfo.InvariantCulture)
                     : "!";
                 var statusColor = state == TerminalSessionState.Faulted || (exitCode.HasValue && exitCode.Value != 0)
-                    ? "#f14c4c"
-                    : "#9d9d9d";
+                    ? chrome.SessionBadgeFailText
+                    : chrome.SessionBadgeOkText;
                 var statusBadge = new Div
                 {
-                    Style = $"font-size:10px;line-height:1;padding:1px 4px;border-radius:2px;background:#252526;color:{statusColor};flex-shrink:0;margin-left:auto;",
+                    Style = $"font-size:10px;line-height:1;padding:1px 4px;border-radius:2px;background:{chrome.SessionBadgeBg};color:{statusColor};flex-shrink:0;margin-left:auto;",
                     Children = [new Text(statusText)],
                 };
                 statusBadge.Attributes["data-slot"] = "terminal-session-exit-badge";
@@ -458,10 +614,13 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             closeBtn.Attributes["data-slot"] = "terminal-session-close";
             closeBtn.Attributes["data-terminal-id"] = capturedId;
 
-            var rowBg = isActive ? "background:#37373d;color:#ffffff;" : "background:transparent;color:#cccccc;";
+            var rowBg = isActive
+                ? $"background:{chrome.RowActiveBg};color:{chrome.RowActiveText};"
+                : $"color:{chrome.Text};";
             var row = new Div
             {
                 Key = capturedId,
+                Class = isActive ? "wb-terminal-session-row wb-terminal-session-row-active" : "wb-terminal-session-row",
                 Style = $"display:flex;flex-direction:row;align-items:center;height:22px;flex-shrink:0;gap:2px;{rowBg}",
                 Children = [selectBtn, closeBtn],
             };
@@ -474,14 +633,14 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         var sidebar = new Div
         {
-            Style = "width:140px;flex-shrink:0;display:flex;flex-direction:column;background:#181818;border-left:1px solid #2b2b2b;overflow-y:auto;overflow-x:hidden;padding:2px 0;",
+            Style = $"width:140px;flex-shrink:0;display:flex;flex-direction:column;background:{chrome.ChromeBg};border-left:1px solid {chrome.Border};overflow-y:auto;overflow-x:hidden;padding:2px 0;",
             Children = rows,
         };
         sidebar.Attributes["data-slot"] = "terminal-session-list";
         return sidebar;
     }
 
-    private Node BuildFindBar(string query, int matchCount, int selectedIndex)
+    private Node BuildFindBar(string query, int matchCount, int selectedIndex, in TerminalChromeColors chrome)
     {
         var countLabel = string.IsNullOrEmpty(query)
             ? string.Empty
@@ -508,8 +667,8 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         var countText = new Text(countLabel)
         {
             Style = matchCount == 0 && !string.IsNullOrEmpty(query)
-                ? "font-size:11px;color:#f48771;min-width:42px;text-align:center;flex-shrink:0;"
-                : "font-size:11px;color:#cccccc;min-width:42px;text-align:center;flex-shrink:0;",
+                ? $"font-size:11px;color:{chrome.FindNoMatchText};min-width:42px;text-align:center;flex-shrink:0;"
+                : $"font-size:11px;color:{chrome.Text};min-width:42px;text-align:center;flex-shrink:0;",
         };
         countText.Attributes["data-slot"] = "terminal-find-count";
 
@@ -544,7 +703,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         var bar = new Div
         {
             Key = "terminal-find-bar",
-            Style = "display:flex;flex-direction:row;align-items:center;gap:4px;height:28px;flex-shrink:0;padding:0 8px;background:#252526;border-bottom:1px solid #2b2b2b;",
+            Style = $"display:flex;flex-direction:row;align-items:center;gap:4px;height:28px;flex-shrink:0;padding:0 8px;background:{chrome.BarBg};border-bottom:1px solid {chrome.Border};color:{chrome.Text};",
             OnKeyDownCapture = e =>
             {
                 if (e.PhysicalKey == PhysicalKey.Escape)
@@ -571,7 +730,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         return bar;
     }
 
-    private Node BuildDetectedLinksBar(IReadOnlyList<TerminalFileLink> links)
+    private Node BuildDetectedLinksBar(IReadOnlyList<TerminalFileLink> links, in TerminalChromeColors chrome)
     {
         var items = new NodeList(links.Count + 1)
         {
@@ -589,9 +748,9 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 $"跳转到 {link.ResolvedPath}:{link.Line}:{link.Column}",
                 "wb-button",
                 () => owner.OpenTerminalFileLinkOnUi(capturedPath, capturedLine, capturedCol),
-                new Text(link.DisplayText) { Style = $"text-decoration:underline;font-family:{owner.ResolveTerminalFontFamilyOnUi()};font-size:11px;color:#4daafc;" });
+                new Text(link.DisplayText) { Style = $"text-decoration:underline;font-family:{owner.ResolveTerminalFontFamilyOnUi()};font-size:11px;color:{chrome.LinkText};" });
             linkBtn.Key = $"tlink:{link.ResolvedPath}:{link.Line}:{link.Column}";
-            linkBtn.Style = "height:18px;padding:0 6px;border-radius:3px;background:#1f2a38;border:1px solid #2b4c73;flex-shrink:0;";
+            linkBtn.Style = $"height:18px;padding:0 6px;border-radius:3px;background:{chrome.LinkBg};border:1px solid {chrome.LinkBorder};flex-shrink:0;";
             linkBtn.Attributes["data-slot"] = "terminal-file-link";
             linkBtn.Attributes["data-path"] = link.ResolvedPath;
             linkBtn.Attributes["data-line"] = link.Line.ToString(CultureInfo.InvariantCulture);
@@ -602,7 +761,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         var bar = new Div
         {
             Key = "terminal-links-bar",
-            Style = "display:flex;flex-direction:row;align-items:center;gap:6px;height:24px;flex-shrink:0;padding:0 10px;background:#1c1c1e;border-bottom:1px solid #2b2b2b;overflow-x:auto;overflow-y:hidden;color:#858585;",
+            Style = $"display:flex;flex-direction:row;align-items:center;gap:6px;height:24px;flex-shrink:0;padding:0 10px;background:{chrome.LinksBarBg};border-bottom:1px solid {chrome.Border};overflow-x:auto;overflow-y:hidden;color:{chrome.TextSubtle};",
             Children = items,
         };
         bar.Attributes["data-slot"] = "terminal-links-bar";

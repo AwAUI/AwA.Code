@@ -636,9 +636,7 @@ internal sealed class ProblemsPanel(Workbench owner) : Component
         {
             Key = "item:" + uniqueKey,
             Class = isSelected ? "wb-button wb-problem-item wb-problem-item-selected" : "wb-button wb-problem-item",
-            Style = isFlat
-                ? "flex:1;min-width:0;width:auto;height:22px;padding:0 6px 0 10px;"
-                : "flex:1;min-width:0;width:auto;height:22px;padding:0 6px 0 30px;",
+            Style = "flex:1;min-width:0;width:auto;height:22px;padding:0 6px 0 4px;",
             OnClick = _ => owner.TriggerNavigateToProblem(capturedItem),
             Children = itemChildren,
         };
@@ -657,7 +655,9 @@ internal sealed class ProblemsPanel(Workbench owner) : Component
             () => owner.TriggerQuickFixProblem(capturedItem),
             Workbench.Glyph(ArcIcons.Lightbulb, 12));
         quickFixBtn.Key = "qf:" + uniqueKey;
-        quickFixBtn.Style = "width:20px;height:20px;min-width:20px;padding:0;margin-right:2px;justify-content:center;border-radius:3px;color:#cca700;flex-shrink:0;";
+        quickFixBtn.Style = isFlat
+            ? "width:20px;height:20px;min-width:20px;padding:0;margin-left:6px;justify-content:center;border-radius:3px;color:#cca700;flex-shrink:0;"
+            : "width:20px;height:20px;min-width:20px;padding:0;margin-left:8px;justify-content:center;border-radius:3px;color:#cca700;flex-shrink:0;";
         quickFixBtn.Attributes["data-slot"] = "problem-row-quickfix";
         quickFixBtn.Attributes["data-uri-key"] = item.CanonicalUriKey;
         quickFixBtn.Attributes["data-line"] = lineText;
@@ -681,7 +681,7 @@ internal sealed class ProblemsPanel(Workbench owner) : Component
             Style = isSelected
                 ? "display:flex;flex-direction:row;align-items:center;height:22px;width:100%;min-width:0;background:#37373d;"
                 : "display:flex;flex-direction:row;align-items:center;height:22px;width:100%;min-width:0;",
-            Children = [itemBtn, quickFixBtn, copyBtn],
+            Children = [quickFixBtn, itemBtn, copyBtn],
         };
         row.Attributes["data-slot"] = "problem-row";
         row.Attributes["data-view-mode"] = isFlat ? "flat" : "tree";

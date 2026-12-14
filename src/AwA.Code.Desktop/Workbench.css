@@ -7,6 +7,7 @@
   --wb-border: #2b2b2b;
   --wb-accent: #0078d4;
   --wb-text: #cccccc;
+  --wb-text-bright: #ffffff;
   --wb-frame-border: #383c42;
   --wb-frame-border-inactive: #282a2e;
   --wb-frame-highlight: rgba(255, 255, 255, 0.06);
@@ -425,8 +426,8 @@
   height: 100%; padding: 0 2px; gap: 6px; font-size: 11px; color: #9d9d9d;
   border-bottom: 1px solid transparent; border-radius: 0;
 }
-.wb-panel-tab:hover { background: transparent; color: #ffffff; }
-.wb-panel-tab-active { color: #ffffff; border-bottom-color: var(--wb-accent); }
+.wb-panel-tab:hover { background: transparent; color: var(--wb-text-bright); }
+.wb-panel-tab-active { color: var(--wb-text-bright); border-bottom-color: var(--wb-accent); }
 .wb-panel-badge {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 16px; height: 16px; padding: 0 5px; border-radius: 8px;
@@ -705,6 +706,7 @@
   display: flex; flex-direction: row; align-items: center; gap: 8px;
   padding: 10px 16px; color: #9d9d9d; font-size: 12px;
 }
+.wb-terminal-session-row:hover { background: #2a2d2e; color: var(--wb-text-bright); }
 
 /* Wave 8: Activity bar active debug indicator, Debug Console, Run & Debug, Tasks, Settings, Open VSX, Nested Sashes */
 .wb-activity-badge-active {
@@ -713,7 +715,7 @@
   font-size: 9px; line-height: 14px;
 }
 .wb-sash:focus-visible { outline: 1px solid var(--wb-accent); background: var(--wb-accent); }
-.wb-panel-body-debug-console { overflow: hidden; background: #1e1e1e; }
+.wb-panel-body-debug-console { overflow: hidden; background: var(--wb-editor); }
 .wb-debug-launcher {
   display: flex; flex-direction: row; align-items: center; gap: 6px;
   padding: 6px 10px 8px; min-width: 0; border-bottom: 1px solid var(--wb-border);
@@ -842,6 +844,7 @@
   --wb-border: #2b2b2b;
   --wb-accent: #0078d4;
   --wb-text: #cccccc;
+  --wb-text-bright: #ffffff;
 }
 
 .wb-theme-dark-plus {
@@ -850,6 +853,7 @@
   --wb-border: #333333;
   --wb-accent: #007acc;
   --wb-text: #d4d4d4;
+  --wb-text-bright: #ffffff;
 }
 
 .wb-theme-light-modern {
@@ -858,6 +862,7 @@
   --wb-border: #e5e5e5;
   --wb-accent: #005fb8;
   --wb-text: #3b3b3b;
+  --wb-text-bright: #1f1f1f;
   --wb-frame-border: #cfd4dc;
   --wb-frame-border-inactive: #e2e5ea;
   --wb-frame-highlight: rgba(255, 255, 255, 0.85);
@@ -900,19 +905,80 @@
 .wb-theme-light-modern .wb-selected:hover { color: #1f1f1f; background: #dcdde0; }
 .wb-theme-light-modern .wb-folder-root-row:hover { background: #eaeaea; }
 .wb-theme-light-modern .wb-folder-root-toggle { color: #3b3b3b; }
+.wb-theme-light-modern .wb-folder-root-toggle:hover { background: transparent; color: #1f1f1f; }
 .wb-theme-light-modern .wb-current { background: #e4e6f1; color: #1f1f1f; }
 .wb-theme-light-modern .wb-tab { color: #616161; }
 .wb-theme-light-modern .wb-tab:hover { background: #ececec; color: #1f1f1f; }
-.wb-theme-light-modern .wb-active { background: #ffffff; color: #1f1f1f; border-bottom-color: #ffffff; }
+.wb-theme-light-modern .wb-active,
+.wb-theme-light-modern .wb-active:hover { background: #ffffff; color: #1f1f1f; border-bottom-color: #ffffff; }
 .wb-theme-light-modern .wb-crumbs { color: #616161; }
 .wb-theme-light-modern .wb-crumb-file { color: #1f1f1f; }
+.wb-theme-light-modern .wb-crumb-symbol { color: #3b3b3b; }
+.wb-theme-light-modern .wb-panel-header { color: #3b3b3b; }
+.wb-theme-light-modern .wb-panel-tab { color: #616161; }
+.wb-theme-light-modern .wb-panel-tab:hover { background: transparent; color: var(--wb-text-bright); }
+.wb-theme-light-modern .wb-panel-tab-active { color: var(--wb-text-bright); }
+.wb-theme-light-modern .wb-panel-badge { background: #e8e8e8; color: #3b3b3b; }
+.wb-theme-light-modern .wb-panel-tab-active .wb-panel-badge { background: #e4e6f1; color: #1f1f1f; }
+.wb-theme-light-modern .wb-problems-filter-input { background: #ffffff; border-color: #cecece; color: #1f1f1f; }
+.wb-theme-light-modern .wb-problems-input-clear { color: #616161; }
+.wb-theme-light-modern .wb-problems-input-clear:hover { background: #e4e4e4; color: #1f1f1f; }
+.wb-theme-light-modern .wb-problems-sev-btn { color: #616161; }
+.wb-theme-light-modern .wb-problems-sev-btn:hover { background: #e8e8e8; color: #1f1f1f; }
+.wb-theme-light-modern .wb-problems-sev-btn-active { background: #e4e6f1; border-color: #c8cde0; color: #1f1f1f; }
+.wb-theme-light-modern .wb-problems-toggle-active { background: #005fb8; color: #ffffff; }
+.wb-theme-light-modern .wb-problems-toggle-active:hover { background: #004e9a; color: #ffffff; }
+.wb-theme-light-modern .wb-sev-warning { color: #9a6700; }
+.wb-theme-light-modern .wb-sev-info { color: #005fb8; }
+.wb-theme-light-modern .wb-sev-hint { color: #616161; }
+.wb-theme-light-modern .wb-problem-group { color: #3b3b3b; }
+.wb-theme-light-modern .wb-problem-group:hover { background: #e8e8e8; color: #1f1f1f; }
+.wb-theme-light-modern .wb-problem-file-name { color: #1f1f1f; }
+.wb-theme-light-modern .wb-problem-file-path,
+.wb-theme-light-modern .wb-problem-source,
+.wb-theme-light-modern .wb-problem-location,
+.wb-theme-light-modern .wb-problems-empty { color: #616161; }
+.wb-theme-light-modern .wb-problem-count-badge { background: #e4e6f1; color: #1f1f1f; }
+.wb-theme-light-modern .wb-problem-item { color: #3b3b3b; }
+.wb-theme-light-modern .wb-problem-item:hover { background: #e8e8e8; color: #1f1f1f; }
+.wb-theme-light-modern .wb-problem-item-selected { background: #e4e6f1; color: #1f1f1f; }
+.wb-theme-light-modern .wb-problem-item-selected:focus { background: #005fb8; color: #ffffff; }
+.wb-theme-light-modern .wb-problems-clear-btn { background: #ececec; border-color: #d0d0d0; color: #1f1f1f; }
+.wb-theme-light-modern .wb-problems-clear-btn:hover { background: #dfdfdf; color: #1f1f1f; }
+.wb-theme-light-modern .wb-output-channel-btn { color: #616161; }
+.wb-theme-light-modern .wb-output-channel-btn:hover { background: #e8e8e8; color: #1f1f1f; }
+.wb-theme-light-modern .wb-output-channel-btn-active { background: #e4e6f1; border-color: #c8cde0; color: #1f1f1f; }
+.wb-theme-light-modern .wb-output-scroll { color: #3b3b3b; }
+.wb-theme-light-modern .wb-refs-summary,
+.wb-theme-light-modern .wb-refs-location { color: #616161; }
+.wb-theme-light-modern .wb-refs-preview { color: #3b3b3b; }
+.wb-theme-light-modern .wb-refs-highlight { background: rgba(234, 92, 0, 0.20); color: #1f1f1f; }
+.wb-theme-light-modern .wb-terminal-tab { color: #616161; }
+.wb-theme-light-modern .wb-terminal-tab:hover { background: #e8e8e8; color: #1f1f1f; }
+.wb-theme-light-modern .wb-terminal-tab-active { background: #e4e6f1; border-color: #c8cde0; color: #1f1f1f; }
+.wb-theme-light-modern .wb-terminal-banner { background: #f3f3f3; color: #3b3b3b; }
+.wb-theme-light-modern .wb-terminal-empty { color: #616161; }
+.wb-theme-light-modern .wb-terminal-session-row:hover { background: #eaeaea; color: #1f1f1f; }
+.wb-theme-light-modern .wb-search-input { background: #ffffff; border-color: #cecece; color: #1f1f1f; }
+.wb-theme-light-modern .wb-search-flag { color: #616161; }
+.wb-theme-light-modern .wb-search-flag:hover { background: #e8e8e8; color: #1f1f1f; }
+.wb-theme-light-modern .wb-timeline-item { color: #3b3b3b; }
+.wb-theme-light-modern .wb-timeline-item:hover { background: #e8e8e8; color: #1f1f1f; }
 .wb-theme-light-modern .wb-status { color: #3b3b3b; }
 .wb-theme-light-modern .wb-status-lang,
 .wb-theme-light-modern .wb-status-problems,
 .wb-theme-light-modern .wb-status-problem-count,
 .wb-theme-light-modern .wb-status-git-branch,
 .wb-theme-light-modern .wb-status-git-blame,
+.wb-theme-light-modern .wb-status-tasks,
 .wb-theme-light-modern .wb-status-bell { color: #3b3b3b; }
+.wb-theme-light-modern .wb-status-problems:hover .wb-status-problem-count { color: #1f1f1f; }
+.wb-theme-light-modern .wb-status-git-branch:hover,
+.wb-theme-light-modern .wb-status-tasks:hover,
+.wb-theme-light-modern .wb-status-bell:hover,
+.wb-theme-light-modern .wb-status-bell-open,
+.wb-theme-light-modern .wb-status-ext:hover { background: rgba(0, 0, 0, 0.08); color: #1f1f1f; }
+.wb-theme-light-modern .wb-toast-icon-btn:hover { color: #1f1f1f; }
 .wb-theme-light-modern .wb-manage-menu,
 .wb-theme-light-modern .wb-manage-submenu { background: #f3f3f3; border-color: #d0d0d0; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18); }
 .wb-theme-light-modern .wb-manage-item { color: #2b2b2b; }
@@ -939,6 +1005,7 @@
   --wb-border: #6fc3df;
   --wb-accent: #f38518;
   --wb-text: #ffffff;
+  --wb-text-bright: #ffffff;
   --wb-frame-border: #6fc3df;
   --wb-frame-border-inactive: #4d8da3;
   --wb-frame-highlight: rgba(111, 195, 223, 0.25);
@@ -951,6 +1018,7 @@
 .wb-theme-hc-dark .wb-manage-item:hover,
 .wb-theme-hc-dark .wb-manage-item-active { background: #000000; outline: 1px solid #f38518; color: #ffffff; }
 .wb-theme-hc-dark .wb-tab.wb-active { border-top-color: #f38518; }
+.wb-theme-hc-dark .wb-terminal-session-row:hover { background: #000000; outline: 1px solid #f38518; color: #ffffff; }
 
 /* Layout Density Classes */
 .wb-density-compact .wb-title,

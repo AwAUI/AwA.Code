@@ -168,6 +168,9 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         ImplementationProvider = new WorkspaceImplementationProvider(host);
         DeclarationProvider = new WorkspaceDeclarationProvider(host, DefinitionProvider);
         ReferenceProvider = new WorkspaceReferenceProvider(host);
+        InlayHintsProvider = new WorkspaceInlayHintsProvider(owner);
+        SignatureHelpProvider = new WorkspaceSignatureHelpProvider(owner);
+        SnippetProvider = new SnippetCompletionProvider(owner);
 
         previousNavigateLocation = editor.OnNavigateLocation;
         previousShowReferences = editor.OnShowReferences;
@@ -178,6 +181,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         editor.OnNavigateLocation = navigateLocationHandler;
         editor.OnShowReferences = showReferencesHandler;
 
+        TrackDisposable(InlayHintsProvider);
         if (!tab.Session.IsDisposed && !tab.Session.Buffer.IsDisposed)
         {
             var buffer = tab.Session.Buffer;
@@ -187,6 +191,9 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
             TrackDisposable(buffer.RegisterImplementationProvider(new ArcImplementationProviderAdapter(this)));
             TrackDisposable(buffer.RegisterDeclarationProvider(new ArcDeclarationProviderAdapter(this)));
             TrackDisposable(buffer.RegisterReferenceProvider(new ArcReferenceProviderAdapter(this)));
+            TrackDisposable(buffer.RegisterInlayHintsProvider(InlayHintsProvider));
+            TrackDisposable(buffer.RegisterSignatureHelpProvider(SignatureHelpProvider));
+            TrackDisposable(buffer.RegisterCompletionProvider(SnippetProvider));
         }
     }
 
@@ -196,6 +203,9 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
     public WorkspaceImplementationProvider ImplementationProvider { get; }
     public WorkspaceDeclarationProvider DeclarationProvider { get; }
     public WorkspaceReferenceProvider ReferenceProvider { get; }
+    public WorkspaceInlayHintsProvider InlayHintsProvider { get; }
+    public WorkspaceSignatureHelpProvider SignatureHelpProvider { get; }
+    public SnippetCompletionProvider SnippetProvider { get; }
 
     public bool IsDisposed => Volatile.Read(ref disposed) != 0;
 
@@ -2251,7 +2261,8 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                         }
 
                         var first = prefixTokens[0];
-                        if (hasMemberModifier || (!CSharpControlKeywords.Contains(first) && !prefix.Contains('=')))
+                        bool isVarLocal = string.Equals(first, "var", StringComparison.Ordinal);
+                        if (hasMemberModifier || ((isVarLocal || !CSharpControlKeywords.Contains(first)) && !prefix.Contains('=')))
                         {
                             // Reject assignment statements like "x = 1;" where prefix is empty or control keyword
                             bool isPropertyOrMember = hasMemberModifier || trimmed[afterIdx] == '{' ||

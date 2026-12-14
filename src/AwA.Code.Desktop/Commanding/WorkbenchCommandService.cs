@@ -1460,6 +1460,21 @@ internal sealed class WorkbenchCommandService :
             enablement: "activeEditor && !activeEditorIsDiff && !editorReadonly",
             requiresWrite: true);
 
+        RegisterUi(
+            "editor.action.triggerParameterHints",
+            "触发参数提示",
+            ctx => owner.TriggerParameterHintsOnTargetTabFromCommandOnUi(ctx.Invocation.Target),
+            enablement: "activeEditor && !activeEditorIsDiff",
+            keybinding: "primary+shift+space",
+            keyWhen: $"{noOverlay} && editorTextFocus");
+
+        RegisterUi(
+            "editor.action.insertSnippet",
+            "插入代码片段...",
+            ctx => owner.OpenInsertSnippetQuickPickOnUi(ctx.Invocation.Target),
+            enablement: "activeEditor && !activeEditorIsDiff && !editorReadonly",
+            requiresWrite: true);
+
         Commands.Register(
             new CoreCommandDescriptor
             {
