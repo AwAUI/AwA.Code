@@ -127,6 +127,7 @@ public sealed class WorkbenchRealHostTests : IDisposable
         // 6. EditorPane rebuild (toggle minimap & word wrap) must NOT reopen document or reset undo stack.
         Click(host, shell, "切换缩略图");
         Click(host, shell, "命令面板");
+        host.TypeText("切换自动换行");
         Click(host, shell, "视图: 切换自动换行");
         Assert.Equal(2, shell.TabCount);
         Assert.Equal(2, shell.ActiveEditor!.Document!.ViewCount);
