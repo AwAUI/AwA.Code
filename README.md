@@ -1,43 +1,305 @@
 <p>
-  <img src="assets/app-icon.png" alt="AwA.Code Logo" width="72" height="72" />
+  <img src="assets/app-icon.png" alt="AwA.Code icon" width="72" height="72" />
 </p>
 
 # AwA.Code
 
-使用 AwAUI 和 AwA.Arc 的原生桌面代码编辑器。需要 .NET 11 SDK。AwAUI 默认使用与本项目同级的源码目录；AwA.Arc 通过 NuGet `AwAUI.Arc.*` 包引用。测试内置 `ArcTestHost`，不再依赖同级 Arc 源码目录。
+**A native, work-in-progress desktop code editor built with .NET 11, AwAUI, and AwA.Arc.**
 
-在 AwA.Code 根目录执行：
+[简体中文](README.zh-CN.md)
+
+AwA.Code is an attempt to recreate the practical VS Code workbench—editing, navigation, language services, Git, tasks, debugging, terminal, settings, and extensions—on a native .NET desktop stack instead of Electron. It uses AwAUI for the desktop shell, AwA.Arc editor/terminal components for the editing surface, and a locked MIT Code OSS extension host for carefully scoped VSIX compatibility.
+
+> [!IMPORTANT]
+> AwA.Code is under active development and is not a drop-in VS Code replacement. The current UI copy is primarily Simplified Chinese, verification is currently macOS-heavy, and VS Code extension compatibility is explicitly evidence-scoped rather than ecosystem-wide.
+
+## Highlights
+
+### Workbench and editing
+
+- VS Code-style workbench: custom window chrome, activity bar, Explorer, searchable sidebars, editor tabs, breadcrumbs, bottom panels, notification center, and a detailed status bar.
+- Nested binary editor layout with horizontal/vertical splitting, drag-and-drop group operations, resizable sashes, equalize/maximize commands, bounded tree depth, and layout persistence.
+- Shared document model across split views: one text buffer and undo history, independent caret, selection, scroll, folding, and view state.
+- Arc editor actions including multi-cursor editing, folding, line/block comments, line move/copy/delete, sorting, whitespace trimming, find, minimap, word wrap, and indentation conversion.
+- Offline Monarch-style language detection/highlighting and local completion for common languages including C#, TypeScript/JavaScript, Python, C/C++, Go, Rust, Java, Markdown, JSON/JSONC, HTML/CSS, YAML, shell, SQL, XML, Dockerfile, GraphQL, and Razor.
+- Snippet catalog with VS Code-style precedence (user > workspace > extension > built-in), JSONC parsing, variable expansion, snippet insertion UI, LSP-backed inlay hints, and dual-engine signature help.
+
+### Workspace, files, and recovery
+
+- Opens a folder workspace, a `.code-workspace` workspace file, or a single file; opening an ordinary file also uses its parent directory as the workspace. Multi-root workspace files participate in layered configuration resolution.
+- Atomic text save pipeline with disk-fingerprint conflict detection. Dirty files are never silently overwritten by external changes.
+- Hot-exit style recovery: layout snapshots and dirty drafts are stored in generational atomic records under the user profile, never inside the workspace.
+- Layered JSONC settings (default, user, workspace, folder, and language overrides) with schema validation, diagnostics, hot reload, settings UI, and direct JSON editing.
+- VS Code-style `keybindings.json`, removal rules, chords, conflict detection, hot reload, and a visual keyboard-shortcuts editor.
+- Workspace Trust is persisted independently from extension trust and gates process-executing features.
+- Quick Open supports files, `file:line:column`, `:line`, `@` document symbols, `#` workspace symbols, and `>` commands.
+- Workspace full-text search and cross-file replace support case/whole-word/regex modes, include/exclude globs, ignore files, dirty-buffer overlays, truncation reporting, preview, cancellation, and single undo for applied replace transactions.
+
+### Language services
+
+- LSP integration with per-document lifecycle deduplication: split views do not duplicate `didOpen`, and `didClose` waits for the last view.
+- Implemented language-feature paths include diagnostics, hover, completion, document/workspace symbols, definition, declaration, type definition, implementation, references, rename, formatting, code actions, inlay hints, signature help, metadata-as-source support for suitable C# servers, and workspace-edit coordination.
+- Problems panel groups diagnostics by file and supports text/severity/current-file filters plus `F8` / `Shift+F8` navigation.
+- Built-in server presets cover TypeScript/JavaScript, Python (Pyright/BasedPyright), C# (Roslyn or csharp-ls), and C/C++ (clangd), but servers are never auto-discovered or auto-executed from a repository.
+- Language-server configuration is security-sensitive and user-layer only. See [Language server configuration](#language-server-configuration).
+
+### Git, tasks, debugging, and terminal
+
+- Real Git integration powered by the `git` executable: status, staged/unstaged/merge-conflict groups, diffs against HEAD/index/commits, staging, discard, commit, branches, stash, fetch/pull/push, amend, undo-last-commit, file history/timeline, blame, editor gutter change markers, and merge-conflict actions.
+- VS Code-style `tasks.json` loading, DAG dependency planning, parallel/sequential execution, problem matchers, background readiness patterns, output streaming, cancellation, process-tree cleanup, and workspace-trust enforcement.
+- Debug Adapter Protocol client with `launch.json`, compounds, breakpoints (including conditional/hit-count/logpoint paths), variables, watch expressions, call stack, debug console/REPL, inline values, stepping toolbar, and pre-launch task integration.
+- Built-in debug configuration scaffolding and adapter resolution for .NET (`coreclr` through Samsung netcoredbg), Python (`debugpy`), and Node.js; explicit `adapterCommand` / `adapterArgs` configurations are also supported.
+- Integrated multi-session terminal using AwA.Arc.Terminal. macOS/Linux use a kernel PTY; unsupported platforms explicitly fall back to a non-PTY pipe session. Hiding the panel does not terminate sessions.
+
+### Extensions
+
+- Local VSIX lifecycle: inspect, install, upgrade with rollback retention, enable/disable, uninstall, dependency/conflict detection, corrupted-state recovery, and profile isolation.
+- Open VSX Registry browsing, search, details/README inspection, target-platform selection, size-bounded download with SHA-256 verification when the registry exposes checksum metadata, install/upgrade, and update checks. The Microsoft Visual Studio Marketplace is not used.
+- VSIX archives are validated for traversal, links/special entries, duplicate paths, size/count/depth limits, manifest consistency, engine range, target platform, and entry-point boundaries.
+- Extensions install disabled by default. Executing extension code requires explicit trust bound to the extension ID, package SHA-256, and resolved entry directory.
+- The extension host builder bundles unmodified MIT Code OSS 1.150.0 sources at locked commit `c1c08d4bc39acf595a956a93846b9cd257d466af`, verifies upstream file hashes, and connects them to AwA.Code through a TypeScript RPC compatibility bridge using protocol v2.
+- Negotiated bridge capabilities currently include command lifecycle events, document/editor deltas, reverse workspace/editor edits, `showTextDocument`, cancellation, QuickPick/InputBox/quick-input sessions, layered configuration, status bar entries, tree views, messages, progress, and output channels.
+
+## Current compatibility status
+
+The extension system is real but deliberately narrow. It is **not** correct to infer broad VS Code ecosystem compatibility from the presence of a host or an Extensions view.
+
+Scope-limited local verification evidence covers same-VSIX comparisons for selected packages such as `Tyriar.sort-lines@1.12.0`, `wmaurer.change-case@1.0.0`, `thangckt.align-regex@1.0.7`, `dani84bs.quickfire@0.0.3`, plus declarative package lifecycle scenarios. Those tests exercise specific commands and UI paths only; they do not certify every command in those extensions, physical OS-level input on a native window, or any other extension.
+
+Currently unimplemented, incomplete, or not broadly verified areas include:
+
+- Browser/worker-only extension entry points, remote extension hosts, webviews, notebooks, authentication, chat/language-model APIs, and proposed APIs.
+- Native Node-API/ABI extension modules across all platform triples.
+- The full `vscode` API surface, all built-in extension exports, and all command/menu/configuration contribution types.
+- Pixel-perfect visual parity with VS Code across operating systems, DPIs, input methods, and window managers.
+- Production hardening for multi-window concurrency and every OS-specific terminal/debugger edge case.
+
+## Requirements
+
+### Required for the editor itself
+
+- .NET 11 SDK.
+- A sibling checkout of the AwAUI source repository:
+
+```text
+code/
+├── AwA.Code/
+└── AwAUI/
+```
+
+`src/AwA.Code.Desktop/AwA.Code.Desktop.csproj` defaults `AwAUIRoot` to `../../../AwAUI/`. If your checkout is elsewhere, pass `-p:AwAUIRoot=/absolute/path/to/AwAUI/` to `dotnet` commands.
+
+AwA.Arc editor, theme, and terminal components are referenced as NuGet `AwAUI.Arc.*` packages (currently `0.1.6`). A sibling `AwA.Arc` checkout is not required for the normal application or default tests.
+
+### Required for the optional extension-host bundle
+
+- Git (to sparse-fetch the locked Code OSS sources on first build).
+- npm and Node.js. Node 24 is the validated host runtime line; other versions are not treated as compatibility evidence.
+- Network access for the first upstream/dependency fetch, unless a verified cache already exists and `--offline` is used.
+
+## Quick start
+
+From the repository root:
 
 ```sh
+dotnet restore AwA.Code.slnx
 dotnet run --project src/AwA.Code.Desktop -- "$PWD"
+```
+
+Open a file directly and use its parent directory as the workspace:
+
+```sh
+dotnet run --project src/AwA.Code.Desktop -- /absolute/path/to/file.cs
+```
+
+Use software rendering if GPU initialization is problematic:
+
+```sh
+dotnet run --project src/AwA.Code.Desktop -- --software "$PWD"
+```
+
+### Command-line options
+
+| Option | Environment variable | Effect |
+| --- | --- | --- |
+| positional path | — | File or folder to open. A file also selects its parent folder as the workspace. |
+| `--software` | — | Use software rendering instead of GPU rendering. |
+| `--native-frame` / `--custom-frame` | `AWACODE_NATIVE_FRAME` | Use the OS window frame or AwA.Code's custom frame. |
+| `--profile <dir>` / `--user-data-dir <dir>` | `AWACODE_PROFILE_DIR` | Store settings, keybindings, trust, extensions, and recovery data in a specific profile. |
+| `--ext-host-dir <dir>` | `AWACODE_EXTHOST_DIR` | Load a prebuilt extension-host bundle from a specific directory. |
+| `--no-ext-host` | `AWACODE_DISABLE_EXTHOST` | Disable external extension-host startup while keeping editing available. |
+| `--view <id>` | `AWACODE_INITIAL_VIEW` | Select the initial sidebar view. |
+| `--node <path>` | `AWACODE_NODE_EXECUTABLE` | Choose the Node executable used for extension-host processes. |
+| `--trust-workspace` | `AWACODE_TRUST_WORKSPACE` | Mark the launched workspace trusted explicitly. |
+| `--no-trust-prompt` | `AWACODE_DISABLE_TRUST_PROMPT` | Suppress the startup Workspace Trust prompt. |
+
+## Build and test
+
+```sh
+dotnet build AwA.Code.slnx
 dotnet test AwA.Code.slnx
 ```
 
-第一个位置参数可传目录或现有文件的绝对路径。传文件时直接打开它，并把所在目录作为工作区。可附加 `--software` 使用软件渲染。
+The solution contains the core library, desktop application, and xUnit test project. Tests use a headless AwAUI/Arc host and cover domain services as well as mounted-workbench interactions. The suite contains hundreds of facts/theories across documents, layout, recovery, search, commands, configuration, extensions, Git, terminal, tasks, debugging, language features, and shell integration.
 
-## 快捷键
+Some extension-host integration cases require a real prebuilt host. To require those tests explicitly after building the bundle:
 
-| macOS | Windows / Linux | 操作 |
-| --- | --- | --- |
-| Cmd+O | Ctrl+O | 打开文件 |
-| Cmd+P | Ctrl+P | 按文件名搜索，回车打开第一项 |
-| Cmd+S | Ctrl+S | 保存当前文件 |
-| Cmd+W | Ctrl+W | 关闭当前标签 |
-| Cmd+B | Ctrl+B | 显示或隐藏主侧栏 |
-| F1 或 Cmd+Shift+P | F1 或 Ctrl+Shift+P | 打开命令面板；输入筛选，上下键选择，回车执行，Esc 取消 |
-| `Cmd+\` | `Ctrl+\` | 向右拆分当前编辑器 |
-| Cmd+1 / Cmd+2 | Ctrl+1 / Ctrl+2 | 切换编辑器组 |
+```sh
+AWACODE_RUN_REAL_HOST_TESTS=1 dotnet test AwA.Code.slnx
+```
 
-打开文件夹和刷新目录可使用资源管理器顶部按钮。文件名搜索跳过 `.git`、`bin`、`obj`、`node_modules` 和链接项，最多显示 200 个匹配文件。
+The local `design/` directory is intentionally ignored by git. When present it may contain architecture notes, prototypes, compatibility evidence, and additional verification projects; it is not required to build or run the production solution and should not be read as a compatibility guarantee.
 
-## 文件范围
+## Build the extension host
 
-正式版直接读写本地文件。支持不超过 4 MiB 的 UTF-8（含或不含 BOM）、带 BOM 的 UTF-16 LE/BE 文本，保留 LF 或 CRLF。二进制、混合行尾、仅 CR 行尾、链接文件和不支持的编码会报错，不会自动转换。保存时重新比对磁盘内容；如发现外部改动，单文件保存会打开只读差异对比，编辑内容保留在原标签中。此时需要手动处理冲突，没有自动合并或强制覆盖功能。
+The TypeScript bridge and locked Code OSS host are built outside the .NET solution:
 
-未保存内容只在内存中，关闭最后一个视图时可选择保存、放弃或取消；尚无崩溃恢复。
+```sh
+node src/AwA.Code.ExtensionHost/build.mjs
+```
 
-## 分屏
+By default the builder reuses or creates a verified cache below the system temporary directory and writes `bridge.mjs`, `extHostProcess.mjs`, `manifest.json`, the Code OSS license, and third-party notices to its `dist` directory. `ExtensionHostLocator` automatically probes that default cache.
 
-本版依赖 NuGet `AwAUI.Arc.Editor*` 包中的 `EditorDocument` 接口。用标签栏右侧按钮向右或向下拆分当前文件；两个视图共享文本、撤销历史和保存状态，光标与滚动独立。拖动中间的分隔线调整大小。
+For a custom output directory:
 
-当前最多两个组。只有一个组时，拖标签到编辑区四周可以创建新组：多个标签时移动该标签，只剩一个标签时创建同文档的第二视图。已有两组时，拖到另一个组会移动标签；最后一个标签移走后空组自动收起。命令面板可切换左右或上下布局。
+```sh
+node src/AwA.Code.ExtensionHost/build.mjs --out "$PWD/artifacts/extension-host"
+dotnet run --project src/AwA.Code.Desktop -- --ext-host-dir "$PWD/artifacts/extension-host" "$PWD"
+```
+
+Use `--offline` only when the verified cache already exists. The output is intended for the machine that built it; runtime dependencies may be linked into the local cache rather than copied as a portable installation tree.
+
+## Language server configuration
+
+Language server processes are governed by strict policy:
+
+- Definitions are accepted only in user-level settings or managed policy, not in workspace/folder settings.
+- `command` must be an absolute executable path outside the workspace; bare PATH names, shell executables, traversal segments, and workspace-resident executables are rejected.
+- Arguments must be an explicit string array; no shell interpolation is used.
+- `allowedRoots` is required, and the workspace must also be trusted.
+- Risky environment variables such as loader/profiler/injection hooks are rejected.
+
+Example user `settings.json` inside the selected AwA.Code profile:
+
+```jsonc
+{
+  "awacode.languageServers": [
+    {
+      "id": "typescript",
+      "languages": ["typescript", "typescriptreact", "javascript", "javascriptreact"],
+      "command": "/opt/homebrew/bin/typescript-language-server",
+      "args": ["--stdio"],
+      "allowedRoots": ["/Users/you/code"]
+    },
+    {
+      "id": "clangd",
+      "languages": ["c", "cpp"],
+      "command": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clangd",
+      "args": ["--background-index=false"],
+      "allowedRoots": ["/Users/you/code"]
+    }
+  ],
+  "awacode.csharp.server.backend": "auto"
+}
+```
+
+Adjust paths for your machine. Built-in preset metadata exists for TypeScript/JavaScript, Python, C#, and C/C++, but presets do not bypass the command/trust policy.
+
+## Text file scope and conflict behavior
+
+AwA.Code currently reads and writes local text files up to **4 MiB**. Supported encodings are UTF-8 with or without BOM, and UTF-16 LE/BE with BOM. The editor normalizes text to LF in memory while preserving the original LF/CRLF save convention unless the user explicitly changes line endings.
+
+The loader deliberately rejects or reports:
+
+- UTF-32 files.
+- Binary/NUL-containing files.
+- Mixed line endings and CR-only files.
+- Reparse-point/symlink file paths.
+- Files larger than 4 MiB.
+
+Saving writes a temporary file, flushes it, revalidates the disk fingerprint against the originally loaded baseline, preserves Unix permissions where supported, and then replaces the target. If the disk fingerprint changed, the save fails instead of overwriting. Dirty external changes require manual comparison/resolution; there is no automatic merge or silent force-overwrite.
+
+## Default shortcuts
+
+`Primary` means `Cmd` on macOS and `Ctrl` on Windows/Linux. These are defaults; user keybindings and extension contributions can replace or remove them.
+
+| Shortcut | Action |
+| --- | --- |
+| `F1` or `Primary+Shift+P` | Command palette |
+| `Primary+P` | Quick Open files |
+| `Primary+G` | Go to line/column |
+| `Primary+Shift+O` | Go to document symbol |
+| `Primary+T` | Go to workspace symbol |
+| `Primary+O` | Open file |
+| `Primary+S` | Save |
+| `Primary+W` | Close editor |
+| `Primary+B` | Toggle primary sidebar |
+| `Primary+J` | Toggle bottom panel |
+| ``Ctrl+` `` / ``Ctrl+Shift+` `` | Toggle/create terminal |
+| `Primary+Shift+F` / `Primary+Shift+H` | Search / replace in files |
+| `Primary+\` | Split editor right |
+| `Primary+1` / `Primary+2` | Focus first/second editor group |
+| `F2` | Rename symbol |
+| `F12` / `Alt+F12` | Go to / peek definition |
+| `Primary+F12` | Go to implementation |
+| `Shift+F12` | Go to references |
+| `F8` / `Shift+F8` | Next/previous problem |
+| `Primary+.` | Quick fix |
+| `Primary+Shift+Space` | Parameter hints |
+| `Primary+K Primary+I` | Show hover |
+| `Shift+Alt+F` | Format document |
+| `F5` / `Shift+F5` / `Primary+Shift+F5` | Start-continue / stop / restart debugging |
+| `F10` / `F11` / `Shift+F11` | Step over / into / out |
+
+## Repository layout
+
+```text
+├── assets/                         # Application icon and brand images
+├── src/
+│   ├── AwA.Code.Core/              # UI-free domain services and contracts
+│   │   ├── Commands/               # Command, menu, context-key, keybinding platforms
+│   │   ├── Configuration/          # JSONC schema, layered settings, trust store
+│   │   ├── Debug/                  # DAP client, sessions, launch scaffolding
+│   │   ├── Editing/                # UTF-16 coordinate and workspace-edit transactions
+│   │   ├── Extensions/             # VSIX, Open VSX, lifecycle and compatibility logic
+│   │   ├── Foundation/             # Scopes, lifetime, diagnostics, memory, recents
+│   │   ├── Git/                    # Git domain services and porcelain parsers
+│   │   ├── LanguageServices/       # LSP configuration, lifecycle, diagnostics
+│   │   ├── Languages/              # Language registry and local completion
+│   │   ├── Layout/                 # Nested editor layout tree and size solver
+│   │   ├── Recovery/               # Layout and hot-exit draft persistence
+│   │   ├── Search/                 # Workspace search/replace engine
+│   │   ├── Snippets/               # VS Code snippet catalog and expansion
+│   │   ├── Tasks/                  # VS Code task model, graph planner, runner
+│   │   └── Terminal/               # PTY/pipe terminal sessions
+│   ├── AwA.Code.Desktop/           # AwAUI application, workbench, views, shell integration
+│   └── AwA.Code.ExtensionHost/     # Locked Code OSS host builder and TypeScript RPC bridge
+├── tests/AwA.Code.Tests/           # xUnit domain and mounted-workbench tests
+├── AwA.Code.slnx                   # .NET solution
+└── design/                         # Optional local evidence/prototypes; ignored by git
+```
+
+`AwA.Code.Core` intentionally has no AwAUI dependency. `AwA.Code.Desktop` composes platform adapters, views, commands, and feature lifecycle. `AwA.Code.ExtensionHost` is not a .NET project; it is a Node/TypeScript build tool and runtime bridge.
+
+## Security model notes
+
+- Workspace Trust and extension trust are separate decisions and separate stores.
+- Installing a VSIX never means activating it. Hash/path-bound trust is required before third-party code executes.
+- Tasks, debugging, language servers, and extensions are process-executing surfaces gated or validated according to workspace trust and user-layer policy. Terminals are explicit process-execution surfaces with platform-specific PTY/pipe behavior.
+- Open VSX downloads are size-bounded; when registry checksum metadata is available, SHA-256 mismatch aborts before installation.
+- Diagnostics are expected to sanitize paths and avoid logging document contents or secret input values.
+
+## Contributing
+
+There is no separate contribution guide yet. Before submitting changes:
+
+1. Keep `Core` free of AwAUI/Desktop dependencies.
+2. Route workbench actions through stable command IDs and explicit lifetimes rather than ad-hoc UI event duplication.
+3. Preserve document/version semantics across split views, asynchronous callbacks, extension edits, and save conflicts.
+4. Add or update xUnit coverage for both pure domain behavior and mounted-workbench behavior where applicable.
+5. Run `dotnet build AwA.Code.slnx` and `dotnet test AwA.Code.slnx`.
+6. Do not claim extension compatibility beyond a fixed, reproducible VSIX/version/API/test matrix.
+
+## License
+
+No root license file has been added yet. The extension-host builder copies the MIT Code OSS license and third-party notices for the upstream host artifacts it builds, but that does not by itself specify the license of AwA.Code's own source code.
