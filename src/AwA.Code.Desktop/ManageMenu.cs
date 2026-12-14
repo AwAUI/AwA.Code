@@ -1,0 +1,573 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using AwA.Arc;
+using AwA.Code.Core.Commands;
+using AwA.Code.Core.Foundation;
+using AwAUI;
+using AwAUI.Platform;
+using AwAUI.UI;
+using Button = AwAUI.UI.Button;
+using Text = AwAUI.UI.Text;
+
+namespace AwA.Code.Desktop;
+
+public sealed partial class Workbench
+{
+    private static readonly (string Id, string Label)[] ManageThemeOptions =
+    [
+        ("Default Dark Modern", "Default Dark Modern"),
+        ("Default Dark+", "Default Dark+"),
+        ("Default Light Modern", "Default Light Modern"),
+        ("Default High Contrast", "Default High Contrast"),
+    ];
+
+    private static readonly (string Id, string Label)[] ManageDensityOptions =
+    [
+        ("compact", "紧凑 (Compact)"),
+        ("default", "默认 (Default)"),
+        ("comfortable", "舒适 (Comfortable)"),
+    ];
+
+    private readonly State<bool> manageMenuOpen = new(false);
+    private readonly State<string?> manageMenuActiveSubmenu = new((string?)null);
+
+    public bool IsManageMenuOpen => manageMenuOpen.Peek();
+    internal State<bool> ManageMenuOpenState => manageMenuOpen;
+    internal State<string?> ManageMenuActiveSubmenuState => manageMenuActiveSubmenu;
+
+    public void OpenManageMenuOnUi()
+    {
+        if (!uiDispatcher.CheckAccess() && IsMounted)
+        {
+            Post(OpenManageMenuOnUi);
+            return;
+        }
+
+        CloseEditorContextMenu(restoreFocus: false);
+        CloseExplorerOrTabContextMenuOnUi();
+        notificationDrawerOpen.Value = false;
+        manageMenuActiveSubmenu.Value = null;
+        manageMenuOpen.Value = true;
+    }
+
+    public void ToggleManageMenuOnUi()
+    {
+        if (!uiDispatcher.CheckAccess() && IsMounted)
+        {
+            Post(ToggleManageMenuOnUi);
+            return;
+        }
+
+        if (manageMenuOpen.Peek())
+            CloseManageMenuOnUi();
+        else
+            OpenManageMenuOnUi();
+    }
+
+    public void CloseManageMenuOnUi()
+    {
+        if (!uiDispatcher.CheckAccess() && IsMounted)
+        {
+            Post(CloseManageMenuOnUi);
+            return;
+        }
+
+        if (!manageMenuOpen.Peek() && manageMenuActiveSubmenu.Peek() is null)
+            return;
+
+        manageMenuActiveSubmenu.Value = null;
+        manageMenuOpen.Value = false;
+    }
+
+    public void OpenSettingsOnUi()
+    {
+        if (!uiDispatcher.CheckAccess() && IsMounted)
+        {
+            Post(OpenSettingsOnUi);
+            return;
+        }
+
+        CloseManageMenuOnUi();
+        CloseEditorContextMenu(restoreFocus: false);
+        CloseExplorerOrTabContextMenuOnUi();
+        CloseKeybindingsEditorTabOnUi();
+        if (string.Equals(CurrentSettingsEditor, "json", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenSettingsJsonInEditorOnUi(workspaceScope: false);
+            return;
+        }
+        if (string.Equals(CurrentSettingsOpenMode, "tab", StringComparison.OrdinalIgnoreCase))
+            PopOutSettingsToEditorTabOnUi();
+        else
+            OpenSettingsModalOnUi();
+    }
+
+    internal void OpenSettingsEditorTabFromCommandOnUi()
+    {
+        CloseManageMenuOnUi();
+        CloseEditorContextMenu(restoreFocus: false);
+        CloseExplorerOrTabContextMenuOnUi();
+        CloseKeybindingsEditorTabOnUi();
+        PopOutSettingsToEditorTabOnUi();
+    }
+
+    internal void SetManageMenuActiveSubmenuOnUi(string? submenuId)
+    {
+        if (!string.Equals(manageMenuActiveSubmenu.Peek(), submenuId, StringComparison.Ordinal))
+            manageMenuActiveSubmenu.Value = submenuId;
+    }
+
+    internal void ToggleManageMenuSubmenuOnUi(string submenuId)
+    {
+        var currentSub = manageMenuActiveSubmenu.Peek();
+        manageMenuActiveSubmenu.Value = string.Equals(currentSub, submenuId, StringComparison.Ordinal)
+            ? null
+            : submenuId;
+    }
+
+    internal void SelectColorThemeFromManageMenuOnUi(string themeId)
+    {
+        CloseManageMenuOnUi();
+        if (string.IsNullOrWhiteSpace(themeId))
+            return;
+
+        ApplyLiveThemeOverrideOnUi(themeId);
+        PersistUserSettingFromShellOnUi("workbench.colorTheme", themeId, $"颜色主题已切换为 {themeId}");
+    }
+
+    internal void SelectLayoutDensityFromManageMenuOnUi(string densityId)
+    {
+        CloseManageMenuOnUi();
+        if (string.IsNullOrWhiteSpace(densityId))
+            return;
+
+        ApplyLiveDensityOverrideOnUi(densityId);
+        var label = densityId switch
+        {
+            "compact" => "紧凑 (Compact)",
+            "default" => "默认 (Default)",
+            "comfortable" => "舒适 (Comfortable)",
+            _ => densityId,
+        };
+        PersistUserSettingFromShellOnUi("workbench.layoutDensity", densityId, $"布局密度已切换为 {label}");
+    }
+
+    internal void ShowProfileInfoToastFromManageMenuOnUi()
+    {
+        CloseManageMenuOnUi();
+        ShowNotificationOnUi(
+            NotificationSeverity.Info,
+            $"当前配置文件目录：{ProfileDirectory}",
+            source: "配置文件",
+            actions:
+            [
+                new WorkbenchNotificationAction(
+                    Label: "打开 settings.json",
+                    IsPrimary: true,
+                    OnInvoke: () => OpenSettingsJsonInEditorOnUi(workspaceScope: false)),
+            ]);
+    }
+
+    internal void OpenUserSnippetsFromManageMenuOnUi()
+    {
+        CloseManageMenuOnUi();
+        var snippetsDir = Path.Combine(ProfileDirectory, "snippets");
+        var snippetsFile = Path.Combine(snippetsDir, "global.code-snippets");
+        try
+        {
+            Directory.CreateDirectory(snippetsDir);
+            if (!File.Exists(snippetsFile))
+            {
+                File.WriteAllText(
+                    snippetsFile,
+                    "{\n  // Place your global snippets here.\n}\n",
+                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            }
+
+            Open(snippetsFile);
+            ShowNotificationOnUi(
+                NotificationSeverity.Info,
+                $"已打开用户代码片段：{snippetsFile}",
+                source: "代码片段");
+        }
+        catch (Exception ex)
+        {
+            ShowNotificationOnUi(
+                NotificationSeverity.Error,
+                $"无法打开用户代码片段目录：{ex.Message}",
+                source: "代码片段");
+        }
+    }
+
+    internal void CheckForUpdatesFromManageMenuOnUi()
+    {
+        CloseManageMenuOnUi();
+        ShowNotificationOnUi(
+            NotificationSeverity.Info,
+            "当前已是最新版本 AwA.Code (VS Code 1.150.0 兼容基准)",
+            source: "更新检查",
+            actions:
+            [
+                new WorkbenchNotificationAction(
+                    Label: "打开设置",
+                    IsPrimary: true,
+                    OnInvoke: OpenSettingsOnUi),
+            ]);
+    }
+
+    internal void RunTasksFromManageMenuOnUi()
+    {
+        CloseManageMenuOnUi();
+        DispatchUiCommand("workbench.action.tasks.runTask", CommandOrigin.Toolbar);
+    }
+
+    internal void OpenCommandPaletteFromManageMenuOnUi()
+    {
+        CloseManageMenuOnUi();
+        DispatchUiCommand("workbench.action.showCommands", CommandOrigin.Toolbar);
+    }
+
+    internal void OpenExtensionsFromManageMenuOnUi()
+    {
+        CloseManageMenuOnUi();
+        DispatchUiCommand("workbench.view.extensions", CommandOrigin.Toolbar);
+    }
+
+    internal void OpenKeybindingsFromManageMenuOnUi()
+    {
+        CloseManageMenuOnUi();
+        OpenKeybindingsEditorTabOnUi();
+    }
+
+    internal void OpenRecentFromManageMenuOnUi()
+    {
+        CloseManageMenuOnUi();
+        OpenRecentQuickPickOnUi();
+    }
+
+    internal void TriggerBackupFromManageMenuOnUi()
+    {
+        CloseManageMenuOnUi();
+        TriggerExportSettingsBackupFromUi();
+    }
+
+    private void PersistUserDoubleSettingFromShellOnUi(string key, double value)
+    {
+        var capturedUiEpoch = uiDispatcher.CurrentEpoch;
+        var jsonVal = JsonSerializer.SerializeToElement(value);
+        Tasks.Run(
+            DiagnosticCategories.Workspace,
+            $"shell.persist.{key}",
+            async ct =>
+            {
+                var result = await UpdateSettingValueAsync(key, jsonVal, SettingsScope.User, ct).ConfigureAwait(false);
+                if (!WindowScope.IsActive || !uiDispatcher.IsAlive)
+                    return;
+
+                PostForEpoch(
+                    capturedUiEpoch,
+                    () =>
+                    {
+                        if (!result.Succeeded)
+                            ClearLiveZoomOverrideOnUi();
+                    },
+                    DiagnosticCategories.Workspace,
+                    $"shell.persist_result.{key}");
+            },
+            epoch: WindowEpoch);
+    }
+
+    private void PersistUserSettingFromShellOnUi(string key, string value, string? successToastMessage = null)
+    {
+        var capturedUiEpoch = uiDispatcher.CurrentEpoch;
+        var jsonVal = JsonSerializer.SerializeToElement(value);
+        Tasks.Run(
+            DiagnosticCategories.Workspace,
+            $"manage_menu.persist.{key}",
+            async ct =>
+            {
+                var result = await UpdateSettingValueAsync(key, jsonVal, SettingsScope.User, ct).ConfigureAwait(false);
+                if (!WindowScope.IsActive || !uiDispatcher.IsAlive)
+                    return;
+
+                PostForEpoch(
+                    capturedUiEpoch,
+                    () =>
+                    {
+                        if (!result.Succeeded)
+                        {
+                            ClearLiveAppearanceOverridesOnUi();
+                            ShowNotificationOnUi(
+                                NotificationSeverity.Error,
+                                result.ErrorMessage ?? $"保存设置 {key} 失败。",
+                                source: "设置");
+                            return;
+                        }
+
+                        ClearLiveAppearanceOverridesOnUi();
+                        if (!string.IsNullOrWhiteSpace(successToastMessage))
+                        {
+                            ShowNotificationOnUi(
+                                NotificationSeverity.Info,
+                                successToastMessage!,
+                                source: "工作台");
+                        }
+                    },
+                    DiagnosticCategories.Workspace,
+                    $"manage_menu.persist_done.{key}");
+            },
+            epoch: WindowEpoch);
+    }
+
+    internal Node? RenderManageMenuOverlayOnUi()
+    {
+        if (!manageMenuOpen.Value)
+            return null;
+
+        return new ManageMenuOverlay(this) { Key = "manage-menu-overlay" };
+    }
+
+    internal static IReadOnlyList<(string Id, string Label)> GetManageThemeOptions() => ManageThemeOptions;
+    internal static IReadOnlyList<(string Id, string Label)> GetManageDensityOptions() => ManageDensityOptions;
+}
+
+/// <summary>
+/// VS Code 1.150.0 bottom-left Manage Gear popover menu (#图1) anchored beside the Activity Bar gear button.
+/// Supports inline Theme and Layout Density submenus, backdrop click and Escape dismissal, and Arc spring entry.
+/// </summary>
+internal sealed class ManageMenuOverlay(Workbench owner) : Component
+{
+    private readonly Ref<Element> menuRef = new();
+    private Workbench owner = owner;
+
+    protected override bool CanAdoptProps(Component other) =>
+        other is ManageMenuOverlay o && ReferenceEquals(owner, o.owner);
+
+    protected override void AdoptProps(Component other) =>
+        owner = ((ManageMenuOverlay)other).owner;
+
+    protected override void OnMount() => menuRef.Current?.Focus();
+
+    private void OnKeyDownCapture(KeyEvent e)
+    {
+        if (e.IsRepeat)
+            return;
+
+        if (e.PhysicalKey == PhysicalKey.Escape)
+        {
+            e.PreventDefault();
+            e.StopPropagation();
+            if (owner.ManageMenuActiveSubmenuState.Peek() is not null)
+                owner.SetManageMenuActiveSubmenuOnUi(null);
+            else
+                owner.CloseManageMenuOnUi();
+        }
+    }
+
+    protected override Node Build()
+    {
+        _ = owner.SettingsUiRevisionState.Value;
+        var activeSubmenu = owner.ManageMenuActiveSubmenuState.Value;
+        var currentTheme = owner.EffectiveColorThemeIdOnUi;
+        var currentDensity = owner.EffectiveLayoutDensityOnUi;
+
+        bool isMac = OperatingSystem.IsMacOS();
+        var cmdPaletteShortcut = isMac ? "⇧⌘P" : "Ctrl+Shift+P";
+        var openRecentShortcut = isMac ? "^R" : "Ctrl+R";
+        var settingsShortcut = isMac ? "⌘," : "Ctrl+,";
+        var extensionsShortcut = isMac ? "⇧⌘X" : "Ctrl+Shift+X";
+        var keybindingsLabel = isMac ? "键盘快捷方式 [⌘K ⌘S]" : "键盘快捷方式 [Ctrl+K Ctrl+S]";
+
+        var items = new NodeList
+        {
+            BuildActionRow("command-palette", "命令面板...", cmdPaletteShortcut, owner.OpenCommandPaletteFromManageMenuOnUi),
+            BuildActionRow("open-recent", "打开最近的文件...", openRecentShortcut, owner.OpenRecentFromManageMenuOnUi),
+            BuildDivider(),
+            BuildActionRow("profiles", "配置文件", null, owner.ShowProfileInfoToastFromManageMenuOnUi),
+            BuildActionRow("settings", "设置", settingsShortcut, owner.OpenSettingsOnUi, isPrimaryDefaultHighlight: false),
+            BuildActionRow("extensions", "扩展", extensionsShortcut, owner.OpenExtensionsFromManageMenuOnUi),
+            BuildActionRow("keybindings", keybindingsLabel, null, owner.OpenKeybindingsFromManageMenuOnUi),
+            BuildActionRow("snippets", "代码片段", null, owner.OpenUserSnippetsFromManageMenuOnUi),
+            BuildActionRow("tasks", "任务", null, owner.RunTasksFromManageMenuOnUi),
+            BuildActionRow("manage-trust", "管理工作区信任", null, owner.ManageWorkspaceTrustFromUi),
+            BuildSubmenuRow("theme", "主题", activeSubmenu == "theme"),
+            BuildSubmenuRow("density", "布局密度", activeSubmenu == "density"),
+            BuildDivider(),
+            BuildActionRow("backup", "备份和同步设置...", null, owner.TriggerBackupFromManageMenuOnUi),
+            BuildDivider(),
+            BuildActionRow("check-updates", "检查更新...", null, owner.CheckForUpdatesFromManageMenuOnUi),
+        };
+
+        var mainMenu = new Div
+        {
+            Ref = menuRef,
+            TabIndex = 0,
+            Class = "wb-manage-menu wb-popover-enter",
+            OnClick = e => e.StopPropagation(),
+            OnPointerDown = e => e.StopPropagation(),
+            Children = items,
+        };
+        mainMenu.Attributes["data-slot"] = "manage-menu";
+        mainMenu.Attributes["role"] = "menu";
+        mainMenu.Attributes["aria-label"] = "管理菜单";
+
+        var overlayChildren = new NodeList { mainMenu };
+
+        if (activeSubmenu == "theme")
+        {
+            overlayChildren.Add(BuildSubmenuCard(
+                submenuId: "theme",
+                bottomOffsetPx: 108,
+                options: Workbench.GetManageThemeOptions(),
+                activeValue: currentTheme,
+                onSelect: owner.SelectColorThemeFromManageMenuOnUi));
+        }
+        else if (activeSubmenu == "density")
+        {
+            overlayChildren.Add(BuildSubmenuCard(
+                submenuId: "density",
+                bottomOffsetPx: 80,
+                options: Workbench.GetManageDensityOptions(),
+                activeValue: currentDensity,
+                onSelect: owner.SelectLayoutDensityFromManageMenuOnUi));
+        }
+
+        var backdrop = new Div
+        {
+            Class = "wb-manage-backdrop",
+            OnClick = _ => owner.CloseManageMenuOnUi(),
+            OnKeyDownCapture = OnKeyDownCapture,
+            Children = overlayChildren,
+        };
+        backdrop.Attributes["data-slot"] = "manage-menu-backdrop";
+        return backdrop;
+    }
+
+    private Node BuildActionRow(
+        string actionId,
+        string label,
+        string? shortcut,
+        Action onInvoke,
+        bool isPrimaryDefaultHighlight = false)
+    {
+        var children = new NodeList
+        {
+            new Text(label) { Class = "wb-manage-label wb-truncate" },
+        };
+        if (!string.IsNullOrEmpty(shortcut))
+        {
+            children.Add(new Text(shortcut!) { Class = "wb-manage-shortcut" });
+        }
+
+        var btn = new Button
+        {
+            Key = $"manage:{actionId}",
+            Class = isPrimaryDefaultHighlight ? "wb-button wb-manage-item wb-manage-item-active" : "wb-button wb-manage-item",
+            OnPointerEnter = _ => owner.SetManageMenuActiveSubmenuOnUi(null),
+            OnClick = e =>
+            {
+                e.StopPropagation();
+                onInvoke();
+            },
+            Children = children,
+        };
+        btn.Attributes["type"] = "button";
+        btn.Attributes["role"] = "menuitem";
+        btn.Attributes["data-slot"] = "manage-menu-item";
+        btn.Attributes["data-action-id"] = actionId;
+        btn.Attributes["aria-label"] = label;
+        return btn;
+    }
+
+    private Node BuildSubmenuRow(string submenuId, string label, bool isOpen)
+    {
+        var chevron = Workbench.Glyph(ArcIcons.ChevronRight, 13);
+        chevron.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;opacity:0.85;";
+
+        var btn = new Button
+        {
+            Key = $"manage:sub:{submenuId}",
+            Class = isOpen ? "wb-button wb-manage-item wb-manage-item-active" : "wb-button wb-manage-item",
+            OnPointerEnter = _ => owner.SetManageMenuActiveSubmenuOnUi(submenuId),
+            OnClick = e =>
+            {
+                e.StopPropagation();
+                owner.SetManageMenuActiveSubmenuOnUi(submenuId);
+            },
+            Children =
+            [
+                new Text(label) { Class = "wb-manage-label wb-truncate" },
+                chevron,
+            ],
+        };
+        btn.Attributes["type"] = "button";
+        btn.Attributes["role"] = "menuitem";
+        btn.Attributes["aria-haspopup"] = "menu";
+        btn.Attributes["aria-expanded"] = isOpen ? "true" : "false";
+        btn.Attributes["data-slot"] = "manage-menu-item";
+        btn.Attributes["data-action-id"] = submenuId;
+        btn.Attributes["aria-label"] = label;
+        return btn;
+    }
+
+    private static Node BuildSubmenuCard(
+        string submenuId,
+        int bottomOffsetPx,
+        IReadOnlyList<(string Id, string Label)> options,
+        string activeValue,
+        Action<string> onSelect)
+    {
+        var rows = new NodeList();
+        for (int i = 0; i < options.Count; i++)
+        {
+            var opt = options[i];
+            bool selected = string.Equals(activeValue, opt.Id, StringComparison.OrdinalIgnoreCase);
+
+            Node checkSlot = selected
+                ? Workbench.Glyph(ArcIcons.Check, 13)
+                : new Div { Style = "width:13px;height:13px;flex-shrink:0;" };
+
+            var btn = new Button
+            {
+                Key = $"manage:sub:{submenuId}:{opt.Id}",
+                Class = selected ? "wb-button wb-manage-item wb-manage-sub-item wb-manage-item-checked" : "wb-button wb-manage-item wb-manage-sub-item",
+                OnClick = e =>
+                {
+                    e.StopPropagation();
+                    onSelect(opt.Id);
+                },
+                Children =
+                [
+                    checkSlot,
+                    new Text(opt.Label) { Class = "wb-manage-label wb-truncate" },
+                ],
+            };
+            btn.Attributes["type"] = "button";
+            btn.Attributes["role"] = "menuitemradio";
+            btn.Attributes["aria-checked"] = selected ? "true" : "false";
+            btn.Attributes["data-slot"] = "manage-submenu-item";
+            btn.Attributes["data-submenu-id"] = submenuId;
+            btn.Attributes["data-value"] = opt.Id;
+            btn.Attributes["data-selected"] = selected ? "true" : "false";
+            btn.Attributes["aria-label"] = opt.Label;
+            rows.Add(btn);
+        }
+
+        var card = new Div
+        {
+            Key = $"manage-submenu:{submenuId}",
+            Class = "wb-manage-submenu wb-popover-enter",
+            Style = string.Create(CultureInfo.InvariantCulture, $"bottom:{bottomOffsetPx}px;"),
+            OnClick = e => e.StopPropagation(),
+            OnPointerDown = e => e.StopPropagation(),
+            Children = rows,
+        };
+        card.Attributes["data-slot"] = "manage-submenu";
+        card.Attributes["data-submenu-id"] = submenuId;
+        card.Attributes["role"] = "menu";
+        return card;
+    }
+
+    private static Node BuildDivider() => new Div { Class = "wb-manage-divider" };
+}

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AwAUIRoot Condition="'$(AwAUIRoot)' == ''">$(MSBuildThisFileDirectory)../../../AwAUI/</AwAUIRoot>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationIcon>../../assets/app-icon.ico</ApplicationIcon>
+  </PropertyGroup>
+  <Import Project="$(AwAUIRoot)src/AwAUI.Desktop/buildTransitive/AwAUI.Desktop.props" />
+  <ItemGroup>
+    <ProjectReference Include="../AwA.Code.Core/AwA.Code.Core.csproj" />
+    <ProjectReference Include="$(AwAUIRoot)src/AwAUI.Desktop/AwAUI.Desktop.csproj"
+                      AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
+    <PackageReference Include="AwAUI.Arc.Primitives" Version="0.1.6" />
+    <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.1.6" />
+    <PackageReference Include="AwAUI.Arc.Editor" Version="0.1.6" />
+    <PackageReference Include="AwAUI.Arc.Editor.Controls" Version="0.1.6" />
+    <PackageReference Include="AwAUI.Arc.Editor.Lsp" Version="0.1.6" />
+    <PackageReference Include="AwAUI.Arc.Editor.Controls.Lsp" Version="0.1.6" />
+    <PackageReference Include="AwAUI.Arc.Terminal" Version="0.1.6" />
+    <EmbeddedResource Include="Workbench.css" LogicalName="Workbench.css" />
+    <EmbeddedResource Include="../../assets/app-icon-256.png" LogicalName="AwA.Code.app-icon.png" />
+    <EmbeddedResource Include="../../assets/logo-128.png" LogicalName="AwA.Code.logo.png" />
+    <InternalsVisibleTo Include="AwA.Code.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AwA.Code.Core/AwA.Code.Core.csproj" />
+    <Project Path="src/AwA.Code.Desktop/AwA.Code.Desktop.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AwA.Code.Tests/AwA.Code.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,10 @@
+{
+  "name": "awa-code-extension-host",
+  "private": true,
+  "version": "1.150.0",
+  "type": "module",
+  "description": "Locked MIT Code OSS 1.150.0 Extension Host bundler and TypeScript RPC compatibility bridge for AwA.Code.",
+  "scripts": {
+    "build": "node ./build.mjs"
+  }
+}

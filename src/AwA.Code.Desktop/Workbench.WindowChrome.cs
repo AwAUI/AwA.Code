@@ -1,0 +1,383 @@
+using AwAUI;
+using AwAUI.Graphics;
+using AwAUI.Platform;
+using AwAUI.Svg;
+using AwAUI.UI;
+using Button = AwAUI.UI.Button;
+using Svg = AwAUI.UI.Svg;
+
+namespace AwA.Code.Desktop;
+
+public sealed partial class Workbench
+{
+    // macOS traffic-light hover glyphs (8x8 crisp vector shapes)
+    private static readonly SvgDocument MacCloseGlyph = SvgDocument.Parse(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\" viewBox=\"0 0 8 8\" fill=\"none\">" +
+        "<path d=\"M2 2L6 6M6 2L2 6\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/></svg>");
+
+    private static readonly SvgDocument MacMinimizeGlyph = SvgDocument.Parse(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\" viewBox=\"0 0 8 8\" fill=\"none\">" +
+        "<path d=\"M1.6 4H6.4\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"/></svg>");
+
+    private static readonly SvgDocument MacExpandGlyph = SvgDocument.Parse(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\" viewBox=\"0 0 8 8\" fill=\"currentColor\">" +
+        "<path d=\"M1.7 5.1V2.2C1.7 1.92 1.92 1.7 2.2 1.7H5.1L1.7 5.1Z\"/>" +
+        "<path d=\"M6.3 2.9V5.8C6.3 6.08 6.08 6.3 5.8 6.3H2.9L6.3 2.9Z\"/></svg>");
+
+    private static readonly SvgDocument MacRestoreGlyph = SvgDocument.Parse(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\" viewBox=\"0 0 8 8\" fill=\"currentColor\">" +
+        "<path d=\"M1.4 3.8H3.8V1.4L1.4 3.8Z\"/>" +
+        "<path d=\"M6.6 4.2H4.2V6.6L6.6 4.2Z\"/></svg>");
+
+    // Windows / Linux caption button glyphs (10x10 crisp 1px strokes)
+    private static readonly SvgDocument WinMinimizeGlyph = SvgDocument.Parse(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" fill=\"none\">" +
+        "<path d=\"M1 5.5H9\" stroke=\"currentColor\" stroke-width=\"1.1\" stroke-linecap=\"square\"/></svg>");
+
+    private static readonly SvgDocument WinMaximizeGlyph = SvgDocument.Parse(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" fill=\"none\">" +
+        "<rect x=\"1.5\" y=\"1.5\" width=\"7\" height=\"7\" rx=\"0.75\" stroke=\"currentColor\" stroke-width=\"1.1\"/></svg>");
+
+    private static readonly SvgDocument WinRestoreGlyph = SvgDocument.Parse(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" fill=\"none\">" +
+        "<rect x=\"1.5\" y=\"3\" width=\"5.5\" height=\"5.5\" rx=\"0.6\" stroke=\"currentColor\" stroke-width=\"1.1\"/>" +
+        "<path d=\"M3.2 3V2C3.2 1.72 3.42 1.5 3.7 1.5H8C8.28 1.5 8.5 1.72 8.5 2V6.3C8.5 6.58 8.28 6.8 8 6.8H7\" stroke=\"currentColor\" stroke-width=\"1.1\" stroke-linecap=\"round\"/></svg>");
+
+    private static readonly SvgDocument WinCloseGlyph = SvgDocument.Parse(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" fill=\"none\">" +
+        "<path d=\"M1.8 1.8L8.2 8.2M8.2 1.8L1.8 8.2\" stroke=\"currentColor\" stroke-width=\"1.15\" stroke-linecap=\"round\"/></svg>");
+
+    private readonly State<bool> windowActive = new(true);
+    private readonly State<bool> windowMaximized = new(false);
+    private readonly State<bool> windowFullScreen = new(false);
+    private readonly State<bool> trafficLightsHovered = new(false);
+    private long lastTitleBarPointerDownTick;
+    private Point lastTitleBarPointerDownPos;
+
+    private Window? ActiveHostWindow => window ?? HostWindow;
+
+    internal bool IsCustomWindowChromeEnabled => options.UseCustomWindowChrome;
+
+    internal bool UseMacWindowControls =>
+        options.UseMacWindowControlsOverride ?? OperatingSystem.IsMacOS();
+
+    private bool IsRoundedFrameActiveOnUi
+    {
+        get
+        {
+            if (!IsCustomWindowChromeEnabled) return false;
+            if (windowMaximized.Value || windowFullScreen.Value) return false;
+            if (ActiveHostWindow is { } w)
+            {
+                return w.Options.TransparentBackground &&
+                       w.Capabilities.HasFlag(WindowCapabilities.TransparentBackground);
+            }
+            return !OperatingSystem.IsWindows();
+        }
+    }
+
+    private bool ShouldRenderWindowResizeGripsOnUi
+    {
+        get
+        {
+            if (!IsCustomWindowChromeEnabled) return false;
+            if (windowMaximized.Value || windowFullScreen.Value) return false;
+            if (options.ShowResizeGripsOverride is { } forced) return forced;
+            return ActiveHostWindow is { } w && w.Capabilities.HasFlag(WindowCapabilities.InteractiveResize);
+        }
+    }
+
+    private void AttachWindowChromeOnMount(Window attachedWindow)
+    {
+        attachedWindow.IsActiveChanged += OnHostWindowActiveChanged;
+        attachedWindow.StateChanged += OnHostWindowStateChanged;
+        SyncWindowChromeStateOnUi(attachedWindow);
+    }
+
+    private void DetachWindowChromeEvents(Window attachedWindow)
+    {
+        attachedWindow.IsActiveChanged -= OnHostWindowActiveChanged;
+        attachedWindow.StateChanged -= OnHostWindowStateChanged;
+    }
+
+    private void OnHostWindowActiveChanged(Window sender, bool isActive)
+    {
+        Post(() =>
+        {
+            windowActive.Value = isActive;
+            if (!isActive && trafficLightsHovered.Peek())
+                trafficLightsHovered.Value = false;
+        });
+    }
+
+    private void OnHostWindowStateChanged(Window sender)
+    {
+        Post(() => SyncWindowChromeStateOnUi(sender));
+    }
+
+    private void SyncWindowChromeStateOnUi(Window sender)
+    {
+        windowActive.Value = sender.IsActive;
+        var state = sender.WindowState;
+        windowFullScreen.Value = state == WindowState.FullScreen;
+        windowMaximized.Value = state == WindowState.Maximized || sender.IsMaximized;
+        SyncHostClearColorOnUi(sender);
+    }
+
+    private void SyncHostClearColorOnUi(Window? sender = null)
+    {
+        var w = sender ?? ActiveHostWindow;
+        var rootEl = Root?.RootElement;
+        bool roundedTransparent = IsCustomWindowChromeEnabled &&
+            !windowMaximized.Peek() &&
+            !windowFullScreen.Peek() &&
+            (w is null
+                ? !OperatingSystem.IsWindows()
+                : w.Options.TransparentBackground &&
+                  w.Capabilities.HasFlag(WindowCapabilities.TransparentBackground));
+
+        if (roundedTransparent)
+        {
+            rootEl?.SetStyleOverride("background-color", "transparent");
+            if (w?.Host is { } host)
+                host.ClearColor = Color.Transparent;
+        }
+        else
+        {
+            rootEl?.SetStyleOverride("background-color", IsLightColorThemeOnUi ? "#f8f8f8" : "#181818");
+            if (w?.Host is { } host)
+            {
+                host.ClearColor = IsLightColorThemeOnUi
+                    ? new Color(248, 248, 248, 255)
+                    : new Color(24, 24, 24, 255);
+            }
+        }
+    }
+
+    private void SyncHostWindowTitleOnUi()
+    {
+        var w = ActiveHostWindow;
+        if (w is null) return;
+
+        var activeTab = current.Peek();
+        var activeFileName = activeTab?.Document.Name;
+        var workspaceName = FolderName;
+        string nextTitle;
+        if (!string.IsNullOrWhiteSpace(activeFileName) && !string.IsNullOrWhiteSpace(workspaceName))
+            nextTitle = $"{activeFileName} — {workspaceName} — AwA.Code";
+        else if (!string.IsNullOrWhiteSpace(activeFileName))
+            nextTitle = $"{activeFileName} — AwA.Code";
+        else if (!string.IsNullOrWhiteSpace(workspaceName))
+            nextTitle = $"{workspaceName} — AwA.Code";
+        else
+            nextTitle = "AwA.Code";
+
+        if (!string.Equals(w.Title, nextTitle, StringComparison.Ordinal))
+            w.Title = nextTitle;
+    }
+
+    private static void StopTitleBarDrag(PointerEvent e) => e.StopPropagation();
+
+    private void OnTitleBarPointerDown(PointerEvent e)
+    {
+        if (!IsCustomWindowChromeEnabled || e.Button != PointerButtons.Left || e.IsSynthetic)
+            return;
+
+        long now = Environment.TickCount64;
+        var deltaX = e.Position.X - lastTitleBarPointerDownPos.X;
+        var deltaY = e.Position.Y - lastTitleBarPointerDownPos.Y;
+        bool isDoubleClick = lastTitleBarPointerDownTick > 0 &&
+            (now - lastTitleBarPointerDownTick) <= 400 &&
+            (deltaX * deltaX + deltaY * deltaY) <= 36f;
+
+        if (isDoubleClick)
+        {
+            lastTitleBarPointerDownTick = 0;
+            ToggleMaximizeWindowOnUi();
+            return;
+        }
+
+        lastTitleBarPointerDownTick = now;
+        lastTitleBarPointerDownPos = e.Position;
+        ActiveHostWindow?.BeginDragMove();
+    }
+
+    internal void MinimizeWindowOnUi()
+    {
+        ActiveHostWindow?.Minimize();
+    }
+
+    internal void ToggleMaximizeWindowOnUi()
+    {
+        if (ActiveHostWindow is { } w)
+        {
+            w.ToggleMaximize();
+            windowMaximized.Value = w.IsMaximized || w.WindowState == WindowState.Maximized;
+            windowFullScreen.Value = w.WindowState == WindowState.FullScreen;
+            SyncHostClearColorOnUi(w);
+        }
+        else
+        {
+            windowMaximized.Value = !windowMaximized.Peek();
+        }
+    }
+
+    internal void CloseWindowFromChromeOnUi()
+    {
+        ActiveHostWindow?.Close();
+    }
+
+    private Node BuildMacTrafficLightsOnUi()
+    {
+        bool active = windowActive.Value;
+        bool hovered = trafficLightsHovered.Value;
+        bool maximized = windowMaximized.Value || windowFullScreen.Value;
+        bool showMuted = !active && !hovered;
+
+        var closeBtn = new Button
+        {
+            Class = showMuted ? "wb-tl-btn wb-tl-inactive" : "wb-tl-btn wb-tl-close",
+            OnPointerDown = StopTitleBarDrag,
+            OnClick = _ => CloseWindowFromChromeOnUi(),
+            Children = hovered
+                ? [new Svg(MacCloseGlyph) { Class = "wb-tl-glyph wb-tl-glyph-close" }]
+                : [],
+        };
+        closeBtn.Attributes["aria-label"] = "关闭窗口";
+        closeBtn.Attributes["data-slot"] = "window-chrome-close";
+
+        var minBtn = new Button
+        {
+            Class = showMuted ? "wb-tl-btn wb-tl-inactive" : "wb-tl-btn wb-tl-min",
+            OnPointerDown = StopTitleBarDrag,
+            OnClick = _ => MinimizeWindowOnUi(),
+            Children = hovered
+                ? [new Svg(MacMinimizeGlyph) { Class = "wb-tl-glyph wb-tl-glyph-min" }]
+                : [],
+        };
+        minBtn.Attributes["aria-label"] = "最小化窗口";
+        minBtn.Attributes["data-slot"] = "window-chrome-minimize";
+
+        var maxBtn = new Button
+        {
+            Class = showMuted ? "wb-tl-btn wb-tl-inactive" : "wb-tl-btn wb-tl-max",
+            OnPointerDown = StopTitleBarDrag,
+            OnClick = _ => ToggleMaximizeWindowOnUi(),
+            Children = hovered
+                ? [new Svg(maximized ? MacRestoreGlyph : MacExpandGlyph) { Class = "wb-tl-glyph wb-tl-glyph-max" }]
+                : [],
+        };
+        maxBtn.Attributes["aria-label"] = maximized ? "还原窗口" : "最大化窗口";
+        maxBtn.Attributes["data-slot"] = "window-chrome-maximize";
+
+        var group = new Div
+        {
+            Class = hovered ? "wb-traffic-lights wb-traffic-lights-hovered" : "wb-traffic-lights",
+            OnPointerDown = StopTitleBarDrag,
+            OnPointerEnter = _ => trafficLightsHovered.Value = true,
+            OnPointerLeave = _ => trafficLightsHovered.Value = false,
+            Children = [closeBtn, minBtn, maxBtn],
+        };
+        group.Attributes["data-slot"] = "window-chrome-mac-controls";
+        return group;
+    }
+
+    private Node BuildWindowsCaptionControlsOnUi()
+    {
+        bool maximized = windowMaximized.Value || windowFullScreen.Value;
+
+        var minBtn = new Button
+        {
+            Class = "wb-win-btn",
+            OnPointerDown = StopTitleBarDrag,
+            OnClick = _ => MinimizeWindowOnUi(),
+            Children = [new Svg(WinMinimizeGlyph) { Class = "wb-win-glyph" }],
+        };
+        minBtn.Attributes["aria-label"] = "最小化窗口";
+        minBtn.Attributes["data-slot"] = "window-chrome-minimize";
+
+        var maxBtn = new Button
+        {
+            Class = "wb-win-btn",
+            OnPointerDown = StopTitleBarDrag,
+            OnClick = _ => ToggleMaximizeWindowOnUi(),
+            Children = [new Svg(maximized ? WinRestoreGlyph : WinMaximizeGlyph) { Class = "wb-win-glyph" }],
+        };
+        maxBtn.Attributes["aria-label"] = maximized ? "还原窗口" : "最大化窗口";
+        maxBtn.Attributes["data-slot"] = "window-chrome-maximize";
+
+        var closeBtn = new Button
+        {
+            Class = "wb-win-btn wb-win-btn-close",
+            OnPointerDown = StopTitleBarDrag,
+            OnClick = _ => CloseWindowFromChromeOnUi(),
+            Children = [new Svg(WinCloseGlyph) { Class = "wb-win-glyph" }],
+        };
+        closeBtn.Attributes["aria-label"] = "关闭窗口";
+        closeBtn.Attributes["data-slot"] = "window-chrome-close";
+
+        var container = new Div
+        {
+            Class = "wb-win-controls",
+            OnPointerDown = StopTitleBarDrag,
+            Children = [minBtn, maxBtn, closeBtn],
+        };
+        container.Attributes["data-slot"] = "window-chrome-win-controls";
+        return container;
+    }
+
+    private void AppendWindowResizeGripsOnUi(NodeList rootChildren)
+    {
+        if (!ShouldRenderWindowResizeGripsOnUi)
+            return;
+
+        rootChildren.Add(BuildResizeGrip(WindowResizeEdge.North, "wb-resize-grip wb-resize-n", "window-resize-n"));
+        rootChildren.Add(BuildResizeGrip(WindowResizeEdge.South, "wb-resize-grip wb-resize-s", "window-resize-s"));
+        rootChildren.Add(BuildResizeGrip(WindowResizeEdge.West, "wb-resize-grip wb-resize-w", "window-resize-w"));
+        rootChildren.Add(BuildResizeGrip(WindowResizeEdge.East, "wb-resize-grip wb-resize-e", "window-resize-e"));
+        rootChildren.Add(BuildResizeGrip(WindowResizeEdge.NorthWest, "wb-resize-grip wb-resize-nw", "window-resize-nw"));
+        rootChildren.Add(BuildResizeGrip(WindowResizeEdge.NorthEast, "wb-resize-grip wb-resize-ne", "window-resize-ne"));
+        rootChildren.Add(BuildResizeGrip(WindowResizeEdge.SouthWest, "wb-resize-grip wb-resize-sw", "window-resize-sw"));
+        rootChildren.Add(BuildResizeGrip(WindowResizeEdge.SouthEast, "wb-resize-grip wb-resize-se", "window-resize-se"));
+    }
+
+    private Node BuildResizeGrip(WindowResizeEdge edge, string cssClass, string slot)
+    {
+        var grip = new Div
+        {
+            Class = cssClass,
+            OnPointerDown = e =>
+            {
+                if (e.Button != PointerButtons.Left || e.IsSynthetic)
+                    return;
+                e.StopPropagation();
+                ActiveHostWindow?.BeginDragResize(edge);
+            },
+        };
+        grip.Attributes["data-slot"] = slot;
+        return grip;
+    }
+
+    private string BuildWindowFrameRootClassesOnUi()
+    {
+        if (!IsCustomWindowChromeEnabled)
+            return string.Empty;
+
+        bool maximized = windowMaximized.Value || windowFullScreen.Value;
+        bool rounded = IsRoundedFrameActiveOnUi;
+        bool inactive = !windowActive.Value;
+
+        var parts = new List<string>(4) { "wb-frame-custom" };
+        if (rounded) parts.Add("wb-frame-rounded");
+        if (maximized) parts.Add("wb-frame-maximized");
+        if (inactive) parts.Add("wb-frame-inactive");
+        return string.Join(' ', parts);
+    }
+
+    internal void SetWindowChromeVisualStateForTests(bool active, bool maximized = false, bool fullScreen = false)
+    {
+        windowActive.Value = active;
+        windowMaximized.Value = maximized;
+        windowFullScreen.Value = fullScreen;
+    }
+}

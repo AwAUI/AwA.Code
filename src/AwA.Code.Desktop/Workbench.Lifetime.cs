@@ -1,0 +1,557 @@
+using AwA.Code.Core;
+using AwA.Code.Core.Foundation;
+using AwA.Code.Desktop.Foundation;
+using AwAUI.Platform;
+
+namespace AwA.Code.Desktop;
+
+public sealed partial class Workbench : IAsyncDisposable
+{
+    private readonly Lock teardownLock = new();
+    private readonly Lock workspaceSwitchLock = new();
+    private readonly Lock recentRecordGate = new();
+    private string? lastRecordedRecentWorkspaceKey;
+    private Task? teardownTask;
+    private int resourcesDetached;
+    private int uiVisualsDetached;
+
+    public ApplicationScope ApplicationScope => composition.ApplicationScope;
+    public ProfileScope ProfileScope => composition.ProfileScope;
+    public WindowScope WindowScope => composition.WindowScope;
+    public WorkspaceScope? WorkspaceScope => composition.WorkspaceScope;
+    public WindowId WindowId => composition.WindowId;
+    public long WindowEpoch => composition.WindowEpoch;
+    public long WorkspaceEpoch => composition.WorkspaceEpoch;
+    public IUiDispatcherGate UiDispatcher => uiDispatcher;
+    public IWindowFoundationContext Foundation => composition;
+    public ObservedTaskRunner Tasks => composition.Tasks;
+    public IDiagnosticSink Diagnostics => composition.Diagnostics;
+    public WindowClosePhase ClosePhase => composition.WindowScope.ClosePhase;
+    public bool IsTeardownStarted => Volatile.Read(ref teardownTask) is not null;
+    public Task TeardownTask => Volatile.Read(ref teardownTask) ?? composition.WindowScope.DisposalTask;
+
+    /// <summary>
+    /// Advances the UI dispatcher epoch, causing any queued or late callbacks bound to a prior epoch
+    /// to be dropped cleanly without mutating UI state.
+    /// </summary>
+    public long AdvanceUiEpoch() => uiDispatcher.AdvanceEpoch();
+
+    /// <summary>
+    /// Posts an action to the UI thread if this window is alive and mounted.
+    /// </summary>
+    private void Post(Action action) =>
+        uiDispatcher.TryPost(action);
+
+    /// <summary>
+    /// Posts an action to the UI thread only if this window is still alive, mounted, and at <paramref name="expectedEpoch"/>.
+    /// </summary>
+    internal bool PostForEpoch(long expectedEpoch, Action action, string? category = null, string? operationName = null) =>
+        uiDispatcher.TryPost(action, expectedEpoch, category, operationName);
+
+    internal Task<T> InvokeOnUiAsync<T>(Func<T> func, CancellationToken cancellation = default) =>
+        uiDispatcher.InvokeAsync(func, expectedEpoch: null, cancellation, DiagnosticCategories.UiDispatcher, "ui.invoke");
+
+    internal Task<T> InvokeOnUiForEpochAsync<T>(
+        long expectedEpoch,
+        Func<T> func,
+        CancellationToken cancellation = default,
+        string? category = null,
+        string? operationName = null) =>
+        uiDispatcher.InvokeAsync(func, expectedEpoch, cancellation, category, operationName);
+
+    /// <summary>
+    /// Cancels any pending window-close confirmation without revoking window resources, commands, or subscriptions.
+    /// </summary>
+    public bool CancelPendingWindowClose()
+    {
+        if (prompt.Peek() is { Window: true })
+            prompt.Value = null;
+        return WindowScope.CancelPendingClose();
+    }
+
+    /// <summary>
+    /// Runs the full staged close protocol (RequestClose -> Prepare -> Confirm -> Commit -> Dispose).
+    /// Cancelling never revokes commands, subscriptions, sessions, or host resources.
+    /// </summary>
+    public async Task<bool> RequestCloseAsync(
+        Func<WindowCloseContext, ValueTask<bool>>? confirmAsync = null,
+        bool force = false,
+        CancellationToken cancellation = default)
+    {
+        var committed = await WindowScope.RequestCloseAsync(confirmAsync, force, cancellation).ConfigureAwait(false);
+        if (!committed)
+            return false;
+
+        DetachAllForTeardown();
+        await BeginTeardownAsync().ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// Switches this window's active workspace lease atomically, captures the target workspace identity and
+    /// UI/workspace epochs BEFORE any async release, invalidates stale in-flight queries/operations,
+    /// releases the previous lease, and re-verifies identity and epochs before committing to the UI.
+    /// </summary>
+    public Task SwitchWorkspaceAsync(string workspaceRootPath) =>
+        SwitchWorkspaceAsync(workspaceRootPath, CancellationToken.None);
+
+    public async Task SwitchWorkspaceAsync(string workspaceRootPath, CancellationToken cancellation)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRootPath);
+        cancellation.ThrowIfCancellationRequested();
+        if (!WindowScope.IsActive || !uiDispatcher.IsAlive)
+            return;
+
+        var fullPath = Path.GetFullPath(workspaceRootPath);
+        var resolvedRoot = WorkbenchCompositionRoot.ResolveWorkspaceRoot(fullPath);
+
+        WorkspaceLease? previousLease;
+        WorkspaceId? targetWorkspaceId;
+        long targetWorkspaceEpoch;
+        long targetUiEpoch;
+
+        // Atomically swap lease, advance workspace epoch, advance UI epoch, and cancel active search
+        // BEFORE awaiting old lease disposal so concurrent A -> B -> C switches can never let B capture C's epoch.
+        lock (workspaceSwitchLock)
+        {
+            if (!WindowScope.IsActive || !uiDispatcher.IsAlive)
+                return;
+
+            var nextLease = ApplicationScope.AcquireWorkspaceLease(resolvedRoot, WindowId.Value);
+            (previousLease, targetWorkspaceEpoch, targetWorkspaceId) = WindowScope.SwapWorkspaceLeaseAtomic(nextLease);
+            if (targetWorkspaceId is null)
+                return;
+
+            targetUiEpoch = uiDispatcher.AdvanceEpoch();
+            CancelActiveSearchToken();
+        }
+
+        if (previousLease is not null)
+        {
+            try
+            {
+                await previousLease.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.RecordException(
+                    DiagnosticCategories.Workspace,
+                    "workspace.previous_lease_dispose_failed",
+                    ex,
+                    WindowId.Value,
+                    targetWorkspaceEpoch,
+                    anonymousTargetId: DiagnosticSanitizer.AnonymizePath(fullPath));
+            }
+        }
+
+        if (cancellation.IsCancellationRequested ||
+            !IsCurrentWorkspaceTransition(targetWorkspaceId.Value, targetWorkspaceEpoch, targetUiEpoch))
+        {
+            Diagnostics.RecordEvent(
+                DiagnosticCategories.Workspace,
+                "workspace.switch_dropped_stale",
+                AwA.Code.Core.Foundation.DiagnosticSeverity.Info,
+                WindowId.Value,
+                targetWorkspaceEpoch,
+                anonymousTargetId: DiagnosticSanitizer.AnonymizePath(fullPath));
+            return;
+        }
+
+        // Update layered configuration (including .code-workspace / folder settings & watchers)
+        // strictly bound to targetWorkspaceEpoch before applying UI state.
+        var updatedConfigSnapshot = await UpdateConfigurationWorkspaceAsync(fullPath, targetWorkspaceEpoch, cancellation)
+            .ConfigureAwait(false);
+
+        if (cancellation.IsCancellationRequested ||
+            updatedConfigSnapshot is null ||
+            !IsCurrentWorkspaceTransition(targetWorkspaceId.Value, targetWorkspaceEpoch, targetUiEpoch))
+        {
+            Diagnostics.RecordEvent(
+                DiagnosticCategories.Workspace,
+                "workspace.switch_dropped_stale",
+                AwA.Code.Core.Foundation.DiagnosticSeverity.Info,
+                WindowId.Value,
+                targetWorkspaceEpoch,
+                anonymousTargetId: DiagnosticSanitizer.AnonymizePath(fullPath));
+            return;
+        }
+
+        var explorerPath = ResolveExplorerPathForWorkspace(fullPath, updatedConfigSnapshot);
+        NotifyLanguageServicesWorkspaceChanged(targetWorkspaceEpoch);
+        OnDebugWorkspaceChanged();
+        OnTasksWorkspaceChanged();
+        if (!string.IsNullOrWhiteSpace(resolvedRoot))
+            OnLayoutRecoveryWorkspaceChanged(resolvedRoot);
+        PostForEpoch(
+            targetUiEpoch,
+            () =>
+            {
+                if (cancellation.IsCancellationRequested ||
+                    !IsCurrentWorkspaceTransition(targetWorkspaceId.Value, targetWorkspaceEpoch, targetUiEpoch))
+                {
+                    Diagnostics.RecordEvent(
+                        DiagnosticCategories.Workspace,
+                        "workspace.switch_dropped_stale",
+                        AwA.Code.Core.Foundation.DiagnosticSeverity.Info,
+                        WindowId.Value,
+                        targetWorkspaceEpoch,
+                        anonymousTargetId: DiagnosticSanitizer.AnonymizePath(fullPath));
+                    return;
+                }
+
+                ResetTransientWorkspaceUiStateOnUi();
+                ResetWorkspaceTrustBannerForSwitchOnUi();
+                ApplyConfigurationToUiOnUiThread(updatedConfigSnapshot, change: null, forceApplyWindowGlobals: true);
+                RecordWorkspaceOpenedForLifecycle(
+                    explorerPath,
+                    fullPath.EndsWith(".code-workspace", StringComparison.OrdinalIgnoreCase) ? fullPath : null);
+                LoadWorkspace(explorerPath);
+            },
+            DiagnosticCategories.Workspace,
+            "workspace.switch");
+
+        await EvaluateWorkspaceTrustPolicyAfterConfigLoadAsync(
+            updatedConfigSnapshot,
+            targetWorkspaceEpoch,
+            targetUiEpoch,
+            isInteractiveFolderSwitch: false,
+            cancellation).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Starts idempotent, non-blocking off-UI teardown for this window (and its owned ApplicationScope if standalone).
+    /// Safe to invoke synchronously from <see cref="OnUnmount"/> or from any non-UI thread without deadlocking or leaking subscriptions/documents.
+    /// </summary>
+    public Task BeginTeardownAsync()
+    {
+        DetachAllForTeardown();
+
+        lock (teardownLock)
+        {
+            if (teardownTask is not null)
+                return teardownTask;
+
+            teardownTask = RunTeardownAsync();
+            return teardownTask;
+        }
+    }
+
+    public Task WaitForTeardownAsync(CancellationToken cancellation = default) =>
+        BeginTeardownAsync().WaitAsync(cancellation);
+
+    public ValueTask DisposeAsync()
+    {
+        DetachAllForTeardown();
+        return new ValueTask(BeginTeardownAsync());
+    }
+
+    private void DetachUiSynchronously() => DetachAllForTeardown();
+
+    /// <summary>
+    /// Detaches window/session/search/QuickPick resources safely regardless of whether teardown was triggered
+    /// from the UI thread (<see cref="OnUnmount"/>) or from a non-UI thread (<see cref="DisposeAsync"/>).
+    /// </summary>
+    private void DetachAllForTeardown()
+    {
+        bool onUiThread = uiDispatcher.CheckAccess();
+
+        // 1. UI-thread-only visual state resets (only touch AwAUI State<T> setters when on UI thread).
+        if (onUiThread && Interlocked.Exchange(ref uiVisualsDetached, 1) == 0)
+        {
+            CloseEditorContextMenu(restoreFocus: false);
+            CloseExplorerOrTabContextMenuOnUi();
+            CloseManageMenuOnUi();
+            CloseNotificationDrawerOnUi();
+            CancelAllAutoSaveTimers();
+            CloseSettingsModalOnUi();
+            CloseKeybindingsEditorTabOnUi();
+            CloseWorkspaceTrustPromptOnUi();
+            CancelAllQuickPicks();
+        }
+
+        // 2. Always invalidate UI dispatcher gate FIRST so pending InvokeOnUiAsync waiters unblock immediately.
+        uiDispatcher.Invalidate();
+
+        // 3. Thread-safe detachment of window event, search CTS, active QuickPick completion,
+        //    configuration subscriptions, tab event subscriptions, and DocumentSessionRegistry / EditorSessions.
+        if (Interlocked.Exchange(ref resourcesDetached, 1) != 0)
+            return;
+
+        DetachConfigurationSubscriptions();
+
+        var attachedWindow = Interlocked.Exchange(ref window, null);
+        if (attachedWindow is not null)
+        {
+            attachedWindow.ClosingRequested -= OnClosing;
+            DetachWindowChromeEvents(attachedWindow);
+        }
+
+        CancelActiveSearchToken();
+
+        // Complete any active QuickPick from host even when invoked off the UI thread.
+        quickPick.Peek()?.CancelFromHost();
+
+        DetachLanguageServicesForTeardown();
+        DetachDebugServiceOnTeardown();
+        UnregisterMemoryTrimmerOnTeardown();
+        DetachTaskServiceOnTeardown();
+        DetachLayoutTreeAndRecoveryOnTeardown();
+        DetachOpenVsxOnTeardown();
+        DetachExtensionUiBridgeOnTeardown();
+        DetachAndDisposeSessions();
+    }
+
+    private void CancelActiveSearchToken()
+    {
+        var activeSearch = Interlocked.Exchange(ref search, null);
+        if (activeSearch is null)
+            return;
+        try { activeSearch.Cancel(); } catch { }
+        try { activeSearch.Dispose(); } catch { }
+    }
+
+    private void ResetTransientWorkspaceUiStateOnUi()
+    {
+        CancelActiveSearchToken();
+        searching.Value = false;
+        matches.Value = [];
+        lock (navHistoryGate)
+        {
+            navHistory.Clear();
+            navHistoryIndex = -1;
+        }
+        pendingHistoryNavigationTarget = null;
+        startupReadmeAttempted = false;
+        navHistoryRevision.Value = navHistoryRevision.Peek() + 1;
+        timelineLoading.Value = false;
+        timelineCommits.Value = Array.Empty<AwA.Code.Core.Git.GitCommitSummary>();
+        // Any in-flight Run<T> from the previous workspace was invalidated by the UI epoch bump,
+        // so clear busy before starting the new workspace load.
+        busy.Value = false;
+        error.Value = null;
+    }
+
+    private bool IsCurrentWorkspaceTransition(WorkspaceId expectedWorkspaceId, long expectedWorkspaceEpoch, long expectedUiEpoch) =>
+        uiDispatcher.IsAlive
+        && WindowScope.IsActive
+        && uiDispatcher.CurrentEpoch == expectedUiEpoch
+        && WindowScope.WorkspaceEpoch == expectedWorkspaceEpoch
+        && WorkspaceScope?.Id == expectedWorkspaceId;
+
+    private bool IsCurrentWorkspaceAndUi(WorkspaceId? expectedWorkspaceId, long expectedWorkspaceEpoch, long expectedUiEpoch) =>
+        uiDispatcher.IsAlive
+        && WindowScope.IsActive
+        && uiDispatcher.CurrentEpoch == expectedUiEpoch
+        && WindowScope.WorkspaceEpoch == expectedWorkspaceEpoch
+        && WorkspaceScope?.Id == expectedWorkspaceId;
+
+    private void DetachAndDisposeSessions()
+    {
+        foreach (var tab in tabs.Peek())
+            tab.SelectionsChanged -= OnTabSelectionsChanged;
+
+        DisposeDocumentSessionsCore();
+    }
+
+    private async Task RunTeardownAsync()
+    {
+        var timed = Diagnostics.BeginTimed(DiagnosticCategories.Window, "window.teardown", WindowId.Value, WindowEpoch);
+        try
+        {
+            if (composition.OwnsApplicationScope)
+            {
+                await ApplicationScope.BeginDisposeAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                await WindowScope.BeginDisposeAsync().ConfigureAwait(false);
+            }
+
+            timed.Complete();
+        }
+        catch (Exception ex)
+        {
+            timed.Fail(ex);
+        }
+    }
+
+    private void SwitchWorkspaceLeaseForFolder(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !WindowScope.IsActive || !uiDispatcher.IsAlive)
+            return;
+
+        var fullPath = Path.GetFullPath(path);
+        var resolvedRoot = WorkbenchCompositionRoot.ResolveWorkspaceRoot(fullPath);
+        RecordWorkspaceOpenedForLifecycle(
+            resolvedRoot,
+            fullPath.EndsWith(".code-workspace", StringComparison.OrdinalIgnoreCase) ? fullPath : null);
+        if (string.Equals(
+            WorkspaceScope?.WorkspaceRootPath,
+            resolvedRoot,
+            Documents.PathComparer.Equals("a", "A") ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        WorkspaceLease? previousLease;
+        long nextEpoch;
+        lock (workspaceSwitchLock)
+        {
+            if (!WindowScope.IsActive || !uiDispatcher.IsAlive)
+                return;
+
+            var nextLease = ApplicationScope.AcquireWorkspaceLease(resolvedRoot, WindowId.Value);
+            (previousLease, nextEpoch, _) = WindowScope.SwapWorkspaceLeaseAtomic(nextLease);
+            uiDispatcher.AdvanceEpoch();
+            ResetTransientWorkspaceUiStateOnUi();
+        }
+
+        if (previousLease is not null)
+        {
+            Tasks.Run(
+                DiagnosticCategories.Workspace,
+                "workspace.release_previous_lease",
+                async _ => await previousLease.DisposeAsync().ConfigureAwait(false),
+                epoch: nextEpoch);
+        }
+
+        var capturedUiEpoch = uiDispatcher.CurrentEpoch;
+        Tasks.Run(
+            DiagnosticCategories.Workspace,
+            "workspace.configuration_switch",
+            async ct =>
+            {
+                var updated = await UpdateConfigurationWorkspaceAsync(fullPath, nextEpoch, ct).ConfigureAwait(false);
+                if (updated is null || !WindowScope.IsActive || WorkspaceEpoch != nextEpoch)
+                    return;
+                NotifyLanguageServicesWorkspaceChanged(nextEpoch);
+                OnDebugWorkspaceChanged();
+                OnTasksWorkspaceChanged();
+                if (!string.IsNullOrWhiteSpace(resolvedRoot))
+                    OnLayoutRecoveryWorkspaceChanged(resolvedRoot);
+                PostForEpoch(
+                    capturedUiEpoch,
+                    () =>
+                    {
+                        if (WindowScope.IsActive && WorkspaceEpoch == nextEpoch)
+                        {
+                            ResetWorkspaceTrustBannerForSwitchOnUi(isInteractiveFolderSwitch: true);
+                            ApplyConfigurationToUiOnUiThread(updated, change: null, forceApplyWindowGlobals: true);
+                        }
+                    },
+                    DiagnosticCategories.Workspace,
+                    "configuration.workspace_switch_apply");
+
+                await EvaluateWorkspaceTrustPolicyAfterConfigLoadAsync(
+                    updated,
+                    nextEpoch,
+                    capturedUiEpoch,
+                    isInteractiveFolderSwitch: true,
+                    ct).ConfigureAwait(false);
+            },
+            epoch: nextEpoch);
+    }
+
+    internal void RecordWorkspaceOpenedForLifecycle(
+        string? workspacePath,
+        string? workspaceFilePath = null,
+        bool skipIfEmptyDirectory = false)
+    {
+        if (!WindowScope.IsActive || IsTeardownStarted)
+            return;
+
+        string? rawTarget = null;
+        RecentEntryKind kind = RecentEntryKind.Folder;
+
+        if (!string.IsNullOrWhiteSpace(workspaceFilePath) &&
+            workspaceFilePath.EndsWith(".code-workspace", StringComparison.OrdinalIgnoreCase))
+        {
+            rawTarget = workspaceFilePath;
+            kind = RecentEntryKind.WorkspaceFile;
+        }
+        else if (!string.IsNullOrWhiteSpace(workspacePath))
+        {
+            rawTarget = workspacePath;
+            kind = workspacePath.EndsWith(".code-workspace", StringComparison.OrdinalIgnoreCase)
+                ? RecentEntryKind.WorkspaceFile
+                : RecentEntryKind.Folder;
+        }
+
+        if (string.IsNullOrWhiteSpace(rawTarget))
+            return;
+
+        string canonical;
+        try
+        {
+            canonical = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rawTarget.Trim()));
+        }
+        catch
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(canonical))
+            return;
+
+        if (skipIfEmptyDirectory && kind == RecentEntryKind.Folder)
+        {
+            try
+            {
+                if (!Directory.Exists(canonical) || !Directory.EnumerateFileSystemEntries(canonical).Any())
+                    return;
+            }
+            catch
+            {
+                return;
+            }
+        }
+
+        lock (recentRecordGate)
+        {
+            if (lastRecordedRecentWorkspaceKey is not null &&
+                Documents.PathComparer.Equals(lastRecordedRecentWorkspaceKey, canonical))
+            {
+                return;
+            }
+            lastRecordedRecentWorkspaceKey = canonical;
+        }
+
+        InitializeRecentWorkspaces();
+        RecordWorkspaceOrFileOpened(canonical, kind);
+    }
+
+    private bool HasDirtyDocuments() =>
+        GetDirtyOpenTabsCore().Length > 0;
+
+    private sealed class DirtyDocumentsCloseParticipant(Workbench owner) : IWindowCloseParticipant
+    {
+        public string ParticipantId => "workbench.dirty_documents";
+
+        public ValueTask<WindowCloseDecision> PrepareCloseAsync(WindowCloseContext context)
+        {
+            if (context.Force)
+                return ValueTask.FromResult(WindowCloseDecision.Proceed);
+
+            if (owner.HasPendingSavesCore())
+                return ValueTask.FromResult(WindowCloseDecision.Cancel);
+
+            return ValueTask.FromResult(owner.HasDirtyDocuments()
+                ? WindowCloseDecision.NeedsConfirmation
+                : WindowCloseDecision.Proceed);
+        }
+
+        public void OnCloseCancelled(WindowCloseContext context)
+        {
+            // Keep all open documents, sessions, tabs, and subscriptions intact.
+        }
+
+        public ValueTask OnCloseCommittedAsync(WindowCloseContext context) => ValueTask.CompletedTask;
+    }
+
+    // Optional partial hooks implemented by Workbench.LanguageServices.cs (L-track LSP lifecycle).
+    partial void InitializeLanguageServices();
+    partial void StartLanguageServicesOnMount();
+    partial void DetachLanguageServicesForTeardown();
+    partial void NotifyLanguageServicesWorkspaceChanged(long workspaceEpoch);
+    partial void NotifyLanguageServicesConfigurationOrTrustChanged();
+}

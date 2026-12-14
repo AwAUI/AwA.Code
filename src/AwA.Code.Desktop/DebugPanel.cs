@@ -1,0 +1,1381 @@
+using System.Globalization;
+using AwA.Arc;
+using AwA.Code.Core.Debug;
+using AwAUI;
+using AwAUI.Platform;
+using AwAUI.Svg;
+using AwAUI.UI;
+using Button = AwAUI.UI.Button;
+using Side = AwAUI.Controls.Primitives.Side;
+using Text = AwAUI.UI.Text;
+
+namespace AwA.Code.Desktop;
+
+/// <summary>
+/// VS Code Dark Modern Run &amp; Debug sidebar renderer and top-center floating debug action toolbar:
+/// configuration/compound launcher, floating &amp; sidebar stepping/restart toolbars, editable Variables,
+/// Watch, Call Stack, Exception Breakpoints, and inline Condition/HitCount/Logpoint Breakpoint editor.
+/// </summary>
+internal static class DebugPanel
+{
+    private const int MaxVariableExpansionDepth = 6;
+
+    /// <summary>
+    /// Renders the VS Code top-center floating debug action toolbar pill whenever a debug session
+    /// is active (<see cref="DebugSessionState.Initializing"/>, <see cref="DebugSessionState.Running"/>,
+    /// or <see cref="DebugSessionState.Stopped"/>). Returns <see langword="null"/> when inactive.
+    /// </summary>
+    internal static Node? RenderFloatingToolbar(Workbench owner)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        var state = owner.DebugSessionState.Value;
+        bool isActive = state is DebugSessionState.Initializing or DebugSessionState.Running or DebugSessionState.Stopped;
+        if (!isActive)
+            return null;
+
+        bool isPaused = state == DebugSessionState.Stopped;
+        bool isRunning = state == DebugSessionState.Running;
+        var configName = owner.DebugActiveConfigDisplayNameState.Value;
+
+        var continueBtn = ToolbarButton(
+            "继续 (F5)",
+            ArcIcons.Play,
+            "#89d185",
+            owner.TriggerContinueDebugFromUi,
+            "debug-float-continue",
+            disabled: !isPaused);
+
+        var pauseBtn = ToolbarButton(
+            "暂停 (F6)",
+            ArcIcons.Pause,
+            "#75beff",
+            owner.TriggerPauseDebugFromUi,
+            "debug-float-pause",
+            disabled: !isRunning);
+
+        var stepOverBtn = ToolbarButton(
+            "单步跳过 (F10)",
+            ArcIcons.Redo2,
+            "#75beff",
+            owner.TriggerStepOverDebugFromUi,
+            "debug-float-step-over",
+            disabled: !isPaused);
+
+        var stepIntoBtn = ToolbarButton(
+            "单步调试 (F11)",
+            ArcIcons.ArrowDown,
+            "#75beff",
+            owner.TriggerStepIntoDebugFromUi,
+            "debug-float-step-into",
+            disabled: !isPaused);
+
+        var stepOutBtn = ToolbarButton(
+            "单步跳出 (⇧F11)",
+            ArcIcons.ArrowUp,
+            "#75beff",
+            owner.TriggerStepOutDebugFromUi,
+            "debug-float-step-out",
+            disabled: !isPaused);
+
+        var restartBtn = ToolbarButton(
+            "重启 (⇧⌘F5)",
+            ArcIcons.RotateCw,
+            "#89d185",
+            owner.TriggerRestartDebugFromUi,
+            "debug-float-restart",
+            disabled: state == DebugSessionState.Initializing);
+
+        var stopBtn = ToolbarButton(
+            "停止 (⇧F5)",
+            ArcIcons.Square,
+            "#f48771",
+            owner.TriggerStopDebugFromUi,
+            "debug-float-stop",
+            disabled: false);
+
+        var gripDot = new Div
+        {
+            Class = "wb-debug-float-grip",
+            Style = "width:6px;height:6px;border-radius:3px;background:#cc6633;margin:0 4px 0 2px;flex-shrink:0;",
+        };
+        if (!string.IsNullOrWhiteSpace(configName))
+            gripDot.Attributes["title"] = $"活动调试会话: {configName}";
+
+        var bar = new Div
+        {
+            Key = "debug-floating-toolbar",
+            Class = "wb-debug-floating-toolbar wb-popover-enter",
+            Children = [gripDot, continueBtn, pauseBtn, stepOverBtn, stepIntoBtn, stepOutBtn, restartBtn, stopBtn],
+        };
+        bar.Attributes["data-slot"] = "debug-floating-toolbar";
+        bar.Attributes["data-debug-state"] = state.ToString().ToLowerInvariant();
+        bar.Attributes["role"] = "toolbar";
+        bar.Attributes["aria-label"] = "调试操作浮动工具栏";
+        return bar;
+    }
+
+    internal static void RenderSidebar(Workbench owner, NodeList heading, NodeList body)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(heading);
+        ArgumentNullException.ThrowIfNull(body);
+
+        var configs = owner.LaunchConfigs.Value;
+        var compounds = owner.LaunchCompoundsState.Value;
+        var launchDiagnostics = owner.LaunchConfigDiagnostics.Value;
+        var selectedConfigName = owner.SelectedLaunchConfigName.Value;
+        var state = owner.DebugSessionState.Value;
+        var threads = owner.ActiveThreads.Value;
+        var frames = owner.ActiveStackFrames.Value;
+        var selectedFrameId = owner.SelectedFrameId.Value;
+        var scopes = owner.ActiveScopes.Value;
+        var expandedVars = owner.ExpandedVariables.Value;
+        var expandedVarRefs = owner.ExpandedVariableRefs.Value;
+        var watchExprs = owner.WatchExpressions.Value;
+        var watchValues = owner.WatchValues.Value;
+        var watchInput = owner.DebugWatchInputTextState.Value;
+        var feedback = owner.DebugFeedbackMessageState.Value;
+        _ = owner.DebugBreakpointsRevisionState.Value;
+        _ = owner.DebugCapabilitiesRevisionState.Value;
+
+        var varsExpanded = owner.DebugVariablesExpandedState.Value;
+        var watchExpanded = owner.DebugWatchExpandedState.Value;
+        var callStackExpanded = owner.DebugCallStackExpandedState.Value;
+        var breakpointsExpanded = owner.DebugBreakpointsExpandedState.Value;
+
+        bool isActive = state is DebugSessionState.Initializing or DebugSessionState.Running or DebugSessionState.Stopped;
+        bool isPaused = state == DebugSessionState.Stopped;
+        bool isRunning = state == DebugSessionState.Running;
+
+        // Heading bar actions: add configuration (+), open/create launch.json (gear), refresh launch.json.
+        heading.Add(DebugTool(
+            "添加调试配置...",
+            ArcIcons.Plus,
+            owner.TriggerCreateOrAddLaunchConfigFromUi,
+            "debug-action-add-config",
+            disabled: false));
+
+        heading.Add(DebugTool(
+            "打开或创建 launch.json",
+            ArcIcons.Settings,
+            owner.TriggerOpenOrCreateLaunchJsonFromUi,
+            "debug-action-configure",
+            disabled: false));
+
+        heading.Add(DebugTool(
+            "刷新调试配置 (launch.json)",
+            ArcIcons.RefreshCw,
+            owner.TriggerReloadLaunchConfigurationsFromUi,
+            "debug-action-refresh",
+            disabled: false));
+
+        // Top launcher row: green Play button + configuration/compound selector + refresh.
+        body.Add(BuildLauncherBar(owner, configs, compounds, selectedConfigName, state));
+
+        // Empty-config quick-create CTA banner when no launch.json configurations exist yet.
+        if (configs.Count == 0 && compounds.Count == 0 && !isActive)
+        {
+            body.Add(BuildEmptyConfigCta(owner));
+        }
+
+        // Active debug toolbar: Continue / Pause / Step Over / Step Into / Step Out / Restart / Stop.
+        if (isActive)
+        {
+            body.Add(BuildActiveDebugToolbar(owner, state, isPaused, isRunning));
+            if (state is DebugSessionState.Initializing or DebugSessionState.Running)
+                body.Add(WorkbenchMotion.BuildProgressBar("debug-progress", active: true));
+        }
+
+        // Inline feedback banner or launch.json error notice.
+        if (!string.IsNullOrWhiteSpace(feedback))
+        {
+            body.Add(BuildFeedbackBanner(owner, feedback, owner.ClearDebugFeedbackOnUi));
+        }
+        else if (launchDiagnostics.Any(static d => d.Severity == LaunchJsonDiagnosticSeverity.Error))
+        {
+            var firstErr = launchDiagnostics.First(static d => d.Severity == LaunchJsonDiagnosticSeverity.Error);
+            body.Add(BuildFeedbackBanner(owner, $"launch.json: {firstErr.Message}", null));
+        }
+
+        // Section 1: Variables (grouped by Scope, expandable nested objects, inline SetVariable edit).
+        RenderVariablesSection(owner, body, state, isPaused, isActive, scopes, expandedVars, expandedVarRefs, varsExpanded);
+
+        // Section 2: Watch (add expression input + live values + delete).
+        RenderWatchSection(owner, body, watchExprs, watchValues, watchInput, watchExpanded);
+
+        // Section 3: Call Stack (threads + clickable stack frames).
+        RenderCallStackSection(owner, body, state, isActive, threads, frames, selectedFrameId, callStackExpanded);
+
+        // Section 4: Breakpoints (Exception filters + workspace breakpoints + condition/hit/logpoint editor + bulk actions).
+        RenderBreakpointsSection(owner, body, breakpointsExpanded);
+    }
+
+    private static Node BuildLauncherBar(
+        Workbench owner,
+        IReadOnlyList<LaunchConfiguration> configs,
+        IReadOnlyList<LaunchCompoundConfiguration> compounds,
+        string? selectedConfigName,
+        DebugSessionState state)
+    {
+        bool startDisabled = state == DebugSessionState.Initializing;
+        var playIcon = Workbench.Glyph(ArcIcons.Play, 13);
+        playIcon.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;color:#89d185;";
+
+        var startBtn = CreateActionButton(
+            label: "启动调试 (F5)",
+            cls: "wb-ext-btn",
+            onClick: owner.TriggerStartDebuggingFromUi,
+            disabled: startDisabled,
+            playIcon,
+            new Text("启动调试"));
+        startBtn.Style = startDisabled
+            ? "height:24px;padding:0 8px;gap:5px;background:#1e3a24;border:1px solid #2f6840;color:#89d185;opacity:0.55;cursor:default;"
+            : "height:24px;padding:0 8px;gap:5px;background:#1e3a24;border:1px solid #2f6840;color:#d7f7d6;";
+        startBtn.Attributes["data-slot"] = "debug-action-start";
+
+        int totalCount = configs.Count + compounds.Count;
+        bool isCompoundSelected = !string.IsNullOrWhiteSpace(selectedConfigName) &&
+            !configs.Any(c => string.Equals(c.Name, selectedConfigName, StringComparison.Ordinal)) &&
+            compounds.Any(c => string.Equals(c.Name, selectedConfigName, StringComparison.Ordinal));
+
+        var rawActiveName = !string.IsNullOrWhiteSpace(selectedConfigName)
+            ? selectedConfigName
+            : configs.Count > 0
+                ? configs[0].Name
+                : compounds.Count > 0
+                    ? compounds[0].Name
+                    : "默认配置";
+        var activeName = isCompoundSelected ? $"[组合] {rawActiveName}" : rawActiveName;
+
+        var configSelector = CreateActionButton(
+            label: totalCount > 1 ? $"当前配置: {activeName}（点击切换下一个配置）" : $"当前配置: {activeName}",
+            cls: "wb-ext-btn",
+            onClick: owner.CycleSelectedLaunchConfigurationOnUi,
+            disabled: totalCount <= 1,
+            new Text(activeName) { Class = "wb-truncate", Style = "flex:1;min-width:0;text-align:left;" });
+        configSelector.Style = "flex:1;min-width:0;height:24px;padding:0 7px;background:#252526;border:1px solid #3c3c3c;color:#dcdcdc;";
+        configSelector.Attributes["data-slot"] = "debug-config-selector";
+        configSelector.Attributes["data-config-count"] = totalCount.ToString(CultureInfo.InvariantCulture);
+        configSelector.Attributes["data-compound-count"] = compounds.Count.ToString(CultureInfo.InvariantCulture);
+
+        var refreshBtn = DebugMiniButton(
+            "重新加载 .vscode/launch.json",
+            ArcIcons.RefreshCw,
+            owner.TriggerReloadLaunchConfigurationsFromUi,
+            "debug-launch-refresh",
+            disabled: false);
+
+        var bar = new Div
+        {
+            Class = "wb-debug-launcher",
+            Style = "display:flex;flex-direction:row;align-items:center;gap:4px;padding:6px 10px 6px;min-width:0;flex-shrink:0;",
+            Children = [startBtn, configSelector, refreshBtn],
+        };
+        bar.Attributes["data-slot"] = "debug-launcher-bar";
+        bar.Attributes["data-debug-state"] = state.ToString().ToLowerInvariant();
+        return bar;
+    }
+
+    private static Node BuildEmptyConfigCta(Workbench owner)
+    {
+        var recommended = owner.GetRecommendedLaunchTemplateOnUi();
+
+        var createBtn = CreateActionButton(
+            "选择模板并创建 .vscode/launch.json 文件",
+            "wb-ext-btn wb-ext-btn-primary",
+            owner.TriggerCreateOrAddLaunchConfigFromUi,
+            disabled: false,
+            Workbench.Glyph(ArcIcons.FilePlus, 12),
+            new Text("创建 launch.json 文件"));
+        createBtn.Style = "height:24px;padding:0 8px;gap:5px;justify-content:center;width:100%;";
+        createBtn.Attributes["data-slot"] = "debug-create-launch-json-btn";
+
+        var ctaChildren = new NodeList
+        {
+            new Text("尚未配置 .vscode/launch.json。")
+            {
+                Style = "font-size:11px;color:#cccccc;line-height:1.4;white-space:normal;",
+            },
+            createBtn,
+        };
+
+        if (recommended is not null)
+        {
+            var quickLabel = $"一键配置: {recommended.ConfigName}";
+            var quickBtn = CreateActionButton(
+                $"一键生成 {recommended.ConfigName} 到 .vscode/launch.json",
+                "wb-ext-btn",
+                owner.TriggerQuickGenerateTopLaunchConfigFromUi,
+                disabled: false,
+                Workbench.Glyph(ArcIcons.Sparkles, 12),
+                new Text(quickLabel) { Class = "wb-truncate", Style = "min-width:0;" });
+            quickBtn.Style = "height:24px;padding:0 8px;gap:5px;justify-content:center;width:100%;background:#1e3a24;border:1px solid #2f6840;color:#d7f7d6;";
+            quickBtn.Attributes["data-slot"] = "debug-quick-generate-btn";
+            quickBtn.Attributes["data-template-id"] = recommended.Id;
+            ctaChildren.Add(quickBtn);
+        }
+
+        var card = new Div
+        {
+            Key = "debug-empty-config-cta",
+            Class = "wb-debug-empty-cta",
+            Style = "display:flex;flex-direction:column;gap:6px;margin:0 10px 6px;padding:8px 10px;border-radius:4px;background:#252526;border:1px solid #3c3c3c;flex-shrink:0;",
+            Children = ctaChildren,
+        };
+        card.Attributes["data-slot"] = "debug-empty-config-cta";
+        return card;
+    }
+
+    private static Node BuildActiveDebugToolbar(
+        Workbench owner,
+        DebugSessionState state,
+        bool isPaused,
+        bool isRunning)
+    {
+        var continueBtn = ToolbarButton(
+            "继续 (F5)",
+            ArcIcons.Play,
+            "#89d185",
+            owner.TriggerContinueDebugFromUi,
+            "debug-btn-continue",
+            disabled: !isPaused);
+
+        var pauseBtn = ToolbarButton(
+            "暂停 (F6)",
+            ArcIcons.Pause,
+            "#75beff",
+            owner.TriggerPauseDebugFromUi,
+            "debug-btn-pause",
+            disabled: !isRunning);
+
+        var stepOverBtn = ToolbarButton(
+            "单步跳过 (F10)",
+            ArcIcons.Redo2,
+            "#75beff",
+            owner.TriggerStepOverDebugFromUi,
+            "debug-btn-step-over",
+            disabled: !isPaused);
+
+        var stepIntoBtn = ToolbarButton(
+            "单步调试 (F11)",
+            ArcIcons.ArrowDown,
+            "#75beff",
+            owner.TriggerStepIntoDebugFromUi,
+            "debug-btn-step-into",
+            disabled: !isPaused);
+
+        var stepOutBtn = ToolbarButton(
+            "单步跳出 (Shift+F11)",
+            ArcIcons.ArrowUp,
+            "#75beff",
+            owner.TriggerStepOutDebugFromUi,
+            "debug-btn-step-out",
+            disabled: !isPaused);
+
+        var restartBtn = ToolbarButton(
+            "重启调试 (Shift+Cmd+F5)",
+            ArcIcons.RotateCw,
+            "#89d185",
+            owner.TriggerRestartDebugFromUi,
+            "debug-btn-restart",
+            disabled: state == DebugSessionState.Initializing);
+
+        var stopBtn = ToolbarButton(
+            "停止调试 (Shift+F5)",
+            ArcIcons.Square,
+            "#f48771",
+            owner.TriggerStopDebugFromUi,
+            "debug-btn-stop",
+            disabled: false);
+
+        var toolbar = new Div
+        {
+            Class = "wb-debug-toolbar",
+            Style = "display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:2px;margin:0 10px 6px;padding:3px 6px;border-radius:4px;background:#252526;border:1px solid #3c3c3c;flex-shrink:0;",
+            Children = [continueBtn, pauseBtn, stepOverBtn, stepIntoBtn, stepOutBtn, restartBtn, stopBtn],
+        };
+        toolbar.Attributes["data-slot"] = "debug-toolbar";
+        toolbar.Attributes["data-debug-state"] = state.ToString().ToLowerInvariant();
+        return toolbar;
+    }
+
+    private static void RenderVariablesSection(
+        Workbench owner,
+        NodeList body,
+        DebugSessionState state,
+        bool isPaused,
+        bool isActive,
+        IReadOnlyList<DapScope> scopes,
+        IReadOnlyDictionary<int, IReadOnlyList<DapVariable>> expandedVars,
+        HashSet<int> expandedVarRefs,
+        bool expanded)
+    {
+        body.Add(BuildGroupHeader(
+            slot: "debug-section-variables",
+            title: "变量",
+            count: isPaused ? scopes.Count : null,
+            expanded: expanded,
+            badgeClass: "wb-ext-badge wb-ext-badge-muted",
+            badgeSlot: "debug-variables-badge",
+            onToggle: () => owner.ToggleDebugSectionExpandedOnUi("variables")));
+
+        if (!expanded)
+            return;
+
+        if (!isPaused)
+        {
+            body.Add(new Text(isActive ? $"正在运行 ({state})…" : "未处于暂停状态") { Class = "wb-hint" });
+            return;
+        }
+
+        if (scopes.Count == 0)
+        {
+            body.Add(new Text("当前栈帧暂无变量作用域") { Class = "wb-hint" });
+            return;
+        }
+
+        for (int i = 0; i < scopes.Count; i++)
+        {
+            var scope = scopes[i];
+            var scopeRow = new Div
+            {
+                Key = $"scope:{scope.Name}:{scope.VariablesReference}",
+                Style = "display:flex;flex-direction:row;align-items:center;height:21px;padding:0 10px 0 14px;gap:5px;color:#b8b8b8;font-size:11px;font-weight:600;",
+                Children =
+                [
+                    Workbench.Glyph(ArcIcons.Layers, 12),
+                    new Text(scope.Name) { Class = "wb-truncate" },
+                ],
+            };
+            scopeRow.Attributes["data-slot"] = "debug-scope-row";
+            scopeRow.Attributes["data-scope-name"] = scope.Name;
+            body.Add(scopeRow);
+
+            if (scope.VariablesReference > 0 && expandedVars.TryGetValue(scope.VariablesReference, out var vars))
+            {
+                bool canEditVars = owner.SupportsDebugSetVariable;
+                var editingVar = owner.DebugEditingVariableState.Value;
+                var editingVarInput = owner.DebugEditVariableInputState.Value;
+                for (int j = 0; j < vars.Count; j++)
+                {
+                    RenderVariableRowRecursive(
+                        owner,
+                        body,
+                        vars[j],
+                        parentVariablesReference: scope.VariablesReference,
+                        depth: 0,
+                        parentKey: $"s{i}",
+                        expandedVars,
+                        expandedVarRefs,
+                        canEditVars,
+                        editingVar,
+                        editingVarInput);
+                }
+            }
+            else if (scope.Expensive && scope.VariablesReference > 0)
+            {
+                var capturedRef = scope.VariablesReference;
+                var loadBtn = CreateActionButton(
+                    $"加载 {scope.Name}",
+                    "wb-button",
+                    () => owner.TriggerToggleVariableExpandedFromUi(capturedRef),
+                    disabled: false,
+                    new Text($"点击加载 {scope.Name}…") { Style = "font-size:11px;color:#75beff;" });
+                loadBtn.Style = "height:20px;padding:0 10px 0 26px;";
+                loadBtn.Attributes["data-slot"] = "debug-scope-load";
+                body.Add(loadBtn);
+            }
+        }
+    }
+
+    private static void RenderVariableRowRecursive(
+        Workbench owner,
+        NodeList body,
+        DapVariable variable,
+        int parentVariablesReference,
+        int depth,
+        string parentKey,
+        IReadOnlyDictionary<int, IReadOnlyList<DapVariable>> expandedVars,
+        HashSet<int> expandedVarRefs,
+        bool canEditVars,
+        (int VariablesReference, string Name)? editingVar,
+        string editingVarInput)
+    {
+        bool expandable = variable.VariablesReference > 0 && depth < MaxVariableExpansionDepth;
+        bool isExpanded = expandable && expandedVarRefs.Contains(variable.VariablesReference);
+        int indentPx = 22 + depth * 12;
+        var rowKey = $"{parentKey}:{variable.Name}:{variable.VariablesReference}";
+        bool isEditingThis = editingVar is { } ev &&
+            ev.VariablesReference == parentVariablesReference &&
+            string.Equals(ev.Name, variable.Name, StringComparison.Ordinal);
+
+        var children = new NodeList();
+        if (expandable)
+        {
+            var capturedRef = variable.VariablesReference;
+            var expandBtn = CreateActionButton(
+                isExpanded ? $"折叠 {variable.Name}" : $"展开 {variable.Name}",
+                "wb-tool",
+                () => owner.TriggerToggleVariableExpandedFromUi(capturedRef),
+                disabled: false,
+                Workbench.Glyph(isExpanded ? ArcIcons.ChevronDown : ArcIcons.ChevronRight, 12));
+            expandBtn.Style = "width:16px;height:18px;";
+            expandBtn.Attributes["data-slot"] = "debug-var-expand";
+            expandBtn.Attributes["data-var-ref"] = capturedRef.ToString(CultureInfo.InvariantCulture);
+            expandBtn.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
+            children.Add(expandBtn);
+        }
+        else
+        {
+            children.Add(new Div { Style = "width:16px;flex-shrink:0;" });
+        }
+
+        children.Add(new Text($"{variable.Name}:")
+        {
+            Style = "font-family:SF Mono, Menlo, monospace;font-size:12px;color:#9cdcfe;flex-shrink:0;",
+        });
+        children.Add(new Text(variable.Value)
+        {
+            Class = "wb-truncate",
+            Style = "font-family:SF Mono, Menlo, monospace;font-size:12px;color:#ce9178;flex:1;min-width:0;",
+        });
+
+        if (!string.IsNullOrWhiteSpace(variable.Type))
+        {
+            children.Add(new Text(variable.Type)
+            {
+                Style = "font-size:10px;color:#858585;flex-shrink:0;",
+            });
+        }
+
+        if (canEditVars && parentVariablesReference > 0 && !string.IsNullOrWhiteSpace(variable.Name))
+        {
+            var capturedParentRef = parentVariablesReference;
+            var capturedVar = variable;
+            var editBtn = DebugMiniButton(
+                $"修改变量 {variable.Name} 的值",
+                ArcIcons.Pencil,
+                () => owner.BeginEditDebugVariableOnUi(capturedParentRef, capturedVar),
+                "debug-var-edit",
+                disabled: false);
+            editBtn.Attributes["data-var-name"] = variable.Name;
+            children.Add(editBtn);
+        }
+
+        var row = new Div
+        {
+            Key = rowKey,
+            Style = $"display:flex;flex-direction:row;align-items:center;height:21px;padding:0 10px 0 {indentPx}px;gap:4px;min-width:0;",
+            Children = children,
+        };
+        row.Attributes["data-slot"] = "debug-variable-row";
+        row.Attributes["data-var-name"] = variable.Name;
+        body.Add(row);
+
+        if (isEditingThis)
+        {
+            var inputAttrs = new AttributeDictionary
+            {
+                ["data-slot"] = "debug-var-edit-input",
+                ["aria-label"] = $"编辑变量 {variable.Name}",
+            };
+            var editInput = new AwA.Arc.Input
+            {
+                Size = ControlSize.Small,
+                Value = editingVarInput,
+                Placeholder = "新值 (Enter 提交, Esc 取消)",
+                ValueChanged = owner.SetDebugEditVariableInputOnUi,
+                OnSubmit = _ => owner.CommitEditDebugVariableFromUi(),
+                Rest = inputAttrs,
+            };
+            var inputWrap = new Div
+            {
+                Style = "flex:1;min-width:0;",
+                OnKeyDownCapture = e =>
+                {
+                    if (e.PhysicalKey == PhysicalKey.Escape)
+                    {
+                        e.PreventDefault();
+                        e.StopPropagation();
+                        owner.CancelEditDebugVariableOnUi();
+                    }
+                },
+                Children = [editInput],
+            };
+            var commitBtn = DebugMiniButton("提交新值", ArcIcons.Check, owner.CommitEditDebugVariableFromUi, "debug-var-edit-commit", disabled: false);
+            var cancelBtn = DebugMiniButton("取消编辑", ArcIcons.X, owner.CancelEditDebugVariableOnUi, "debug-var-edit-cancel", disabled: false);
+
+            var editRow = new Div
+            {
+                Key = $"{rowKey}:edit",
+                Class = "wb-debug-var-edit-row",
+                Style = $"display:flex;flex-direction:row;align-items:center;padding:3px 10px 3px {indentPx + 16}px;gap:4px;min-width:0;",
+                Children = [inputWrap, commitBtn, cancelBtn],
+            };
+            editRow.Attributes["data-slot"] = "debug-var-edit-row";
+            body.Add(editRow);
+        }
+
+        if (isExpanded && expandedVars.TryGetValue(variable.VariablesReference, out var nested))
+        {
+            for (int k = 0; k < nested.Count; k++)
+            {
+                RenderVariableRowRecursive(
+                    owner,
+                    body,
+                    nested[k],
+                    parentVariablesReference: variable.VariablesReference,
+                    depth: depth + 1,
+                    rowKey,
+                    expandedVars,
+                    expandedVarRefs,
+                    canEditVars,
+                    editingVar,
+                    editingVarInput);
+            }
+        }
+    }
+
+    private static void RenderWatchSection(
+        Workbench owner,
+        NodeList body,
+        IReadOnlyList<string> watchExprs,
+        IReadOnlyList<DebugWatchEntry> watchValues,
+        string watchInput,
+        bool expanded)
+    {
+        body.Add(BuildGroupHeader(
+            slot: "debug-section-watch",
+            title: "监视",
+            count: watchExprs.Count,
+            expanded: expanded,
+            badgeClass: "wb-ext-badge wb-ext-badge-muted",
+            badgeSlot: "debug-watch-badge",
+            onToggle: () => owner.ToggleDebugSectionExpandedOnUi("watch")));
+
+        if (!expanded)
+            return;
+
+        var inputAttrs = new AttributeDictionary
+        {
+            ["data-slot"] = "debug-watch-input",
+            ["aria-label"] = "添加监视表达式",
+        };
+        var input = new AwA.Arc.Input
+        {
+            Size = ControlSize.Small,
+            Value = watchInput,
+            Placeholder = "添加监视表达式，按 Enter",
+            ValueChanged = owner.SetDebugWatchInputTextOnUi,
+            OnSubmit = _ => owner.TriggerSubmitWatchInputFromUi(),
+            Rest = inputAttrs,
+        };
+
+        var addBtn = DebugMiniButton(
+            "添加监视表达式",
+            ArcIcons.Plus,
+            () => owner.TriggerSubmitWatchInputFromUi(),
+            "debug-watch-add",
+            disabled: string.IsNullOrWhiteSpace(watchInput));
+
+        var addBar = new Div
+        {
+            Style = "display:flex;flex-direction:row;align-items:center;gap:4px;padding:4px 10px 4px 14px;min-width:0;",
+            Children = [new Div { Style = "flex:1;min-width:0;", Children = [input] }, addBtn],
+        };
+        addBar.Attributes["data-slot"] = "debug-watch-add-bar";
+        body.Add(addBar);
+
+        if (watchExprs.Count == 0)
+        {
+            body.Add(new Text("暂无监视表达式") { Class = "wb-hint" });
+            return;
+        }
+
+        var valueLookup = new Dictionary<string, DebugWatchEntry>(StringComparer.Ordinal);
+        for (int i = 0; i < watchValues.Count; i++)
+            valueLookup[watchValues[i].Expression] = watchValues[i];
+
+        for (int i = 0; i < watchExprs.Count; i++)
+        {
+            var expr = watchExprs[i];
+            valueLookup.TryGetValue(expr, out var entry);
+            var displayVal = entry switch
+            {
+                { IsEvaluating: true } => "求值中…",
+                { Value: { } v } => v,
+                { ErrorMessage: { } err } => err,
+                _ => "不可用",
+            };
+            var valueColor = entry?.Value is not null ? "#b5cea8" : "#9d9d9d";
+
+            var capturedExpr = expr;
+            var removeBtn = DebugMiniButton(
+                $"移除监视 {expr}",
+                ArcIcons.X,
+                () => owner.RemoveDebugWatchExpression(capturedExpr),
+                "debug-watch-remove",
+                disabled: false);
+
+            var row = new Div
+            {
+                Key = $"watch:{expr}",
+                Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding:0 8px 0 18px;gap:5px;min-width:0;",
+                Children =
+                [
+                    new Text($"{expr}:")
+                    {
+                        Style = "font-family:SF Mono, Menlo, monospace;font-size:12px;color:#9cdcfe;flex-shrink:0;",
+                    },
+                    new Text(displayVal)
+                    {
+                        Class = "wb-truncate",
+                        Style = $"font-family:SF Mono, Menlo, monospace;font-size:12px;color:{valueColor};flex:1;min-width:0;",
+                    },
+                    removeBtn,
+                ],
+            };
+            row.Attributes["data-slot"] = "debug-watch-row";
+            row.Attributes["data-watch-expr"] = expr;
+            body.Add(row);
+        }
+    }
+
+    private static void RenderCallStackSection(
+        Workbench owner,
+        NodeList body,
+        DebugSessionState state,
+        bool isActive,
+        IReadOnlyList<DapThread> threads,
+        IReadOnlyList<DapStackFrame> frames,
+        int? selectedFrameId,
+        bool expanded)
+    {
+        body.Add(BuildGroupHeader(
+            slot: "debug-section-callstack",
+            title: "调用堆栈",
+            count: frames.Count > 0 ? frames.Count : null,
+            expanded: expanded,
+            badgeClass: "wb-ext-badge wb-ext-badge-muted",
+            badgeSlot: "debug-callstack-badge",
+            onToggle: () => owner.ToggleDebugSectionExpandedOnUi("callstack")));
+
+        if (!expanded)
+            return;
+
+        if (!isActive)
+        {
+            body.Add(new Text("未启动调试会话") { Class = "wb-hint" });
+            return;
+        }
+
+        if (threads.Count > 0)
+        {
+            for (int i = 0; i < threads.Count; i++)
+            {
+                var thread = threads[i];
+                var statusLabel = state == DebugSessionState.Stopped ? "已暂停" : "运行中";
+                var statusBadgeClass = state == DebugSessionState.Stopped
+                    ? "wb-ext-badge wb-ext-badge-warn"
+                    : "wb-ext-badge wb-ext-badge-ok";
+
+                var threadRow = new Div
+                {
+                    Key = $"thread:{thread.Id}",
+                    Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding:0 10px 0 14px;gap:6px;min-width:0;",
+                    Children =
+                    [
+                        Workbench.Glyph(ArcIcons.Activity, 12),
+                        new Text(string.IsNullOrWhiteSpace(thread.Name) ? $"Thread {thread.Id}" : thread.Name)
+                        {
+                            Class = "wb-truncate",
+                            Style = "font-size:12px;color:#e0e0e0;flex:1;min-width:0;",
+                        },
+                        new Div { Class = statusBadgeClass, Children = [new Text(statusLabel)] },
+                    ],
+                };
+                threadRow.Attributes["data-slot"] = "debug-thread-row";
+                threadRow.Attributes["data-thread-id"] = thread.Id.ToString(CultureInfo.InvariantCulture);
+                body.Add(threadRow);
+            }
+        }
+
+        if (frames.Count == 0)
+        {
+            body.Add(new Text(state == DebugSessionState.Stopped ? "暂无堆栈帧" : "程序运行中…") { Class = "wb-hint" });
+            return;
+        }
+
+        for (int i = 0; i < frames.Count; i++)
+        {
+            var frame = frames[i];
+            bool isSelected = selectedFrameId == frame.Id;
+            var fileName = !string.IsNullOrWhiteSpace(frame.Source?.Name)
+                ? frame.Source!.Name!
+                : !string.IsNullOrWhiteSpace(frame.Source?.Path)
+                    ? Path.GetFileName(frame.Source!.Path!)
+                    : "<unknown>";
+            var loc = string.Create(CultureInfo.InvariantCulture, $"{fileName}:{frame.Line}");
+
+            var capturedFrameId = frame.Id;
+            var frameBtn = CreateActionButton(
+                $"切换到栈帧 {frame.Name} ({loc})",
+                isSelected ? "wb-current" : "",
+                () => owner.TriggerSelectDebugStackFrameFromUi(capturedFrameId),
+                disabled: false,
+                new Text(frame.Name)
+                {
+                    Class = "wb-truncate",
+                    Style = "font-size:12px;color:inherit;flex:1;min-width:0;text-align:left;",
+                },
+                new Text(loc)
+                {
+                    Style = "font-size:11px;color:#9d9d9d;flex-shrink:0;",
+                });
+            frameBtn.Key = $"frame:{frame.Id}";
+            frameBtn.Style = "width:100%;height:22px;padding:0 10px 0 26px;gap:6px;";
+            frameBtn.Attributes["data-slot"] = "debug-frame-row";
+            frameBtn.Attributes["data-frame-id"] = frame.Id.ToString(CultureInfo.InvariantCulture);
+            frameBtn.Attributes["data-selected"] = isSelected ? "true" : "false";
+            body.Add(frameBtn);
+        }
+    }
+
+    private static void RenderBreakpointsSection(Workbench owner, NodeList body, bool expanded)
+    {
+        var allByFile = owner.BreakpointStore.GetAllBreakpoints();
+        var activeSessionId = owner.ActiveDebugSessionId;
+        var exceptionFilters = owner.GetAvailableExceptionBreakpointFilters();
+        var enabledFilters = owner.BreakpointStore.GetEnabledExceptionFilters();
+        var editingBpId = owner.DebugEditingBreakpointIdState.Value;
+        var editCond = owner.DebugEditBpConditionState.Value;
+        var editHit = owner.DebugEditBpHitConditionState.Value;
+        var editLog = owner.DebugEditBpLogMessageState.Value;
+
+        var flattened = new List<BreakpointProjection>();
+        foreach (var file in allByFile.Keys.OrderBy(static k => k, StringComparer.OrdinalIgnoreCase))
+        {
+            var projected = owner.BreakpointStore.GetProjectedBreakpointsForFile(file, activeSessionId);
+            for (int i = 0; i < projected.Count; i++)
+                flattened.Add(projected[i]);
+        }
+
+        bool anyEnabled = flattened.Any(static p => p.Intent.Enabled);
+        var toggleAllBtn = DebugMiniButton(
+            flattened.Count == 0
+                ? "启用/禁用全部断点（当前无断点）"
+                : anyEnabled ? "全部禁用断点" : "全部启用断点",
+            anyEnabled ? ArcIcons.Ban : ArcIcons.CircleCheck,
+            () => owner.SetAllDebugBreakpointsEnabledOnUi(!anyEnabled),
+            "debug-breakpoints-toggle-all",
+            disabled: flattened.Count == 0);
+
+        var clearAllBtn = DebugMiniButton(
+            flattened.Count == 0 ? "清除所有断点（当前无断点）" : "清除所有断点",
+            ArcIcons.Trash2,
+            owner.TriggerClearAllBreakpointsFromUi,
+            "debug-breakpoints-clear-all",
+            disabled: flattened.Count == 0);
+
+        body.Add(BuildGroupHeader(
+            slot: "debug-section-breakpoints",
+            title: "断点",
+            count: flattened.Count,
+            expanded: expanded,
+            badgeClass: flattened.Count > 0 ? "wb-ext-badge wb-ext-badge-ok" : "wb-ext-badge wb-ext-badge-muted",
+            badgeSlot: "debug-breakpoints-badge",
+            onToggle: () => owner.ToggleDebugSectionExpandedOnUi("breakpoints"),
+            toggleAllBtn,
+            clearAllBtn));
+
+        if (!expanded)
+            return;
+
+        // Exception Breakpoints checkboxes (adapter-advertised or standard raised/uncaught defaults).
+        for (int i = 0; i < exceptionFilters.Count; i++)
+        {
+            var filter = exceptionFilters[i];
+            bool isChecked = enabledFilters.Contains(filter.Filter, StringComparer.Ordinal);
+            var capturedFilterId = filter.Filter;
+
+            var checkIcon = isChecked
+                ? (Node)Workbench.Glyph(ArcIcons.Check, 11)
+                : new Div { Style = "width:11px;height:11px;" };
+            var checkBtn = CreateActionButton(
+                string.IsNullOrWhiteSpace(filter.Description) ? filter.Label : $"{filter.Label} — {filter.Description}",
+                "wb-button",
+                () => owner.SetDebugExceptionFilterEnabledOnUi(capturedFilterId, !isChecked),
+                disabled: false,
+                checkIcon);
+            checkBtn.Style = isChecked
+                ? "width:15px;height:15px;justify-content:center;border-radius:3px;background:#0078d4;border:1px solid #0e86e3;color:#ffffff;"
+                : "width:15px;height:15px;justify-content:center;border-radius:3px;background:#252526;border:1px solid #555555;color:#858585;";
+            checkBtn.Attributes["data-slot"] = "debug-exception-filter-toggle";
+            checkBtn.Attributes["data-filter-id"] = filter.Filter;
+            checkBtn.Attributes["aria-checked"] = isChecked ? "true" : "false";
+
+            var filterRow = new Div
+            {
+                Key = $"exfilter:{filter.Filter}",
+                Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding:0 8px 0 14px;gap:6px;min-width:0;",
+                Children =
+                [
+                    checkBtn,
+                    new Text(filter.Label) { Class = "wb-truncate", Style = "font-size:12px;color:#cccccc;flex:1;min-width:0;" },
+                ],
+            };
+            filterRow.Attributes["data-slot"] = "debug-exception-filter-row";
+            filterRow.Attributes["data-filter-id"] = filter.Filter;
+            filterRow.Attributes["aria-checked"] = isChecked ? "true" : "false";
+            body.Add(filterRow);
+        }
+
+        if (flattened.Count == 0)
+        {
+            body.Add(new Text("点击编辑器行号栏左侧可添加断点") { Class = "wb-hint" });
+            return;
+        }
+
+        for (int i = 0; i < flattened.Count; i++)
+        {
+            var proj = flattened[i];
+            var bp = proj.Intent;
+            int displayLine = proj.VerifiedLine is >= 1 ? proj.VerifiedLine.Value : bp.Line;
+            var fileName = Path.GetFileName(bp.FilePath);
+            var capturedPath = bp.FilePath;
+            var capturedLine = bp.Line;
+            var capturedBp = bp;
+            bool isEditing = string.Equals(editingBpId, bp.Id, StringComparison.Ordinal);
+
+            var checkIcon = bp.Enabled
+                ? (Node)Workbench.Glyph(ArcIcons.Check, 11)
+                : new Div { Style = "width:11px;height:11px;" };
+            var toggleBtn = CreateActionButton(
+                bp.Enabled ? $"禁用断点 {fileName}:{displayLine}" : $"启用断点 {fileName}:{displayLine}",
+                "wb-button",
+                () => owner.TriggerToggleBreakpointEnabledFromUi(capturedPath, capturedLine),
+                disabled: false,
+                checkIcon);
+            toggleBtn.Style = bp.Enabled
+                ? "width:15px;height:15px;justify-content:center;border-radius:3px;background:#0078d4;border:1px solid #0e86e3;color:#ffffff;"
+                : "width:15px;height:15px;justify-content:center;border-radius:3px;background:#252526;border:1px solid #555555;color:#858585;";
+            toggleBtn.Attributes["data-slot"] = "debug-breakpoint-toggle";
+            toggleBtn.Attributes["aria-checked"] = bp.Enabled ? "true" : "false";
+
+            var dotColor = !bp.Enabled
+                ? "#6e6e6e"
+                : proj.IsVerified == false
+                    ? "#848484"
+                    : !string.IsNullOrWhiteSpace(bp.LogMessage)
+                        ? "#c586c0"
+                        : "#e51400";
+            var dot = new Div
+            {
+                Style = $"width:8px;height:8px;border-radius:4px;background:{dotColor};flex-shrink:0;",
+            };
+
+            var jumpBtn = CreateActionButton(
+                $"跳转到 {bp.FilePath}:{displayLine}",
+                "wb-button",
+                () => owner.TriggerJumpToBreakpointFromUi(capturedPath, displayLine),
+                disabled: false,
+                new Text(fileName) { Class = "wb-truncate", Style = "font-size:12px;color:inherit;flex:1;min-width:0;text-align:left;" },
+                new Text(string.Create(CultureInfo.InvariantCulture, $":{displayLine}"))
+                {
+                    Style = "font-size:11px;color:#9d9d9d;flex-shrink:0;",
+                });
+            jumpBtn.Style = "flex:1;min-width:0;height:22px;padding:0 4px;gap:3px;";
+            jumpBtn.Attributes["data-slot"] = "debug-breakpoint-jump";
+
+            var rowChildren = new NodeList { toggleBtn, dot, jumpBtn };
+
+            if (!string.IsNullOrWhiteSpace(bp.Condition))
+            {
+                var condBadge = new Div
+                {
+                    Class = "wb-debug-bp-badge wb-debug-bp-badge-cond",
+                    Children = [new Text("cond")],
+                };
+                condBadge.Attributes["data-slot"] = "debug-breakpoint-badge-cond";
+                condBadge.Attributes["title"] = $"条件: {bp.Condition}";
+                rowChildren.Add(condBadge);
+            }
+            if (!string.IsNullOrWhiteSpace(bp.HitCondition))
+            {
+                var hitBadge = new Div
+                {
+                    Class = "wb-debug-bp-badge wb-debug-bp-badge-hit",
+                    Children = [new Text("hit")],
+                };
+                hitBadge.Attributes["data-slot"] = "debug-breakpoint-badge-hit";
+                hitBadge.Attributes["title"] = $"命中次数: {bp.HitCondition}";
+                rowChildren.Add(hitBadge);
+            }
+            if (!string.IsNullOrWhiteSpace(bp.LogMessage))
+            {
+                var logBadge = new Div
+                {
+                    Class = "wb-debug-bp-badge wb-debug-bp-badge-log",
+                    Children = [new Text("log")],
+                };
+                logBadge.Attributes["data-slot"] = "debug-breakpoint-badge-log";
+                logBadge.Attributes["title"] = $"日志点: {bp.LogMessage}";
+                rowChildren.Add(logBadge);
+            }
+
+            var editBtn = DebugMiniButton(
+                $"编辑断点条件/命中次数/日志点 {fileName}:{displayLine}",
+                ArcIcons.Pencil,
+                () => owner.BeginEditBreakpointOnUi(capturedBp),
+                "debug-breakpoint-edit",
+                disabled: false);
+            rowChildren.Add(editBtn);
+
+            var removeBtn = DebugMiniButton(
+                $"移除断点 {fileName}:{displayLine}",
+                ArcIcons.X,
+                () => owner.TriggerRemoveBreakpointFromUi(capturedPath, capturedLine),
+                "debug-breakpoint-remove",
+                disabled: false);
+            rowChildren.Add(removeBtn);
+
+            var row = new Div
+            {
+                Key = $"bp:{bp.Id}",
+                Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding:0 8px 0 14px;gap:4px;min-width:0;",
+                Children = rowChildren,
+            };
+            row.Attributes["data-slot"] = "debug-breakpoint-row";
+            row.Attributes["data-line"] = displayLine.ToString(CultureInfo.InvariantCulture);
+            row.Attributes["data-enabled"] = bp.Enabled ? "true" : "false";
+            body.Add(row);
+
+            if (isEditing)
+            {
+                var condInput = new AwA.Arc.Input
+                {
+                    Size = ControlSize.Small,
+                    Value = editCond,
+                    Placeholder = "条件表达式 (如 x > 10)",
+                    ValueChanged = owner.SetDebugEditBpConditionOnUi,
+                    OnSubmit = _ => owner.CommitEditBreakpointOnUi(capturedPath, capturedLine),
+                    Rest = new AttributeDictionary { ["data-slot"] = "debug-bp-input-condition" },
+                };
+                var hitInput = new AwA.Arc.Input
+                {
+                    Size = ControlSize.Small,
+                    Value = editHit,
+                    Placeholder = "命中次数 (如 3 或 >= 2)",
+                    ValueChanged = owner.SetDebugEditBpHitConditionOnUi,
+                    OnSubmit = _ => owner.CommitEditBreakpointOnUi(capturedPath, capturedLine),
+                    Rest = new AttributeDictionary { ["data-slot"] = "debug-bp-input-hit" },
+                };
+                var logInput = new AwA.Arc.Input
+                {
+                    Size = ControlSize.Small,
+                    Value = editLog,
+                    Placeholder = "日志点消息 (如 value={x})",
+                    ValueChanged = owner.SetDebugEditBpLogMessageOnUi,
+                    OnSubmit = _ => owner.CommitEditBreakpointOnUi(capturedPath, capturedLine),
+                    Rest = new AttributeDictionary { ["data-slot"] = "debug-bp-input-log" },
+                };
+                var saveBtn = CreateActionButton(
+                    "保存断点条件",
+                    "wb-ext-btn wb-ext-btn-primary",
+                    () => owner.CommitEditBreakpointOnUi(capturedPath, capturedLine),
+                    disabled: false,
+                    new Text("保存"));
+                saveBtn.Attributes["data-slot"] = "debug-breakpoint-editor-save";
+                var cancelBtn = CreateActionButton(
+                    "取消编辑",
+                    "wb-ext-btn",
+                    owner.CancelEditBreakpointOnUi,
+                    disabled: false,
+                    new Text("取消"));
+                cancelBtn.Attributes["data-slot"] = "debug-breakpoint-editor-cancel";
+
+                var editorBox = new Div
+                {
+                    Key = $"bp-edit:{bp.Id}",
+                    Class = "wb-debug-bp-editor",
+                    OnKeyDownCapture = e =>
+                    {
+                        if (e.PhysicalKey == PhysicalKey.Escape)
+                        {
+                            e.PreventDefault();
+                            e.StopPropagation();
+                            owner.CancelEditBreakpointOnUi();
+                        }
+                    },
+                    Children =
+                    [
+                        condInput,
+                        hitInput,
+                        logInput,
+                        new Div
+                        {
+                            Style = "display:flex;flex-direction:row;justify-content:flex-end;gap:4px;margin-top:2px;",
+                            Children = [cancelBtn, saveBtn],
+                        },
+                    ],
+                };
+                editorBox.Attributes["data-slot"] = "debug-breakpoint-editor";
+                body.Add(editorBox);
+            }
+        }
+    }
+
+    private static Node BuildFeedbackBanner(Workbench owner, string message, Action? onDismiss)
+    {
+        _ = owner.WorkspaceTrustRevisionState.Value;
+        bool isInstallingNetCoreDbg = owner.IsInstallingNetCoreDbgState.Value;
+        var installProgress = owner.NetCoreDbgInstallProgressState.Value;
+
+        var topChildren = new NodeList
+        {
+            Workbench.Glyph(ArcIcons.CircleAlert, 13),
+            new Text(message) { Style = "flex:1;min-width:0;" },
+        };
+        if (onDismiss is not null)
+        {
+            topChildren.Add(DebugMiniButton("关闭提示", ArcIcons.X, onDismiss, "debug-feedback-dismiss", disabled: false));
+        }
+
+        var bannerChildren = new NodeList
+        {
+            new Div
+            {
+                Style = "display:flex;flex-direction:row;align-items:flex-start;gap:6px;min-width:0;",
+                Children = topChildren,
+            },
+        };
+
+        if (isInstallingNetCoreDbg && !string.IsNullOrWhiteSpace(installProgress))
+        {
+            var progressText = new Text(installProgress!)
+            {
+                Style = "font-size:11px;color:#9cdcfe;line-height:1.35;white-space:normal;",
+            };
+            progressText.Attributes["data-slot"] = "debug-install-netcoredbg-progress";
+            bannerChildren.Add(progressText);
+        }
+
+        if (!owner.IsWorkspaceTrusted && !string.IsNullOrWhiteSpace(owner.GetCurrentWorkspaceTrustRoot()))
+        {
+            var trustBtn = CreateActionButton(
+                "信任当前工作区以启用调试",
+                "wb-ext-btn wb-ext-btn-primary",
+                () => owner.OpenWorkspaceTrustPromptOnUi(
+                    actionReason: "启动调试适配器与 preLaunchTask 需要受信任的工作区。",
+                    onTrustedAction: owner.TriggerStartDebuggingFromUi),
+                disabled: false,
+                Workbench.Glyph(ArcIcons.ShieldCheck, 12),
+                new Text("信任此工作区"));
+            trustBtn.Style = "height:22px;padding:0 8px;gap:5px;align-self:flex-start;";
+            trustBtn.Attributes["data-slot"] = "debug-trust-workspace-btn";
+            bannerChildren.Add(trustBtn);
+        }
+        else if (owner.IsWorkspaceTrusted)
+        {
+            if (message.Contains("未找到可用的调试配置", StringComparison.Ordinal))
+            {
+                var createBtn = CreateActionButton(
+                    "一键创建 .vscode/launch.json",
+                    "wb-ext-btn wb-ext-btn-primary",
+                    owner.TriggerCreateOrAddLaunchConfigFromUi,
+                    disabled: false,
+                    Workbench.Glyph(ArcIcons.FilePlus, 12),
+                    new Text("一键创建 launch.json"));
+                createBtn.Style = "height:22px;padding:0 8px;gap:5px;align-self:flex-start;";
+                createBtn.Attributes["data-slot"] = "debug-banner-create-launch-btn";
+                bannerChildren.Add(createBtn);
+            }
+            else if (message.Contains("netcoredbg", StringComparison.OrdinalIgnoreCase))
+            {
+                var actionButtons = new NodeList();
+                var installBtn = CreateActionButton(
+                    isInstallingNetCoreDbg
+                        ? "正在下载安装 Samsung netcoredbg…"
+                        : "自动下载安装 Samsung netcoredbg 到 ~/.awacode/tools/netcoredbg 并启动调试",
+                    "wb-ext-btn wb-ext-btn-primary",
+                    () => owner.TriggerInstallNetCoreDbgFromUi(autoStartDebugAfterInstall: true),
+                    disabled: isInstallingNetCoreDbg,
+                    Workbench.Glyph(isInstallingNetCoreDbg ? ArcIcons.LoaderCircle : ArcIcons.Download, 12),
+                    new Text(isInstallingNetCoreDbg ? "正在下载安装 netcoredbg…" : "一键下载安装 netcoredbg 并调试"));
+                installBtn.Style = isInstallingNetCoreDbg
+                    ? "height:22px;padding:0 8px;gap:5px;opacity:0.7;cursor:default;"
+                    : "height:22px;padding:0 8px;gap:5px;";
+                installBtn.Attributes["data-slot"] = "debug-install-netcoredbg-btn";
+                actionButtons.Add(installBtn);
+
+                if (owner.HasWorkspaceLaunchJsonFile)
+                {
+                    var openLaunchBtn = CreateActionButton(
+                        "打开 .vscode/launch.json",
+                        "wb-ext-btn",
+                        owner.TriggerOpenExistingLaunchJsonFromUi,
+                        disabled: false,
+                        Workbench.Glyph(ArcIcons.FileCode, 12),
+                        new Text("打开 launch.json"));
+                    openLaunchBtn.Style = "height:22px;padding:0 8px;gap:5px;";
+                    openLaunchBtn.Attributes["data-slot"] = "debug-banner-open-launch-btn";
+                    actionButtons.Add(openLaunchBtn);
+                }
+
+                bannerChildren.Add(new Div
+                {
+                    Style = "display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px;",
+                    Children = actionButtons,
+                });
+            }
+            else if ((message.Contains("debuggerPath", StringComparison.OrdinalIgnoreCase) ||
+                      message.Contains("launch.json", StringComparison.OrdinalIgnoreCase)) &&
+                     owner.HasWorkspaceLaunchJsonFile)
+            {
+                var openLaunchBtn = CreateActionButton(
+                    "打开 .vscode/launch.json",
+                    "wb-ext-btn",
+                    owner.TriggerOpenExistingLaunchJsonFromUi,
+                    disabled: false,
+                    Workbench.Glyph(ArcIcons.FileCode, 12),
+                    new Text("打开 launch.json"));
+                openLaunchBtn.Style = "height:22px;padding:0 8px;gap:5px;align-self:flex-start;";
+                openLaunchBtn.Attributes["data-slot"] = "debug-banner-open-launch-btn";
+                bannerChildren.Add(openLaunchBtn);
+            }
+        }
+
+        var banner = new Div
+        {
+            Style = "display:flex;flex-direction:column;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:#3e1f1e;border:1px solid #7a3432;color:#ffb8b3;font-size:11px;line-height:1.35;",
+            Children = bannerChildren,
+        };
+        banner.Attributes["data-slot"] = "debug-feedback";
+        return banner;
+    }
+
+    private static Node BuildGroupHeader(
+        string slot,
+        string title,
+        int? count,
+        bool expanded,
+        string badgeClass,
+        string badgeSlot,
+        Action onToggle,
+        params Node[] trailingActions)
+    {
+        var chevron = new Svg(ArcIcons.ChevronRight)
+        {
+            Style = WorkbenchMotion.ChevronStyle(expanded, 14, ArcThemeManager.MotionLevel),
+        };
+        var toggleChildren = new NodeList
+        {
+            chevron,
+            new Text(title) { Class = "wb-truncate", Style = "font-size:11px;font-weight:600;color:#cccccc;" },
+        };
+
+        if (count.HasValue)
+        {
+            var badge = new Div
+            {
+                Class = badgeClass,
+                Children = [new Text(count.Value.ToString(CultureInfo.InvariantCulture))],
+            };
+            badge.Attributes["data-slot"] = badgeSlot;
+            toggleChildren.Add(badge);
+        }
+
+        var toggleBtn = Workbench.ActionButton(
+            title,
+            "wb-scm-group-toggle",
+            onToggle,
+            [.. toggleChildren]);
+        toggleBtn.Style = "flex:1;min-width:0;height:22px;padding:0 4px 0 6px;gap:4px;";
+        toggleBtn.Attributes["aria-expanded"] = expanded ? "true" : "false";
+
+        var children = new NodeList { toggleBtn };
+        for (int i = 0; i < trailingActions.Length; i++)
+            children.Add(trailingActions[i]);
+
+        var header = new Div
+        {
+            Class = "wb-scm-group-header",
+            Style = "display:flex;flex-direction:row;align-items:center;height:24px;padding-right:6px;margin-top:4px;border-top:1px solid #242424;min-width:0;",
+            Children = children,
+        };
+        header.Attributes["data-slot"] = slot;
+        header.Attributes["data-expanded"] = expanded ? "true" : "false";
+        return header;
+    }
+
+    private static Node DebugTool(string label, SvgDocument icon, Action click, string slot, bool disabled)
+    {
+        var btn = CreateActionButton(label, "wb-tool", click, disabled, Workbench.Glyph(icon));
+        if (disabled)
+            btn.Style = "opacity:0.45;cursor:default;";
+        btn.Attributes["data-slot"] = slot;
+        return new Tooltip
+        {
+            Key = slot,
+            Content = label,
+            Side = Side.Bottom,
+            Children = [btn],
+        };
+    }
+
+    private static Node ToolbarButton(
+        string label,
+        SvgDocument icon,
+        string iconColor,
+        Action click,
+        string slot,
+        bool disabled)
+    {
+        var glyph = Workbench.Glyph(icon, 14);
+        glyph.Style = $"width:14px;height:14px;flex-shrink:0;pointer-events:none;color:{(disabled ? "#6e6e6e" : iconColor)};";
+
+        var btn = CreateActionButton(label, "wb-tool", click, disabled, glyph);
+        btn.Style = disabled
+            ? "width:24px;height:22px;opacity:0.4;cursor:default;"
+            : "width:24px;height:22px;";
+        btn.Attributes["data-slot"] = slot;
+        return new Tooltip
+        {
+            Key = slot,
+            Content = label,
+            Side = Side.Bottom,
+            Children = [btn],
+        };
+    }
+
+    private static Button DebugMiniButton(string label, SvgDocument icon, Action click, string slot, bool disabled)
+    {
+        var btn = CreateActionButton(label, "wb-tool", click, disabled, Workbench.Glyph(icon, 13));
+        btn.Style = disabled
+            ? "width:20px;height:20px;opacity:0.45;cursor:default;"
+            : "width:20px;height:20px;";
+        btn.Attributes["data-slot"] = slot;
+        return btn;
+    }
+
+    private static Button CreateActionButton(string label, string cls, Action onClick, bool disabled, params Node[] children)
+    {
+        var button = new Button
+        {
+            Class = "wb-button " + cls,
+            Disabled = disabled,
+            OnClick = _ =>
+            {
+                if (!disabled)
+                    onClick();
+            },
+            Children = [.. children],
+        };
+        button.Attributes["type"] = "button";
+        button.Attributes["title"] = label;
+        button.Attributes["aria-label"] = label;
+        if (disabled)
+            button.Attributes["aria-disabled"] = "true";
+        return button;
+    }
+}

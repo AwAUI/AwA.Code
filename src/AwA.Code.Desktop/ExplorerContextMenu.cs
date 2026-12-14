@@ -1,0 +1,894 @@
+using System.Globalization;
+using AwA.Arc;
+using AwA.Code.Core;
+using AwAUI;
+using AwAUI.Platform;
+using AwAUI.UI;
+using Button = AwAUI.UI.Button;
+using Text = AwAUI.UI.Text;
+
+namespace AwA.Code.Desktop;
+
+internal enum ExplorerOrTabContextMenuKind
+{
+    ExplorerFile = 0,
+    ExplorerFolder = 1,
+    ExplorerWorkspaceRoot = 2,
+    ExplorerEmptyArea = 3,
+    EditorTab = 4,
+}
+
+internal sealed record ExplorerContextMenuItem(
+    string Id,
+    string Label,
+    bool IsSeparator = false,
+    bool IsDisabled = false,
+    string? ShortcutText = null,
+    Action? Invoke = null)
+{
+    public bool IsSelectable => !IsSeparator && !IsDisabled;
+
+    public static ExplorerContextMenuItem Separator(string key) =>
+        new(key, string.Empty, IsSeparator: true);
+}
+
+internal sealed record ExplorerOrTabContextMenuSession(
+    ExplorerOrTabContextMenuKind Kind,
+    string? TargetPath,
+    Point Anchor,
+    Element? PreviousFocus,
+    IReadOnlyList<ExplorerContextMenuItem> Items);
+
+public sealed partial class Workbench
+{
+    private readonly State<ExplorerOrTabContextMenuSession?> explorerOrTabContextMenu =
+        new((ExplorerOrTabContextMenuSession?)null);
+
+    private bool explorerContextMenuHostedByRoot;
+    private bool explorerContextMenuHostedByExternalHarness;
+
+    public bool IsExplorerOrTabContextMenuOpen => explorerOrTabContextMenu.Peek() is not null;
+
+    internal State<ExplorerOrTabContextMenuSession?> ExplorerOrTabContextMenuState => explorerOrTabContextMenu;
+
+    internal void CloseExplorerOrTabContextMenuOnUi() =>
+        CloseExplorerOrTabContextMenuCoreOnUi(restoreFocus: true);
+
+    internal void CloseExplorerOrTabContextMenuCoreOnUi(bool restoreFocus)
+    {
+        if (!uiDispatcher.CheckAccess() && IsMounted)
+        {
+            Post(() => CloseExplorerOrTabContextMenuCoreOnUi(restoreFocus));
+            return;
+        }
+
+        var currentSession = explorerOrTabContextMenu.Peek();
+        if (currentSession is null)
+            return;
+
+        explorerOrTabContextMenu.Value = null;
+
+        if (restoreFocus &&
+            prompt.Peek() is null &&
+            trustPrompt.Peek() is null &&
+            !IsWorkspaceTrustPromptOpenOnUi &&
+            quickPick.Peek() is null &&
+            !palette.Peek() &&
+            !settingsModalOpen.Peek())
+        {
+            if (currentSession.PreviousFocus is { IsAttached: true } previous)
+                previous.Focus();
+        }
+    }
+
+    internal void OpenExplorerContextMenuOnUi(
+        string targetPath,
+        bool isDirectory,
+        bool isWorkspaceRoot,
+        bool isEmptyArea,
+        Point anchor)
+    {
+        if (!uiDispatcher.CheckAccess() && IsMounted)
+        {
+            Post(() => OpenExplorerContextMenuOnUi(targetPath, isDirectory, isWorkspaceRoot, isEmptyArea, anchor));
+            return;
+        }
+
+        EnsureSettingsAndExplorerLifecycleHooked();
+        CloseEditorContextMenu(restoreFocus: false);
+        CloseManageMenuOnUi();
+
+        var effectivePath = string.IsNullOrWhiteSpace(targetPath) ? folder.Peek() : targetPath;
+        var kind = isEmptyArea
+            ? ExplorerOrTabContextMenuKind.ExplorerEmptyArea
+            : isWorkspaceRoot
+                ? ExplorerOrTabContextMenuKind.ExplorerWorkspaceRoot
+                : isDirectory
+                    ? ExplorerOrTabContextMenuKind.ExplorerFolder
+                    : ExplorerOrTabContextMenuKind.ExplorerFile;
+
+        var items = BuildExplorerContextMenuItems(kind, effectivePath);
+        var previousFocus = Root?.FocusManager.FocusedElement;
+        explorerOrTabContextMenu.Value = new ExplorerOrTabContextMenuSession(
+            Kind: kind,
+            TargetPath: effectivePath,
+            Anchor: anchor,
+            PreviousFocus: previousFocus,
+            Items: items);
+    }
+
+    internal void OpenTabContextMenuOnUi(EditorTab tab, Point anchor)
+    {
+        ArgumentNullException.ThrowIfNull(tab);
+
+        if (!uiDispatcher.CheckAccess() && IsMounted)
+        {
+            Post(() => OpenTabContextMenuOnUi(tab, anchor));
+            return;
+        }
+
+        if (tab.Session.IsDisposed || !tabs.Peek().Contains(tab))
+            return;
+
+        EnsureSettingsAndExplorerLifecycleHooked();
+        CloseEditorContextMenu(restoreFocus: false);
+        CloseManageMenuOnUi();
+
+        var items = BuildTabContextMenuItems(tab);
+        var previousFocus = Root?.FocusManager.FocusedElement;
+        explorerOrTabContextMenu.Value = new ExplorerOrTabContextMenuSession(
+            Kind: ExplorerOrTabContextMenuKind.EditorTab,
+            TargetPath: tab.Document.Path,
+            Anchor: anchor,
+            PreviousFocus: previousFocus,
+            Items: items);
+    }
+
+    internal void MarkExplorerContextMenuHostedByWorkbenchRootOnUi()
+    {
+        explorerContextMenuHostedByRoot = true;
+    }
+
+    internal Node? RenderExplorerAndTabContextMenuOverlayForWorkbenchRootOnUi()
+    {
+        explorerContextMenuHostedByRoot = true;
+        if (explorerContextMenuHostedByExternalHarness)
+            return null;
+        return RenderExplorerAndTabContextMenuOverlayCoreOnUi();
+    }
+
+    internal Node? RenderExplorerAndTabContextMenuOverlayOnUi()
+    {
+        explorerContextMenuHostedByRoot = true;
+        explorerContextMenuHostedByExternalHarness = true;
+        return RenderExplorerAndTabContextMenuOverlayCoreOnUi();
+    }
+
+    internal Node? RenderExplorerAndTabContextMenuOverlayFallbackForExplorerOnUi()
+    {
+        if (explorerContextMenuHostedByRoot)
+            return null;
+        return RenderExplorerAndTabContextMenuOverlayCoreOnUi();
+    }
+
+    private Node? RenderExplorerAndTabContextMenuOverlayCoreOnUi()
+    {
+        if (explorerOrTabContextMenu.Value is not { } session)
+            return null;
+
+        return new ExplorerAndTabContextMenuOverlay(this, session)
+        {
+            Key = session,
+        };
+    }
+
+    private IReadOnlyList<ExplorerContextMenuItem> BuildExplorerContextMenuItems(
+        ExplorerOrTabContextMenuKind kind,
+        string targetPath)
+    {
+        bool isMac = OperatingSystem.IsMacOS();
+        var revealOsLabel = isMac ? "在访达中显示" : "在文件资源管理器中显示";
+        var findInFolderShortcut = isMac ? "⇧⌥F" : "Ctrl+Shift+F";
+        var cutShortcut = isMac ? "⌘X" : "Ctrl+X";
+        var copyShortcut = isMac ? "⌘C" : "Ctrl+C";
+        var pasteShortcut = isMac ? "⌘V" : "Ctrl+V";
+        var copyPathShortcut = isMac ? "⌥⌘C" : "Shift+Alt+C";
+        var copyRelPathShortcut = isMac ? "⇧⌥⌘C" : "Ctrl+K Ctrl+Shift+C";
+        var deleteShortcut = isMac ? "⌘⌫" : "Delete";
+
+        bool hasWorkspace = !string.IsNullOrWhiteSpace(TryResolveActiveWorkspaceRoot());
+        bool hasClipboard = HasExplorerFileClipboard;
+        var items = new List<ExplorerContextMenuItem>(18);
+
+        switch (kind)
+        {
+            case ExplorerOrTabContextMenuKind.ExplorerEmptyArea:
+            {
+                var rootDir = TryResolveActiveWorkspaceRoot() ?? targetPath;
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.newFile",
+                    "新建文件...",
+                    IsDisabled: !hasWorkspace,
+                    Invoke: () => StartInlineExplorerCreateOnUi(isFolder: false, targetDirectory: null)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.newFolder",
+                    "新建文件夹...",
+                    IsDisabled: !hasWorkspace,
+                    Invoke: () => StartInlineExplorerCreateOnUi(isFolder: true, targetDirectory: null)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.paste",
+                    "粘贴",
+                    IsDisabled: !hasWorkspace || !hasClipboard,
+                    ShortcutText: pasteShortcut,
+                    Invoke: () => TriggerPasteExplorerFileClipboardOnUi(rootDir)));
+                items.Add(ExplorerContextMenuItem.Separator("sep.empty.1"));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.refresh",
+                    "刷新资源管理器",
+                    IsDisabled: !hasWorkspace,
+                    Invoke: () =>
+                    {
+                        var ws = folder.Peek();
+                        if (!string.IsNullOrWhiteSpace(ws))
+                            LoadWorkspace(ws);
+                    }));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.collapseAll",
+                    "全部折叠",
+                    IsDisabled: !hasWorkspace,
+                    Invoke: CollapseAllExplorerDirectoriesOnUi));
+                break;
+            }
+
+            case ExplorerOrTabContextMenuKind.ExplorerWorkspaceRoot:
+            case ExplorerOrTabContextMenuKind.ExplorerFolder:
+            {
+                bool isRoot = kind == ExplorerOrTabContextMenuKind.ExplorerWorkspaceRoot;
+                string? createTargetDir = isRoot ? null : targetPath;
+
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.newFile",
+                    "新建文件...",
+                    IsDisabled: !hasWorkspace,
+                    Invoke: () => StartInlineExplorerCreateOnUi(isFolder: false, targetDirectory: createTargetDir)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.newFolder",
+                    "新建文件夹...",
+                    IsDisabled: !hasWorkspace,
+                    Invoke: () => StartInlineExplorerCreateOnUi(isFolder: true, targetDirectory: createTargetDir)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.findInFolder",
+                    "在文件夹中查找...",
+                    IsDisabled: !hasWorkspace,
+                    ShortcutText: findInFolderShortcut,
+                    Invoke: () => FindInFolderOnUi(targetPath)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.openInTerminal",
+                    "在集成终端中打开",
+                    IsDisabled: !hasWorkspace,
+                    Invoke: () => OpenDirectoryInIntegratedTerminalOnUi(targetPath)));
+                items.Add(ExplorerContextMenuItem.Separator("sep.folder.1"));
+
+                if (!isRoot)
+                {
+                    items.Add(new ExplorerContextMenuItem(
+                        "explorer.cut",
+                        "剪切",
+                        ShortcutText: cutShortcut,
+                        Invoke: () => SetExplorerFileClipboardOnUi(targetPath, isCut: true)));
+                    items.Add(new ExplorerContextMenuItem(
+                        "explorer.copy",
+                        "复制",
+                        ShortcutText: copyShortcut,
+                        Invoke: () => SetExplorerFileClipboardOnUi(targetPath, isCut: false)));
+                }
+
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.paste",
+                    "粘贴",
+                    IsDisabled: !hasClipboard,
+                    ShortcutText: pasteShortcut,
+                    Invoke: () => TriggerPasteExplorerFileClipboardOnUi(targetPath)));
+                items.Add(ExplorerContextMenuItem.Separator("sep.folder.2"));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.copyPath",
+                    "复制路径",
+                    ShortcutText: copyPathShortcut,
+                    Invoke: () => CopyPathToClipboardOnUi(targetPath, relative: false)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.copyRelativePath",
+                    "复制相对路径",
+                    ShortcutText: copyRelPathShortcut,
+                    Invoke: () => CopyPathToClipboardOnUi(targetPath, relative: true)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.revealInOs",
+                    revealOsLabel,
+                    Invoke: () => RevealInOsFileManagerOnUi(targetPath)));
+
+                if (!isRoot)
+                {
+                    items.Add(ExplorerContextMenuItem.Separator("sep.folder.3"));
+                    items.Add(new ExplorerContextMenuItem(
+                        "explorer.rename",
+                        "重命名",
+                        ShortcutText: "F2",
+                        Invoke: () => StartInlineExplorerRenameOnUi(targetPath)));
+                    items.Add(new ExplorerContextMenuItem(
+                        "explorer.delete",
+                        "删除",
+                        ShortcutText: deleteShortcut,
+                        Invoke: () => TriggerDeleteWorkspaceEntryOnUi(targetPath, isDirectory: true)));
+                }
+                break;
+            }
+
+            case ExplorerOrTabContextMenuKind.ExplorerFile:
+            {
+                var parentDir = Path.GetDirectoryName(targetPath) ?? folder.Peek();
+                var selectedForCompare = selectedFileForComparePath.Peek();
+                bool canCompareWithSelected = !string.IsNullOrWhiteSpace(selectedForCompare) &&
+                    File.Exists(selectedForCompare) &&
+                    !Documents.PathComparer.Equals(Path.GetFullPath(selectedForCompare), Path.GetFullPath(targetPath));
+
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.open",
+                    "打开",
+                    Invoke: () => OpenFileFromExplorerMenuOnUi(targetPath)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.openToSide",
+                    "在侧边打开",
+                    Invoke: () => OpenFileToSideOnUi(targetPath)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.selectForCompare",
+                    "选择以进行比较",
+                    Invoke: () => SelectFileForCompareOnUi(targetPath)));
+
+                if (canCompareWithSelected)
+                {
+                    items.Add(new ExplorerContextMenuItem(
+                        "explorer.compareWithSelected",
+                        "与已选项目进行比较",
+                        Invoke: () => CompareFileWithSelectedOnUi(targetPath)));
+                }
+
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.openInTerminal",
+                    "在集成终端中打开",
+                    IsDisabled: !hasWorkspace,
+                    Invoke: () => OpenDirectoryInIntegratedTerminalOnUi(parentDir)));
+                items.Add(ExplorerContextMenuItem.Separator("sep.file.1"));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.cut",
+                    "剪切",
+                    ShortcutText: cutShortcut,
+                    Invoke: () => SetExplorerFileClipboardOnUi(targetPath, isCut: true)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.copy",
+                    "复制",
+                    ShortcutText: copyShortcut,
+                    Invoke: () => SetExplorerFileClipboardOnUi(targetPath, isCut: false)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.paste",
+                    "粘贴",
+                    IsDisabled: !hasClipboard,
+                    ShortcutText: pasteShortcut,
+                    Invoke: () => TriggerPasteExplorerFileClipboardOnUi(parentDir)));
+                items.Add(ExplorerContextMenuItem.Separator("sep.file.2"));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.copyPath",
+                    "复制路径",
+                    ShortcutText: copyPathShortcut,
+                    Invoke: () => CopyPathToClipboardOnUi(targetPath, relative: false)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.copyRelativePath",
+                    "复制相对路径",
+                    ShortcutText: copyRelPathShortcut,
+                    Invoke: () => CopyPathToClipboardOnUi(targetPath, relative: true)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.revealInOs",
+                    revealOsLabel,
+                    Invoke: () => RevealInOsFileManagerOnUi(targetPath)));
+                items.Add(ExplorerContextMenuItem.Separator("sep.file.3"));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.rename",
+                    "重命名",
+                    ShortcutText: "F2",
+                    Invoke: () => StartInlineExplorerRenameOnUi(targetPath)));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.delete",
+                    "删除",
+                    ShortcutText: deleteShortcut,
+                    Invoke: () => TriggerDeleteWorkspaceEntryOnUi(targetPath, isDirectory: false)));
+                break;
+            }
+        }
+
+        return items;
+    }
+
+    private IReadOnlyList<ExplorerContextMenuItem> BuildTabContextMenuItems(EditorTab tab)
+    {
+        bool isMac = OperatingSystem.IsMacOS();
+        var closeShortcut = isMac ? "⌘W" : "Ctrl+W";
+        var copyPathShortcut = isMac ? "⌥⌘C" : "Shift+Alt+C";
+        var copyRelPathShortcut = isMac ? "⇧⌥⌘C" : "Ctrl+K Ctrl+Shift+C";
+        var revealOsLabel = isMac ? "在访达中显示" : "在文件资源管理器中显示";
+
+        var group = tab.Group;
+        var groupTabs = tabs.Peek().Where(t => t.Group == group).ToArray();
+        var tabIndex = Array.IndexOf(groupTabs, tab);
+        bool hasOthers = groupTabs.Length > 1;
+        bool hasToRight = tabIndex >= 0 && tabIndex + 1 < groupTabs.Length;
+        bool hasSaved = groupTabs.Any(t => !t.Session.IsDisposed && !t.Document.Dirty);
+        bool canRevealInExplorer = IsPathInsideActiveWorkspace(tab.Document.Path);
+        bool canSplit = groups.Peek().Length < 8;
+        var filePath = tab.Document.Path;
+
+        return
+        [
+            new ExplorerContextMenuItem(
+                "tab.close",
+                "关闭",
+                ShortcutText: closeShortcut,
+                Invoke: () => _ = CloseTabCore(tab, discard: false)),
+            new ExplorerContextMenuItem(
+                "tab.closeOthers",
+                "关闭其他",
+                IsDisabled: !hasOthers,
+                Invoke: () => CloseOtherTabsOnUi(tab)),
+            new ExplorerContextMenuItem(
+                "tab.closeToRight",
+                "关闭右侧",
+                IsDisabled: !hasToRight,
+                Invoke: () => CloseTabsToRightOnUi(tab)),
+            new ExplorerContextMenuItem(
+                "tab.closeSaved",
+                "关闭已保存",
+                IsDisabled: !hasSaved,
+                Invoke: () => CloseSavedTabsInGroupOnUi(group)),
+            new ExplorerContextMenuItem(
+                "tab.closeAll",
+                "全部关闭",
+                Invoke: () => CloseAllTabsInGroupOnUi(group)),
+            ExplorerContextMenuItem.Separator("sep.tab.1"),
+            new ExplorerContextMenuItem(
+                "tab.copyPath",
+                "复制路径",
+                ShortcutText: copyPathShortcut,
+                Invoke: () => CopyPathToClipboardOnUi(filePath, relative: false)),
+            new ExplorerContextMenuItem(
+                "tab.copyRelativePath",
+                "复制相对路径",
+                ShortcutText: copyRelPathShortcut,
+                Invoke: () => CopyPathToClipboardOnUi(filePath, relative: true)),
+            new ExplorerContextMenuItem(
+                "tab.revealInOs",
+                revealOsLabel,
+                Invoke: () => RevealInOsFileManagerOnUi(filePath)),
+            new ExplorerContextMenuItem(
+                "tab.revealInExplorer",
+                "在资源管理器中显示",
+                IsDisabled: !canRevealInExplorer,
+                Invoke: () => RevealFileInExplorerOnUi(filePath)),
+            ExplorerContextMenuItem.Separator("sep.tab.2"),
+            new ExplorerContextMenuItem(
+                "tab.splitRight",
+                "向右拆分",
+                IsDisabled: !canSplit,
+                Invoke: () => SplitTabRightOnUi(tab)),
+            new ExplorerContextMenuItem(
+                "tab.splitDown",
+                "向下拆分",
+                IsDisabled: !canSplit,
+                Invoke: () => SplitTabDownOnUi(tab)),
+        ];
+    }
+}
+
+/// <summary>
+/// VS Code Dark Modern context menu overlay shared by Explorer rows/blank area and Editor tabs.
+/// Supports full keyboard navigation (ArrowUp/ArrowDown/Home/End/Enter/Space/Escape), outside-click
+/// dismissal, and viewport edge clamping.
+/// </summary>
+internal sealed class ExplorerAndTabContextMenuOverlay(
+    Workbench owner,
+    ExplorerOrTabContextMenuSession session) : Component
+{
+    private readonly Ref<Element> menuRef = new();
+    private readonly State<int> activeIndex = new(FirstSelectableIndex(session.Items));
+    private Workbench owner = owner;
+    private ExplorerOrTabContextMenuSession session = session;
+
+    protected override bool CanAdoptProps(Component other) =>
+        other is ExplorerAndTabContextMenuOverlay o &&
+        ReferenceEquals(owner, o.owner) &&
+        ReferenceEquals(session, o.session);
+
+    protected override void AdoptProps(Component other)
+    {
+        var next = (ExplorerAndTabContextMenuOverlay)other;
+        owner = next.owner;
+        session = next.session;
+    }
+
+    protected override void OnMount() => menuRef.Current?.Focus();
+
+    private static int FirstSelectableIndex(IReadOnlyList<ExplorerContextMenuItem> items)
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i].IsSelectable)
+                return i;
+        }
+        return -1;
+    }
+
+    private static int LastSelectableIndex(IReadOnlyList<ExplorerContextMenuItem> items)
+    {
+        for (int i = items.Count - 1; i >= 0; i--)
+        {
+            if (items[i].IsSelectable)
+                return i;
+        }
+        return -1;
+    }
+
+    private static int MoveSelectable(IReadOnlyList<ExplorerContextMenuItem> items, int current, int delta)
+    {
+        if (items.Count == 0)
+            return -1;
+
+        int start = current < 0 || current >= items.Count
+            ? (delta > 0 ? -1 : 0)
+            : current;
+
+        for (int step = 1; step <= items.Count; step++)
+        {
+            int next = ((start + step * delta) % items.Count + items.Count) % items.Count;
+            if (items[next].IsSelectable)
+                return next;
+        }
+
+        return -1;
+    }
+
+    private void ActivateItem(ExplorerContextMenuItem item)
+    {
+        if (!item.IsSelectable)
+            return;
+
+        owner.CloseExplorerOrTabContextMenuCoreOnUi(restoreFocus: false);
+        item.Invoke?.Invoke();
+    }
+
+    private void OnKeyDown(KeyEvent e)
+    {
+        if (e.IsRepeat)
+        {
+            e.PreventDefault();
+            e.StopPropagation();
+            return;
+        }
+
+        switch (e.PhysicalKey)
+        {
+            case PhysicalKey.Escape:
+                owner.CloseExplorerOrTabContextMenuCoreOnUi(restoreFocus: true);
+                break;
+
+            case PhysicalKey.ArrowDown:
+                activeIndex.Value = MoveSelectable(session.Items, activeIndex.Peek(), +1);
+                break;
+
+            case PhysicalKey.ArrowUp:
+                activeIndex.Value = MoveSelectable(session.Items, activeIndex.Peek(), -1);
+                break;
+
+            case PhysicalKey.Home:
+                activeIndex.Value = FirstSelectableIndex(session.Items);
+                break;
+
+            case PhysicalKey.End:
+                activeIndex.Value = LastSelectableIndex(session.Items);
+                break;
+
+            case PhysicalKey.Enter:
+            case PhysicalKey.Space:
+            {
+                int idx = activeIndex.Peek();
+                if (idx >= 0 && idx < session.Items.Count)
+                    ActivateItem(session.Items[idx]);
+                break;
+            }
+
+            case PhysicalKey.Tab:
+                break;
+
+            default:
+                return;
+        }
+
+        e.PreventDefault();
+        e.StopPropagation();
+    }
+
+    protected override Node Build()
+    {
+        var rootRect = owner.Root?.RootElement?.GetBoundingClientRect();
+        double viewWidth = rootRect is { Width: > 0 } r1 ? r1.Width : 1360;
+        double viewHeight = rootRect is { Height: > 0 } r2 ? r2.Height : 840;
+
+        int sepCount = 0;
+        for (int i = 0; i < session.Items.Count; i++)
+        {
+            if (session.Items[i].IsSeparator)
+                sepCount++;
+        }
+        int actionCount = session.Items.Count - sepCount;
+
+        double menuWidth = 240;
+        double estimatedHeight = Math.Min(460, Math.Max(48, actionCount * 25 + sepCount * 7 + 12));
+        double left = Math.Clamp(session.Anchor.X, 6, Math.Max(6, viewWidth - menuWidth - 8));
+        double top = Math.Clamp(session.Anchor.Y, 6, Math.Max(6, viewHeight - estimatedHeight - 8));
+
+        int currentActive = activeIndex.Value;
+        var rows = new NodeList();
+        for (int i = 0; i < session.Items.Count; i++)
+        {
+            var item = session.Items[i];
+            if (item.IsSeparator)
+            {
+                var sep = new Div { Key = item.Id, Class = "wb-ctx-sep" };
+                sep.Attributes["data-slot"] = "explorer-context-menu-separator";
+                sep.Attributes["role"] = "separator";
+                rows.Add(sep);
+                continue;
+            }
+
+            int capturedIndex = i;
+            bool isActive = capturedIndex == currentActive && !item.IsDisabled;
+
+            var children = new NodeList
+            {
+                new Text(item.Label) { Class = "wb-truncate wb-ctx-label" },
+            };
+            if (!string.IsNullOrWhiteSpace(item.ShortcutText))
+            {
+                var shortcut = new Text(item.ShortcutText!) { Class = "wb-ctx-shortcut" };
+                shortcut.Attributes["data-slot"] = "explorer-context-menu-shortcut";
+                children.Add(shortcut);
+            }
+
+            var cls = "wb-button wb-ctx-item" +
+                (item.IsDisabled ? " wb-ctx-item-disabled" : isActive ? " wb-ctx-item-active" : "");
+
+            var btn = new Button
+            {
+                Key = $"{item.Id}:{capturedIndex}",
+                Class = cls,
+                Disabled = item.IsDisabled,
+                OnPointerEnter = _ =>
+                {
+                    if (!item.IsDisabled && activeIndex.Peek() != capturedIndex)
+                        activeIndex.Value = capturedIndex;
+                },
+                OnClick = e =>
+                {
+                    e.StopPropagation();
+                    if (!item.IsDisabled)
+                        ActivateItem(item);
+                },
+                Children = children,
+            };
+            btn.Attributes["type"] = "button";
+            btn.Attributes["role"] = "menuitem";
+            btn.Attributes["aria-label"] = item.Label;
+            btn.Attributes["title"] = item.Label;
+            btn.Attributes["data-slot"] = "explorer-context-menu-item";
+            btn.Attributes["data-action-id"] = item.Id;
+            btn.Attributes["data-disabled"] = item.IsDisabled ? "true" : "false";
+            btn.Attributes["data-active"] = isActive ? "true" : "false";
+            rows.Add(btn);
+        }
+
+        var menuKindAttr = session.Kind switch
+        {
+            ExplorerOrTabContextMenuKind.ExplorerFile => "explorer-file",
+            ExplorerOrTabContextMenuKind.ExplorerFolder => "explorer-folder",
+            ExplorerOrTabContextMenuKind.ExplorerWorkspaceRoot => "explorer-root",
+            ExplorerOrTabContextMenuKind.ExplorerEmptyArea => "explorer-empty",
+            ExplorerOrTabContextMenuKind.EditorTab => "editor-tab",
+            _ => "explorer",
+        };
+
+        var menu = new Div
+        {
+            Ref = menuRef,
+            TabIndex = 0,
+            Class = "wb-ctx-menu wb-popover-enter",
+            Style = string.Create(
+                CultureInfo.InvariantCulture,
+                $"position:fixed;left:{left:0.#}px;top:{top:0.#}px;z-index:69;min-width:220px;max-height:460px;"),
+            OnClick = e => e.StopPropagation(),
+            OnPointerDown = e => e.StopPropagation(),
+            Children = rows,
+        };
+        menu.Attributes["data-slot"] = "explorer-context-menu";
+        menu.Attributes["data-menu-kind"] = menuKindAttr;
+        menu.Attributes["role"] = "menu";
+        if (!string.IsNullOrEmpty(session.TargetPath))
+            menu.Attributes["data-target-path"] = session.TargetPath;
+
+        var backdrop = new Div
+        {
+            Class = "wb-ctx-overlay wb-ctx-backdrop",
+            Style = "position:fixed;inset:0;z-index:68;background:transparent;",
+            OnClick = _ => owner.CloseExplorerOrTabContextMenuCoreOnUi(restoreFocus: true),
+            OnPointerDown = e =>
+            {
+                if (e.Button == PointerButtons.Right)
+                {
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    owner.CloseExplorerOrTabContextMenuCoreOnUi(restoreFocus: true);
+                }
+            },
+            OnKeyDownCapture = OnKeyDown,
+            Children = [menu],
+        };
+        backdrop.Attributes["data-slot"] = "explorer-context-menu-backdrop";
+        return backdrop;
+    }
+}
+
+/// <summary>
+/// Compact dark inline rename input rendered directly in place of the target Explorer file/folder row.
+/// Pre-filled with the current entry name, supports Enter to commit via
+/// <see cref="Workbench.RenameWorkspaceEntryAsync"/>, Escape to cancel, and real-time validation feedback.
+/// </summary>
+internal sealed class ExplorerInlineRenameBar(
+    Workbench owner,
+    ExplorerInlineRenameSession session,
+    int depth) : Component
+{
+    private readonly Ref<Element> inputRef = new();
+    private Workbench owner = owner;
+    private ExplorerInlineRenameSession session = session;
+    private int depth = depth;
+
+    protected override bool CanAdoptProps(Component other) =>
+        other is ExplorerInlineRenameBar bar &&
+        ReferenceEquals(owner, bar.owner) &&
+        ReferenceEquals(session, bar.session);
+
+    protected override void AdoptProps(Component other)
+    {
+        var next = (ExplorerInlineRenameBar)other;
+        owner = next.owner;
+        session = next.session;
+        depth = next.depth;
+    }
+
+    protected override void OnMount() => inputRef.Current?.Focus();
+
+    private void OnKeyDownCapture(KeyEvent e)
+    {
+        if (e.IsRepeat)
+            return;
+
+        switch (e.PhysicalKey)
+        {
+            case PhysicalKey.Escape:
+                e.PreventDefault();
+                e.StopPropagation();
+                owner.CancelInlineExplorerRenameOnUi();
+                break;
+
+            case PhysicalKey.Enter:
+                e.PreventDefault();
+                e.StopPropagation();
+                owner.TriggerCommitInlineExplorerRenameOnUi();
+                break;
+        }
+    }
+
+    protected override Node Build()
+    {
+        var text = session.Text.Value;
+        var err = session.InlineError.Value;
+        var submitting = session.IsSubmitting.Value;
+        bool isDir = session.IsDirectory;
+
+        var inputAttrs = new AttributeDictionary
+        {
+            ["data-slot"] = "explorer-inline-rename-input",
+            ["aria-label"] = isDir ? "重命名文件夹" : "重命名文件",
+        };
+
+        var input = new AwA.Arc.Input
+        {
+            Ref = inputRef,
+            Size = ControlSize.Small,
+            Value = text,
+            Disabled = submitting,
+            Invalid = !string.IsNullOrWhiteSpace(err),
+            Placeholder = "输入新名称",
+            ValueChanged = owner.SetInlineExplorerRenameText,
+            OnSubmit = _ => owner.TriggerCommitInlineExplorerRenameOnUi(),
+            Rest = inputAttrs,
+        };
+
+        var confirmBtn = Workbench.ActionButton(
+            "确认重命名",
+            "wb-tool",
+            () =>
+            {
+                if (!submitting)
+                    owner.TriggerCommitInlineExplorerRenameOnUi();
+            },
+            Workbench.Glyph(ArcIcons.Check, 13));
+        confirmBtn.Disabled = submitting;
+        confirmBtn.Attributes["data-slot"] = "explorer-inline-rename-confirm";
+
+        var cancelBtn = Workbench.ActionButton(
+            "取消重命名",
+            "wb-tool",
+            owner.CancelInlineExplorerRenameOnUi,
+            Workbench.Glyph(ArcIcons.X, 13));
+        cancelBtn.Attributes["data-slot"] = "explorer-inline-rename-cancel";
+
+        Node icon = isDir
+            ? Workbench.Glyph(ArcIcons.Folder, 13)
+            : Workbench.FileIcon(session.OriginalName);
+
+        var barChildren = new NodeList
+        {
+            new Div
+            {
+                Style = "display:flex;flex-direction:row;align-items:center;gap:4px;min-width:0;",
+                Children =
+                [
+                    icon,
+                    new Div { Style = "flex:1;min-width:0;", Children = [input] },
+                    confirmBtn,
+                    cancelBtn,
+                ],
+            },
+        };
+
+        if (!string.IsNullOrWhiteSpace(err))
+        {
+            var errBox = new Div
+            {
+                Class = "wb-qi-validation wb-qi-validation-error",
+                Style = "padding:4px 6px;",
+                Children =
+                [
+                    Workbench.Glyph(ArcIcons.CircleAlert, 12),
+                    new Text(err!)
+                    {
+                        Class = "wb-qi-validation-text",
+                        Style = "white-space:normal;word-break:break-word;",
+                    },
+                ],
+            };
+            errBox.Attributes["data-slot"] = "explorer-inline-rename-error";
+            barChildren.Add(errBox);
+        }
+
+        int indentPx = Math.Clamp(6 + 10 * depth, 6, 80);
+        var container = new Div
+        {
+            Style = string.Create(
+                CultureInfo.InvariantCulture,
+                $"display:flex;flex-direction:column;gap:4px;padding:4px 6px 4px {indentPx}px;margin:2px 4px;border-radius:4px;background:#222223;border:1px solid #0078d4;flex-shrink:0;"),
+            OnPointerDown = e => e.StopPropagation(),
+            OnKeyDownCapture = OnKeyDownCapture,
+            Children = barChildren,
+        };
+        container.Attributes["data-slot"] = "explorer-inline-rename-bar";
+        container.Attributes["data-kind"] = isDir ? "folder" : "file";
+        container.Attributes["data-target-path"] = session.TargetPath;
+        return container;
+    }
+}

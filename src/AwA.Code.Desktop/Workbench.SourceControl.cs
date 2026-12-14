@@ -1,0 +1,2314 @@
+using System.Globalization;
+using System.Text;
+using AwA.Code.Core;
+using AwA.Code.Core.Editing;
+using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Git;
+using AwA.Code.Core.LanguageServices;
+using AwAUI.UI;
+using Text = AwAUI.UI.Text;
+
+namespace AwA.Code.Desktop;
+
+/// <summary>
+/// Distinguishes the Git comparison variants aligned with <c>design/10-scm-terminal-debug.md</c>.
+/// Unsaved working-copy comparisons (Saved ↔ Memory) remain on <see cref="Workbench"/> without querying Git.
+/// </summary>
+public enum GitDiffKind
+{
+    /// <summary>Index snapshot (left) ↔ disk working tree file (right).</summary>
+    WorkingTree = 0,
+
+    /// <summary>HEAD commit blob (left, empty before initial commit) ↔ Index snapshot (right).</summary>
+    Staged = 1,
+
+    /// <summary>Read-only merge-conflict inspection preserving Base/Ours/Theirs stages without pretending resolved.</summary>
+    Conflict = 2,
+
+    /// <summary>Read-only historical commit comparison (parent commit ↔ target commit).</summary>
+    Commit = 3,
+}
+
+/// <summary>
+/// Immutable, read-only diff model displayed by the Source Control diff view.
+/// Never mutates or pollutes any writable <see cref="WorkingCopy"/> or <see cref="EditorSession"/>.
+/// </summary>
+public sealed record GitDiffSnapshot(
+    GitDiffKind Kind,
+    string RepositoryRoot,
+    string RelativePath,
+    string FullPath,
+    string LanguageId,
+    string Title,
+    string LeftLabel,
+    string RightLabel,
+    string LeftText,
+    string RightText,
+    bool IsReadOnly = true,
+    bool IsBinary = false,
+    bool HasUnsavedBufferWarning = false,
+    string? WarningMessage = null,
+    GitConflictInfo? Conflict = null,
+    string? BaseText = null,
+    string? OursText = null,
+    string? TheirsText = null)
+{
+    public bool IsConflict => Kind == GitDiffKind.Conflict;
+}
+
+/// <summary>
+/// Explicit result returned by workbench Source Control write operations (stage, unstage, discard, delete untracked, commit).
+/// Always carries the freshly re-queried <see cref="GitRepositorySnapshot"/> and explicit guard flags for
+/// unsaved in-memory buffers or required confirmations.
+/// </summary>
+public sealed record GitScmOperationResult(
+    bool Succeeded,
+    string? Message,
+    GitRepositorySnapshot Snapshot,
+    bool HasUnsavedDirtyWarning = false,
+    IReadOnlyList<string>? DirtyRelativePaths = null,
+    bool RequiresConfirmation = false)
+{
+    public string? ErrorMessage => Succeeded ? null : Message;
+
+    public string? WarningMessage => HasUnsavedDirtyWarning ? Message : null;
+}
+
+internal enum GitFeedbackSeverity
+{
+    Info = 0,
+    Warning = 1,
+    Error = 2,
+}
+
+internal sealed record GitFeedbackBanner(GitFeedbackSeverity Severity, string Message);
+
+internal sealed record GitPendingDiscardTarget(
+    string RelativePath,
+    string FullPath,
+    bool IsUntracked,
+    bool HasDirtyBuffer);
+
+/// <summary>
+/// Phase 3 / Track P4-GIT-UI Source Control integration for <see cref="Workbench"/>.
+/// Implements real Git repository discovery, status refresh with <see cref="WorkspaceEpoch"/> stale-result dropping,
+/// strict four-version diff comparison (<c>design/10-scm-terminal-debug.md</c>), dirty-buffer and explicit-confirmation
+/// safety guardrails, commit history loading, and Wave 5 UI/lifecycle hooks.
+/// </summary>
+public sealed partial class Workbench
+{
+    private const int MaxWorkingTreeDiffBytes = 16 * 1024 * 1024;
+    private const int DefaultRecentCommitLimit = 15;
+
+    private static readonly UTF8Encoding ScmStrictUtf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly UnicodeEncoding ScmStrictUtf16LeNoBom = new(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true);
+    private static readonly UnicodeEncoding ScmStrictUtf16BeNoBom = new(bigEndian: true, byteOrderMark: false, throwOnInvalidBytes: true);
+    private static readonly byte[] ScmUtf8BomBytes = [0xEF, 0xBB, 0xBF];
+    private static readonly byte[] ScmUtf16LeBomBytes = [0xFF, 0xFE];
+    private static readonly byte[] ScmUtf16BeBomBytes = [0xFE, 0xFF];
+    private static readonly byte[] ScmUtf32LeBomBytes = [0xFF, 0xFE, 0x00, 0x00];
+    private static readonly byte[] ScmUtf32BeBomBytes = [0x00, 0x00, 0xFE, 0xFF];
+
+    private readonly State<GitRepositorySnapshot> gitStatus = new(GitRepositorySnapshot.NotARepository(isGitAvailable: true));
+    private readonly State<GitDiffSnapshot?> gitDiff = new((GitDiffSnapshot?)null);
+    private readonly State<IReadOnlyList<GitCommitSummary>> recentGitCommits = new(Array.Empty<GitCommitSummary>());
+    private readonly State<string> gitCommitMessage = new("");
+    private readonly State<bool> gitBusy = new(false);
+    private readonly State<GitFeedbackBanner?> gitFeedback = new((GitFeedbackBanner?)null);
+    private readonly State<GitPendingDiscardTarget?> gitPendingDiscard = new((GitPendingDiscardTarget?)null);
+    private readonly State<bool> gitConflictsExpanded = new(true);
+    private readonly State<bool> gitStagedExpanded = new(true);
+    private readonly State<bool> gitChangesExpanded = new(true);
+    private readonly State<bool> gitCommitsExpanded = new(false);
+    private readonly State<bool> gitUnsavedExpanded = new(true);
+    private readonly State<bool> gitCommitsLoaded = new(false);
+
+    private readonly Lock sourceControlSync = new();
+    private IGitRepositoryService? gitServiceOverride;
+    private IGitRepositoryService? defaultGitService;
+    private CancellationTokenSource? sourceControlCts;
+    private string? sourceControlWorkspaceSwitchedFromFolder;
+    private int sourceControlInitialized;
+    private int sourceControlDetached;
+    private long gitStatusRequestSequence;
+    private long gitStatusAppliedSequence;
+    private long gitDiffRequestSequence;
+    private long gitCommitsRequestSequence;
+    private int gitSaveRefreshQueued;
+
+    // ---- Internal reactive state accessors for SourceControlView.cs ----
+
+    internal State<GitRepositorySnapshot> GitStatusState => gitStatus;
+    internal State<GitDiffSnapshot?> GitDiffState => gitDiff;
+    internal State<IReadOnlyList<GitCommitSummary>> RecentGitCommitsState => recentGitCommits;
+    internal State<string> GitCommitMessageState => gitCommitMessage;
+    internal State<bool> GitBusyState => gitBusy;
+    internal State<GitFeedbackBanner?> GitFeedbackState => gitFeedback;
+    internal State<GitPendingDiscardTarget?> GitPendingDiscardState => gitPendingDiscard;
+    internal State<bool> GitConflictsExpandedState => gitConflictsExpanded;
+    internal State<bool> GitStagedExpandedState => gitStagedExpanded;
+    internal State<bool> GitChangesExpandedState => gitChangesExpanded;
+    internal State<bool> GitCommitsExpandedState => gitCommitsExpanded;
+    internal State<bool> GitUnsavedExpandedState => gitUnsavedExpanded;
+    internal State<bool> GitCommitsLoadedState => gitCommitsLoaded;
+
+    // ---- Public reflection-free properties ----
+
+    public GitRepositorySnapshot GitStatus => gitStatus.Peek();
+
+    public GitDiffSnapshot? ActiveGitDiff => gitDiff.Peek();
+
+    public IReadOnlyList<GitCommitSummary> RecentGitCommits => recentGitCommits.Peek();
+
+    public string GitCommitMessage => gitCommitMessage.Peek();
+
+    public bool IsGitBusy => gitBusy.Peek();
+
+    public string? GitFeedbackMessage => gitFeedback.Peek()?.Message;
+
+    /// <summary>
+    /// Injects a custom <see cref="IGitRepositoryService"/> (e.g. for deterministic tests or host composition).
+    /// When not called, the production <see cref="GitRepositoryService"/> is lazily created on first use.
+    /// </summary>
+    public void ConfigureGitService(IGitRepositoryService gitService)
+    {
+        ArgumentNullException.ThrowIfNull(gitService);
+        lock (sourceControlSync)
+        {
+            gitServiceOverride = gitService;
+        }
+    }
+
+    public void CloseGitDiff() => RunSourceControlUiMutation(() =>
+    {
+        if (gitDiff.Peek() is not null)
+            gitDiff.Value = null;
+    });
+
+    // ---- Wave 5 lifecycle & UI integration hooks ----
+
+    internal void InitializeSourceControl()
+    {
+        if (Interlocked.Exchange(ref sourceControlInitialized, 1) != 0)
+            return;
+
+        _ = GetGitService();
+        EnsureSourceControlCts();
+        WindowScope.RegisterCleanup(DetachSourceControlOnTeardown, "source_control");
+
+        if (uiDispatcher.IsAlive && WindowScope.IsActive)
+        {
+            var epoch = WorkspaceEpoch;
+            Tasks.Track(
+                GitRepositoryService.DiagnosticCategory,
+                "scm.initial_refresh",
+                RefreshGitStatusSafeBackgroundAsync(epoch),
+                epoch);
+        }
+    }
+
+    internal void DetachSourceControlOnTeardown()
+    {
+        if (Interlocked.Exchange(ref sourceControlDetached, 1) != 0)
+            return;
+
+        CancellationTokenSource? ctsToDispose;
+        lock (sourceControlSync)
+        {
+            ctsToDispose = sourceControlCts;
+            sourceControlCts = null;
+        }
+
+        if (ctsToDispose is not null)
+        {
+            try { ctsToDispose.Cancel(); } catch { }
+            try { ctsToDispose.Dispose(); } catch { }
+        }
+
+        DetachGitProOnTeardown();
+    }
+
+    internal void OnSourceControlWorkspaceChanged()
+    {
+        if (Volatile.Read(ref sourceControlDetached) != 0)
+            return;
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        RotateSourceControlCts();
+        Interlocked.Increment(ref gitStatusRequestSequence);
+        Interlocked.Increment(ref gitDiffRequestSequence);
+        Interlocked.Increment(ref gitCommitsRequestSequence);
+
+        lock (sourceControlSync)
+        {
+            sourceControlWorkspaceSwitchedFromFolder = folder.Peek();
+        }
+
+        var available = GetGitService().IsGitAvailable;
+        RunSourceControlUiMutation(() =>
+        {
+            if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                return;
+
+            gitStatus.Value = GitRepositorySnapshot.NotARepository(isGitAvailable: available);
+            gitDiff.Value = null;
+            recentGitCommits.Value = Array.Empty<GitCommitSummary>();
+            gitCommitsLoaded.Value = false;
+            gitFeedback.Value = null;
+            gitPendingDiscard.Value = null;
+            gitBusy.Value = false;
+            OnGitProWorkspaceChangedOnUi();
+        });
+
+        if (uiDispatcher.IsAlive && WindowScope.IsActive)
+        {
+            Tasks.Track(
+                GitRepositoryService.DiagnosticCategory,
+                "scm.workspace_refresh",
+                RefreshGitStatusSafeBackgroundAsync(capturedEpoch),
+                capturedEpoch);
+        }
+    }
+
+    internal void NotifySourceControlDocumentSaved()
+    {
+        if (Volatile.Read(ref sourceControlDetached) != 0 || !WindowScope.IsActive || !uiDispatcher.IsAlive)
+            return;
+
+        if (Interlocked.Exchange(ref gitSaveRefreshQueued, 1) != 0)
+            return;
+
+        var capturedEpoch = WorkspaceEpoch;
+        Tasks.Track(
+            GitRepositoryService.DiagnosticCategory,
+            "scm.save_refresh",
+            RunCoalescedSaveRefreshAsync(capturedEpoch),
+            capturedEpoch);
+    }
+
+    internal void RenderSourceControlSidebarOnUi(NodeList heading, NodeList body) =>
+        SourceControlView.RenderSidebar(this, heading, body);
+
+    internal Node BuildStatusBarGitBranchButton() =>
+        new Fragment
+        {
+            Children =
+            [
+                new StatusBarGitBranchButton(this),
+                BuildStatusBarGitBlameOnUi(),
+            ],
+        };
+
+    internal Node? BuildGitDiffViewOnUi() =>
+        SourceControlView.BuildDiffView(this);
+
+    // ---- Core async Source Control operations ----
+
+    /// <summary>
+    /// Discovers the Git repository root for the active workspace folder and refreshes <see cref="GitStatus"/>.
+    /// Protects against stale results across workspace switches using <see cref="WorkspaceEpoch"/> and monotonic
+    /// request sequencing. Non-Git directories safely resolve to <see cref="GitRepositorySnapshot.NotARepository"/>.
+    /// </summary>
+    public async Task<GitRepositorySnapshot> RefreshGitStatusAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var service = GetGitService();
+        if (Volatile.Read(ref sourceControlDetached) != 0 || !WindowScope.IsActive)
+            return gitStatus.Peek();
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var requestSeq = Interlocked.Increment(ref gitStatusRequestSequence);
+
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        GitRepositorySnapshot snapshot;
+        if (!CurrentGitEnabled)
+        {
+            snapshot = GitRepositorySnapshot.NotARepository(
+                isGitAvailable: false,
+                "Git 集成已在设置中禁用（git.enabled = false）。");
+        }
+        else if (!service.IsGitAvailable)
+        {
+            snapshot = GitRepositorySnapshot.GitUnavailable("未检测到系统 Git 可执行文件。");
+        }
+        else
+        {
+            var probePath = ResolveSourceControlWorkspacePath();
+            if (string.IsNullOrWhiteSpace(probePath))
+            {
+                snapshot = GitRepositorySnapshot.NotARepository(isGitAvailable: true);
+            }
+            else
+            {
+                try
+                {
+                    var repoRoot = await service.DiscoverRepositoryRootAsync(probePath, token).ConfigureAwait(false);
+                    snapshot = string.IsNullOrWhiteSpace(repoRoot)
+                        ? GitRepositorySnapshot.NotARepository(isGitAvailable: true)
+                        : await service.GetStatusAsync(repoRoot, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    return gitStatus.Peek();
+                }
+                catch (Exception ex)
+                {
+                    Diagnostics.RecordException(
+                        GitRepositoryService.DiagnosticCategory,
+                        "scm.refresh_failed",
+                        ex,
+                        WindowId.Value,
+                        capturedEpoch);
+                    snapshot = GitRepositorySnapshot.NotARepository(isGitAvailable: service.IsGitAvailable, ex.Message);
+                }
+            }
+        }
+
+        if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+        {
+            Diagnostics.RecordEvent(
+                GitRepositoryService.DiagnosticCategory,
+                "scm.refresh_dropped_stale_workspace",
+                AwA.Code.Core.Foundation.DiagnosticSeverity.Debug,
+                WindowId.Value,
+                capturedEpoch);
+            return gitStatus.Peek();
+        }
+
+        await TryApplyGitStatusSnapshotOnUiAsync(snapshot, capturedWorkspaceId, capturedEpoch, requestSeq, ct)
+            .ConfigureAwait(false);
+
+        return IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch) ? snapshot : gitStatus.Peek();
+    }
+
+    /// <summary>
+    /// Opens read-only Working Tree diff: Left = Git Index snapshot (<c>:0:&lt;path&gt;</c>), Right = Disk working tree file.
+    /// If the target file currently has unsaved changes in an open editor buffer, sets
+    /// <see cref="GitDiffSnapshot.HasUnsavedBufferWarning"/> = <c>true</c> with an explicit "尚未保存" warning
+    /// and never writes the dirty memory buffer to disk or index.
+    /// </summary>
+    public async Task<GitDiffSnapshot?> OpenGitWorkingTreeDiffAsync(string relativePath, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
+        ct.ThrowIfCancellationRequested();
+
+        var service = GetGitService();
+        if (Volatile.Read(ref sourceControlDetached) != 0 || !WindowScope.IsActive)
+            return null;
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var diffSeq = Interlocked.Increment(ref gitDiffRequestSequence);
+
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(repoRoot))
+        {
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库，无法打开工作树比较。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return null;
+        }
+
+        if (!TryResolveRepoRelativePath(repoRoot, relativePath, out var normalizedRelative, out var fullPath, out var pathError))
+        {
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return null;
+        }
+
+        // If the file is an unresolved merge conflict, present the dedicated read-only conflict comparison.
+        var existingConflict = FindConflictEntry(gitStatus.Peek(), normalizedRelative);
+        if (existingConflict is not null)
+            return await OpenGitConflictDiffCoreAsync(service, repoRoot, normalizedRelative, fullPath, existingConflict.Conflict, capturedWorkspaceId, capturedEpoch, diffSeq, token, ct).ConfigureAwait(false);
+
+        var indexBlob = await service.ReadIndexFileAsync(repoRoot, normalizedRelative, token).ConfigureAwait(false);
+        var diskBlob = await ReadWorkingTreeFileForDiffAsync(fullPath, token).ConfigureAwait(false);
+        var dirtyPaths = await FindDirtyOpenPathsOnUiAsync(repoRoot, [normalizedRelative], ct).ConfigureAwait(false);
+        bool hasUnsavedMemoryChanges = dirtyPaths.Count > 0;
+
+        var fileName = Path.GetFileName(fullPath);
+        var leftLabel = indexBlob.Exists ? "索引" : "索引（未跟踪）";
+        var rightLabel = !diskBlob.Exists
+            ? "工作树（已删除）"
+            : hasUnsavedMemoryChanges
+                ? "工作树（编辑器尚未保存）"
+                : "工作树";
+
+        string? warningMessage = null;
+        if (hasUnsavedMemoryChanges)
+        {
+            warningMessage = $"“{fileName}”在编辑器中有尚未保存的更改；当前比较的是索引与磁盘文件，不会自动将未保存修改写入索引。";
+        }
+        else if (!string.IsNullOrWhiteSpace(indexBlob.ErrorMessage))
+        {
+            warningMessage = indexBlob.ErrorMessage;
+        }
+        else if (!string.IsNullOrWhiteSpace(diskBlob.ErrorMessage))
+        {
+            warningMessage = diskBlob.ErrorMessage;
+        }
+
+        var snapshot = new GitDiffSnapshot(
+            Kind: GitDiffKind.WorkingTree,
+            RepositoryRoot: repoRoot,
+            RelativePath: normalizedRelative,
+            FullPath: fullPath,
+            LanguageId: EditorTab.LanguageFor(fullPath),
+            Title: $"{fileName} (索引 ↔ 工作树)",
+            LeftLabel: leftLabel,
+            RightLabel: rightLabel,
+            LeftText: indexBlob.IsBinary ? string.Empty : indexBlob.Text,
+            RightText: diskBlob.IsBinary ? string.Empty : diskBlob.Text,
+            IsReadOnly: true,
+            IsBinary: indexBlob.IsBinary || diskBlob.IsBinary,
+            HasUnsavedBufferWarning: hasUnsavedMemoryChanges,
+            WarningMessage: warningMessage);
+
+        return await CommitGitDiffOnUiAsync(snapshot, capturedWorkspaceId, capturedEpoch, diffSeq, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Opens read-only Staged diff: Left = <c>HEAD</c> blob (empty string before initial commit / for newly added files),
+    /// Right = Git Index snapshot (<c>:0:&lt;path&gt;</c>).
+    /// </summary>
+    public async Task<GitDiffSnapshot?> OpenGitStagedDiffAsync(string relativePath, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
+        ct.ThrowIfCancellationRequested();
+
+        var service = GetGitService();
+        if (Volatile.Read(ref sourceControlDetached) != 0 || !WindowScope.IsActive)
+            return null;
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var diffSeq = Interlocked.Increment(ref gitDiffRequestSequence);
+
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(repoRoot))
+        {
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库，无法打开已暂存比较。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return null;
+        }
+
+        if (!TryResolveRepoRelativePath(repoRoot, relativePath, out var normalizedRelative, out var fullPath, out var pathError))
+        {
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return null;
+        }
+
+        // For staged renames, read HEAD from the original path so rename diffs show real edits instead of whole-file additions.
+        var stagedEntry = FindStagedEntry(gitStatus.Peek(), normalizedRelative);
+        var headLookupPath = !string.IsNullOrWhiteSpace(stagedEntry?.OriginalRelativePath)
+            ? stagedEntry.OriginalRelativePath
+            : normalizedRelative;
+
+        var headBlob = await service.ReadHeadFileAsync(repoRoot, headLookupPath, token).ConfigureAwait(false);
+        var indexBlob = await service.ReadIndexFileAsync(repoRoot, normalizedRelative, token).ConfigureAwait(false);
+
+        var fileName = Path.GetFileName(fullPath);
+        var leftLabel = headBlob.Exists
+            ? (!string.IsNullOrWhiteSpace(stagedEntry?.OriginalRelativePath) ? $"HEAD ({stagedEntry.OriginalRelativePath})" : "HEAD")
+            : "HEAD（空）";
+        var rightLabel = indexBlob.Exists ? "索引" : "索引（已删除）";
+
+        string? warningMessage = !string.IsNullOrWhiteSpace(headBlob.ErrorMessage)
+            ? headBlob.ErrorMessage
+            : !string.IsNullOrWhiteSpace(indexBlob.ErrorMessage)
+                ? indexBlob.ErrorMessage
+                : null;
+
+        var snapshot = new GitDiffSnapshot(
+            Kind: GitDiffKind.Staged,
+            RepositoryRoot: repoRoot,
+            RelativePath: normalizedRelative,
+            FullPath: fullPath,
+            LanguageId: EditorTab.LanguageFor(fullPath),
+            Title: $"{fileName} (HEAD ↔ 索引)",
+            LeftLabel: leftLabel,
+            RightLabel: rightLabel,
+            LeftText: headBlob.IsBinary ? string.Empty : headBlob.Text,
+            RightText: indexBlob.IsBinary ? string.Empty : indexBlob.Text,
+            IsReadOnly: true,
+            IsBinary: headBlob.IsBinary || indexBlob.IsBinary,
+            HasUnsavedBufferWarning: false,
+            WarningMessage: warningMessage);
+
+        return await CommitGitDiffOnUiAsync(snapshot, capturedWorkspaceId, capturedEpoch, diffSeq, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Opens read-only Merge Conflict diff inspecting Git index stages 1 (Base), 2 (Ours), and 3 (Theirs).
+    /// Never marks the conflict as resolved.
+    /// </summary>
+    public async Task<GitDiffSnapshot?> OpenGitConflictDiffAsync(string relativePath, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
+        ct.ThrowIfCancellationRequested();
+
+        var service = GetGitService();
+        if (Volatile.Read(ref sourceControlDetached) != 0 || !WindowScope.IsActive)
+            return null;
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var diffSeq = Interlocked.Increment(ref gitDiffRequestSequence);
+
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(repoRoot))
+            return null;
+
+        if (!TryResolveRepoRelativePath(repoRoot, relativePath, out var normalizedRelative, out var fullPath, out var pathError))
+        {
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return null;
+        }
+
+        var conflictEntry = FindConflictEntry(gitStatus.Peek(), normalizedRelative);
+        return await OpenGitConflictDiffCoreAsync(
+            service,
+            repoRoot,
+            normalizedRelative,
+            fullPath,
+            conflictEntry?.Conflict,
+            capturedWorkspaceId,
+            capturedEpoch,
+            diffSeq,
+            token,
+            ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Stages the confirmed on-disk versions of <paramref name="relativePaths"/>.
+    /// Never silently saves or writes dirty in-memory buffers to disk or index; returns
+    /// <see cref="GitScmOperationResult.HasUnsavedDirtyWarning"/> = <c>true</c> when any target file is dirty in memory.
+    /// </summary>
+    public async Task<GitScmOperationResult> StageGitFilesAsync(
+        IReadOnlyList<string> relativePaths,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(relativePaths);
+        ct.ThrowIfCancellationRequested();
+
+        var service = GetGitService();
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+
+        if (relativePaths.Count == 0)
+            return new GitScmOperationResult(false, "未指定要暂存的文件。", gitStatus.Peek());
+
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(repoRoot))
+        {
+            var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+        }
+
+        if (!TryNormalizeRelativePathList(repoRoot, relativePaths, out var normalizedPaths, out var pathError))
+        {
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, pathError ?? "无效的文件路径。", gitStatus.Peek());
+        }
+
+        // Refuse to mark unresolved merge conflicts as resolved via staging.
+        var currentSnap = gitStatus.Peek();
+        var conflictPaths = FindMatchingConflicts(currentSnap, normalizedPaths);
+        if (conflictPaths.Count > 0)
+        {
+            var conflictMsg = $"存在未解决的合并冲突，不能直接暂存或标记为已解决：{string.Join("、", conflictPaths)}";
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, conflictMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, conflictMsg, currentSnap);
+        }
+
+        var dirtyPaths = await FindDirtyOpenPathsOnUiAsync(repoRoot, normalizedPaths, ct).ConfigureAwait(false);
+        await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+        try
+        {
+            var result = await service.StageAsync(repoRoot, normalizedPaths, token).ConfigureAwait(false);
+            var updated = result.UpdatedSnapshot ?? gitStatus.Peek();
+            var updateSeq = Interlocked.Increment(ref gitStatusRequestSequence);
+            await TryApplyGitStatusSnapshotOnUiAsync(updated, capturedWorkspaceId, capturedEpoch, updateSeq, ct).ConfigureAwait(false);
+
+            if (!result.Succeeded)
+            {
+                var err = result.ErrorMessage ?? "暂存文件失败。";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(
+                    Succeeded: false,
+                    Message: err,
+                    Snapshot: updated,
+                    HasUnsavedDirtyWarning: dirtyPaths.Count > 0,
+                    DirtyRelativePaths: dirtyPaths.Count > 0 ? dirtyPaths : null);
+            }
+
+            if (dirtyPaths.Count > 0)
+            {
+                var warn = $"已暂存磁盘版本，但以下文件在编辑器中仍有尚未保存的更改（未自动保存或写入索引）：{string.Join("、", dirtyPaths)}";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, warn, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(
+                    Succeeded: true,
+                    Message: warn,
+                    Snapshot: updated,
+                    HasUnsavedDirtyWarning: true,
+                    DirtyRelativePaths: dirtyPaths);
+            }
+
+            await SetGitFeedbackOnUiAsync(null, null, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(Succeeded: true, Message: null, Snapshot: updated);
+        }
+        finally
+        {
+            await SetGitBusyOnUiAsync(false, capturedWorkspaceId, capturedEpoch, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Stages all working-tree and untracked disk changes in the repository.
+    /// Never writes dirty in-memory buffers to disk; reports <see cref="GitScmOperationResult.HasUnsavedDirtyWarning"/>
+    /// if any open repository document is dirty in memory, and refuses to silently resolve merge conflicts.
+    /// </summary>
+    public async Task<GitScmOperationResult> StageAllGitChangesAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var service = GetGitService();
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(repoRoot))
+        {
+            var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+        }
+
+        // Check real current status so unresolved merge conflicts are never silently marked resolved by `git add -A`.
+        var beforeStatus = await service.GetStatusAsync(repoRoot, token).ConfigureAwait(false);
+        if (beforeStatus.HasConflicts)
+        {
+            var seq = Interlocked.Increment(ref gitStatusRequestSequence);
+            await TryApplyGitStatusSnapshotOnUiAsync(beforeStatus, capturedWorkspaceId, capturedEpoch, seq, ct).ConfigureAwait(false);
+            const string conflictMsg = "存在未解决的合并冲突，未执行全部暂存（不会将冲突标记为已解决）。";
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, conflictMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, conflictMsg, beforeStatus);
+        }
+
+        var dirtyPaths = await FindAllDirtyOpenRepoPathsOnUiAsync(repoRoot, ct).ConfigureAwait(false);
+        await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+        try
+        {
+            var result = await service.StageAllAsync(repoRoot, token).ConfigureAwait(false);
+            var updated = result.UpdatedSnapshot ?? gitStatus.Peek();
+            var updateSeq = Interlocked.Increment(ref gitStatusRequestSequence);
+            await TryApplyGitStatusSnapshotOnUiAsync(updated, capturedWorkspaceId, capturedEpoch, updateSeq, ct).ConfigureAwait(false);
+
+            if (!result.Succeeded)
+            {
+                var err = result.ErrorMessage ?? "全部暂存失败。";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(
+                    Succeeded: false,
+                    Message: err,
+                    Snapshot: updated,
+                    HasUnsavedDirtyWarning: dirtyPaths.Count > 0,
+                    DirtyRelativePaths: dirtyPaths.Count > 0 ? dirtyPaths : null);
+            }
+
+            if (dirtyPaths.Count > 0)
+            {
+                var warn = $"已暂存磁盘上的全部更改，但以下文件在编辑器中仍有尚未保存的更改（未自动保存）：{string.Join("、", dirtyPaths)}";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, warn, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(
+                    Succeeded: true,
+                    Message: warn,
+                    Snapshot: updated,
+                    HasUnsavedDirtyWarning: true,
+                    DirtyRelativePaths: dirtyPaths);
+            }
+
+            await SetGitFeedbackOnUiAsync(null, null, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(Succeeded: true, Message: null, Snapshot: updated);
+        }
+        finally
+        {
+            await SetGitBusyOnUiAsync(false, capturedWorkspaceId, capturedEpoch, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Unstages <paramref name="relativePaths"/> from the Git index only; never touches working tree files or in-memory edits.
+    /// </summary>
+    public async Task<GitScmOperationResult> UnstageGitFilesAsync(
+        IReadOnlyList<string> relativePaths,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(relativePaths);
+        ct.ThrowIfCancellationRequested();
+
+        var service = GetGitService();
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+
+        if (relativePaths.Count == 0)
+            return new GitScmOperationResult(false, "未指定要取消暂存的文件。", gitStatus.Peek());
+
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(repoRoot))
+        {
+            var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+        }
+
+        if (!TryNormalizeRelativePathList(repoRoot, relativePaths, out var normalizedPaths, out var pathError))
+        {
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, pathError ?? "无效的文件路径。", gitStatus.Peek());
+        }
+
+        await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+        try
+        {
+            var result = await service.UnstageAsync(repoRoot, normalizedPaths, token).ConfigureAwait(false);
+            var updated = result.UpdatedSnapshot ?? gitStatus.Peek();
+            var updateSeq = Interlocked.Increment(ref gitStatusRequestSequence);
+            await TryApplyGitStatusSnapshotOnUiAsync(updated, capturedWorkspaceId, capturedEpoch, updateSeq, ct).ConfigureAwait(false);
+
+            if (!result.Succeeded)
+            {
+                var err = result.ErrorMessage ?? "取消暂存失败。";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(false, err, updated);
+            }
+
+            await SetGitFeedbackOnUiAsync(null, null, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(true, null, updated);
+        }
+        finally
+        {
+            await SetGitBusyOnUiAsync(false, capturedWorkspaceId, capturedEpoch, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Unstages all staged entries from the Git index only; never touches working tree files or in-memory edits.
+    /// </summary>
+    public async Task<GitScmOperationResult> UnstageAllGitChangesAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var service = GetGitService();
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(repoRoot))
+        {
+            var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+        }
+
+        await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+        try
+        {
+            var result = await service.UnstageAllAsync(repoRoot, token).ConfigureAwait(false);
+            var updated = result.UpdatedSnapshot ?? gitStatus.Peek();
+            var updateSeq = Interlocked.Increment(ref gitStatusRequestSequence);
+            await TryApplyGitStatusSnapshotOnUiAsync(updated, capturedWorkspaceId, capturedEpoch, updateSeq, ct).ConfigureAwait(false);
+
+            if (!result.Succeeded)
+            {
+                var err = result.ErrorMessage ?? "全部取消暂存失败。";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(false, err, updated);
+            }
+
+            await SetGitFeedbackOnUiAsync(null, null, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(true, null, updated);
+        }
+        finally
+        {
+            await SetGitBusyOnUiAsync(false, capturedWorkspaceId, capturedEpoch, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Discards working tree changes for <paramref name="relativePaths"/> back to the Git index snapshot.
+    /// Enforces two strict safety guardrails:
+    /// 1) <paramref name="confirmDiscard"/> MUST be <c>true</c>;
+    /// 2) None of the target files may have unsaved dirty in-memory buffers or pending saves.
+    /// After a confirmed discard succeeds, reloads any open clean editor sessions for the restored paths.
+    /// </summary>
+    public async Task<GitScmOperationResult> DiscardGitWorkingTreeChangesAsync(
+        IReadOnlyList<string> relativePaths,
+        bool confirmDiscard = false,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(relativePaths);
+        ct.ThrowIfCancellationRequested();
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+
+        if (relativePaths.Count == 0)
+            return new GitScmOperationResult(false, "未指定要丢弃更改的文件。", gitStatus.Peek());
+
+        if (!confirmDiscard)
+        {
+            const string confirmMsg = "丢弃工作树更改将覆盖磁盘文件且不可撤销，请显式确认后再执行。";
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, confirmMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(
+                Succeeded: false,
+                Message: confirmMsg,
+                Snapshot: gitStatus.Peek(),
+                RequiresConfirmation: true);
+        }
+
+        var service = GetGitService();
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(repoRoot))
+        {
+            var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+        }
+
+        if (!TryNormalizeRelativePathList(repoRoot, relativePaths, out var normalizedPaths, out var pathError))
+        {
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, pathError ?? "无效的文件路径。", gitStatus.Peek());
+        }
+
+        var dirtyPaths = await FindDirtyOrSavingOpenPathsOnUiAsync(repoRoot, normalizedPaths, ct).ConfigureAwait(false);
+        if (dirtyPaths.Count > 0)
+        {
+            var dirtyMsg = $"以下文件在编辑器中存在尚未保存的更改，已拒绝丢弃以保护本地编辑：{string.Join("、", dirtyPaths)}";
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, dirtyMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(
+                Succeeded: false,
+                Message: dirtyMsg,
+                Snapshot: gitStatus.Peek(),
+                HasUnsavedDirtyWarning: true,
+                DirtyRelativePaths: dirtyPaths);
+        }
+
+        await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+        try
+        {
+            var result = await service.DiscardWorkingTreeChangesAsync(repoRoot, normalizedPaths, token).ConfigureAwait(false);
+            var updated = result.UpdatedSnapshot ?? gitStatus.Peek();
+            var updateSeq = Interlocked.Increment(ref gitStatusRequestSequence);
+            await TryApplyGitStatusSnapshotOnUiAsync(updated, capturedWorkspaceId, capturedEpoch, updateSeq, ct).ConfigureAwait(false);
+
+            if (!result.Succeeded)
+            {
+                var err = result.ErrorMessage ?? "丢弃工作树更改失败。";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(false, err, updated);
+            }
+
+            await ReloadCleanOpenSessionsAfterDiscardAsync(repoRoot, normalizedPaths, capturedWorkspaceId, capturedEpoch, ct)
+                .ConfigureAwait(false);
+
+            await CloseStaleGitDiffIfMatchingOnUiAsync(GitDiffKind.WorkingTree, normalizedPaths, capturedWorkspaceId, capturedEpoch, ct)
+                .ConfigureAwait(false);
+
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, "已丢弃工作树更改并还原到索引版本。", capturedWorkspaceId, capturedEpoch, ct)
+                .ConfigureAwait(false);
+            return new GitScmOperationResult(true, "已丢弃工作树更改并还原到索引版本。", updated);
+        }
+        finally
+        {
+            await SetGitBusyOnUiAsync(false, capturedWorkspaceId, capturedEpoch, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Deletes a single untracked file after explicit confirmation and dirty-buffer verification.
+    /// </summary>
+    public async Task<GitScmOperationResult> DeleteUntrackedGitFileAsync(
+        string relativePath,
+        bool confirmDelete = false,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
+        ct.ThrowIfCancellationRequested();
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+
+        if (!confirmDelete)
+        {
+            const string confirmMsg = "删除未跟踪文件不可撤销，请显式确认后再执行。";
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, confirmMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, confirmMsg, gitStatus.Peek(), RequiresConfirmation: true);
+        }
+
+        var service = GetGitService();
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(repoRoot))
+        {
+            var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+        }
+
+        if (!TryResolveRepoRelativePath(repoRoot, relativePath, out var normalizedRelative, out _, out var pathError))
+        {
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, pathError ?? "无效的文件路径。", gitStatus.Peek());
+        }
+
+        var dirtyPaths = await FindDirtyOrSavingOpenPathsOnUiAsync(repoRoot, [normalizedRelative], ct).ConfigureAwait(false);
+        if (dirtyPaths.Count > 0)
+        {
+            var dirtyMsg = $"“{normalizedRelative}”在编辑器中存在尚未保存的更改，已拒绝删除以保护本地编辑。";
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, dirtyMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, dirtyMsg, gitStatus.Peek(), HasUnsavedDirtyWarning: true, DirtyRelativePaths: dirtyPaths);
+        }
+
+        await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+        try
+        {
+            var result = await service.DeleteUntrackedFileAsync(repoRoot, normalizedRelative, token).ConfigureAwait(false);
+            var updated = result.UpdatedSnapshot ?? gitStatus.Peek();
+            var updateSeq = Interlocked.Increment(ref gitStatusRequestSequence);
+            await TryApplyGitStatusSnapshotOnUiAsync(updated, capturedWorkspaceId, capturedEpoch, updateSeq, ct).ConfigureAwait(false);
+
+            if (!result.Succeeded)
+            {
+                var err = result.ErrorMessage ?? "删除未跟踪文件失败。";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(false, err, updated);
+            }
+
+            await CloseStaleGitDiffIfMatchingOnUiAsync(GitDiffKind.WorkingTree, [normalizedRelative], capturedWorkspaceId, capturedEpoch, ct)
+                .ConfigureAwait(false);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, $"已删除未跟踪文件 {normalizedRelative}。", capturedWorkspaceId, capturedEpoch, ct)
+                .ConfigureAwait(false);
+            return new GitScmOperationResult(true, $"已删除未跟踪文件 {normalizedRelative}。", updated);
+        }
+        finally
+        {
+            await SetGitBusyOnUiAsync(false, capturedWorkspaceId, capturedEpoch, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Commits currently staged changes after validating non-empty commit message, absence of merge conflicts,
+    /// and presence of real staged changes. Re-queries real repository state after commit rather than optimistically clearing lists.
+    /// </summary>
+    public async Task<GitScmOperationResult> CommitGitChangesAsync(string message, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            const string emptyMsg = "提交信息不能为空。";
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, emptyMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, emptyMsg, gitStatus.Peek());
+        }
+
+        var service = GetGitService();
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(repoRoot))
+        {
+            var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+        }
+
+        await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+        try
+        {
+            var before = await service.GetStatusAsync(repoRoot, token).ConfigureAwait(false);
+            var beforeSeq = Interlocked.Increment(ref gitStatusRequestSequence);
+            await TryApplyGitStatusSnapshotOnUiAsync(before, capturedWorkspaceId, capturedEpoch, beforeSeq, ct).ConfigureAwait(false);
+
+            if (!before.IsGitAvailable || !before.IsRepository)
+            {
+                var notRepoMsg = before.ErrorMessage ?? "当前文件夹不是 Git 仓库。";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, notRepoMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(false, notRepoMsg, before);
+            }
+
+            if (before.HasConflicts)
+            {
+                const string conflictMsg = "存在未解决的合并冲突，无法提交。";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, conflictMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(false, conflictMsg, before);
+            }
+
+            if (before.StagedChanges.Count == 0)
+            {
+                const string noStagedMsg = "没有已暂存的更改可提交。请先暂存需要提交的文件。";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, noStagedMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(false, noStagedMsg, before);
+            }
+
+            var result = await service.CommitAsync(repoRoot, message, token).ConfigureAwait(false);
+            var updated = result.UpdatedSnapshot ?? await service.GetStatusAsync(repoRoot, token).ConfigureAwait(false);
+            var afterSeq = Interlocked.Increment(ref gitStatusRequestSequence);
+            await TryApplyGitStatusSnapshotOnUiAsync(updated, capturedWorkspaceId, capturedEpoch, afterSeq, ct).ConfigureAwait(false);
+
+            if (!result.Succeeded)
+            {
+                var err = result.ErrorMessage ?? "提交失败。";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(false, err, updated);
+            }
+
+            await InvokeOnUiSoftAsync(() =>
+            {
+                if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                    return;
+
+                gitCommitMessage.Value = "";
+                if (gitDiff.Peek()?.Kind == GitDiffKind.Staged)
+                    gitDiff.Value = null;
+                gitFeedback.Value = new GitFeedbackBanner(GitFeedbackSeverity.Info, "已提交暂存的更改。");
+            }, ct).ConfigureAwait(false);
+
+            // Re-query commit history from Git so the sidebar history reflects the real new commit.
+            _ = await LoadRecentGitCommitsAsync(DefaultRecentCommitLimit, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(true, "已提交暂存的更改。", updated);
+        }
+        finally
+        {
+            await SetGitBusyOnUiAsync(false, capturedWorkspaceId, capturedEpoch, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Queries recent commits from the active Git repository for the collapsible "最近提交" sidebar section.
+    /// </summary>
+    public async Task<IReadOnlyList<GitCommitSummary>> LoadRecentGitCommitsAsync(
+        int maxCount = DefaultRecentCommitLimit,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        if (maxCount <= 0)
+            return Array.Empty<GitCommitSummary>();
+
+        var service = GetGitService();
+        if (Volatile.Read(ref sourceControlDetached) != 0 || !WindowScope.IsActive)
+            return recentGitCommits.Peek();
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var reqSeq = Interlocked.Increment(ref gitCommitsRequestSequence);
+
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        IReadOnlyList<GitCommitSummary> commits;
+        if (!service.IsGitAvailable)
+        {
+            commits = Array.Empty<GitCommitSummary>();
+        }
+        else
+        {
+            var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(repoRoot))
+            {
+                commits = Array.Empty<GitCommitSummary>();
+            }
+            else
+            {
+                try
+                {
+                    commits = await service.GetRecentCommitsAsync(repoRoot, maxCount, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    return recentGitCommits.Peek();
+                }
+                catch (Exception ex)
+                {
+                    Diagnostics.RecordException(
+                        GitRepositoryService.DiagnosticCategory,
+                        "scm.commits_failed",
+                        ex,
+                        WindowId.Value,
+                        capturedEpoch);
+                    commits = Array.Empty<GitCommitSummary>();
+                }
+            }
+        }
+
+        if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+            return recentGitCommits.Peek();
+
+        await InvokeOnUiSoftAsync(() =>
+        {
+            if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                return;
+            if (reqSeq < Volatile.Read(ref gitCommitsRequestSequence))
+                return;
+
+            recentGitCommits.Value = commits;
+            gitCommitsLoaded.Value = true;
+        }, ct).ConfigureAwait(false);
+
+        return commits;
+    }
+
+    // ---- Internal UI interaction helpers called by SourceControlView.cs ----
+
+    internal void SetGitCommitMessage(string value) => RunSourceControlUiMutation(() =>
+    {
+        var normalized = value ?? string.Empty;
+        if (!string.Equals(gitCommitMessage.Peek(), normalized, StringComparison.Ordinal))
+            gitCommitMessage.Value = normalized;
+    });
+
+    internal void ClearGitFeedback() => RunSourceControlUiMutation(() =>
+    {
+        if (gitFeedback.Peek() is not null)
+            gitFeedback.Value = null;
+    });
+
+    internal void ToggleGitSectionExpanded(string sectionId) => RunSourceControlUiMutation(() =>
+    {
+        switch (sectionId)
+        {
+            case "conflicts":
+                gitConflictsExpanded.Value = !gitConflictsExpanded.Peek();
+                break;
+            case "staged":
+                gitStagedExpanded.Value = !gitStagedExpanded.Peek();
+                break;
+            case "changes":
+                gitChangesExpanded.Value = !gitChangesExpanded.Peek();
+                break;
+            case "commits":
+            {
+                var next = !gitCommitsExpanded.Peek();
+                gitCommitsExpanded.Value = next;
+                if (next && !gitCommitsLoaded.Peek())
+                    TriggerLoadRecentGitCommits();
+                break;
+            }
+            case "unsaved":
+                gitUnsavedExpanded.Value = !gitUnsavedExpanded.Peek();
+                break;
+        }
+    });
+
+    internal void FocusSourceControlSidebarFromStatusBar() => RunSourceControlUiMutation(() =>
+    {
+        sidebar.Value = View.Changes;
+        TriggerRefreshGitStatus();
+    });
+
+    internal bool CurrentGitEnabled =>
+        ConfigurationSnapshot.Get<bool>("git.enabled", fallback: true);
+
+    internal bool CurrentDiffRenderSideBySide =>
+        ConfigurationSnapshot.Get<bool>("diffEditor.renderSideBySide", fallback: true);
+
+    internal bool CurrentDiffIgnoreTrimWhitespace =>
+        ConfigurationSnapshot.Get<bool>("diffEditor.ignoreTrimWhitespace", fallback: true);
+
+    internal void OnGitEnabledSettingChangedOnUi()
+    {
+        if (Volatile.Read(ref sourceControlDetached) != 0 || !WindowScope.IsActive)
+            return;
+
+        if (!CurrentGitEnabled)
+        {
+            gitStatus.Value = GitRepositorySnapshot.NotARepository(
+                isGitAvailable: false,
+                "Git 集成已在设置中禁用（git.enabled = false）。");
+            ClearAllEditorsGitGutterAndBlameOnUi();
+        }
+        else
+        {
+            TriggerRefreshGitStatus();
+        }
+    }
+
+    internal void TriggerRefreshGitStatus()
+    {
+        if (Volatile.Read(ref sourceControlDetached) != 0 || !WindowScope.IsActive || !uiDispatcher.IsAlive)
+            return;
+
+        if (!CurrentGitEnabled)
+        {
+            gitStatus.Value = GitRepositorySnapshot.NotARepository(
+                isGitAvailable: false,
+                "Git 集成已在设置中禁用（git.enabled = false）。");
+            return;
+        }
+
+        var epoch = WorkspaceEpoch;
+        Tasks.Track(
+            GitRepositoryService.DiagnosticCategory,
+            "scm.ui_refresh",
+            RefreshGitStatusSafeBackgroundAsync(epoch),
+            epoch);
+    }
+
+    internal void TriggerStageAllGitChanges() =>
+        TrackSourceControlUiOperation("scm.ui_stage_all", ct => StageAllGitChangesAsync(ct));
+
+    internal void TriggerUnstageAllGitChanges() =>
+        TrackSourceControlUiOperation("scm.ui_unstage_all", ct => UnstageAllGitChangesAsync(ct));
+
+    internal void TriggerStageGitFile(string relativePath) =>
+        TrackSourceControlUiOperation("scm.ui_stage_file", ct => StageGitFilesAsync([relativePath], ct));
+
+    internal void TriggerUnstageGitFile(string relativePath) =>
+        TrackSourceControlUiOperation("scm.ui_unstage_file", ct => UnstageGitFilesAsync([relativePath], ct));
+
+    internal void TriggerOpenGitWorkingTreeDiff(string relativePath) =>
+        TrackSourceControlUiOperation("scm.ui_diff_worktree", ct => OpenGitWorkingTreeDiffAsync(relativePath, ct));
+
+    internal void TriggerOpenGitStagedDiff(string relativePath) =>
+        TrackSourceControlUiOperation("scm.ui_diff_staged", ct => OpenGitStagedDiffAsync(relativePath, ct));
+
+    internal void TriggerOpenGitConflictDiff(string relativePath) =>
+        TrackSourceControlUiOperation("scm.ui_diff_conflict", ct => OpenGitConflictDiffAsync(relativePath, ct));
+
+    internal void TriggerCommitGitChanges()
+    {
+        var msg = gitCommitMessage.Peek();
+        TrackSourceControlUiOperation("scm.ui_commit", ct => CommitGitChangesAsync(msg, ct));
+    }
+
+    internal void TriggerLoadRecentGitCommits() =>
+        TrackSourceControlUiOperation("scm.ui_commits", ct => LoadRecentGitCommitsAsync(DefaultRecentCommitLimit, ct));
+
+    internal void ArmGitDiscardConfirmation(GitFileChange change) => RunSourceControlUiMutation(() =>
+    {
+        var dirtyKeys = CaptureDirtyRealPathKeysOnUi();
+        bool hasDirty = dirtyKeys.Contains(NormalizeRealPathKey(change.FullPath));
+        gitPendingDiscard.Value = new GitPendingDiscardTarget(
+            RelativePath: change.RelativePath,
+            FullPath: change.FullPath,
+            IsUntracked: change.Kind == GitFileChangeKind.Untracked,
+            HasDirtyBuffer: hasDirty);
+    });
+
+    internal void CancelGitDiscardConfirmation() => RunSourceControlUiMutation(() =>
+    {
+        gitPendingDiscard.Value = null;
+    });
+
+    internal void ConfirmPendingGitDiscard()
+    {
+        var target = gitPendingDiscard.Peek();
+        if (target is null)
+            return;
+
+        RunSourceControlUiMutation(() => gitPendingDiscard.Value = null);
+
+        if (target.IsUntracked)
+            TrackSourceControlUiOperation("scm.ui_delete_untracked", ct => DeleteUntrackedGitFileAsync(target.RelativePath, confirmDelete: true, ct));
+        else
+            TrackSourceControlUiOperation("scm.ui_discard_worktree", ct => DiscardGitWorkingTreeChangesAsync([target.RelativePath], confirmDiscard: true, ct));
+    }
+
+    internal void OpenFileFromGitDiff(string fullPath) => RunSourceControlUiMutation(() =>
+    {
+        if (string.IsNullOrWhiteSpace(fullPath) || !File.Exists(fullPath))
+            return;
+        gitDiff.Value = null;
+        Open(fullPath);
+    });
+
+    internal HashSet<string> CaptureDirtyRealPathKeysOnUi()
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var tab in tabs.Value)
+        {
+            if (!tab.Session.IsDisposed && (tab.Dirty.Value || tab.Document.Dirty))
+                keys.Add(NormalizeRealPathKey(tab.Document.Path));
+        }
+
+        foreach (var session in GetAllOpenSessionsCore())
+        {
+            if (!session.IsDisposed && session.Document.Dirty)
+                keys.Add(NormalizeRealPathKey(session.Document.Path));
+        }
+
+        return keys;
+    }
+
+    internal EditorTab[] GetUnsavedDirtyTabsOnUi() =>
+        UniqueFiles.Where(static t => !t.Session.IsDisposed && t.Dirty.Value).ToArray();
+
+    internal Node BuildUnsavedDirtyRowOnUi(EditorTab tab) =>
+        FileRow(tab.Document.Path, 0, tab, showPath: true);
+
+    internal static string NormalizeRealPathKey(string path)
+    {
+        var real = LanguageServerConfigParser.NormalizePathWithRealTarget(path);
+        return OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? real.ToLowerInvariant()
+            : real;
+    }
+
+    // ---- Private implementation helpers ----
+
+    private IGitRepositoryService GetGitService()
+    {
+        lock (sourceControlSync)
+        {
+            if (gitServiceOverride is not null)
+                return gitServiceOverride;
+
+            defaultGitService ??= new GitRepositoryService(diagnostics: Diagnostics);
+            return defaultGitService;
+        }
+    }
+
+    private CancellationTokenSource EnsureSourceControlCts()
+    {
+        lock (sourceControlSync)
+        {
+            if (sourceControlCts is null || sourceControlCts.IsCancellationRequested)
+                sourceControlCts = new CancellationTokenSource();
+            return sourceControlCts;
+        }
+    }
+
+    private void RotateSourceControlCts()
+    {
+        CancellationTokenSource? previous;
+        lock (sourceControlSync)
+        {
+            previous = sourceControlCts;
+            sourceControlCts = Volatile.Read(ref sourceControlDetached) == 0 ? new CancellationTokenSource() : null;
+        }
+
+        if (previous is not null)
+        {
+            try { previous.Cancel(); } catch { }
+            try { previous.Dispose(); } catch { }
+        }
+    }
+
+    private CancellationTokenSource CreateLinkedSourceControlTokenSource(CancellationToken callerToken)
+    {
+        CancellationToken scToken;
+        lock (sourceControlSync)
+        {
+            if (Volatile.Read(ref sourceControlDetached) != 0)
+            {
+                var canceled = new CancellationTokenSource();
+                canceled.Cancel();
+                return canceled;
+            }
+
+            sourceControlCts ??= new CancellationTokenSource();
+            scToken = sourceControlCts.Token;
+        }
+
+        return CancellationTokenSource.CreateLinkedTokenSource(callerToken, scToken, WindowScope.LifetimeToken);
+    }
+
+    private string? ResolveSourceControlWorkspacePath()
+    {
+        var liveFolder = WorkspaceFolderPath;
+        var scopeRoot = WorkspaceScope?.WorkspaceRootPath;
+        if (!string.IsNullOrWhiteSpace(liveFolder))
+        {
+            string? switchedFrom;
+            lock (sourceControlSync)
+                switchedFrom = sourceControlWorkspaceSwitchedFromFolder;
+
+            if (!string.IsNullOrWhiteSpace(scopeRoot) &&
+                !string.IsNullOrWhiteSpace(switchedFrom) &&
+                Documents.PathComparer.Equals(liveFolder, switchedFrom) &&
+                !Documents.PathComparer.Equals(scopeRoot, switchedFrom))
+            {
+                return scopeRoot;
+            }
+
+            return liveFolder;
+        }
+
+        if (!string.IsNullOrWhiteSpace(scopeRoot))
+            return scopeRoot;
+
+        if (!string.IsNullOrWhiteSpace(initialPath))
+            return Directory.Exists(initialPath) ? initialPath : Path.GetDirectoryName(initialPath);
+
+        return null;
+    }
+
+    private async Task<string?> ResolveActiveRepositoryRootAsync(IGitRepositoryService service, CancellationToken ct)
+    {
+        if (!service.IsGitAvailable)
+            return null;
+
+        var probePath = ResolveSourceControlWorkspacePath();
+        if (string.IsNullOrWhiteSpace(probePath))
+            return null;
+
+        var current = gitStatus.Peek();
+        if (current.IsRepository && !string.IsNullOrWhiteSpace(current.RepositoryRoot))
+        {
+            var realProbe = NormalizeRealPathKey(probePath);
+            var realRoot = NormalizeRealPathKey(current.RepositoryRoot);
+            if (IsRealPathWithinOrEqual(realProbe, realRoot) && Directory.Exists(current.RepositoryRoot))
+                return current.RepositoryRoot;
+        }
+
+        return await service.DiscoverRepositoryRootAsync(probePath, ct).ConfigureAwait(false);
+    }
+
+    private async Task<GitDiffSnapshot?> OpenGitConflictDiffCoreAsync(
+        IGitRepositoryService service,
+        string repoRoot,
+        string normalizedRelative,
+        string fullPath,
+        GitConflictInfo? conflictInfo,
+        WorkspaceId? capturedWorkspaceId,
+        long capturedEpoch,
+        long diffSeq,
+        CancellationToken linkedToken,
+        CancellationToken callerCt)
+    {
+        var baseBlob = await service.ReadIndexStageFileAsync(repoRoot, normalizedRelative, stage: 1, linkedToken).ConfigureAwait(false);
+        var oursBlob = await service.ReadIndexStageFileAsync(repoRoot, normalizedRelative, stage: 2, linkedToken).ConfigureAwait(false);
+        var theirsBlob = await service.ReadIndexStageFileAsync(repoRoot, normalizedRelative, stage: 3, linkedToken).ConfigureAwait(false);
+        var diskBlob = await ReadWorkingTreeFileForDiffAsync(fullPath, linkedToken).ConfigureAwait(false);
+
+        var fileName = Path.GetFileName(fullPath);
+        var conflictCode = conflictInfo?.StatusCode ?? "UU";
+        bool isBinary = baseBlob.IsBinary || oursBlob.IsBinary || theirsBlob.IsBinary || diskBlob.IsBinary;
+
+        var leftText = oursBlob.Exists
+            ? (oursBlob.IsBinary ? string.Empty : oursBlob.Text)
+            : (baseBlob.IsBinary ? string.Empty : baseBlob.Text);
+        var rightText = theirsBlob.Exists
+            ? (theirsBlob.IsBinary ? string.Empty : theirsBlob.Text)
+            : (diskBlob.IsBinary ? string.Empty : diskBlob.Text);
+
+        var snapshot = new GitDiffSnapshot(
+            Kind: GitDiffKind.Conflict,
+            RepositoryRoot: repoRoot,
+            RelativePath: normalizedRelative,
+            FullPath: fullPath,
+            LanguageId: EditorTab.LanguageFor(fullPath),
+            Title: $"{fileName} (合并冲突 {conflictCode})",
+            LeftLabel: oursBlob.Exists ? "当前分支 (Ours / Stage 2)" : "基线 (Base / Stage 1)",
+            RightLabel: theirsBlob.Exists ? "传入版本 (Theirs / Stage 3)" : "工作树（冲突标记）",
+            LeftText: leftText,
+            RightText: rightText,
+            IsReadOnly: true,
+            IsBinary: isBinary,
+            HasUnsavedBufferWarning: false,
+            WarningMessage: $"合并冲突 ({conflictCode})：当前为只读比较视图，未将冲突标记为已解决。",
+            Conflict: conflictInfo ?? new GitConflictInfo(conflictCode),
+            BaseText: baseBlob.Exists && !baseBlob.IsBinary ? baseBlob.Text : null,
+            OursText: oursBlob.Exists && !oursBlob.IsBinary ? oursBlob.Text : null,
+            TheirsText: theirsBlob.Exists && !theirsBlob.IsBinary ? theirsBlob.Text : null);
+
+        return await CommitGitDiffOnUiAsync(snapshot, capturedWorkspaceId, capturedEpoch, diffSeq, callerCt).ConfigureAwait(false);
+    }
+
+    private async Task<GitDiffSnapshot?> CommitGitDiffOnUiAsync(
+        GitDiffSnapshot snapshot,
+        WorkspaceId? capturedWorkspaceId,
+        long capturedEpoch,
+        long diffSeq,
+        CancellationToken ct)
+    {
+        if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+            return null;
+
+        bool applied = false;
+        await InvokeOnUiSoftAsync(() =>
+        {
+            if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                return;
+            if (diffSeq < Volatile.Read(ref gitDiffRequestSequence))
+                return;
+
+            gitDiff.Value = snapshot;
+            applied = true;
+        }, ct).ConfigureAwait(false);
+
+        return applied ? snapshot : null;
+    }
+
+    private async Task TryApplyGitStatusSnapshotOnUiAsync(
+        GitRepositorySnapshot snapshot,
+        WorkspaceId? capturedWorkspaceId,
+        long capturedEpoch,
+        long requestSeq,
+        CancellationToken ct)
+    {
+        await InvokeOnUiSoftAsync(() =>
+        {
+            if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                return;
+
+            var applied = Volatile.Read(ref gitStatusAppliedSequence);
+            if (requestSeq < applied)
+                return;
+
+            Volatile.Write(ref gitStatusAppliedSequence, requestSeq);
+            gitStatus.Value = snapshot;
+            if (!snapshot.IsRepository)
+            {
+                if (recentGitCommits.Peek().Count > 0)
+                    recentGitCommits.Value = Array.Empty<GitCommitSummary>();
+                gitCommitsLoaded.Value = false;
+                gitPendingDiscard.Value = null;
+            }
+            NotifyGitStatusUpdatedForGitProOnUi(snapshot);
+        }, ct).ConfigureAwait(false);
+    }
+
+    private async Task SetGitBusyOnUiAsync(
+        bool isBusy,
+        WorkspaceId? capturedWorkspaceId,
+        long capturedEpoch,
+        CancellationToken ct)
+    {
+        await InvokeOnUiSoftAsync(() =>
+        {
+            if (Volatile.Read(ref sourceControlDetached) != 0)
+                return;
+            if (isBusy && !IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                return;
+            if (gitBusy.Peek() != isBusy)
+                gitBusy.Value = isBusy;
+        }, ct).ConfigureAwait(false);
+    }
+
+    private async Task SetGitFeedbackOnUiAsync(
+        GitFeedbackSeverity? severity,
+        string? message,
+        WorkspaceId? capturedWorkspaceId,
+        long capturedEpoch,
+        CancellationToken ct)
+    {
+        await InvokeOnUiSoftAsync(() =>
+        {
+            if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                return;
+
+            gitFeedback.Value = severity.HasValue && !string.IsNullOrWhiteSpace(message)
+                ? new GitFeedbackBanner(severity.Value, message)
+                : null;
+        }, ct).ConfigureAwait(false);
+    }
+
+    private async Task CloseStaleGitDiffIfMatchingOnUiAsync(
+        GitDiffKind kind,
+        IReadOnlyList<string> relativePaths,
+        WorkspaceId? capturedWorkspaceId,
+        long capturedEpoch,
+        CancellationToken ct)
+    {
+        await InvokeOnUiSoftAsync(() =>
+        {
+            if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                return;
+            if (gitDiff.Peek() is not { } currentDiff || currentDiff.Kind != kind)
+                return;
+
+            var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            for (int i = 0; i < relativePaths.Count; i++)
+            {
+                if (string.Equals(currentDiff.RelativePath, relativePaths[i], cmp))
+                {
+                    gitDiff.Value = null;
+                    return;
+                }
+            }
+        }, ct).ConfigureAwait(false);
+    }
+
+    private async Task<List<string>> FindDirtyOpenPathsOnUiAsync(
+        string repoRoot,
+        IReadOnlyList<string> normalizedRelativePaths,
+        CancellationToken ct)
+    {
+        return await FindMatchingOpenPathsOnUiAsync(repoRoot, normalizedRelativePaths, includePendingSaves: false, ct)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<List<string>> FindDirtyOrSavingOpenPathsOnUiAsync(
+        string repoRoot,
+        IReadOnlyList<string> normalizedRelativePaths,
+        CancellationToken ct)
+    {
+        return await FindMatchingOpenPathsOnUiAsync(repoRoot, normalizedRelativePaths, includePendingSaves: true, ct)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<List<string>> FindMatchingOpenPathsOnUiAsync(
+        string repoRoot,
+        IReadOnlyList<string> normalizedRelativePaths,
+        bool includePendingSaves,
+        CancellationToken ct)
+    {
+        var result = new List<string>();
+        await InvokeOnUiSoftAsync(() =>
+        {
+            var dirtyKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var session in GetAllOpenSessionsCore())
+            {
+                if (session.IsDisposed)
+                    continue;
+                if (session.Document.Dirty || (includePendingSaves && session.HasPendingSaves))
+                    dirtyKeys.Add(NormalizeRealPathKey(session.Document.Path));
+            }
+
+            if (dirtyKeys.Count == 0)
+                return;
+
+            for (int i = 0; i < normalizedRelativePaths.Count; i++)
+            {
+                var rel = normalizedRelativePaths[i];
+                var full = CombineRepoPath(repoRoot, rel);
+                if (dirtyKeys.Contains(NormalizeRealPathKey(full)))
+                    result.Add(rel);
+            }
+        }, ct).ConfigureAwait(false);
+
+        return result;
+    }
+
+    private async Task<List<string>> FindAllDirtyOpenRepoPathsOnUiAsync(string repoRoot, CancellationToken ct)
+    {
+        var result = new List<string>();
+        var realRoot = NormalizeRealPathKey(repoRoot);
+        var canonicalRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(repoRoot);
+
+        await InvokeOnUiSoftAsync(() =>
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var session in GetAllOpenSessionsCore())
+            {
+                if (session.IsDisposed || !session.Document.Dirty)
+                    continue;
+
+                var realDocPath = LanguageServerConfigParser.NormalizePathWithRealTarget(session.Document.Path);
+                var key = NormalizeRealPathKey(realDocPath);
+                if (!IsRealPathWithinOrEqual(key, realRoot) || string.Equals(key, realRoot, StringComparison.Ordinal))
+                    continue;
+
+                var rel = Path.GetRelativePath(canonicalRoot, realDocPath).Replace('\\', '/');
+                if (seen.Add(rel))
+                    result.Add(rel);
+            }
+        }, ct).ConfigureAwait(false);
+
+        return result;
+    }
+
+    private sealed record ReloadTabDescriptor(
+        EditorGroup Group,
+        int IndexInTabs,
+        bool WasGroupSelected,
+        bool WasCurrent,
+        EditorViewStateSnapshot ViewState);
+
+    private async Task ReloadCleanOpenSessionsAfterDiscardAsync(
+        string repoRoot,
+        IReadOnlyList<string> normalizedRelativePaths,
+        WorkspaceId? capturedWorkspaceId,
+        long capturedEpoch,
+        CancellationToken ct)
+    {
+        if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+            return;
+
+        var registry = EnsureDocumentSessionsInitialized();
+        if (registry.IsShuttingDown)
+            return;
+
+        for (int i = 0; i < normalizedRelativePaths.Count; i++)
+        {
+            var fullPath = CombineRepoPath(repoRoot, normalizedRelativePaths[i]);
+            var targetRealKey = NormalizeRealPathKey(fullPath);
+
+            Uri? reloadUri = null;
+            List<ReloadTabDescriptor>? tabDescriptors = null;
+
+            await InvokeOnUiSoftAsync(() =>
+            {
+                if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                    return;
+
+                EditorSession? targetSession = null;
+                foreach (var open in GetAllOpenSessionsCore())
+                {
+                    if (!open.IsDisposed && string.Equals(NormalizeRealPathKey(open.Document.Path), targetRealKey, StringComparison.Ordinal))
+                    {
+                        targetSession = open;
+                        break;
+                    }
+                }
+
+                // Never clobber an open session that became dirty or has an in-flight save.
+                if (targetSession is null || targetSession.Document.Dirty || targetSession.HasPendingSaves)
+                    return;
+
+                if (registry.GetLeaseCount(targetSession, DocumentLeaseKind.Save) > 0)
+                    return;
+
+                if (!File.Exists(targetSession.Document.Path))
+                    return;
+
+                var allTabs = tabs.Peek();
+                var matchingTabs = new List<EditorTab>();
+                var descriptors = new List<ReloadTabDescriptor>();
+                for (int t = 0; t < allTabs.Length; t++)
+                {
+                    var candidate = allTabs[t];
+                    if (!ReferenceEquals(candidate.Session, targetSession))
+                        continue;
+
+                    matchingTabs.Add(candidate);
+                    descriptors.Add(new ReloadTabDescriptor(
+                        Group: candidate.Group,
+                        IndexInTabs: t,
+                        WasGroupSelected: ReferenceEquals(candidate.Group.Selected.Peek(), candidate),
+                        WasCurrent: ReferenceEquals(current.Peek(), candidate),
+                        ViewState: candidate.CaptureViewState()));
+                }
+
+                registry.ReleaseBackgroundLease(targetSession.CanonicalUri, discard: false);
+
+                if (matchingTabs.Count == 0)
+                    return;
+
+                var matchingSet = new HashSet<EditorTab>(matchingTabs, ReferenceEqualityComparer.Instance);
+                foreach (var oldTab in matchingTabs)
+                {
+                    oldTab.SelectionsChanged -= OnTabSelectionsChanged;
+                    if (oldTab.Lease is { } lease)
+                    {
+                        lease.Release(discard: false);
+                        oldTab.Lease = null;
+                    }
+                    if (ReferenceEquals(oldTab.Group.Selected.Peek(), oldTab))
+                        oldTab.Group.Selected.Value = null;
+                    if (ReferenceEquals(current.Peek(), oldTab))
+                        current.Value = null;
+                    if (ReferenceEquals(comparison.Peek()?.Tab, oldTab))
+                        comparison.Value = null;
+                }
+
+                if (!targetSession.IsDisposed)
+                {
+                    documents.TryClose(targetSession.Document, discard: false);
+                    DisposeSession(targetSession);
+                }
+
+                tabs.Value = allTabs.Where(t => !matchingSet.Contains(t)).ToArray();
+                reloadUri = targetSession.CanonicalUri;
+                tabDescriptors = descriptors;
+            }, ct).ConfigureAwait(false);
+
+            if (reloadUri is null || tabDescriptors is null || tabDescriptors.Count == 0)
+                continue;
+
+            DocumentSessionLease? freshLease = null;
+            try
+            {
+                freshLease = await registry.OpenLeaseAsync(reloadUri, DocumentLeaseKind.View, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.RecordException(
+                    GitRepositoryService.DiagnosticCategory,
+                    "scm.discard_reload_failed",
+                    ex,
+                    WindowId.Value,
+                    capturedEpoch);
+                continue;
+            }
+
+            await InvokeOnUiSoftAsync(() =>
+            {
+                if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch) ||
+                    registry.IsShuttingDown ||
+                    freshLease.Session.IsDisposed)
+                {
+                    freshLease.Release(discard: false);
+                    return;
+                }
+
+                var currentGroups = groups.Peek();
+                var mutableTabs = tabs.Peek().ToList();
+                EditorTab? nextCurrent = null;
+
+                for (int d = 0; d < tabDescriptors.Count; d++)
+                {
+                    var desc = tabDescriptors[d];
+                    var targetGroup = currentGroups.Contains(desc.Group) ? desc.Group : currentGroups[0];
+                    var tabLease = d == 0
+                        ? freshLease
+                        : registry.TryAcquireLease(freshLease.Session, DocumentLeaseKind.View);
+                    if (tabLease is null)
+                        continue;
+
+                    var newTab = new EditorTab(freshLease.Session, targetGroup) { Lease = tabLease };
+                    newTab.Settings.Value = ResolveEditorSettingsForTab(freshLease.Session.CanonicalUri, newTab.Language);
+                    newTab.SelectionsChanged += OnTabSelectionsChanged;
+                    newTab.RestoreViewState(desc.ViewState);
+
+                    int insertIndex = Math.Clamp(desc.IndexInTabs, 0, mutableTabs.Count);
+                    mutableTabs.Insert(insertIndex, newTab);
+
+                    if (desc.WasGroupSelected || targetGroup.Selected.Peek() is null)
+                        targetGroup.Selected.Value = newTab;
+                    if (desc.WasCurrent)
+                        nextCurrent = newTab;
+                }
+
+                tabs.Value = mutableTabs.ToArray();
+                if (nextCurrent is not null)
+                    current.Value = nextCurrent;
+                extensions.NotifyWorkbenchLayoutChanged();
+            }, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task RefreshGitStatusSafeBackgroundAsync(long expectedEpoch)
+    {
+        try
+        {
+            if (WorkspaceEpoch != expectedEpoch || Volatile.Read(ref sourceControlDetached) != 0)
+                return;
+            await RefreshGitStatusAsync(WindowScope.LifetimeToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected on workspace switch or window teardown.
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.RecordException(
+                GitRepositoryService.DiagnosticCategory,
+                "scm.background_refresh_failed",
+                ex,
+                WindowId.Value,
+                expectedEpoch);
+        }
+    }
+
+    private async Task RunCoalescedSaveRefreshAsync(long expectedEpoch)
+    {
+        try
+        {
+            await Task.Delay(75, WindowScope.LifetimeToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            Interlocked.Exchange(ref gitSaveRefreshQueued, 0);
+            return;
+        }
+
+        Interlocked.Exchange(ref gitSaveRefreshQueued, 0);
+        await RefreshGitStatusSafeBackgroundAsync(expectedEpoch).ConfigureAwait(false);
+        await InvokeOnUiSoftAsync(NotifyGitProDocumentSavedOnUi, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private void TrackSourceControlUiOperation(string operationName, Func<CancellationToken, Task> work)
+    {
+        if (Volatile.Read(ref sourceControlDetached) != 0 || !WindowScope.IsActive || !uiDispatcher.IsAlive)
+            return;
+
+        var epoch = WorkspaceEpoch;
+        Tasks.Track(
+            GitRepositoryService.DiagnosticCategory,
+            operationName,
+            RunTrackedAsync(),
+            epoch);
+
+        async Task RunTrackedAsync()
+        {
+            try
+            {
+                await work(WindowScope.LifetimeToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected during teardown or workspace switch.
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.RecordException(
+                    GitRepositoryService.DiagnosticCategory,
+                    operationName + ".failed",
+                    ex,
+                    WindowId.Value,
+                    epoch);
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, ex.Message, WorkspaceScope?.Id, epoch, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+        }
+    }
+
+    private bool IsSourceControlEpochValid(WorkspaceId? expectedWorkspaceId, long expectedWorkspaceEpoch) =>
+        Volatile.Read(ref sourceControlDetached) == 0 &&
+        WindowScope.IsActive &&
+        WorkspaceEpoch == expectedWorkspaceEpoch &&
+        WorkspaceScope?.Id == expectedWorkspaceId;
+
+    private void RunSourceControlUiMutation(Action action)
+    {
+        if (Volatile.Read(ref sourceControlDetached) != 0)
+            return;
+
+        if (uiDispatcher.CheckAccess())
+            action();
+        else
+            Post(action);
+    }
+
+    private async Task InvokeOnUiSoftAsync(Action action, CancellationToken ct)
+    {
+        if (Volatile.Read(ref sourceControlDetached) != 0 || !uiDispatcher.IsAlive)
+            return;
+
+        if (uiDispatcher.CheckAccess())
+        {
+            action();
+            return;
+        }
+
+        try
+        {
+            await InvokeOnUiAsync(() =>
+            {
+                action();
+                return true;
+            }, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Window closed or UI gate invalidated while marshaling.
+        }
+    }
+
+    private static GitFileChange? FindStagedEntry(GitRepositorySnapshot snapshot, string normalizedRelativePath)
+    {
+        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        for (int i = 0; i < snapshot.StagedChanges.Count; i++)
+        {
+            if (string.Equals(snapshot.StagedChanges[i].RelativePath, normalizedRelativePath, cmp))
+                return snapshot.StagedChanges[i];
+        }
+        return null;
+    }
+
+    private static GitFileChange? FindConflictEntry(GitRepositorySnapshot snapshot, string normalizedRelativePath)
+    {
+        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        for (int i = 0; i < snapshot.MergeConflicts.Count; i++)
+        {
+            if (string.Equals(snapshot.MergeConflicts[i].RelativePath, normalizedRelativePath, cmp))
+                return snapshot.MergeConflicts[i];
+        }
+        return null;
+    }
+
+    private static List<string> FindMatchingConflicts(GitRepositorySnapshot snapshot, IReadOnlyList<string> normalizedPaths)
+    {
+        var matches = new List<string>();
+        if (snapshot.MergeConflicts.Count == 0)
+            return matches;
+
+        for (int i = 0; i < normalizedPaths.Count; i++)
+        {
+            if (FindConflictEntry(snapshot, normalizedPaths[i]) is not null)
+                matches.Add(normalizedPaths[i]);
+        }
+        return matches;
+    }
+
+    private static bool TryNormalizeRelativePathList(
+        string repoRoot,
+        IReadOnlyList<string> rawPaths,
+        out List<string> normalizedPaths,
+        out string? errorMessage)
+    {
+        normalizedPaths = new List<string>(rawPaths.Count);
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        for (int i = 0; i < rawPaths.Count; i++)
+        {
+            if (!TryResolveRepoRelativePath(repoRoot, rawPaths[i], out var normalized, out _, out errorMessage))
+                return false;
+
+            if (seen.Add(normalized))
+                normalizedPaths.Add(normalized);
+        }
+
+        errorMessage = null;
+        return normalizedPaths.Count > 0;
+    }
+
+    internal static bool TryResolveRepoRelativePath(
+        string repoRoot,
+        string? rawPath,
+        out string normalizedRelativePath,
+        out string fullPath,
+        out string? errorMessage)
+    {
+        normalizedRelativePath = string.Empty;
+        fullPath = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(repoRoot))
+        {
+            errorMessage = "仓库根目录为空。";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            errorMessage = "文件路径不能为空。";
+            return false;
+        }
+
+        if (rawPath.Contains('\0'))
+        {
+            errorMessage = "文件路径包含非法空字符。";
+            return false;
+        }
+
+        var workingPath = rawPath.Trim();
+        if (Path.IsPathFullyQualified(workingPath))
+        {
+            var realCandidate = LanguageServerConfigParser.NormalizePathWithRealTarget(workingPath);
+            var realRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(repoRoot);
+            var keyCandidate = NormalizeRealPathKey(realCandidate);
+            var keyRoot = NormalizeRealPathKey(realRoot);
+
+            if (!IsRealPathWithinOrEqual(keyCandidate, keyRoot) || string.Equals(keyCandidate, keyRoot, StringComparison.Ordinal))
+            {
+                errorMessage = "目标文件不在当前 Git 仓库内。";
+                return false;
+            }
+
+            workingPath = Path.GetRelativePath(realRoot, realCandidate);
+        }
+        else if (Path.IsPathRooted(workingPath))
+        {
+            errorMessage = "不支持仓库外的绝对路径。";
+            return false;
+        }
+
+        workingPath = workingPath.Replace('\\', '/');
+        var rawSegments = workingPath.Split('/');
+        var segments = new List<string>(rawSegments.Length);
+
+        for (int i = 0; i < rawSegments.Length; i++)
+        {
+            var segment = rawSegments[i];
+            if (segment.Length == 0 || segment == ".")
+                continue;
+            if (segment == "..")
+            {
+                errorMessage = "不允许包含跨目录跳转路径 ('..')。";
+                return false;
+            }
+            segments.Add(segment);
+        }
+
+        if (segments.Count == 0)
+        {
+            errorMessage = "文件路径不能指向仓库根目录本身。";
+            return false;
+        }
+
+        if (string.Equals(segments[0], ".git", StringComparison.OrdinalIgnoreCase))
+        {
+            errorMessage = "不允许直接操作 .git 内部元数据目录。";
+            return false;
+        }
+
+        normalizedRelativePath = string.Join('/', segments);
+        fullPath = CombineRepoPath(repoRoot, normalizedRelativePath);
+
+        var realCombinedKey = NormalizeRealPathKey(fullPath);
+        var realRepoKey = NormalizeRealPathKey(repoRoot);
+        if (!IsRealPathWithinOrEqual(realCombinedKey, realRepoKey) || string.Equals(realCombinedKey, realRepoKey, StringComparison.Ordinal))
+        {
+            normalizedRelativePath = string.Empty;
+            fullPath = string.Empty;
+            errorMessage = "解析后的文件路径超出了 Git 仓库根目录。";
+            return false;
+        }
+
+        errorMessage = null;
+        return true;
+    }
+
+    private static string CombineRepoPath(string repoRoot, string normalizedRelativePath)
+    {
+        var osRelative = Path.DirectorySeparatorChar == '/'
+            ? normalizedRelativePath
+            : normalizedRelativePath.Replace('/', Path.DirectorySeparatorChar);
+        return Path.Combine(repoRoot, osRelative);
+    }
+
+    private static bool IsRealPathWithinOrEqual(string candidateKey, string rootKey)
+    {
+        if (string.Equals(candidateKey, rootKey, StringComparison.Ordinal))
+            return true;
+
+        var sep = Path.DirectorySeparatorChar;
+        var prefix = rootKey.EndsWith(sep) ? rootKey : rootKey + sep;
+        return candidateKey.StartsWith(prefix, StringComparison.Ordinal);
+    }
+
+    private static async Task<GitBlobSnapshot> ReadWorkingTreeFileForDiffAsync(string fullPath, CancellationToken ct)
+    {
+        if (!File.Exists(fullPath))
+            return GitBlobSnapshot.Missing;
+
+        try
+        {
+            await using var stream = new FileStream(
+                fullPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                bufferSize: 64 * 1024,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+
+            if (stream.Length > MaxWorkingTreeDiffBytes)
+            {
+                return new GitBlobSnapshot(
+                    Exists: true,
+                    Text: string.Empty,
+                    IsBinary: true,
+                    ErrorMessage: $"工作树文件超过最大文本比较限制 ({MaxWorkingTreeDiffBytes} 字节)。");
+            }
+
+            if (stream.Length == 0)
+                return new GitBlobSnapshot(Exists: true, Text: string.Empty, IsBinary: false);
+
+            var bytes = new byte[(int)stream.Length];
+            int totalRead = 0;
+            while (totalRead < bytes.Length)
+            {
+                int read = await stream.ReadAsync(bytes.AsMemory(totalRead), ct).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                totalRead += read;
+            }
+
+            return DecodeDiskBytesForDiff(bytes.AsSpan(0, totalRead));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new GitBlobSnapshot(Exists: false, Text: string.Empty, IsBinary: false, ErrorMessage: ex.Message);
+        }
+    }
+
+    private static GitBlobSnapshot DecodeDiskBytesForDiff(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty)
+            return new GitBlobSnapshot(Exists: true, Text: string.Empty, IsBinary: false);
+
+        if (bytes.StartsWith(ScmUtf32LeBomBytes) || bytes.StartsWith(ScmUtf32BeBomBytes))
+            return GitBlobSnapshot.Binary;
+
+        if (bytes.StartsWith(ScmUtf8BomBytes))
+            return TryDecodeDiskStrict(ScmStrictUtf8NoBom, bytes[ScmUtf8BomBytes.Length..]);
+
+        if (bytes.StartsWith(ScmUtf16LeBomBytes))
+            return TryDecodeDiskStrict(ScmStrictUtf16LeNoBom, bytes[ScmUtf16LeBomBytes.Length..]);
+
+        if (bytes.StartsWith(ScmUtf16BeBomBytes))
+            return TryDecodeDiskStrict(ScmStrictUtf16BeNoBom, bytes[ScmUtf16BeBomBytes.Length..]);
+
+        if (bytes.IndexOf((byte)0) >= 0)
+            return GitBlobSnapshot.Binary;
+
+        return TryDecodeDiskStrict(ScmStrictUtf8NoBom, bytes);
+    }
+
+    private static GitBlobSnapshot TryDecodeDiskStrict(Encoding encoding, ReadOnlySpan<byte> payload)
+    {
+        try
+        {
+            var text = encoding.GetString(payload);
+            return text.Contains('\0')
+                ? GitBlobSnapshot.Binary
+                : new GitBlobSnapshot(Exists: true, Text: text, IsBinary: false);
+        }
+        catch (DecoderFallbackException)
+        {
+            return GitBlobSnapshot.Binary;
+        }
+    }
+
+    internal static string FormatStatusBarBranchText(GitRepositorySnapshot status)
+    {
+        if (!status.IsGitAvailable || !status.IsRepository || string.IsNullOrWhiteSpace(status.BranchName))
+            return string.Empty;
+
+        var branch = status.BranchName;
+        if (status.AheadCount > 0 && status.BehindCount > 0)
+            return string.Create(CultureInfo.InvariantCulture, $"{branch} ↑{status.AheadCount} ↓{status.BehindCount}");
+        if (status.AheadCount > 0)
+            return string.Create(CultureInfo.InvariantCulture, $"{branch} ↑{status.AheadCount}");
+        if (status.BehindCount > 0)
+            return string.Create(CultureInfo.InvariantCulture, $"{branch} ↓{status.BehindCount}");
+        return branch;
+    }
+}

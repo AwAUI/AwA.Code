@@ -1,0 +1,321 @@
+#!/usr/bin/env node
+// Production builder for the locked MIT Code OSS 1.150.0 Extension Host and
+// matching TypeScript RPC compatibility bridge (Protocol v2).
+// Self-contained under src/AwA.Code.ExtensionHost/ with zero dependency on design/.
+// Reuses verified local cache when present without requiring network access.
+
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+	copyFileSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const PROTOCOL_VERSION = 2;
+const UPSTREAM_REPO = 'https://github.com/microsoft/vscode.git';
+
+const here = fileURLToPath(new URL('.', import.meta.url));
+const baselinePath = resolve(here, 'baseline.json');
+const baseline = JSON.parse(readFileSync(baselinePath, 'utf8'));
+
+function parseArgs(argv) {
+	let outDir = process.env.AWACODE_EXTHOST_OUT || '';
+	let cacheOverride = process.env.AWACODE_EXTHOST_CACHE || '';
+	let offline = process.env.AWACODE_EXTHOST_OFFLINE === '1';
+
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i];
+		if (arg === '--out' && argv[i + 1]) {
+			outDir = argv[++i];
+		} else if (arg === '--cache' && argv[i + 1]) {
+			cacheOverride = argv[++i];
+		} else if (arg === '--offline') {
+			offline = true;
+		}
+	}
+
+	return { outDir, cacheOverride, offline };
+}
+
+const cli = parseArgs(process.argv.slice(2));
+const rawCacheRoot = resolve(
+	cli.cacheOverride || join(tmpdir(), `awacode-code-oss-${baseline.commit.slice(0, 12)}`)
+);
+mkdirSync(rawCacheRoot, { recursive: true });
+const cacheRoot = realpathSync(rawCacheRoot);
+const vscodeDir = join(cacheRoot, 'vscode');
+const runtimeDir = join(cacheRoot, 'runtime');
+const distDir = cli.outDir ? resolve(cli.outDir) : join(cacheRoot, 'dist');
+const distNodeModules = join(distDir, 'node_modules');
+
+function sha256File(filePath) {
+	return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+function run(cmd, args, cwd) {
+	const result = spawnSync(cmd, args, { cwd, stdio: 'inherit', env: process.env });
+	if (result.error) {
+		throw result.error;
+	}
+	if (result.status !== 0) {
+		throw new Error(`Command failed (${result.status}): ${cmd} ${args.join(' ')}`);
+	}
+}
+
+function ensureUpstreamSource() {
+	mkdirSync(cacheRoot, { recursive: true });
+	const headFile = join(vscodeDir, '.awacode-checked-out-commit');
+	if (existsSync(headFile) && readFileSync(headFile, 'utf8').trim() === baseline.commit) {
+		console.log(`[build] Reusing verified Code OSS source at ${vscodeDir} (${baseline.commit})`);
+		return;
+	}
+
+	if (cli.offline) {
+		throw new Error(
+			`Offline build requested but verified Code OSS cache for commit ${baseline.commit} was not found at ${vscodeDir}.`
+		);
+	}
+
+	mkdirSync(vscodeDir, { recursive: true });
+	if (!existsSync(join(vscodeDir, '.git'))) {
+		console.log(`[build] Sparse-fetching MIT Code OSS ${baseline.commit} from ${UPSTREAM_REPO}...`);
+		run('git', ['init', '-q'], vscodeDir);
+		run('git', ['remote', 'add', 'origin', UPSTREAM_REPO], vscodeDir);
+		run('git', ['sparse-checkout', 'init', '--cone'], vscodeDir);
+		run('git', ['sparse-checkout', 'set', 'src/vs', 'src/vscode-dts'], vscodeDir);
+	}
+	run('git', ['fetch', '--depth=1', '--filter=blob:none', 'origin', baseline.commit], vscodeDir);
+	run('git', ['checkout', '-q', 'FETCH_HEAD'], vscodeDir);
+	writeFileSync(headFile, `${baseline.commit}\n`, 'utf8');
+}
+
+function verifySourceHashes() {
+	const verified = {};
+	const lockedEntries = [
+		...Object.entries(baseline.sources ?? {}),
+		...Object.entries(baseline.auditedHostFiles ?? {}),
+	];
+	for (const [relPath, expectedHash] of lockedEntries) {
+		const fullPath = join(vscodeDir, relPath);
+		if (!existsSync(fullPath)) {
+			throw new Error(`Missing locked upstream file: ${fullPath}`);
+		}
+		const actualHash = sha256File(fullPath);
+		if (actualHash !== expectedHash) {
+			throw new Error(`SHA-256 mismatch for ${relPath}: expected ${expectedHash}, got ${actualHash}`);
+		}
+		verified[relPath] = actualHash;
+	}
+
+	for (const relPath of ['LICENSE.txt', 'package.json', 'product.json']) {
+		const fullPath = join(vscodeDir, relPath);
+		if (!existsSync(fullPath)) {
+			throw new Error(`Missing upstream metadata file: ${fullPath}`);
+		}
+		verified[relPath] = sha256File(fullPath);
+	}
+
+	console.log(`[build] Verified SHA-256 for ${lockedEntries.length} locked upstream files.`);
+	return verified;
+}
+
+function ensureMinimalDependencies() {
+	const upstreamPkg = JSON.parse(readFileSync(join(vscodeDir, 'package.json'), 'utf8'));
+	const requiredRuntime = ['minimist', 'vscode-regexpp', '@vscode/proxy-agent'];
+	const deps = {};
+	for (const name of requiredRuntime) {
+		const version = upstreamPkg.dependencies?.[name];
+		if (!version) {
+			throw new Error(`Expected dependency '${name}' in upstream package.json`);
+		}
+		deps[name] = version;
+	}
+
+	mkdirSync(runtimeDir, { recursive: true });
+	const pkgJson = {
+		name: 'awacode-code-oss-exthost-runtime',
+		private: true,
+		type: 'module',
+		dependencies: deps,
+		devDependencies: {
+			esbuild: '0.25.0',
+		},
+	};
+	const pkgPath = join(runtimeDir, 'package.json');
+	const desired = JSON.stringify(pkgJson, null, 2) + '\n';
+	const needsInstall =
+		!existsSync(pkgPath) ||
+		readFileSync(pkgPath, 'utf8') !== desired ||
+		!existsSync(join(runtimeDir, 'node_modules', 'esbuild', 'package.json')) ||
+		requiredRuntime.some(name => !existsSync(join(runtimeDir, 'node_modules', name, 'package.json')));
+
+	if (needsInstall) {
+		if (cli.offline) {
+			throw new Error(`Offline build requested but runtime dependencies are missing in ${runtimeDir}.`);
+		}
+		writeFileSync(pkgPath, desired, 'utf8');
+		console.log(`[build] Installing minimal runtime deps (${Object.keys(deps).join(', ')}, esbuild) into ${runtimeDir}...`);
+		run('npm', ['install', '--no-audit', '--no-fund'], runtimeDir);
+	} else {
+		console.log(`[build] Reusing minimal runtime deps in ${runtimeDir}`);
+	}
+
+	return deps;
+}
+
+function createCodeOssResolverPlugin(srcRoot, externalPackages) {
+	return {
+		name: 'code-oss-resolver',
+		setup(build) {
+			build.onResolve({ filter: /^@code-oss\// }, args => {
+				const rel = args.path.slice('@code-oss/'.length).replace(/\.js$/, '.ts');
+				return { path: join(srcRoot, rel) };
+			});
+			build.onResolve({ filter: /^[^./]/ }, args => {
+				if (args.path.startsWith('node:')) {
+					return { external: true };
+				}
+				if (externalPackages.has(args.path)) {
+					return { external: true };
+				}
+				return { external: true };
+			});
+			build.onResolve({ filter: /\.css$/ }, args => ({
+				path: args.path,
+				namespace: 'empty-css',
+			}));
+			build.onLoad({ filter: /.*/, namespace: 'empty-css' }, () => ({ contents: '' }));
+		},
+	};
+}
+
+function ensureDistNodeModulesLink() {
+	const target = join(runtimeDir, 'node_modules');
+	try {
+		const stat = lstatSync(distNodeModules);
+		if (stat.isSymbolicLink() && realpathSync(distNodeModules) === realpathSync(target)) {
+			return;
+		}
+		rmSync(distNodeModules, { recursive: true, force: true });
+	} catch {
+		// Does not exist yet.
+	}
+	symlinkSync(target, distNodeModules, 'dir');
+}
+
+async function bundle() {
+	ensureUpstreamSource();
+	const verifiedHashes = verifySourceHashes();
+	const runtimeDeps = ensureMinimalDependencies();
+
+	const esbuildUrl = pathToFileURL(join(runtimeDir, 'node_modules', 'esbuild', 'lib', 'main.js')).href;
+	const esbuild = await import(esbuildUrl);
+
+	mkdirSync(distDir, { recursive: true });
+	writeFileSync(join(distDir, 'package.json'), JSON.stringify({ type: 'module' }, null, 2) + '\n', 'utf8');
+	ensureDistNodeModulesLink();
+
+	const upstreamProduct = JSON.parse(readFileSync(join(vscodeDir, 'product.json'), 'utf8'));
+	const upstreamPkg = JSON.parse(readFileSync(join(vscodeDir, 'package.json'), 'utf8'));
+	const ossProduct = {
+		...upstreamProduct,
+		version: baseline.version,
+		commit: baseline.commit,
+		quality: 'oss',
+	};
+	const ossPackage = {
+		name: upstreamPkg.name,
+		version: baseline.version,
+		license: upstreamPkg.license,
+	};
+
+	const productBanner = [
+		`// Built from unmodified MIT Code OSS (microsoft/vscode@${baseline.commit}).`,
+		`globalThis._VSCODE_PRODUCT_JSON = ${JSON.stringify(ossProduct)};`,
+		`globalThis._VSCODE_PACKAGE_JSON = ${JSON.stringify(ossPackage)};`,
+	].join('\n');
+
+	const externals = new Set(Object.keys(runtimeDeps));
+	const srcRoot = join(vscodeDir, 'src');
+
+	const extHostOut = join(distDir, 'extHostProcess.mjs');
+	const extHostResult = await esbuild.build({
+		entryPoints: [join(srcRoot, 'vs/workbench/api/node/extensionHostProcess.ts')],
+		bundle: true,
+		platform: 'node',
+		format: 'esm',
+		target: 'node24',
+		outfile: extHostOut,
+		metafile: true,
+		banner: { js: productBanner },
+		plugins: [createCodeOssResolverPlugin(srcRoot, externals)],
+	});
+
+	const bridgeOut = join(distDir, 'bridge.mjs');
+	const bridgeResult = await esbuild.build({
+		entryPoints: [join(here, 'bridge.ts')],
+		bundle: true,
+		platform: 'node',
+		format: 'esm',
+		target: 'node24',
+		outfile: bridgeOut,
+		metafile: true,
+		banner: { js: productBanner },
+		plugins: [createCodeOssResolverPlugin(srcRoot, externals)],
+	});
+
+	const licenseOut = join(distDir, 'CODE_OSS_LICENSE.txt');
+	copyFileSync(join(vscodeDir, 'LICENSE.txt'), licenseOut);
+	copyFileSync(join(here, 'THIRD_PARTY_NOTICES.md'), join(distDir, 'THIRD_PARTY_NOTICES.md'));
+
+	const manifest = {
+		protocolVersion: PROTOCOL_VERSION,
+		source: {
+			repository: UPSTREAM_REPO,
+			license: 'MIT',
+			version: baseline.version,
+			commit: baseline.commit,
+			verifiedSha256: verifiedHashes,
+		},
+		runtime: {
+			node: process.versions.node,
+			modules: process.versions.modules,
+			platform: process.platform,
+			arch: process.arch,
+			minimalDependencies: runtimeDeps,
+		},
+		artifacts: {
+			extHostProcess: {
+				path: extHostOut,
+				sha256: sha256File(extHostOut),
+				bundledSourceFiles: Object.keys(extHostResult.metafile.inputs).length,
+			},
+			bridge: {
+				path: bridgeOut,
+				sha256: sha256File(bridgeOut),
+				bundledSourceFiles: Object.keys(bridgeResult.metafile.inputs).length,
+			},
+			licenseFile: licenseOut,
+		},
+	};
+
+	const manifestPath = join(distDir, 'manifest.json');
+	writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+	console.log(`[build] Success! Artifacts written to ${distDir}`);
+	console.log(JSON.stringify(manifest, null, 2));
+}
+
+bundle().catch(err => {
+	console.error(err);
+	process.exit(1);
+});

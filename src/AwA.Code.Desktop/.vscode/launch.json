@@ -1,0 +1,16 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": ".NET 启动: AwA.Code.Desktop",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build:AwA.Code.Desktop",
+      "program": "${workspaceFolder}/bin/Debug/net11.0/AwA.Code.Desktop.dll",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "stopAtEntry": false,
+      "console": "internalConsole"
+    }
+  ]
+}

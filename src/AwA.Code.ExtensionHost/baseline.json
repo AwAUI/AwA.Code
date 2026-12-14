@@ -1,0 +1,18 @@
+{
+  "version": "1.150.0",
+  "quality": "stable",
+  "commit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
+  "sources": {
+    "src/vscode-dts/vscode.d.ts": "2ed839b15a70a248cea4f01e88310a9d819f8a58ad6a07a1b5b33c09d8310d59",
+    "src/vs/workbench/api/common/extHost.protocol.ts": "4ea9122aa40ed5132b7b2f88cb169c580e46f498fc4ef86e05b598319767bcf0",
+    "src/vs/workbench/api/common/extHost.api.impl.ts": "0b4ff3337f900ae06d6729ec4ed18bf56158498d9ae18d7535b9bb08d66eadf4"
+  },
+  "auditedHostFiles": {
+    "src/vs/workbench/api/node/extensionHostProcess.ts": "554b7bd4ec0dec85f501b6e30631926e764c199b189c77443e575055b0f58e3b",
+    "src/vs/workbench/api/common/extensionHostMain.ts": "3b873a1706e90126355d9915a6a0299eca1b98698dfbd89d7638a46ea7c65d84",
+    "src/vs/workbench/api/node/extHostExtensionService.ts": "eb4df3ccfc8d8ab250a9f2d4bf9227472b6666a875cdbad7e344ca96a37ea02d",
+    "src/vs/workbench/services/extensions/common/rpcProtocol.ts": "c4c1717b952fccca234daa463b9953ba23bb98138b484054ce857b746888d94b",
+    "src/vs/workbench/services/extensions/common/extensionHostProtocol.ts": "02c73544d3d92a4bb44f76789fca089ac3891e6f078e941132e9b6eb71df6628",
+    "src/vs/workbench/services/extensions/common/extensionHostEnv.ts": "3f4f988560305d4dce9503bb2ec2cc65cb1a53439ea8f01787c3d481e45bfe68"
+  }
+}

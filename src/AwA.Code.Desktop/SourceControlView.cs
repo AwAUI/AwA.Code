@@ -1,0 +1,1454 @@
+using System.Globalization;
+using AwA.Arc;
+using AwA.Code.Core.Git;
+using AwAUI;
+using AwAUI.Svg;
+using AwAUI.UI;
+using Button = AwAUI.UI.Button;
+using Side = AwAUI.Controls.Primitives.Side;
+using Text = AwAUI.UI.Text;
+
+namespace AwA.Code.Desktop;
+
+/// <summary>
+/// Status-bar branch indicator component. Renders the real Git branch icon, branch name, and optional
+/// ahead/behind counts strictly when the workspace is a real Git repository; renders an empty hidden
+/// placeholder (zero simulated values) for non-Git folders or when Git is unavailable.
+/// </summary>
+internal sealed class StatusBarGitBranchButton(Workbench owner) : Component
+{
+    private Workbench owner = owner;
+
+    protected override bool CanAdoptProps(Component other) =>
+        other is StatusBarGitBranchButton b && ReferenceEquals(owner, b.owner);
+
+    protected override void AdoptProps(Component other) =>
+        owner = ((StatusBarGitBranchButton)other).owner;
+
+    protected override Node Build()
+    {
+        _ = owner.AppearanceRevisionState.Value;
+        _ = owner.SettingsUiRevisionState.Value;
+        var status = owner.GitStatusState.Value;
+        var branchText = owner.CurrentGitEnabled ? Workbench.FormatStatusBarBranchText(status) : string.Empty;
+        if (string.IsNullOrEmpty(branchText))
+        {
+            var hidden = new Div { Class = "wb-hidden" };
+            hidden.Attributes["data-slot"] = "status-git-branch-empty";
+            return hidden;
+        }
+
+        var tooltip = string.IsNullOrWhiteSpace(status.UpstreamBranch)
+            ? $"当前分支: {branchText}（点击切换或创建分支）"
+            : $"当前分支: {branchText} · 上游: {status.UpstreamBranch}（点击切换或创建分支）";
+
+        var syncGlyph = Workbench.Glyph(ArcIcons.RefreshCw, 11);
+        syncGlyph.Style = "width:11px;height:11px;flex-shrink:0;pointer-events:none;opacity:0.85;";
+
+        var button = Workbench.ActionButton(
+            tooltip,
+            "wb-changes wb-status-git-branch",
+            owner.OpenGitBranchQuickPickOnUi,
+            Workbench.Glyph(ArcIcons.GitBranch, 13),
+            new Text(branchText),
+            syncGlyph);
+        button.Style = "height:100%;padding:0 6px;gap:5px;font-size:12px;";
+        button.Attributes["data-slot"] = "status-git-branch";
+        button.Attributes["data-branch"] = status.BranchName ?? string.Empty;
+        button.Attributes["data-ahead"] = status.AheadCount.ToString(CultureInfo.InvariantCulture);
+        button.Attributes["data-behind"] = status.BehindCount.ToString(CultureInfo.InvariantCulture);
+        button.Attributes["data-detached"] = status.IsDetachedHead ? "true" : "false";
+        return button;
+    }
+}
+
+/// <summary>
+/// VS Code Dark Modern Source Control sidebar and read-only Git diff view builders.
+/// Self-contained styling (reusing existing <c>Workbench.css</c> tokens plus compact inline layout rules)
+/// so the view renders cleanly both standalone and after Wave 5 shell wiring.
+/// </summary>
+internal static class SourceControlView
+{
+    internal static void RenderSidebar(Workbench owner, NodeList heading, NodeList body)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(heading);
+        ArgumentNullException.ThrowIfNull(body);
+
+        _ = owner.AppearanceRevisionState.Value;
+        _ = owner.SettingsUiRevisionState.Value;
+        bool gitEnabled = owner.CurrentGitEnabled;
+        var status = owner.GitStatusState.Value;
+        var commitMessage = owner.GitCommitMessageState.Value;
+        var isBusy = owner.GitBusyState.Value;
+        var feedback = owner.GitFeedbackState.Value;
+        var pendingDiscard = owner.GitPendingDiscardState.Value;
+        var commits = owner.RecentGitCommitsState.Value;
+        var commitsLoaded = owner.GitCommitsLoadedState.Value;
+        var conflictsExpanded = owner.GitConflictsExpandedState.Value;
+        var stagedExpanded = owner.GitStagedExpandedState.Value;
+        var changesExpanded = owner.GitChangesExpandedState.Value;
+        var commitsExpanded = owner.GitCommitsExpandedState.Value;
+        var unsavedExpanded = owner.GitUnsavedExpandedState.Value;
+
+        var dirtyRealPathKeys = owner.CaptureDirtyRealPathKeysOnUi();
+        var unsavedTabs = owner.GetUnsavedDirtyTabsOnUi();
+
+        // Heading bar toolbar actions: Refresh, Stage All, Unstage All.
+        heading.Add(ScmTool(
+            "刷新 Git 状态",
+            ArcIcons.RefreshCw,
+            owner.TriggerRefreshGitStatus,
+            "scm-action-refresh",
+            disabled: isBusy));
+
+        if (gitEnabled && status.IsGitAvailable && status.IsRepository)
+        {
+            int workingTotal = status.WorkingTreeChanges.Count + status.UntrackedFiles.Count;
+            bool stageAllDisabled = isBusy || status.HasConflicts || workingTotal == 0;
+            var stageAllLabel = status.HasConflicts
+                ? "全部暂存（存在未解决的合并冲突时禁用）"
+                : workingTotal == 0 ? "全部暂存（当前没有工作树更改）" : "全部暂存";
+            heading.Add(ScmTool(
+                stageAllLabel,
+                ArcIcons.Plus,
+                owner.TriggerStageAllGitChanges,
+                "scm-action-stage-all",
+                disabled: stageAllDisabled));
+
+            bool unstageAllDisabled = isBusy || status.StagedChanges.Count == 0;
+            var unstageAllLabel = status.StagedChanges.Count == 0
+                ? "全部取消暂存（当前没有已暂存更改）"
+                : "全部取消暂存";
+            heading.Add(ScmTool(
+                unstageAllLabel,
+                ArcIcons.Minus,
+                owner.TriggerUnstageAllGitChanges,
+                "scm-action-unstage-all",
+                disabled: unstageAllDisabled));
+        }
+
+        if (isBusy)
+            body.Add(WorkbenchMotion.BuildProgressBar("scm-progress", active: true));
+
+        if (!gitEnabled)
+        {
+            body.Add(BuildInfoNotice(
+                slot: "scm-git-disabled",
+                title: "Git 集成已禁用",
+                detail: "已在设置中关闭 git.enabled，重新启用后即可恢复源代码管理。"));
+        }
+        else if (!status.IsGitAvailable)
+        {
+            body.Add(BuildInfoNotice(
+                slot: "scm-git-unavailable",
+                title: "未检测到 Git 可执行文件",
+                detail: string.IsNullOrWhiteSpace(status.ErrorMessage)
+                    ? "源代码管理已禁用，文件的打开、编辑与保存不受影响。"
+                    : status.ErrorMessage));
+        }
+        else if (!status.IsRepository)
+        {
+            body.Add(BuildInfoNotice(
+                slot: "scm-not-repository",
+                title: "当前文件夹不是 Git 仓库",
+                detail: string.IsNullOrWhiteSpace(status.ErrorMessage)
+                    ? "仍可在下方查看未保存的更改，文件的打开、编辑与保存不受影响。"
+                    : status.ErrorMessage));
+        }
+        else
+        {
+            RenderGitRepositorySections(
+                owner,
+                body,
+                status,
+                commitMessage,
+                isBusy,
+                feedback,
+                pendingDiscard,
+                commits,
+                commitsLoaded,
+                conflictsExpanded,
+                stagedExpanded,
+                changesExpanded,
+                commitsExpanded,
+                dirtyRealPathKeys);
+        }
+
+        // Always keep the "未保存的更改" section at the bottom for 100% compatibility with dirty tabs.
+        RenderUnsavedChangesSection(owner, body, unsavedTabs, unsavedExpanded);
+    }
+
+    internal static Node? BuildDiffView(Workbench owner)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+
+        _ = owner.AppearanceRevisionState.Value;
+        _ = owner.SettingsUiRevisionState.Value;
+        _ = owner.DiffNavRevisionState.Value;
+        if (owner.GitDiffState.Value is not { } diff)
+            return null;
+        bool renderSideBySide = owner.EffectiveDiffRenderSideBySideOnUi;
+        bool ignoreTrimWhitespace = owner.EffectiveDiffIgnoreTrimWhitespaceOnUi;
+
+        var fileName = Path.GetFileName(diff.FullPath);
+        if (string.IsNullOrEmpty(fileName))
+            fileName = diff.RelativePath;
+
+        var headerChildren = new NodeList
+        {
+            Workbench.FileIcon(fileName),
+            new Text(diff.Title)
+            {
+                Class = "wb-truncate",
+                Style = "font-size:12px;font-weight:600;color:#ececec;flex-shrink:1;",
+            },
+            new Text($"{diff.LeftLabel} ↔ {diff.RightLabel}")
+            {
+                Class = "wb-truncate",
+                Style = "font-size:11px;color:#9d9d9d;margin-left:4px;",
+            },
+        };
+
+        var readonlyBadge = new Div
+        {
+            Class = "wb-ext-badge wb-ext-badge-muted",
+            Children = [new Text("只读")],
+        };
+        readonlyBadge.Attributes["data-slot"] = "git-diff-readonly-badge";
+        headerChildren.Add(readonlyBadge);
+        headerChildren.Add(new Div { Class = "wb-fill" });
+
+        if (!diff.IsBinary)
+        {
+            var diffSignature = string.Create(
+                CultureInfo.InvariantCulture,
+                $"git:{diff.Kind}:{diff.RelativePath}:{diff.LeftLabel}:{diff.RightLabel}:{(ignoreTrimWhitespace ? 1 : 0)}:{diff.LeftText.Length}:{diff.RightText.Length}");
+            AppendDiffToolbarControls(
+                owner,
+                headerChildren,
+                diffSignature,
+                diff.LeftText,
+                diff.RightText,
+                renderSideBySide,
+                ignoreTrimWhitespace);
+        }
+
+        if (diff.Kind == GitDiffKind.WorkingTree && File.Exists(diff.FullPath))
+        {
+            var capturedFullPath = diff.FullPath;
+            var openBtn = Workbench.ActionButton(
+                "打开工作树文件",
+                "wb-ext-btn",
+                () => owner.OpenFileFromGitDiff(capturedFullPath),
+                Workbench.Glyph(ArcIcons.FileCode, 13),
+                new Text("打开文件"));
+            openBtn.Attributes["data-slot"] = "git-diff-open-file";
+            headerChildren.Add(openBtn);
+        }
+
+        var closeBtn = Workbench.ActionButton(
+            "关闭比较",
+            "wb-ext-btn",
+            owner.CloseGitDiff,
+            Workbench.Glyph(ArcIcons.X, 13),
+            new Text("关闭比较"));
+        closeBtn.Attributes["data-slot"] = "git-diff-close";
+        headerChildren.Add(closeBtn);
+
+        var header = new Div
+        {
+            Class = "wb-scm-diff-header",
+            Style = "display:flex;flex-direction:row;align-items:center;height:35px;flex-shrink:0;padding:0 10px;gap:6px;background:#181818;border-bottom:1px solid #2b2b2b;min-width:0;",
+            Children = headerChildren,
+        };
+        header.Attributes["data-slot"] = "git-diff-header";
+
+        var viewChildren = new NodeList { header };
+
+        if (diff.HasUnsavedBufferWarning || !string.IsNullOrWhiteSpace(diff.WarningMessage))
+        {
+            var bannerText = diff.WarningMessage ?? "该文件在编辑器中有尚未保存的更改；当前展示为磁盘与 Git 快照比较。";
+            var bannerStyle = diff.IsConflict
+                ? "display:flex;flex-direction:row;align-items:center;gap:6px;padding:6px 10px;flex-shrink:0;background:#3e1f1e;border-bottom:1px solid #7a3432;color:#ffb8b3;font-size:12px;"
+                : "display:flex;flex-direction:row;align-items:center;gap:6px;padding:6px 10px;flex-shrink:0;background:#362917;border-bottom:1px solid #705122;color:#f2c97d;font-size:12px;";
+            var bannerIcon = diff.IsConflict ? ArcIcons.CircleAlert : ArcIcons.TriangleAlert;
+
+            var warningBar = new Div
+            {
+                Class = "wb-scm-diff-warning",
+                Style = bannerStyle,
+                Children =
+                [
+                    Workbench.Glyph(bannerIcon, 14),
+                    new Text(bannerText) { Class = "wb-truncate" },
+                ],
+            };
+            warningBar.Attributes["data-slot"] = "git-diff-warning";
+            warningBar.Attributes["data-unsaved-warning"] = diff.HasUnsavedBufferWarning ? "true" : "false";
+            viewChildren.Add(warningBar);
+        }
+
+        if (diff.IsBinary)
+        {
+            var binaryNotice = new Div
+            {
+                Class = "wb-scm-diff-binary",
+                Style = "display:flex;flex:1;align-items:center;justify-content:center;padding:16px;color:#9d9d9d;font-size:12px;",
+                Children = [new Text("二进制文件或超出大小限制的文件无法以文本差异视图显示。")],
+            };
+            binaryNotice.Attributes["data-slot"] = "git-diff-binary";
+            viewChildren.Add(binaryNotice);
+        }
+        else
+        {
+            viewChildren.Add(new DiffEditor
+            {
+                Key = (diff.Kind, diff.RelativePath, diff.LeftLabel, diff.RightLabel),
+                OriginalText = diff.LeftText,
+                ModifiedText = diff.RightText,
+                LanguageId = diff.LanguageId,
+                IsReadOnly = true,
+                RenderSideBySide = renderSideBySide,
+                IgnoreTrimWhitespace = ignoreTrimWhitespace,
+                OnReady = owner.RegisterActiveDiffEditorOnUi,
+                InlineStyle = "flex:1;min-height:0;height:100%;width:100%;border-width:0;border-radius:0",
+            });
+        }
+
+        var container = new Div
+        {
+            Class = "wb-scm-diff-view",
+            Style = "display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;width:100%;height:100%;background:#1f1f1f;overflow:hidden;",
+            Children = viewChildren,
+        };
+        container.Attributes["data-slot"] = "git-diff-view";
+        container.Attributes["data-diff-kind"] = diff.Kind.ToString().ToLowerInvariant();
+        container.Attributes["data-diff-path"] = diff.RelativePath;
+        container.Attributes["data-diff-side-by-side"] = renderSideBySide ? "true" : "false";
+        container.Attributes["data-diff-ignore-trim-whitespace"] = ignoreTrimWhitespace ? "true" : "false";
+        return container;
+    }
+
+    internal static Node BuildSavedDiffHeader(
+        Workbench owner,
+        string filePath,
+        string originalText,
+        string modifiedText,
+        bool renderSideBySide,
+        bool ignoreTrimWhitespace)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        _ = owner.DiffNavRevisionState.Value;
+
+        var fileName = Path.GetFileName(filePath);
+        var headerChildren = new NodeList
+        {
+            Workbench.FileIcon(fileName),
+            new Text(fileName)
+            {
+                Class = "wb-truncate",
+                Style = "font-size:12px;font-weight:600;color:#ececec;flex-shrink:1;",
+            },
+            new Div { Class = "wb-fill" },
+        };
+
+        var signature = string.Create(
+            CultureInfo.InvariantCulture,
+            $"saved:{filePath}:{(ignoreTrimWhitespace ? 1 : 0)}:{originalText.Length}:{modifiedText.Length}");
+        AppendDiffToolbarControls(
+            owner,
+            headerChildren,
+            signature,
+            originalText,
+            modifiedText,
+            renderSideBySide,
+            ignoreTrimWhitespace);
+
+        var header = new Div
+        {
+            Class = "wb-scm-diff-header",
+            Style = "display:flex;flex-direction:row;align-items:center;height:30px;flex-shrink:0;padding:0 10px;gap:6px;background:#181818;border-bottom:1px solid #2b2b2b;min-width:0;",
+            Children = headerChildren,
+        };
+        header.Attributes["data-slot"] = "saved-diff-header";
+        return header;
+    }
+
+    internal static void AppendDiffToolbarControls(
+        Workbench owner,
+        NodeList headerChildren,
+        string diffSignature,
+        string originalText,
+        string modifiedText,
+        bool renderSideBySide,
+        bool ignoreTrimWhitespace)
+    {
+        var hunks = owner.GetOrComputeDiffHunksOnUi(originalText, modifiedText, ignoreTrimWhitespace);
+        int activeIndex = owner.GetActiveDiffHunkIndexOnUi(diffSignature, hunks.Count);
+        bool hasChanges = hunks.Count > 0;
+
+        var counterText = hasChanges
+            ? string.Create(CultureInfo.InvariantCulture, $"更改 {activeIndex + 1} / {hunks.Count}")
+            : "无差异";
+        var counterPill = new Div
+        {
+            Style = "display:flex;align-items:center;height:20px;padding:0 7px;border-radius:3px;background:#252526;border:1px solid #3c3c3c;color:#cccccc;font-size:11px;flex-shrink:0;",
+            Children = [new Text(counterText)],
+        };
+        counterPill.Attributes["data-slot"] = "diff-hunk-counter";
+        counterPill.Attributes["data-hunk-count"] = hunks.Count.ToString(CultureInfo.InvariantCulture);
+        counterPill.Attributes["data-active-hunk"] = hasChanges ? (activeIndex + 1).ToString(CultureInfo.InvariantCulture) : "0";
+        headerChildren.Add(counterPill);
+
+        var capturedSignature = diffSignature;
+        var capturedHunks = hunks;
+        var prevBtn = CreateDiffToolbarIconButton(
+            label: "上一处更改 (⇧F7)",
+            icon: ArcIcons.ArrowUp,
+            slot: "diff-prev-change",
+            onClick: () => owner.NavigateDiffHunkOnUi(capturedSignature, -1, capturedHunks),
+            disabled: !hasChanges,
+            active: false);
+        headerChildren.Add(new Tooltip
+        {
+            Key = "diff-prev-change",
+            Content = "上一处更改 (⇧F7)",
+            Side = Side.Bottom,
+            Children = [prevBtn],
+        });
+
+        var nextBtn = CreateDiffToolbarIconButton(
+            label: "下一处更改 (F7)",
+            icon: ArcIcons.ArrowDown,
+            slot: "diff-next-change",
+            onClick: () => owner.NavigateDiffHunkOnUi(capturedSignature, +1, capturedHunks),
+            disabled: !hasChanges,
+            active: false);
+        headerChildren.Add(new Tooltip
+        {
+            Key = "diff-next-change",
+            Content = "下一处更改 (F7)",
+            Side = Side.Bottom,
+            Children = [nextBtn],
+        });
+
+        var inlineLabel = renderSideBySide ? "切换为内联视图" : "切换为并排视图";
+        var inlineBtn = CreateDiffToolbarIconButton(
+            label: inlineLabel,
+            icon: renderSideBySide ? ArcIcons.Rows2 : ArcIcons.Columns2,
+            slot: "diff-toggle-inline",
+            onClick: owner.ToggleDiffRenderSideBySideOnUi,
+            disabled: false,
+            active: !renderSideBySide);
+        inlineBtn.Attributes["aria-pressed"] = !renderSideBySide ? "true" : "false";
+        inlineBtn.Attributes["data-inline-mode"] = !renderSideBySide ? "true" : "false";
+        headerChildren.Add(new Tooltip
+        {
+            Key = "diff-toggle-inline",
+            Content = inlineLabel,
+            Side = Side.Bottom,
+            Children = [inlineBtn],
+        });
+
+        var wsLabel = ignoreTrimWhitespace ? "忽略首尾空白（已开启）" : "忽略首尾空白（已关闭）";
+        var wsBtn = CreateDiffToolbarIconButton(
+            label: wsLabel,
+            icon: ArcIcons.Pilcrow,
+            slot: "diff-toggle-whitespace",
+            onClick: owner.ToggleDiffIgnoreTrimWhitespaceOnUi,
+            disabled: false,
+            active: ignoreTrimWhitespace);
+        wsBtn.Attributes["aria-pressed"] = ignoreTrimWhitespace ? "true" : "false";
+        wsBtn.Attributes["data-ignore-whitespace"] = ignoreTrimWhitespace ? "true" : "false";
+        headerChildren.Add(new Tooltip
+        {
+            Key = "diff-toggle-whitespace",
+            Content = wsLabel,
+            Side = Side.Bottom,
+            Children = [wsBtn],
+        });
+    }
+
+    private static Button CreateDiffToolbarIconButton(
+        string label,
+        SvgDocument icon,
+        string slot,
+        Action onClick,
+        bool disabled,
+        bool active)
+    {
+        var cls = active ? "wb-tool wb-tool-active" : "wb-tool";
+        var btn = Workbench.ActionButton(label, cls, disabled ? static () => { } : onClick, Workbench.Glyph(icon, 14));
+        btn.Style = disabled
+            ? "width:22px;height:22px;border-radius:4px;opacity:0.4;cursor:default;"
+            : active
+                ? "width:22px;height:22px;border-radius:4px;background:rgba(0,120,212,0.28);color:#ffffff;"
+                : "width:22px;height:22px;border-radius:4px;";
+        btn.Attributes["data-slot"] = slot;
+        if (disabled)
+            btn.Attributes["aria-disabled"] = "true";
+        return btn;
+    }
+
+    /// <summary>
+    /// Lightweight, bounded, reflection-free line diff hunk detector returning 1-based line anchors for each
+    /// contiguous changed region between <paramref name="originalText"/> and <paramref name="modifiedText"/>.
+    /// </summary>
+    internal static IReadOnlyList<Workbench.DiffChangeHunk> ComputeDiffHunks(
+        string originalText,
+        string modifiedText,
+        bool ignoreTrimWhitespace)
+    {
+        var origLines = SplitNormalizedLines(originalText, ignoreTrimWhitespace);
+        var modLines = SplitNormalizedLines(modifiedText, ignoreTrimWhitespace);
+
+        int origLen = origLines.Length;
+        int modLen = modLines.Length;
+
+        int prefix = 0;
+        int minLen = Math.Min(origLen, modLen);
+        while (prefix < minLen && string.Equals(origLines[prefix], modLines[prefix], StringComparison.Ordinal))
+            prefix++;
+
+        if (prefix == origLen && prefix == modLen)
+            return [];
+
+        int suffix = 0;
+        while (suffix < (origLen - prefix) &&
+               suffix < (modLen - prefix) &&
+               string.Equals(origLines[origLen - 1 - suffix], modLines[modLen - 1 - suffix], StringComparison.Ordinal))
+        {
+            suffix++;
+        }
+
+        int m = origLen - prefix - suffix;
+        int n = modLen - prefix - suffix;
+
+        if (m == 0 && n == 0)
+            return [];
+
+        if (m == 0 || n == 0)
+        {
+            int origStart = Math.Min(prefix + 1, Math.Max(1, origLen));
+            int modStart = Math.Min(prefix + 1, Math.Max(1, modLen));
+            return [new Workbench.DiffChangeHunk(origStart, modStart)];
+        }
+
+        // Exact LCS DP for typical source files; bounded sliding-window fallback for giant files.
+        const long MaxDpCells = 250_000;
+        if ((long)(m + 1) * (n + 1) <= MaxDpCells)
+        {
+            return ComputeHunksViaLcs(origLines, modLines, prefix, m, n);
+        }
+
+        return ComputeHunksBoundedWindow(origLines, modLines, prefix, m, n);
+    }
+
+    private static string[] SplitNormalizedLines(string text, bool trimWhitespace)
+    {
+        if (string.IsNullOrEmpty(text))
+            return [];
+
+        var normalized = text.Contains('\r')
+            ? text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n')
+            : text;
+        var lines = normalized.Split('\n');
+        if (trimWhitespace)
+        {
+            for (int i = 0; i < lines.Length; i++)
+                lines[i] = lines[i].Trim();
+        }
+        return lines;
+    }
+
+    private static List<Workbench.DiffChangeHunk> ComputeHunksViaLcs(
+        string[] origLines,
+        string[] modLines,
+        int prefix,
+        int m,
+        int n)
+    {
+        int stride = n + 1;
+        var dp = new int[(m + 1) * stride];
+
+        for (int i = m - 1; i >= 0; i--)
+        {
+            int rowOff = i * stride;
+            int nextRowOff = (i + 1) * stride;
+            var a = origLines[prefix + i];
+            for (int j = n - 1; j >= 0; j--)
+            {
+                if (string.Equals(a, modLines[prefix + j], StringComparison.Ordinal))
+                {
+                    dp[rowOff + j] = dp[nextRowOff + j + 1] + 1;
+                }
+                else
+                {
+                    int down = dp[nextRowOff + j];
+                    int right = dp[rowOff + j + 1];
+                    dp[rowOff + j] = down >= right ? down : right;
+                }
+            }
+        }
+
+        var hunks = new List<Workbench.DiffChangeHunk>();
+        int oi = 0;
+        int mi = 0;
+        bool inHunk = false;
+
+        while (oi < m || mi < n)
+        {
+            if (oi < m && mi < n && string.Equals(origLines[prefix + oi], modLines[prefix + mi], StringComparison.Ordinal))
+            {
+                inHunk = false;
+                oi++;
+                mi++;
+            }
+            else
+            {
+                if (!inHunk)
+                {
+                    inHunk = true;
+                    hunks.Add(new Workbench.DiffChangeHunk(prefix + oi + 1, prefix + mi + 1));
+                }
+
+                if (oi < m && (mi >= n || dp[(oi + 1) * stride + mi] >= dp[oi * stride + mi + 1]))
+                {
+                    oi++;
+                }
+                else
+                {
+                    mi++;
+                }
+            }
+        }
+
+        return hunks;
+    }
+
+    private static List<Workbench.DiffChangeHunk> ComputeHunksBoundedWindow(
+        string[] origLines,
+        string[] modLines,
+        int prefix,
+        int m,
+        int n)
+    {
+        const int LookAhead = 16;
+        var hunks = new List<Workbench.DiffChangeHunk>();
+        int oi = 0;
+        int mi = 0;
+        bool inHunk = false;
+
+        while (oi < m || mi < n)
+        {
+            if (oi < m && mi < n && string.Equals(origLines[prefix + oi], modLines[prefix + mi], StringComparison.Ordinal))
+            {
+                inHunk = false;
+                oi++;
+                mi++;
+                continue;
+            }
+
+            if (!inHunk)
+            {
+                inHunk = true;
+                hunks.Add(new Workbench.DiffChangeHunk(prefix + oi + 1, prefix + mi + 1));
+            }
+
+            // Look ahead slightly to resynchronize after short insertions/deletions.
+            bool synced = false;
+            for (int step = 1; step <= LookAhead && !synced; step++)
+            {
+                if (oi + step < m && mi < n && string.Equals(origLines[prefix + oi + step], modLines[prefix + mi], StringComparison.Ordinal))
+                {
+                    oi += step;
+                    synced = true;
+                }
+                else if (mi + step < n && oi < m && string.Equals(origLines[prefix + oi], modLines[prefix + mi + step], StringComparison.Ordinal))
+                {
+                    mi += step;
+                    synced = true;
+                }
+            }
+
+            if (!synced)
+            {
+                if (oi < m) oi++;
+                if (mi < n) mi++;
+            }
+        }
+
+        return hunks;
+    }
+
+    private static void RenderGitRepositorySections(
+        Workbench owner,
+        NodeList body,
+        GitRepositorySnapshot status,
+        string commitMessage,
+        bool isBusy,
+        GitFeedbackBanner? feedback,
+        GitPendingDiscardTarget? pendingDiscard,
+        IReadOnlyList<GitCommitSummary> commits,
+        bool commitsLoaded,
+        bool conflictsExpanded,
+        bool stagedExpanded,
+        bool changesExpanded,
+        bool commitsExpanded,
+        HashSet<string> dirtyRealPathKeys)
+    {
+        // Compact repository branch picker row + Pro Git quick action bar.
+        var branchText = Workbench.FormatStatusBarBranchText(status);
+        if (!string.IsNullOrEmpty(branchText))
+        {
+            var branchPill = CreateActionButton(
+                label: $"切换或创建分支（当前: {branchText}）",
+                cls: "wb-ext-btn",
+                onClick: owner.OpenGitBranchQuickPickOnUi,
+                disabled: isBusy,
+                Workbench.Glyph(ArcIcons.GitBranch, 12),
+                new Text(branchText) { Class = "wb-truncate", Style = "font-size:11px;color:#e0e0e0;" });
+            branchPill.Style = "height:22px;padding:0 7px;gap:5px;max-width:100%;min-width:0;";
+            branchPill.Attributes["data-slot"] = "scm-branch-picker";
+            branchPill.Attributes["data-branch"] = status.BranchName ?? string.Empty;
+
+            var repoChildren = new NodeList { branchPill };
+            if (status.IsInitialBranch && !status.HasHead)
+            {
+                repoChildren.Add(new Div
+                {
+                    Class = "wb-ext-badge wb-ext-badge-muted",
+                    Children = [new Text("首次提交")],
+                });
+            }
+            var repoHeader = new Div
+            {
+                Class = "wb-scm-repo-header",
+                Style = "display:flex;flex-direction:row;align-items:center;gap:6px;padding:4px 10px 2px;color:#b8b8b8;min-width:0;",
+                Children = repoChildren,
+            };
+            repoHeader.Attributes["data-slot"] = "scm-repo-header";
+            body.Add(repoHeader);
+        }
+
+        // Pro Git quick actions bar: Pull, Push, Fetch, Stash, Amend, Undo Last Commit.
+        var proActions = new Div
+        {
+            Class = "wb-scm-pro-actions",
+            Style = "display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:3px;padding:2px 10px 4px;",
+            Children =
+            [
+                ScmMiniButton("拉取 (Pull)", ArcIcons.ArrowDown, owner.TriggerGitPullFromUi, "scm-action-pull", disabled: isBusy),
+                ScmMiniButton("推送 (Push)", ArcIcons.ArrowUp, owner.TriggerGitPushFromUi, "scm-action-push", disabled: isBusy),
+                ScmMiniButton("获取 (Fetch)", ArcIcons.Download, owner.TriggerGitFetchFromUi, "scm-action-fetch", disabled: isBusy),
+                ScmMiniButton("储藏 (Stash)", ArcIcons.Archive, owner.OpenGitStashQuickPickOnUi, "scm-action-stash", disabled: isBusy),
+                ScmMiniButton(
+                    "修改上次提交 (Amend)",
+                    ArcIcons.Pencil,
+                    owner.TriggerGitAmendCommitFromUi,
+                    "scm-action-amend",
+                    disabled: isBusy || !status.HasHead || status.HasConflicts),
+                ScmMiniButton(
+                    "撤销上次提交",
+                    ArcIcons.Undo2,
+                    owner.TriggerGitUndoLastCommitFromUi,
+                    "scm-action-undo-commit",
+                    disabled: isBusy || !status.HasHead),
+            ],
+        };
+        proActions.Attributes["data-slot"] = "scm-pro-actions";
+        body.Add(proActions);
+
+        // Commit message input + primary Commit button.
+        int stagedCount = status.StagedChanges.Count;
+        var commitInputAttrs = new AttributeDictionary
+        {
+            ["data-slot"] = "scm-commit-input",
+            ["aria-label"] = "提交信息",
+        };
+        var commitInput = new AwA.Arc.Input
+        {
+            Size = ControlSize.Small,
+            Value = commitMessage,
+            Placeholder = "消息（输入提交说明，按 Enter 提交）",
+            Disabled = isBusy,
+            ValueChanged = owner.SetGitCommitMessage,
+            OnSubmit = _ => owner.TriggerCommitGitChanges(),
+            Rest = commitInputAttrs,
+        };
+
+        bool commitDisabled = isBusy || status.HasConflicts || stagedCount == 0;
+        var commitButtonText = stagedCount > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"提交 ({stagedCount})")
+            : "提交";
+        var commitButtonTooltip = isBusy
+            ? "正在执行 Git 操作…"
+            : status.HasConflicts
+                ? "存在未解决的合并冲突，无法提交"
+                : stagedCount == 0
+                    ? "没有已暂存的更改可提交"
+                    : $"提交 {stagedCount} 项已暂存的更改";
+
+        var commitButton = CreateActionButton(
+            label: commitButtonTooltip,
+            cls: commitDisabled ? "wb-ext-btn" : "wb-ext-btn wb-ext-btn-primary",
+            onClick: owner.TriggerCommitGitChanges,
+            disabled: commitDisabled,
+            Workbench.Glyph(ArcIcons.Check, 13),
+            new Text(commitButtonText));
+        commitButton.Style = commitDisabled
+            ? "width:100%;height:26px;justify-content:center;opacity:0.55;cursor:default;"
+            : "width:100%;height:26px;justify-content:center;";
+        commitButton.Attributes["data-slot"] = "scm-commit-button";
+
+        var commitBox = new Div
+        {
+            Class = "wb-scm-commit-box",
+            Style = "display:flex;flex-direction:column;gap:6px;padding:4px 10px 8px;",
+            Children = [commitInput, commitButton],
+        };
+        commitBox.Attributes["data-slot"] = "scm-commit-box";
+        body.Add(commitBox);
+
+        // Inline feedback / warning / error bar.
+        if (feedback is not null)
+        {
+            body.Add(BuildFeedbackBanner(feedback, owner.ClearGitFeedback));
+        }
+        else if (!string.IsNullOrWhiteSpace(status.ErrorMessage))
+        {
+            body.Add(BuildFeedbackBanner(new GitFeedbackBanner(GitFeedbackSeverity.Error, status.ErrorMessage), null));
+        }
+
+        // Inline explicit two-step confirmation bar for discarding working tree changes / deleting untracked files.
+        if (pendingDiscard is not null)
+        {
+            body.Add(BuildDiscardConfirmationBar(owner, pendingDiscard, isBusy));
+        }
+
+        // Group 1: Merge Changes / Conflicts (shown when present, red badge, read-only diff + quick jump to editor).
+        if (status.MergeConflicts.Count > 0)
+        {
+            body.Add(BuildGroupHeader(
+                slot: "scm-section-conflicts",
+                title: "合并更改",
+                count: status.MergeConflicts.Count,
+                expanded: conflictsExpanded,
+                badgeClass: "wb-ext-badge wb-ext-badge-err",
+                badgeSlot: "scm-conflicts-badge",
+                onToggle: () => owner.ToggleGitSectionExpanded("conflicts")));
+
+            if (conflictsExpanded)
+            {
+                for (int i = 0; i < status.MergeConflicts.Count; i++)
+                    body.Add(BuildConflictRow(owner, status.MergeConflicts[i]));
+            }
+        }
+
+        // Group 2: Staged Changes (HEAD ↔ Index).
+        if (status.StagedChanges.Count > 0)
+        {
+            var groupUnstageBtn = ScmMiniButton(
+                "全部取消暂存",
+                ArcIcons.Minus,
+                owner.TriggerUnstageAllGitChanges,
+                "scm-group-unstage-all",
+                disabled: isBusy);
+            body.Add(BuildGroupHeader(
+                slot: "scm-section-staged",
+                title: "暂存的更改",
+                count: status.StagedChanges.Count,
+                expanded: stagedExpanded,
+                badgeClass: "wb-ext-badge wb-ext-badge-ok",
+                badgeSlot: "scm-staged-badge",
+                onToggle: () => owner.ToggleGitSectionExpanded("staged"),
+                groupUnstageBtn));
+
+            if (stagedExpanded)
+            {
+                for (int i = 0; i < status.StagedChanges.Count; i++)
+                    body.Add(BuildStagedRow(owner, status.StagedChanges[i], isBusy));
+            }
+        }
+
+        // Group 3: Working Tree Changes + Untracked Files (Index ↔ Working Tree).
+        int changesTotal = status.WorkingTreeChanges.Count + status.UntrackedFiles.Count;
+        var groupStageBtn = ScmMiniButton(
+            status.HasConflicts ? "存在未解决的合并冲突，禁止全部暂存" : "全部暂存",
+            ArcIcons.Plus,
+            owner.TriggerStageAllGitChanges,
+            "scm-group-stage-all",
+            disabled: isBusy || status.HasConflicts || changesTotal == 0);
+        body.Add(BuildGroupHeader(
+            slot: "scm-section-changes",
+            title: "更改",
+            count: changesTotal,
+            expanded: changesExpanded,
+            badgeClass: "wb-ext-badge wb-ext-badge-muted",
+            badgeSlot: "scm-changes-badge",
+            onToggle: () => owner.ToggleGitSectionExpanded("changes"),
+            groupStageBtn));
+
+        if (changesExpanded)
+        {
+            if (changesTotal == 0)
+            {
+                if (status.StagedChanges.Count == 0 && !status.HasConflicts)
+                    body.Add(new Text("工作区没有待提交的 Git 更改") { Class = "wb-hint" });
+            }
+            else
+            {
+                for (int i = 0; i < status.WorkingTreeChanges.Count; i++)
+                {
+                    var item = status.WorkingTreeChanges[i];
+                    bool isDirty = dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
+                    body.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy));
+                }
+
+                for (int i = 0; i < status.UntrackedFiles.Count; i++)
+                {
+                    var item = status.UntrackedFiles[i];
+                    bool isDirty = dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
+                    body.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy));
+                }
+            }
+        }
+
+        // Group 4: Recent Commits (collapsible).
+        var refreshCommitsBtn = ScmMiniButton(
+            "刷新提交历史",
+            ArcIcons.RefreshCw,
+            owner.TriggerLoadRecentGitCommits,
+            "scm-commits-refresh",
+            disabled: isBusy);
+        body.Add(BuildGroupHeader(
+            slot: "scm-section-commits",
+            title: "最近提交",
+            count: commitsLoaded ? commits.Count : null,
+            expanded: commitsExpanded,
+            badgeClass: "wb-ext-badge wb-ext-badge-muted",
+            badgeSlot: "scm-commits-badge",
+            onToggle: () => owner.ToggleGitSectionExpanded("commits"),
+            refreshCommitsBtn));
+
+        if (commitsExpanded)
+        {
+            if (commits.Count == 0)
+            {
+                body.Add(new Text(commitsLoaded ? "暂无提交历史" : "正在加载提交历史…") { Class = "wb-hint" });
+            }
+            else
+            {
+                for (int i = 0; i < commits.Count; i++)
+                    body.Add(BuildCommitRow(owner, commits[i]));
+            }
+        }
+    }
+
+    private static void RenderUnsavedChangesSection(
+        Workbench owner,
+        NodeList body,
+        EditorTab[] unsavedTabs,
+        bool expanded)
+    {
+        body.Add(BuildGroupHeader(
+            slot: "scm-section-unsaved",
+            title: "未保存的更改",
+            count: unsavedTabs.Length,
+            expanded: expanded,
+            badgeClass: unsavedTabs.Length > 0 ? "wb-ext-badge wb-ext-badge-warn" : "wb-ext-badge wb-ext-badge-muted",
+            badgeSlot: "scm-unsaved-badge",
+            onToggle: () => owner.ToggleGitSectionExpanded("unsaved")));
+
+        if (!expanded)
+            return;
+
+        if (unsavedTabs.Length == 0)
+        {
+            body.Add(new Text("没有未保存的更改") { Class = "wb-hint" });
+            return;
+        }
+
+        for (int i = 0; i < unsavedTabs.Length; i++)
+            body.Add(owner.BuildUnsavedDirtyRowOnUi(unsavedTabs[i]));
+    }
+
+    private static Node BuildConflictRow(Workbench owner, GitFileChange change)
+    {
+        var (fileName, dirPath) = SplitDisplayPath(change.RelativePath);
+        var conflictCode = change.Conflict?.StatusCode ?? change.StatusCode;
+        var capturedPath = change.RelativePath;
+
+        var labelChildren = new NodeList
+        {
+            Workbench.FileIcon(fileName),
+            new Text(fileName) { Class = "wb-truncate", Style = "color:#ffaba5;" },
+        };
+        if (!string.IsNullOrEmpty(dirPath))
+            labelChildren.Add(new Text(dirPath) { Class = "wb-truncate", Style = "font-size:11px;color:#9d9d9d;" });
+
+        var mainBtn = Workbench.ActionButton(
+            $"查看合并冲突 ({conflictCode}): {change.RelativePath}",
+            "wb-scm-row-main",
+            () => owner.TriggerOpenGitConflictDiff(capturedPath),
+            [.. labelChildren]);
+        mainBtn.Style = "flex:1;min-width:0;height:22px;padding:0 4px 0 18px;gap:5px;";
+
+        var capturedFullPath = change.FullPath;
+        var openFileBtn = ScmMiniButton(
+            $"在编辑器中打开冲突文件 {fileName}",
+            ArcIcons.FileCode,
+            () => owner.OpenFileFromGitDiff(capturedFullPath),
+            "scm-conflict-open-file");
+        openFileBtn.Attributes["data-path"] = change.RelativePath;
+
+        var badge = new Div
+        {
+            Class = "wb-ext-badge wb-ext-badge-err",
+            Children = [new Text(conflictCode)],
+        };
+        badge.Attributes["title"] = $"未解决的合并冲突（阶段码 {conflictCode}，仅只读展示）";
+        badge.Attributes["data-slot"] = "scm-conflict-code";
+
+        var row = new Div
+        {
+            Key = "conflict:" + change.RelativePath,
+            Class = "wb-scm-row",
+            Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding-right:8px;gap:4px;min-width:0;",
+            Children = [mainBtn, openFileBtn, badge],
+        };
+        row.Attributes["data-slot"] = "scm-item-conflict";
+        row.Attributes["data-path"] = change.RelativePath;
+        row.Attributes["data-conflict-code"] = conflictCode;
+        return row;
+    }
+
+    private static Node BuildStagedRow(Workbench owner, GitFileChange change, bool isBusy)
+    {
+        var (fileName, dirPath) = SplitDisplayPath(change.RelativePath);
+        var secondary = !string.IsNullOrWhiteSpace(change.OriginalRelativePath)
+            ? $"← {change.OriginalRelativePath}"
+            : dirPath;
+        var letter = FormatStagedLetter(change);
+        var capturedPath = change.RelativePath;
+
+        var labelChildren = new NodeList
+        {
+            Workbench.FileIcon(fileName),
+            new Text(fileName) { Class = "wb-truncate" },
+        };
+        if (!string.IsNullOrEmpty(secondary))
+            labelChildren.Add(new Text(secondary) { Class = "wb-truncate", Style = "font-size:11px;color:#9d9d9d;" });
+
+        var mainBtn = Workbench.ActionButton(
+            $"查看已暂存更改 (HEAD ↔ 索引): {change.RelativePath}",
+            "wb-scm-row-main",
+            () => owner.TriggerOpenGitStagedDiff(capturedPath),
+            [.. labelChildren]);
+        mainBtn.Style = "flex:1;min-width:0;height:22px;padding:0 4px 0 18px;gap:5px;";
+
+        var unstageBtn = ScmMiniButton(
+            $"取消暂存 {fileName}",
+            ArcIcons.Minus,
+            () => owner.TriggerUnstageGitFile(capturedPath),
+            "scm-unstage-file",
+            disabled: isBusy);
+        unstageBtn.Attributes["data-path"] = change.RelativePath;
+
+        var statusGlyph = BuildStatusLetterNode(letter, change.Kind);
+
+        var row = new Div
+        {
+            Key = "staged:" + change.RelativePath,
+            Class = "wb-scm-row",
+            Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding-right:8px;gap:3px;min-width:0;",
+            Children = [mainBtn, unstageBtn, statusGlyph],
+        };
+        row.Attributes["data-slot"] = "scm-item-staged";
+        row.Attributes["data-path"] = change.RelativePath;
+        row.Attributes["data-status-letter"] = letter;
+        return row;
+    }
+
+    private static Node BuildWorkingTreeRow(Workbench owner, GitFileChange change, bool isDirtyInMemory, bool isBusy)
+    {
+        var (fileName, dirPath) = SplitDisplayPath(change.RelativePath);
+        bool isUntracked = change.Kind == GitFileChangeKind.Untracked;
+        var letter = isUntracked ? "U" : FormatWorkingTreeLetter(change);
+        var capturedPath = change.RelativePath;
+        var capturedChange = change;
+
+        var labelChildren = new NodeList
+        {
+            Workbench.FileIcon(fileName),
+            new Text(fileName) { Class = "wb-truncate" },
+        };
+        if (!string.IsNullOrEmpty(dirPath))
+            labelChildren.Add(new Text(dirPath) { Class = "wb-truncate", Style = "font-size:11px;color:#9d9d9d;" });
+
+        var tooltip = isDirtyInMemory
+            ? $"查看工作树更改 (索引 ↔ 工作树，编辑器中有尚未保存的更改): {change.RelativePath}"
+            : $"查看工作树更改 (索引 ↔ 工作树): {change.RelativePath}";
+
+        var mainBtn = Workbench.ActionButton(
+            tooltip,
+            "wb-scm-row-main",
+            () => owner.TriggerOpenGitWorkingTreeDiff(capturedPath),
+            [.. labelChildren]);
+        mainBtn.Style = "flex:1;min-width:0;height:22px;padding:0 4px 0 18px;gap:5px;";
+
+        var rowChildren = new NodeList { mainBtn };
+
+        if (isDirtyInMemory)
+        {
+            var dirtyBadge = new Div
+            {
+                Class = "wb-ext-badge wb-ext-badge-warn",
+                Children = [new Text("未保存")],
+            };
+            dirtyBadge.Attributes["title"] = "编辑器中有尚未保存的更改，暂存仅使用磁盘版本";
+            dirtyBadge.Attributes["data-slot"] = "scm-item-dirty-badge";
+            rowChildren.Add(dirtyBadge);
+        }
+
+        var discardBtn = ScmMiniButton(
+            isUntracked ? $"删除未跟踪文件 {fileName}（需确认）" : $"丢弃工作树更改 {fileName}（需确认）",
+            isUntracked ? ArcIcons.Trash2 : ArcIcons.Undo2,
+            () => owner.ArmGitDiscardConfirmation(capturedChange),
+            "scm-discard-file",
+            disabled: isBusy);
+        discardBtn.Attributes["data-path"] = change.RelativePath;
+        rowChildren.Add(discardBtn);
+
+        var stageBtn = ScmMiniButton(
+            $"暂存 {fileName}",
+            ArcIcons.Plus,
+            () => owner.TriggerStageGitFile(capturedPath),
+            "scm-stage-file",
+            disabled: isBusy);
+        stageBtn.Attributes["data-path"] = change.RelativePath;
+        rowChildren.Add(stageBtn);
+
+        rowChildren.Add(BuildStatusLetterNode(letter, change.Kind));
+
+        var row = new Div
+        {
+            Key = (isUntracked ? "untracked:" : "worktree:") + change.RelativePath,
+            Class = "wb-scm-row",
+            Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding-right:8px;gap:3px;min-width:0;",
+            Children = rowChildren,
+        };
+        row.Attributes["data-slot"] = isUntracked ? "scm-item-untracked" : "scm-item-change";
+        row.Attributes["data-path"] = change.RelativePath;
+        row.Attributes["data-status-letter"] = letter;
+        row.Attributes["data-dirty"] = isDirtyInMemory ? "true" : "false";
+        return row;
+    }
+
+    private static Node BuildCommitRow(Workbench owner, GitCommitSummary commit)
+    {
+        var timeText = commit.AuthoredAt == default
+            ? string.Empty
+            : commit.AuthoredAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        var metaText = string.IsNullOrEmpty(timeText)
+            ? commit.AuthorName
+            : $"{commit.AuthorName} · {timeText}";
+
+        var topLine = new Div
+        {
+            Style = "display:flex;flex-direction:row;align-items:center;gap:6px;min-width:0;",
+            Children =
+            [
+                new Text(commit.ShortOid) { Style = "font-family:monospace;font-size:11px;color:#75beff;flex-shrink:0;" },
+                new Text(commit.Subject) { Class = "wb-truncate", Style = "font-size:12px;color:#dcdcdc;" },
+            ],
+        };
+
+        var bottomLine = new Text(metaText)
+        {
+            Class = "wb-truncate",
+            Style = "font-size:11px;color:#929292;padding-left:2px;",
+        };
+
+        var capturedCommit = commit;
+        var row = new Button
+        {
+            Key = "commit:" + commit.Oid,
+            Class = "wb-button wb-scm-commit-row",
+            Style = "display:flex;flex-direction:column;align-items:stretch;text-align:left;gap:1px;padding:4px 10px 4px 20px;border-bottom:1px solid #232323;min-width:0;width:100%;",
+            OnClick = _ => owner.TriggerOpenTimelineCommitDiffFromUi(capturedCommit),
+            Children = [topLine, bottomLine],
+        };
+        row.Attributes["type"] = "button";
+        row.Attributes["title"] = $"{commit.Oid}\n{commit.Subject}\n{commit.AuthorName} <{commit.AuthorEmail}> ({timeText})（点击查看差异）";
+        row.Attributes["data-slot"] = "scm-commit-item";
+        row.Attributes["data-oid"] = commit.Oid;
+        row.Attributes["data-short-oid"] = commit.ShortOid;
+        return row;
+    }
+
+    private static Node BuildGroupHeader(
+        string slot,
+        string title,
+        int? count,
+        bool expanded,
+        string badgeClass,
+        string badgeSlot,
+        Action onToggle,
+        params Node[] trailingActions)
+    {
+        var chevron = new Svg(ArcIcons.ChevronRight)
+        {
+            Style = WorkbenchMotion.ChevronStyle(expanded, 14, ArcThemeManager.MotionLevel),
+        };
+        var toggleChildren = new NodeList
+        {
+            chevron,
+            new Text(title) { Class = "wb-truncate", Style = "font-size:11px;font-weight:600;color:#cccccc;" },
+        };
+
+        if (count.HasValue)
+        {
+            var badge = new Div
+            {
+                Class = badgeClass,
+                Children = [new Text(count.Value.ToString(CultureInfo.InvariantCulture))],
+            };
+            badge.Attributes["data-slot"] = badgeSlot;
+            toggleChildren.Add(badge);
+        }
+
+        var toggleBtn = Workbench.ActionButton(
+            title,
+            "wb-scm-group-toggle",
+            onToggle,
+            [.. toggleChildren]);
+        toggleBtn.Style = "flex:1;min-width:0;height:22px;padding:0 4px 0 6px;gap:4px;";
+        toggleBtn.Attributes["aria-expanded"] = expanded ? "true" : "false";
+
+        var children = new NodeList { toggleBtn };
+        for (int i = 0; i < trailingActions.Length; i++)
+            children.Add(trailingActions[i]);
+
+        var header = new Div
+        {
+            Class = "wb-scm-group-header",
+            Style = "display:flex;flex-direction:row;align-items:center;height:24px;padding-right:6px;margin-top:4px;border-top:1px solid #242424;min-width:0;",
+            Children = children,
+        };
+        header.Attributes["data-slot"] = slot;
+        header.Attributes["data-expanded"] = expanded ? "true" : "false";
+        return header;
+    }
+
+    private static Node BuildInfoNotice(string slot, string title, string detail)
+    {
+        var box = new Div
+        {
+            Class = "wb-scm-empty-box",
+            Style = "display:flex;flex-direction:column;gap:4px;margin:6px 10px 8px;padding:8px 10px;border-radius:4px;background:#1f1f20;border:1px solid #2b2b2b;",
+            Children =
+            [
+                new Text(title) { Style = "font-size:12px;font-weight:600;color:#e0e0e0;" },
+                new Text(detail) { Style = "font-size:11px;color:#9d9d9d;line-height:1.4;" },
+            ],
+        };
+        box.Attributes["data-slot"] = slot;
+        return box;
+    }
+
+    private static Node BuildFeedbackBanner(GitFeedbackBanner feedback, Action? onDismiss)
+    {
+        var (style, icon) = feedback.Severity switch
+        {
+            GitFeedbackSeverity.Error => (
+                "display:flex;flex-direction:row;align-items:flex-start;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:#3e1f1e;border:1px solid #7a3432;color:#ffb8b3;font-size:11px;line-height:1.35;",
+                ArcIcons.CircleAlert),
+            GitFeedbackSeverity.Warning => (
+                "display:flex;flex-direction:row;align-items:flex-start;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:#362917;border:1px solid #705122;color:#f2c97d;font-size:11px;line-height:1.35;",
+                ArcIcons.TriangleAlert),
+            _ => (
+                "display:flex;flex-direction:row;align-items:flex-start;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:#1e2d3b;border:1px solid #2b4c6b;color:#a7d5ff;font-size:11px;line-height:1.35;",
+                ArcIcons.Info),
+        };
+
+        var children = new NodeList
+        {
+            Workbench.Glyph(icon, 13),
+            new Text(feedback.Message) { Style = "flex:1;min-width:0;" },
+        };
+        if (onDismiss is not null)
+        {
+            var close = ScmMiniButton("关闭提示", ArcIcons.X, onDismiss, "scm-feedback-dismiss");
+            children.Add(close);
+        }
+
+        var banner = new Div
+        {
+            Class = "wb-scm-feedback",
+            Style = style,
+            Children = children,
+        };
+        banner.Attributes["data-slot"] = "scm-feedback";
+        banner.Attributes["data-severity"] = feedback.Severity.ToString().ToLowerInvariant();
+        return banner;
+    }
+
+    private static Node BuildDiscardConfirmationBar(Workbench owner, GitPendingDiscardTarget target, bool isBusy)
+    {
+        var promptText = target.IsUntracked
+            ? $"确认永久删除未跟踪文件 “{target.RelativePath}”？此操作不可撤销。"
+            : $"确认丢弃 “{target.RelativePath}” 的工作树更改并还原到索引版本？此操作不可撤销。";
+
+        var children = new NodeList
+        {
+            new Text(promptText) { Style = "font-size:11px;color:#ffd5cc;line-height:1.35;" },
+        };
+
+        if (target.HasDirtyBuffer)
+        {
+            children.Add(new Text("检测到该文件在编辑器中有尚未保存的更改；系统将拒绝丢弃以保护本地编辑。")
+            {
+                Style = "font-size:11px;color:#f2c97d;line-height:1.35;",
+            });
+        }
+
+        var acceptBtn = CreateActionButton(
+            label: target.IsUntracked ? "确认删除未跟踪文件" : "确认丢弃工作树更改",
+            cls: "wb-ext-btn wb-ext-btn-danger",
+            onClick: owner.ConfirmPendingGitDiscard,
+            disabled: isBusy,
+            new Text(target.IsUntracked ? "确认删除" : "确认丢弃"));
+        acceptBtn.Attributes["data-slot"] = "scm-discard-confirm-accept";
+
+        var cancelBtn = CreateActionButton(
+            label: "取消",
+            cls: "wb-ext-btn",
+            onClick: owner.CancelGitDiscardConfirmation,
+            disabled: isBusy,
+            new Text("取消"));
+        cancelBtn.Attributes["data-slot"] = "scm-discard-confirm-cancel";
+
+        children.Add(new Div
+        {
+            Style = "display:flex;flex-direction:row;align-items:center;gap:6px;margin-top:2px;",
+            Children = [acceptBtn, cancelBtn],
+        });
+
+        var box = new Div
+        {
+            Class = "wb-scm-discard-confirm",
+            Style = "display:flex;flex-direction:column;gap:5px;margin:0 10px 8px;padding:8px;border-radius:4px;background:#351f1e;border:1px solid #7a3432;",
+            Children = children,
+        };
+        box.Attributes["data-slot"] = "scm-discard-confirm";
+        box.Attributes["data-path"] = target.RelativePath;
+        return box;
+    }
+
+    private static Node BuildStatusLetterNode(string letter, GitFileChangeKind kind)
+    {
+        var color = kind switch
+        {
+            GitFileChangeKind.Added or GitFileChangeKind.Untracked or GitFileChangeKind.Renamed or GitFileChangeKind.Copied => "#73c991",
+            GitFileChangeKind.Deleted => "#c74e39",
+            GitFileChangeKind.Unmerged => "#f14c4c",
+            _ => "#e2c08d",
+        };
+
+        return new Text(letter)
+        {
+            Style = $"width:14px;text-align:center;font-size:11px;font-weight:600;color:{color};flex-shrink:0;",
+        };
+    }
+
+    private static Node ScmTool(string label, SvgDocument icon, Action click, string slot, bool disabled = false)
+    {
+        var btn = CreateActionButton(label, "wb-tool", click, disabled, Workbench.Glyph(icon));
+        if (disabled)
+            btn.Style = "opacity:0.45;cursor:default;";
+        btn.Attributes["data-slot"] = slot;
+        return new Tooltip
+        {
+            Key = slot,
+            Content = label,
+            Side = Side.Bottom,
+            Children = [btn],
+        };
+    }
+
+    private static Button ScmMiniButton(string label, SvgDocument icon, Action click, string slot, bool disabled = false)
+    {
+        var btn = CreateActionButton(label, "wb-tool", click, disabled, Workbench.Glyph(icon, 13));
+        btn.Style = disabled
+            ? "width:20px;height:20px;opacity:0.45;cursor:default;"
+            : "width:20px;height:20px;";
+        btn.Attributes["data-slot"] = slot;
+        return btn;
+    }
+
+    private static Button CreateActionButton(string label, string cls, Action onClick, bool disabled, params Node[] children)
+    {
+        var button = new Button
+        {
+            Class = "wb-button " + cls,
+            Disabled = disabled,
+            OnClick = _ =>
+            {
+                if (!disabled)
+                    onClick();
+            },
+            Children = [.. children],
+        };
+        button.Attributes["type"] = "button";
+        button.Attributes["title"] = label;
+        button.Attributes["aria-label"] = label;
+        if (disabled)
+            button.Attributes["aria-disabled"] = "true";
+        return button;
+    }
+
+    private static (string FileName, string DirectoryPath) SplitDisplayPath(string relativePath)
+    {
+        var normalized = relativePath.Replace('\\', '/');
+        var slash = normalized.LastIndexOf('/');
+        if (slash < 0)
+            return (normalized, string.Empty);
+
+        return (normalized[(slash + 1)..], normalized[..slash]);
+    }
+
+    private static string FormatStagedLetter(GitFileChange change) => change.IndexCode switch
+    {
+        'A' => "A",
+        'D' => "D",
+        'R' => "R",
+        'C' => "C",
+        'M' or 'T' => "M",
+        _ => change.Kind switch
+        {
+            GitFileChangeKind.Added => "A",
+            GitFileChangeKind.Deleted => "D",
+            GitFileChangeKind.Renamed => "R",
+            GitFileChangeKind.Copied => "C",
+            _ => "M",
+        },
+    };
+
+    private static string FormatWorkingTreeLetter(GitFileChange change) => change.WorkTreeCode switch
+    {
+        'D' => "D",
+        'A' => "A",
+        'R' => "R",
+        'M' or 'T' => "M",
+        '?' => "U",
+        _ => change.Kind switch
+        {
+            GitFileChangeKind.Deleted => "D",
+            GitFileChangeKind.Untracked => "U",
+            GitFileChangeKind.Added => "A",
+            _ => "M",
+        },
+    };
+}
