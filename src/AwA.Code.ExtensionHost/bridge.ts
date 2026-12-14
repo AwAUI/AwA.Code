@@ -4241,6 +4241,20 @@ async function handleRequest(req: InboundRequestMessage): Promise<boolean> {
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 let shuttingDown = false;
 
+function flushStdoutAndExit(code: number): void {
+	const timer = setTimeout(() => process.exit(code), 500);
+	timer.unref?.();
+	try {
+		process.stdout.write('', () => {
+			clearTimeout(timer);
+			process.exit(code);
+		});
+	} catch {
+		clearTimeout(timer);
+		process.exit(code);
+	}
+}
+
 rl.on('line', line => {
 	const trimmed = line.trim();
 	if (!trimmed) {
@@ -4295,7 +4309,7 @@ rl.on('line', line => {
 		if (shouldExit) {
 			shuttingDown = true;
 			rl.close();
-			process.exit(0);
+			flushStdoutAndExit(0);
 		}
 	});
 });
@@ -4303,6 +4317,6 @@ rl.on('line', line => {
 rl.on('close', () => {
 	if (!shuttingDown) {
 		shuttingDown = true;
-		void session.shutdown().finally(() => process.exit(0));
+		void session.shutdown().finally(() => flushStdoutAndExit(0));
 	}
 });

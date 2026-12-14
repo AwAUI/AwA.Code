@@ -318,10 +318,10 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             var mainUri = CanonicalUri(mainPath);
             await ui.WaitUntilAsync(host, () => shell.GetLanguageServerDocumentCounters(mainUri) is { DidOpenCount: 1, IsCurrentlyOpen: true });
 
-            // Status bar displays VS Code language name ("TypeScript") and active indentation ("空格: 4").
+            // Status bar displays VS Code language name ("TypeScript") and detected active indentation ("空格: 2").
             var statusBarText = CollectText(host.FindAll(e => e.Classes.Contains("wb-status")).Single());
             Assert.Contains("TypeScript", statusBarText);
-            Assert.Contains("空格: 4", statusBarText);
+            Assert.Contains("空格: 2", statusBarText);
 
             // Explorer sidebar natively renders bottom collapsible Outline section with real LSP symbols!
             var outlineSection = Assert.Single(host.FindAllBySlot("outline-section"));

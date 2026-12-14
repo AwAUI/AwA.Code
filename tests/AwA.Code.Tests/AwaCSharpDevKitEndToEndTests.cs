@@ -455,10 +455,10 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
             Assert.Equal(OfficialCatalogPath, snapshot.CatalogPath);
             var csharpEntry = snapshot.FindById("awacode.csharp");
             Assert.NotNull(csharpEntry);
-            Assert.Equal("0.2.0", csharpEntry!.Version);
+            Assert.Equal("0.3.0", csharpEntry!.Version);
             Assert.True(csharpEntry.VsixExists);
-            Assert.Equal(44, csharpEntry.CommandCount);
-            Assert.Equal(22, csharpEntry.SettingCount);
+            Assert.Equal(50, csharpEntry.CommandCount);
+            Assert.Equal(28, csharpEntry.SettingCount);
 
             // 2. Opening a C# workspace (.csproj) when awacode.csharp is NOT installed triggers ONE non-intrusive
             //    bottom-right recommendation toast with [安装] and [暂不], and Extensions view shows "AwA 官方扩展"!

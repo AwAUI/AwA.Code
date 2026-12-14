@@ -726,7 +726,7 @@ public sealed partial class Workbench
                     };
                     closeBtn.Attributes["type"] = "button";
                     closeBtn.Attributes["title"] = $"关闭 {fileName}";
-                    closeBtn.Attributes["aria-label"] = $"关闭 {fileName}";
+                    closeBtn.Attributes["aria-label"] = $"从打开的编辑器中关闭 {fileName}";
                     closeBtn.Attributes["data-slot"] = "explorer-open-editor-close";
                     closeBtn.Attributes["data-path"] = path;
                     closeBtn.Attributes["data-editor-id"] = tab.EditorId;
