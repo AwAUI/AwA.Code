@@ -735,7 +735,7 @@ public sealed partial class Workbench
                     var row = new Div
                     {
                         Key = $"open-editor:{tab.EditorId}",
-                        Class = isActive ? "wb-file wb-current" : "wb-file",
+                        Class = isActive ? "wb-open-editor-row wb-current" : "wb-open-editor-row",
                         Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding:0 6px 0 14px;gap:5px;min-width:0;cursor:pointer;",
                         OnClick = _ => Activate(capturedTab),
                         OnPointerDown = e =>
