@@ -1,3 +1,4 @@
+using System.Globalization;
 using AwA.Arc;
 using AwA.Arc.Themes.Corners;
 using AwA.Code.Core.Foundation;
@@ -16,12 +17,16 @@ public sealed class CodeApplication : Application
     private ApplicationScope? applicationScope;
     private Workbench? mainWorkbench;
     private Bitmap? windowIcon;
+    private string? runtimeDiagLogPath;
 
     public ApplicationScope? ApplicationScope => applicationScope;
 
+    [STAThread]
     public static int Main(string[] args)
     {
-        var app = new CodeApplication { options = WorkbenchOptions.FromArgs(args) };
+        var opts = WorkbenchOptions.FromArgs(args);
+        var app = new CodeApplication { options = opts };
+        app.InitializeRuntimeDiagnostics();
         try
         {
             return AwAppBuilder.Create()
@@ -35,6 +40,49 @@ public sealed class CodeApplication : Application
             // Runs after the UI event loop exits: cleanly drains off-UI window/host teardown
             // and records sanitized diagnostics if shutdown times out or faults.
             _ = app.DrainShutdownOnExit(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private void InitializeRuntimeDiagnostics()
+    {
+        try
+        {
+            var profileDir = string.IsNullOrWhiteSpace(options.ProfileDirectory)
+                ? WorkbenchOptions.DefaultApplicationProfileDirectory
+                : options.ProfileDirectory;
+            Directory.CreateDirectory(profileDir);
+            var logPath = Path.Combine(profileDir, "runtime-diag.log");
+            runtimeDiagLogPath = logPath;
+
+            if (OperatingSystem.IsWindows() && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AWAUI_WIN32_LOG")))
+                Environment.SetEnvironmentVariable("AWAUI_WIN32_LOG", logPath);
+
+            // Truncate oversized diagnostic logs on startup so disk usage stays bounded.
+            if (File.Exists(logPath) && new FileInfo(logPath).Length > 256 * 1024)
+                File.WriteAllText(logPath, string.Empty);
+
+            AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+                AppendRuntimeDiag($"[UnhandledException] terminating={e.IsTerminating} {e.ExceptionObject}");
+            TaskScheduler.UnobservedTaskException += (_, e) =>
+                AppendRuntimeDiag($"[UnobservedTaskException] {e.Exception}");
+        }
+        catch
+        {
+            // Diagnostics are strictly best-effort.
+        }
+    }
+
+    private void AppendRuntimeDiag(string line)
+    {
+        var path = runtimeDiagLogPath;
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            File.AppendAllText(path, string.Create(CultureInfo.InvariantCulture, $"[{DateTime.UtcNow:O}] {line}{Environment.NewLine}"));
+        }
+        catch
+        {
+            // Best-effort only.
         }
     }
 
@@ -82,6 +130,31 @@ public sealed class CodeApplication : Application
             else
             {
                 host.ClearColor = new Color(24, 24, 24, 255);
+            }
+
+            // Match VS Code's sleek auto-fading overlay scrollbars on Windows instead of bright classic bars.
+            host.Pipeline.ScrollbarStyle = ScrollbarStyle.Overlay;
+
+            if (OperatingSystem.IsWindows())
+            {
+                bool loggedFirstFrame = false;
+                int slowFramesLogged = 0;
+                host.FrameCompleted += h =>
+                {
+                    var f = h.LastFrame;
+                    if (!loggedFirstFrame)
+                    {
+                        loggedFirstFrame = true;
+                        AppendRuntimeDiag(string.Create(CultureInfo.InvariantCulture,
+                            $"[FirstFrame] backend='{h.BackendName}' total={f.TotalMs:F1}ms build={f.BuildMs:F1}ms raster={f.RasterMs:F1}ms pipe={f.Pipeline}"));
+                    }
+                    else if (f.TotalMs >= 250.0 && slowFramesLogged < 32)
+                    {
+                        slowFramesLogged++;
+                        AppendRuntimeDiag(string.Create(CultureInfo.InvariantCulture,
+                            $"[SlowFrame #{f.Frame}] backend='{h.BackendName}' total={f.TotalMs:F1}ms build={f.BuildMs:F1}ms raster={f.RasterMs:F1}ms pipe={f.Pipeline}"));
+                    }
+                };
             }
         };
 

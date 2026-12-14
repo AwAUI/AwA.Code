@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AwA.Code.Core.Foundation;
@@ -15,12 +16,21 @@ public sealed class ConfigurationSnapshot
 
     private readonly ConfigurationLayerData userLayer;
     private readonly ConfigurationLayerData workspaceLayer;
-    private readonly IReadOnlyDictionary<string, ConfigurationLayerData> folderLayers;
+    private readonly FrozenDictionary<string, ConfigurationLayerData> folderLayers;
     private readonly ConfigurationLayerData sessionLayer;
     private readonly ConfigurationLayerData policyLayer;
-    private readonly IReadOnlyList<WorkspaceFolderDescriptor> orderedFoldersByLongestPath;
-    private readonly IReadOnlySet<string> allKnownKeys;
-    private readonly IReadOnlySet<string> allKnownLanguages;
+
+    private readonly FrozenDictionary<string, SettingDefinition> schemaDefinitions;
+    private readonly FrozenDictionary<string, ConfigurationDefaultOverride[]> defaultOverridesByLanguage;
+    private readonly FrozenLayerLookup userLookup;
+    private readonly FrozenLayerLookup workspaceLookup;
+    private readonly FrozenLayerLookup sessionLookup;
+    private readonly FrozenLayerLookup policyLookup;
+    private readonly ResolvedFolderEntry[] orderedFolders;
+
+    private readonly FrozenSet<string> allKnownKeys;
+    private readonly FrozenSet<string> allKnownLanguages;
+    private readonly FrozenDictionary<string, string[]> sectionKeysByPrefix;
 
     internal ConfigurationSnapshot(
         long generation,
@@ -41,19 +51,29 @@ public sealed class ConfigurationSnapshot
         Schema = schema;
         this.userLayer = userLayer;
         this.workspaceLayer = workspaceLayer;
-        this.folderLayers = folderLayers;
+        this.folderLayers = folderLayers.Count > 0
+            ? folderLayers.ToFrozenDictionary(StringComparer.Ordinal)
+            : FrozenDictionary<string, ConfigurationLayerData>.Empty;
         WorkspaceFolders = workspaceFolders;
         this.sessionLayer = sessionLayer;
         this.policyLayer = policyLayer;
         Diagnostics = diagnostics;
 
-        orderedFoldersByLongestPath = workspaceFolders
-            .OrderByDescending(static f => NormalizeFolderPrefix(f.FullPath).Length)
-            .ThenBy(static f => f.FullPath, StringComparer.Ordinal)
-            .ToArray();
+        schemaDefinitions = schema.Definitions.Count > 0
+            ? schema.Definitions.ToFrozenDictionary(StringComparer.Ordinal)
+            : FrozenDictionary<string, SettingDefinition>.Empty;
+        defaultOverridesByLanguage = BuildDefaultOverridesByLanguage(schema.DefaultOverrides);
 
-        allKnownKeys = CollectAllKeys(schema, userLayer, workspaceLayer, folderLayers, sessionLayer, policyLayer);
-        allKnownLanguages = CollectAllLanguages(schema, userLayer, workspaceLayer, folderLayers, sessionLayer, policyLayer);
+        userLookup = FrozenLayerLookup.Create(userLayer);
+        workspaceLookup = FrozenLayerLookup.Create(workspaceLayer);
+        sessionLookup = FrozenLayerLookup.Create(sessionLayer);
+        policyLookup = FrozenLayerLookup.Create(policyLayer);
+
+        orderedFolders = BuildResolvedFolders(workspaceFolders, this.folderLayers);
+
+        allKnownKeys = CollectAllKeys(schema, userLayer, workspaceLayer, this.folderLayers, sessionLayer, policyLayer);
+        allKnownLanguages = CollectAllLanguages(schema, userLayer, workspaceLayer, this.folderLayers, sessionLayer, policyLayer);
+        sectionKeysByPrefix = BuildSectionPrefixIndex(allKnownKeys);
     }
 
     public long Generation { get; }
@@ -78,7 +98,7 @@ public sealed class ConfigurationSnapshot
             schema,
             ConfigurationLayerData.Empty("layer:user"),
             ConfigurationLayerData.Empty("layer:workspace"),
-            new Dictionary<string, ConfigurationLayerData>(0, StringComparer.Ordinal),
+            FrozenDictionary<string, ConfigurationLayerData>.Empty,
             [],
             ConfigurationLayerData.Empty("layer:session"),
             ConfigurationLayerData.Empty("layer:policy"),
@@ -86,90 +106,294 @@ public sealed class ConfigurationSnapshot
 
     public WorkspaceFolderDescriptor? ResolveOwningFolder(Uri? resource)
     {
-        if (resource is null || orderedFoldersByLongestPath.Count == 0)
-            return null;
-
-        if (!resource.IsFile)
-            return null;
-
-        string fullPath;
-        try
-        {
-            fullPath = Path.GetFullPath(resource.LocalPath);
-        }
-        catch
-        {
-            return null;
-        }
-
-        string normalizedFile = NormalizePathForComparison(fullPath);
-
-        foreach (var folder in orderedFoldersByLongestPath)
-        {
-            var folderPrefix = NormalizeFolderPrefix(folder.FullPath);
-            if (string.Equals(normalizedFile, folderPrefix.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), PathComparison) ||
-                normalizedFile.StartsWith(folderPrefix, PathComparison))
-            {
-                return folder;
-            }
-        }
-
-        return null;
+        int idx = ResolveOwningFolderIndex(resource);
+        return idx >= 0 ? orderedFolders[idx].Descriptor : null;
     }
 
-    public string? ResolveOwningFolderKey(Uri? resource) =>
-        ResolveOwningFolder(resource) is { } folder ? CanonicalFolderKey(folder.FullPath) : null;
+    public string? ResolveOwningFolderKey(Uri? resource)
+    {
+        int idx = ResolveOwningFolderIndex(resource);
+        return idx >= 0 ? orderedFolders[idx].CanonicalKey : null;
+    }
 
     public T? Get<T>(string key, Uri? resource = null, string? languageId = null, T? fallback = default)
     {
         if (!TryGetRaw(key, out var raw, resource, languageId))
             return fallback;
 
-        try
+        return TryExtractTypedValue(raw, out T? extracted) && extracted is not null
+            ? extracted
+            : fallback;
+    }
+
+    private static bool TryExtractTypedValue<T>(JsonElement raw, out T? value)
+    {
+        value = default;
+
+        if (typeof(T) == typeof(JsonElement))
         {
-            var deserialized = raw.Deserialize<T>();
-            return deserialized is null ? fallback : deserialized;
+            value = (T)(object)raw.Clone();
+            return true;
         }
-        catch (JsonException)
+
+        if (raw.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+            return false;
+
+        if (typeof(T) == typeof(JsonElement?))
         {
-            return fallback;
+            value = (T)(object)raw.Clone();
+            return true;
         }
-        catch (NotSupportedException)
+
+        if (typeof(T) == typeof(string))
         {
-            return fallback;
+            if (raw.ValueKind == JsonValueKind.String)
+            {
+                value = (T)(object)raw.GetString()!;
+                return true;
+            }
+            return false;
         }
+
+        if (typeof(T) == typeof(bool) || typeof(T) == typeof(bool?))
+        {
+            if (raw.ValueKind == JsonValueKind.True)
+            {
+                value = (T)(object)true;
+                return true;
+            }
+            if (raw.ValueKind == JsonValueKind.False)
+            {
+                value = (T)(object)false;
+                return true;
+            }
+            return false;
+        }
+
+        if (typeof(T) == typeof(int) || typeof(T) == typeof(int?))
+        {
+            if (raw.ValueKind == JsonValueKind.Number && raw.TryGetInt32(out var i))
+            {
+                value = (T)(object)i;
+                return true;
+            }
+            return false;
+        }
+
+        if (typeof(T) == typeof(long) || typeof(T) == typeof(long?))
+        {
+            if (raw.ValueKind == JsonValueKind.Number && raw.TryGetInt64(out var l))
+            {
+                value = (T)(object)l;
+                return true;
+            }
+            return false;
+        }
+
+        if (typeof(T) == typeof(double) || typeof(T) == typeof(double?))
+        {
+            if (raw.ValueKind == JsonValueKind.Number && raw.TryGetDouble(out var d))
+            {
+                value = (T)(object)d;
+                return true;
+            }
+            return false;
+        }
+
+        if (typeof(T) == typeof(float) || typeof(T) == typeof(float?))
+        {
+            if (raw.ValueKind == JsonValueKind.Number && raw.TryGetSingle(out var f))
+            {
+                value = (T)(object)f;
+                return true;
+            }
+            return false;
+        }
+
+        if (typeof(T) == typeof(decimal) || typeof(T) == typeof(decimal?))
+        {
+            if (raw.ValueKind == JsonValueKind.Number && raw.TryGetDecimal(out var m))
+            {
+                value = (T)(object)m;
+                return true;
+            }
+            return false;
+        }
+
+        if (typeof(T) == typeof(string[]) ||
+            typeof(T) == typeof(IReadOnlyList<string>) ||
+            typeof(T) == typeof(IList<string>) ||
+            typeof(T) == typeof(IEnumerable<string>) ||
+            typeof(T) == typeof(List<string>))
+        {
+            if (raw.ValueKind != JsonValueKind.Array)
+                return false;
+
+            int len = raw.GetArrayLength();
+            if (typeof(T) == typeof(List<string>))
+            {
+                var list = new List<string>(len);
+                foreach (var item in raw.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String)
+                        list.Add(item.GetString()!);
+                    else if (item.ValueKind == JsonValueKind.Null)
+                        list.Add(null!);
+                    else
+                        return false;
+                }
+                value = (T)(object)list;
+                return true;
+            }
+
+            var arr = new string[len];
+            int idx = 0;
+            foreach (var item in raw.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                    arr[idx++] = item.GetString()!;
+                else if (item.ValueKind == JsonValueKind.Null)
+                    arr[idx++] = null!;
+                else
+                    return false;
+            }
+            value = (T)(object)arr;
+            return true;
+        }
+
+        if (typeof(T) == typeof(int[]) ||
+            typeof(T) == typeof(IReadOnlyList<int>) ||
+            typeof(T) == typeof(List<int>))
+        {
+            if (raw.ValueKind != JsonValueKind.Array)
+                return false;
+
+            int len = raw.GetArrayLength();
+            if (typeof(T) == typeof(List<int>))
+            {
+                var list = new List<int>(len);
+                foreach (var item in raw.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Number || !item.TryGetInt32(out var iv))
+                        return false;
+                    list.Add(iv);
+                }
+                value = (T)(object)list;
+                return true;
+            }
+
+            var arr = new int[len];
+            int idx = 0;
+            foreach (var item in raw.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Number || !item.TryGetInt32(out var iv))
+                    return false;
+                arr[idx++] = iv;
+            }
+            value = (T)(object)arr;
+            return true;
+        }
+
+        if (typeof(T) == typeof(Dictionary<string, string>) ||
+            typeof(T) == typeof(IReadOnlyDictionary<string, string>) ||
+            typeof(T) == typeof(IDictionary<string, string>))
+        {
+            if (raw.ValueKind != JsonValueKind.Object)
+                return false;
+
+            var dict = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var prop in raw.EnumerateObject())
+            {
+                if (prop.Value.ValueKind == JsonValueKind.String)
+                    dict[prop.Name] = prop.Value.GetString()!;
+                else if (prop.Value.ValueKind == JsonValueKind.Null)
+                    dict[prop.Name] = null!;
+                else
+                    return false;
+            }
+            value = (T)(object)dict;
+            return true;
+        }
+
+        if (typeof(T) == typeof(Dictionary<string, bool>) ||
+            typeof(T) == typeof(IReadOnlyDictionary<string, bool>) ||
+            typeof(T) == typeof(IDictionary<string, bool>))
+        {
+            if (raw.ValueKind != JsonValueKind.Object)
+                return false;
+
+            var dict = new Dictionary<string, bool>(StringComparer.Ordinal);
+            foreach (var prop in raw.EnumerateObject())
+            {
+                if (prop.Value.ValueKind == JsonValueKind.True)
+                    dict[prop.Name] = true;
+                else if (prop.Value.ValueKind == JsonValueKind.False)
+                    dict[prop.Name] = false;
+                else
+                    return false;
+            }
+            value = (T)(object)dict;
+            return true;
+        }
+
+        if (typeof(T) == typeof(Dictionary<string, JsonElement>) ||
+            typeof(T) == typeof(IReadOnlyDictionary<string, JsonElement>) ||
+            typeof(T) == typeof(IDictionary<string, JsonElement>))
+        {
+            if (raw.ValueKind != JsonValueKind.Object)
+                return false;
+
+            var dict = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            foreach (var prop in raw.EnumerateObject())
+                dict[prop.Name] = prop.Value.Clone();
+            value = (T)(object)dict;
+            return true;
+        }
+
+        if (typeof(T) == typeof(JsonNode))
+        {
+            var node = JsonNode.Parse(raw.GetRawText());
+            if (node is null)
+                return false;
+            value = (T)(object)node;
+            return true;
+        }
+
+        return false;
     }
 
     public bool TryGetRaw(string key, out JsonElement value, Uri? resource = null, string? languageId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
 
-        var inspected = Inspect(key, resource, languageId);
-        if (inspected.EffectiveValue is { } direct)
-        {
-            value = direct;
+        string? normalizedLang = NormalizeLanguageIdFast(languageId);
+        int folderIndex = ResolveOwningFolderIndex(resource);
+
+        if (TryResolveEffectiveValue(key, folderIndex, normalizedLang, out value))
             return true;
-        }
 
         // Support VS Code section lookup (e.g. GetSection("editor") -> nested object of all "editor.*" keys).
-        var prefix = key + ".";
-        JsonObject? sectionObj = null;
-        foreach (var candidateKey in allKnownKeys)
+        if (!sectionKeysByPrefix.TryGetValue(key, out var candidateKeys))
         {
-            if (!candidateKey.StartsWith(prefix, StringComparison.Ordinal))
-                continue;
+            value = default;
+            return false;
+        }
 
-            var candidateInspect = Inspect(candidateKey, resource, languageId);
-            if (candidateInspect.EffectiveValue is not { } leaf)
+        int prefixLen = key.Length + 1;
+        JsonObject? sectionObj = null;
+        for (int i = 0; i < candidateKeys.Length; i++)
+        {
+            var candidateKey = candidateKeys[i];
+            if (!TryResolveEffectiveValue(candidateKey, folderIndex, normalizedLang, out var leaf))
                 continue;
 
             sectionObj ??= [];
-            InsertDotPath(sectionObj, candidateKey.AsSpan(prefix.Length), leaf);
+            InsertDotPath(sectionObj, candidateKey.AsSpan(prefixLen), leaf);
         }
 
         if (sectionObj is not null)
         {
-            value = JsonSerializer.SerializeToElement(sectionObj);
+            value = AotJson.Element(sectionObj);
             return true;
         }
 
@@ -181,17 +405,14 @@ public sealed class ConfigurationSnapshot
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
 
-        var def = Schema.FindDefinition(key);
+        schemaDefinitions.TryGetValue(key, out var def);
         bool isUnknown = def is null;
-        string? normalizedLang = string.IsNullOrWhiteSpace(languageId)
-            ? null
-            : ConfigurationKeyRules.NormalizeLanguageId(languageId);
+        string? normalizedLang = NormalizeLanguageIdFast(languageId);
 
-        var matchedFolder = ResolveOwningFolder(resource);
-        ConfigurationLayerData? folderData = matchedFolder is not null &&
-            folderLayers.TryGetValue(CanonicalFolderKey(matchedFolder.FullPath), out var fd)
-            ? fd
-            : null;
+        int folderIndex = ResolveOwningFolderIndex(resource);
+        WorkspaceFolderDescriptor? matchedFolder = folderIndex >= 0 ? orderedFolders[folderIndex].Descriptor : null;
+        ConfigurationLayerData? folderData = folderIndex >= 0 ? orderedFolders[folderIndex].LayerData : null;
+        bool hasFolderLookup = folderIndex >= 0 && orderedFolders[folderIndex].HasLayerData;
 
         bool allowWorkspace = def is null || def.AllowsWorkspaceOverride;
         bool allowFolder = def is null || def.AllowsFolderOverride;
@@ -199,10 +420,12 @@ public sealed class ConfigurationSnapshot
         bool trustBlocked = !IsWorkspaceTrusted && def is { RequiresTrust: true };
 
         JsonElement? defaultValue = def?.DefaultValue;
-        JsonElement? userValue = TryGetValidatedBase(userLayer, key, def);
+        JsonElement? userValue = TryGetValidatedBase(in userLookup, key, def);
 
-        JsonElement? rawWorkspaceValue = TryGetValidatedBase(workspaceLayer, key, def);
-        JsonElement? rawFolderValue = folderData is not null ? TryGetValidatedBase(folderData, key, def) : null;
+        JsonElement? rawWorkspaceValue = TryGetValidatedBase(in workspaceLookup, key, def);
+        JsonElement? rawFolderValue = hasFolderLookup
+            ? TryGetValidatedBase(in orderedFolders[folderIndex].Lookup, key, def)
+            : null;
 
         bool restrictedHit = false;
         JsonElement? workspaceValue = null;
@@ -231,9 +454,9 @@ public sealed class ConfigurationSnapshot
         if (normalizedLang is not null && allowLanguage)
         {
             defaultLangValue = TryGetValidatedDefaultLanguage(key, normalizedLang, def);
-            userLangValue = TryGetValidatedLanguage(userLayer, key, normalizedLang, def);
+            userLangValue = TryGetValidatedLanguage(in userLookup, key, normalizedLang, def);
 
-            var rawWsLang = TryGetValidatedLanguage(workspaceLayer, key, normalizedLang, def);
+            var rawWsLang = TryGetValidatedLanguage(in workspaceLookup, key, normalizedLang, def);
             if (rawWsLang is not null && allowWorkspace)
             {
                 if (trustBlocked)
@@ -242,9 +465,9 @@ public sealed class ConfigurationSnapshot
                     workspaceLangValue = rawWsLang;
             }
 
-            if (folderData is not null)
+            if (hasFolderLookup)
             {
-                var rawFolderLang = TryGetValidatedLanguage(folderData, key, normalizedLang, def);
+                var rawFolderLang = TryGetValidatedLanguage(in orderedFolders[folderIndex].Lookup, key, normalizedLang, def);
                 if (rawFolderLang is not null && allowFolder)
                 {
                     if (trustBlocked)
@@ -255,14 +478,14 @@ public sealed class ConfigurationSnapshot
             }
         }
 
-        JsonElement? sessionValue = TryGetValidatedBase(sessionLayer, key, def);
+        JsonElement? sessionValue = TryGetValidatedBase(in sessionLookup, key, def);
         JsonElement? sessionLangValue = normalizedLang is not null && allowLanguage
-            ? TryGetValidatedLanguage(sessionLayer, key, normalizedLang, def)
+            ? TryGetValidatedLanguage(in sessionLookup, key, normalizedLang, def)
             : null;
 
-        JsonElement? policyValue = TryGetValidatedBase(policyLayer, key, def);
+        JsonElement? policyValue = TryGetValidatedBase(in policyLookup, key, def);
         JsonElement? policyLangValue = normalizedLang is not null && allowLanguage
-            ? TryGetValidatedLanguage(policyLayer, key, normalizedLang, def)
+            ? TryGetValidatedLanguage(in policyLookup, key, normalizedLang, def)
             : null;
 
         // Compute effective value in strict layer order:
@@ -319,6 +542,114 @@ public sealed class ConfigurationSnapshot
             MatchedFolderUri: matchedFolder?.Uri);
     }
 
+    private bool TryResolveEffectiveValue(
+        string key,
+        int folderIndex,
+        string? normalizedLang,
+        out JsonElement effectiveValue)
+    {
+        schemaDefinitions.TryGetValue(key, out var def);
+
+        bool allowWorkspace = def is null || def.AllowsWorkspaceOverride;
+        bool allowFolder = def is null || def.AllowsFolderOverride;
+        bool allowLanguage = def is null || def.AllowsLanguageOverride;
+        bool trustBlocked = !IsWorkspaceTrusted && def is { RequiresTrust: true };
+
+        JsonElement? effective = def?.DefaultValue;
+
+        if (TryGetValidatedBase(in userLookup, key, def) is { } userVal)
+            effective = MergeValues(effective, userVal, def);
+
+        if (allowWorkspace && !trustBlocked && TryGetValidatedBase(in workspaceLookup, key, def) is { } wsVal)
+            effective = MergeValues(effective, wsVal, def);
+
+        bool hasFolderLookup = folderIndex >= 0 && orderedFolders[folderIndex].HasLayerData;
+        if (hasFolderLookup && allowFolder && !trustBlocked &&
+            TryGetValidatedBase(in orderedFolders[folderIndex].Lookup, key, def) is { } folderVal)
+        {
+            effective = MergeValues(effective, folderVal, def);
+        }
+
+        if (normalizedLang is not null && allowLanguage && allKnownLanguages.Count > 0)
+        {
+            if (TryGetValidatedDefaultLanguage(key, normalizedLang, def) is { } defLangVal)
+                effective = MergeValues(effective, defLangVal, def);
+
+            if (TryGetValidatedLanguage(in userLookup, key, normalizedLang, def) is { } userLangVal)
+                effective = MergeValues(effective, userLangVal, def);
+
+            if (allowWorkspace && !trustBlocked &&
+                TryGetValidatedLanguage(in workspaceLookup, key, normalizedLang, def) is { } wsLangVal)
+            {
+                effective = MergeValues(effective, wsLangVal, def);
+            }
+
+            if (hasFolderLookup && allowFolder && !trustBlocked &&
+                TryGetValidatedLanguage(in orderedFolders[folderIndex].Lookup, key, normalizedLang, def) is { } folderLangVal)
+            {
+                effective = MergeValues(effective, folderLangVal, def);
+            }
+        }
+
+        if (TryGetValidatedBase(in sessionLookup, key, def) is { } sessionVal)
+            effective = MergeValues(effective, sessionVal, def);
+
+        if (normalizedLang is not null && allowLanguage && sessionLookup.HasLanguageBlocks &&
+            TryGetValidatedLanguage(in sessionLookup, key, normalizedLang, def) is { } sessionLangVal)
+        {
+            effective = MergeValues(effective, sessionLangVal, def);
+        }
+
+        if (TryGetValidatedBase(in policyLookup, key, def) is { } policyVal)
+            effective = MergeValues(effective, policyVal, def);
+
+        if (normalizedLang is not null && allowLanguage && policyLookup.HasLanguageBlocks &&
+            TryGetValidatedLanguage(in policyLookup, key, normalizedLang, def) is { } policyLangVal)
+        {
+            effective = MergeValues(effective, policyLangVal, def);
+        }
+
+        if (effective is { } resolved)
+        {
+            effectiveValue = resolved;
+            return true;
+        }
+
+        effectiveValue = default;
+        return false;
+    }
+
+    private int ResolveOwningFolderIndex(Uri? resource)
+    {
+        if (resource is null || orderedFolders.Length == 0 || !resource.IsFile)
+            return -1;
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(resource.LocalPath);
+        }
+        catch
+        {
+            return -1;
+        }
+
+        string normalizedFile = NormalizePathForComparison(fullPath);
+        var fileSpan = normalizedFile.AsSpan();
+
+        for (int i = 0; i < orderedFolders.Length; i++)
+        {
+            ref readonly var entry = ref orderedFolders[i];
+            if (fileSpan.Equals(entry.NormalizedPath.AsSpan(), PathComparison) ||
+                fileSpan.StartsWith(entry.NormalizedPrefix.AsSpan(), PathComparison))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
     /// <summary>
     /// Computes the exact diff between <paramref name="previous"/> and <paramref name="current"/>,
     /// containing only keys whose effective values actually changed.
@@ -368,11 +699,13 @@ public sealed class ConfigurationSnapshot
         }
 
         // 3. Per-folder (base + language) diff.
-        var allFolders = new Dictionary<string, Uri>(StringComparer.Ordinal);
-        foreach (var f in previous.WorkspaceFolders)
-            allFolders[CanonicalFolderKey(f.FullPath)] = f.Uri;
-        foreach (var f in current.WorkspaceFolders)
-            allFolders[CanonicalFolderKey(f.FullPath)] = f.Uri;
+        var allFolders = new Dictionary<string, Uri>(
+            previous.WorkspaceFolders.Count + current.WorkspaceFolders.Count,
+            StringComparer.Ordinal);
+        for (int i = 0; i < previous.orderedFolders.Length; i++)
+            allFolders[previous.orderedFolders[i].CanonicalKey] = previous.orderedFolders[i].Descriptor.Uri;
+        for (int i = 0; i < current.orderedFolders.Length; i++)
+            allFolders[current.orderedFolders[i].CanonicalKey] = current.orderedFolders[i].Descriptor.Uri;
 
         foreach (var (folderKey, folderUri) in allFolders)
         {
@@ -460,9 +793,10 @@ public sealed class ConfigurationSnapshot
             ? BuildMergedSessionAndPolicyProjection()
             : BuildLayerProjection(policyLayer, ConfigurationLayer.Policy);
 
-        var folderProjections = new List<ConfigurationFolderModelProjection>(WorkspaceFolders.Count);
-        foreach (var folder in WorkspaceFolders)
+        List<ConfigurationFolderModelProjection> folderProjections = [with(capacity: WorkspaceFolders.Count)];
+        for (int i = 0; i < WorkspaceFolders.Count; i++)
         {
+            var folder = WorkspaceFolders[i];
             var key = CanonicalFolderKey(folder.FullPath);
             var layer = folderLayers.TryGetValue(key, out var fd) ? fd : ConfigurationLayerData.Empty();
             folderProjections.Add(new ConfigurationFolderModelProjection(
@@ -516,12 +850,12 @@ public sealed class ConfigurationSnapshot
             }
         }
 
-        var sortedKeys = allKeys.OrderBy(static k => k, StringComparer.Ordinal).ToArray();
+        var sortedKeys = SortSetToArray(allKeys);
         var sortedOverrides = langMap
             .OrderBy(static kv => kv.Key, StringComparer.Ordinal)
             .Select(static kv => new KeyValuePair<string, IReadOnlyList<string>>(
                 kv.Key,
-                kv.Value.OrderBy(static k => k, StringComparer.Ordinal).ToArray()))
+                SortSetToArray(kv.Value)))
             .ToArray();
 
         return new ConfigurationHostChangeData(sortedKeys, sortedOverrides);
@@ -542,9 +876,10 @@ public sealed class ConfigurationSnapshot
             : policyLayer;
         var policyModel = BuildExtensionLayerModel(policySource, ConfigurationLayer.Policy);
 
-        var folders = new List<ExtensionFolderConfigurationData>(WorkspaceFolders.Count);
-        foreach (var folder in WorkspaceFolders)
+        List<ExtensionFolderConfigurationData> folders = [with(capacity: WorkspaceFolders.Count)];
+        for (int i = 0; i < WorkspaceFolders.Count; i++)
         {
+            var folder = WorkspaceFolders[i];
             var key = CanonicalFolderKey(folder.FullPath);
             var layer = folderLayers.TryGetValue(key, out var fd) ? fd : ConfigurationLayerData.Empty();
             folders.Add(new ExtensionFolderConfigurationData(
@@ -590,15 +925,20 @@ public sealed class ConfigurationSnapshot
     public static ExtensionConfigurationChange ToExtensionConfigurationChange(ConfigurationChangeEvent change)
     {
         var hostChange = ToHostChangeData(change);
-        var overrides = hostChange.Overrides
-            .Select(static kv => new ExtensionConfigurationLanguageChange(kv.Key, kv.Value))
-            .ToArray();
+        var overrides = hostChange.Overrides.Count == 0
+            ? []
+            : new ExtensionConfigurationLanguageChange[hostChange.Overrides.Count];
+        for (int i = 0; i < hostChange.Overrides.Count; i++)
+        {
+            var kv = hostChange.Overrides[i];
+            overrides[i] = new ExtensionConfigurationLanguageChange(kv.Key, kv.Value);
+        }
         return new ExtensionConfigurationChange(hostChange.Keys, overrides);
     }
 
     private ExtensionConfigurationModelData BuildExtensionLayerModel(ConfigurationLayerData layer, ConfigurationLayer kind)
     {
-        var values = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var values = new Dictionary<string, JsonElement>(layer.Values.Count, StringComparer.Ordinal);
         foreach (var (k, v) in layer.Values)
         {
             if (IsPermittedInLayer(k, v, kind, isLanguageOverride: false))
@@ -606,9 +946,10 @@ public sealed class ConfigurationSnapshot
         }
 
         List<ExtensionConfigurationOverride>? overrides = null;
-        foreach (var block in layer.LanguageBlocks)
+        for (int i = 0; i < layer.LanguageBlocks.Count; i++)
         {
-            var ovValues = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            var block = layer.LanguageBlocks[i];
+            var ovValues = new Dictionary<string, JsonElement>(block.Values.Count, StringComparer.Ordinal);
             foreach (var (k, v) in block.Values)
             {
                 if (IsPermittedInLayer(k, v, kind, isLanguageOverride: true))
@@ -617,7 +958,7 @@ public sealed class ConfigurationSnapshot
 
             if (ovValues.Count > 0)
             {
-                overrides ??= [];
+                overrides ??= [with(capacity: layer.LanguageBlocks.Count)];
                 overrides.Add(new ExtensionConfigurationOverride(block.LanguageIds, ovValues));
             }
         }
@@ -627,15 +968,18 @@ public sealed class ConfigurationSnapshot
 
     private ConfigurationLayerData MergeSessionAndPolicyLayers()
     {
-        var mergedValues = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var mergedValues = new Dictionary<string, JsonElement>(
+            sessionLayer.Values.Count + policyLayer.Values.Count,
+            StringComparer.Ordinal);
         foreach (var (k, v) in sessionLayer.Values)
             mergedValues[k] = v;
         foreach (var (k, v) in policyLayer.Values)
             mergedValues[k] = v;
 
-        var mergedBlocks = new List<ConfigurationLanguageBlock>(sessionLayer.LanguageBlocks.Count + policyLayer.LanguageBlocks.Count);
-        mergedBlocks.AddRange(sessionLayer.LanguageBlocks);
-        mergedBlocks.AddRange(policyLayer.LanguageBlocks);
+        List<ConfigurationLanguageBlock> mergedBlocks =
+            [with(capacity: sessionLayer.LanguageBlocks.Count + policyLayer.LanguageBlocks.Count),
+             .. sessionLayer.LanguageBlocks,
+             .. policyLayer.LanguageBlocks];
 
         return new ConfigurationLayerData(mergedValues, mergedBlocks, [], "layer:policy+session");
     }
@@ -643,7 +987,7 @@ public sealed class ConfigurationSnapshot
     private ConfigurationModelProjection BuildDefaultsProjection()
     {
         var contents = new JsonObject();
-        var keys = new List<string>();
+        List<string> keys = [with(capacity: Schema.Definitions.Count)];
         foreach (var def in Schema.Definitions.Values.OrderBy(static d => d.Key, StringComparer.Ordinal))
         {
             if (def.DefaultValue is not { } val)
@@ -652,14 +996,14 @@ public sealed class ConfigurationSnapshot
                 keys.Add(def.Key);
         }
 
-        var overrides = new List<ConfigurationOverrideProjection>();
+        List<ConfigurationOverrideProjection> overrides = [with(capacity: Schema.DefaultOverrides.Count)];
         foreach (var defOverride in Schema.DefaultOverrides)
         {
             var ovContents = new JsonObject();
-            var ovKeys = new List<string>();
+            List<string> ovKeys = [with(capacity: defOverride.Values.Count)];
             foreach (var (k, v) in defOverride.Values.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
             {
-                var def = Schema.FindDefinition(k);
+                schemaDefinitions.TryGetValue(k, out var def);
                 if (def is not null && (!def.AllowsLanguageOverride || !def.TryValidate(v, out _)))
                     continue;
                 if (InsertDotPath(ovContents, k.AsSpan(), v))
@@ -676,7 +1020,7 @@ public sealed class ConfigurationSnapshot
     private ConfigurationModelProjection BuildLayerProjection(ConfigurationLayerData layer, ConfigurationLayer kind)
     {
         var contents = new JsonObject();
-        var keys = new List<string>();
+        List<string> keys = [with(capacity: layer.Values.Count)];
 
         foreach (var (k, v) in layer.Values.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
         {
@@ -686,11 +1030,11 @@ public sealed class ConfigurationSnapshot
                 keys.Add(k);
         }
 
-        var overrides = new List<ConfigurationOverrideProjection>();
+        List<ConfigurationOverrideProjection> overrides = [with(capacity: layer.LanguageBlocks.Count)];
         foreach (var block in layer.LanguageBlocks)
         {
             var ovContents = new JsonObject();
-            var ovKeys = new List<string>();
+            List<string> ovKeys = [with(capacity: block.Values.Count)];
             foreach (var (k, v) in block.Values.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
             {
                 if (!IsPermittedInLayer(k, v, kind, isLanguageOverride: true))
@@ -706,27 +1050,12 @@ public sealed class ConfigurationSnapshot
         return new ConfigurationModelProjection(contents, keys, overrides);
     }
 
-    private ConfigurationModelProjection BuildMergedSessionAndPolicyProjection()
-    {
-        var mergedValues = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        foreach (var (k, v) in sessionLayer.Values)
-            mergedValues[k] = v;
-        foreach (var (k, v) in policyLayer.Values)
-            mergedValues[k] = v;
-
-        var mergedBlocks = new List<ConfigurationLanguageBlock>(sessionLayer.LanguageBlocks.Count + policyLayer.LanguageBlocks.Count);
-        mergedBlocks.AddRange(sessionLayer.LanguageBlocks);
-        mergedBlocks.AddRange(policyLayer.LanguageBlocks);
-
-        return BuildLayerProjection(
-            new ConfigurationLayerData(mergedValues, mergedBlocks, [], "layer:policy+session"),
-            ConfigurationLayer.Policy);
-    }
+    private ConfigurationModelProjection BuildMergedSessionAndPolicyProjection() =>
+        BuildLayerProjection(MergeSessionAndPolicyLayers(), ConfigurationLayer.Policy);
 
     private bool IsPermittedInLayer(string key, JsonElement value, ConfigurationLayer layer, bool isLanguageOverride)
     {
-        var def = Schema.FindDefinition(key);
-        if (def is not null)
+        if (schemaDefinitions.TryGetValue(key, out var def))
         {
             if (!def.TryValidate(value, out _))
                 return false;
@@ -740,24 +1069,28 @@ public sealed class ConfigurationSnapshot
         return true;
     }
 
-    private JsonElement? TryGetValidatedBase(ConfigurationLayerData layer, string key, SettingDefinition? def)
+    private static JsonElement? TryGetValidatedBase(in FrozenLayerLookup lookup, string key, SettingDefinition? def)
     {
-        if (!layer.Values.TryGetValue(key, out var val))
+        if (!lookup.Values.TryGetValue(key, out var val))
             return null;
         if (def is not null && !def.TryValidate(val, out _))
             return null;
         return val;
     }
 
-    private JsonElement? TryGetValidatedLanguage(ConfigurationLayerData layer, string key, string normalizedLang, SettingDefinition? def)
+    private static JsonElement? TryGetValidatedLanguage(
+        in FrozenLayerLookup lookup,
+        string key,
+        string normalizedLang,
+        SettingDefinition? def)
     {
+        if (!lookup.BlocksByLanguage.TryGetValue(normalizedLang, out var blocks))
+            return null;
+
         JsonElement? effective = null;
-        for (int i = 0; i < layer.LanguageBlocks.Count; i++)
+        for (int i = 0; i < blocks.Length; i++)
         {
-            var block = layer.LanguageBlocks[i];
-            if (!ContainsLanguage(block.LanguageIds, normalizedLang))
-                continue;
-            if (!block.Values.TryGetValue(key, out var val))
+            if (!blocks[i].Values.TryGetValue(key, out var val))
                 continue;
             if (def is not null && !def.TryValidate(val, out _))
                 continue;
@@ -769,13 +1102,13 @@ public sealed class ConfigurationSnapshot
 
     private JsonElement? TryGetValidatedDefaultLanguage(string key, string normalizedLang, SettingDefinition? def)
     {
+        if (!defaultOverridesByLanguage.TryGetValue(normalizedLang, out var overrides))
+            return null;
+
         JsonElement? effective = null;
-        for (int i = 0; i < Schema.DefaultOverrides.Count; i++)
+        for (int i = 0; i < overrides.Length; i++)
         {
-            var block = Schema.DefaultOverrides[i];
-            if (!ContainsLanguage(block.LanguageIds, normalizedLang))
-                continue;
-            if (!block.Values.TryGetValue(key, out var val))
+            if (!overrides[i].Values.TryGetValue(key, out var val))
                 continue;
             if (def is not null && !def.TryValidate(val, out _))
                 continue;
@@ -824,7 +1157,7 @@ public sealed class ConfigurationSnapshot
                     continue;
                 merged[prop.Name] = JsonNode.Parse(prop.Value.GetRawText());
             }
-            return JsonSerializer.SerializeToElement(merged);
+            return AotJson.Element(merged);
         }
 
         if (def.ObjectMergeMode == ConfigurationObjectMergeMode.MergeAllowedFields &&
@@ -837,7 +1170,7 @@ public sealed class ConfigurationSnapshot
                 if (allowed.Contains(prop.Name))
                     merged[prop.Name] = JsonNode.Parse(prop.Value.GetRawText());
             }
-            return JsonSerializer.SerializeToElement(merged);
+            return AotJson.Element(merged);
         }
 
         return higher;
@@ -845,6 +1178,9 @@ public sealed class ConfigurationSnapshot
 
     private IReadOnlyList<string> CollectLanguagesForKey(string key, ConfigurationLayerData? folderData)
     {
+        if (allKnownLanguages.Count == 0)
+            return [];
+
         HashSet<string>? langs = null;
 
         void ScanBlocks(IReadOnlyList<ConfigurationLanguageBlock> blocks)
@@ -854,18 +1190,21 @@ public sealed class ConfigurationSnapshot
                 if (!blocks[i].Values.ContainsKey(key))
                     continue;
                 langs ??= [with(StringComparer.Ordinal)];
-                foreach (var lang in blocks[i].LanguageIds)
-                    langs.Add(lang);
+                var langIds = blocks[i].LanguageIds;
+                for (int j = 0; j < langIds.Count; j++)
+                    langs.Add(langIds[j]);
             }
         }
 
-        for (int i = 0; i < Schema.DefaultOverrides.Count; i++)
+        var defaultOverrides = Schema.DefaultOverrides;
+        for (int i = 0; i < defaultOverrides.Count; i++)
         {
-            if (!Schema.DefaultOverrides[i].Values.ContainsKey(key))
+            if (!defaultOverrides[i].Values.ContainsKey(key))
                 continue;
             langs ??= [with(StringComparer.Ordinal)];
-            foreach (var lang in Schema.DefaultOverrides[i].LanguageIds)
-                langs.Add(lang);
+            var langIds = defaultOverrides[i].LanguageIds;
+            for (int j = 0; j < langIds.Count; j++)
+                langs.Add(langIds[j]);
         }
 
         ScanBlocks(userLayer.LanguageBlocks);
@@ -875,17 +1214,19 @@ public sealed class ConfigurationSnapshot
         ScanBlocks(sessionLayer.LanguageBlocks);
         ScanBlocks(policyLayer.LanguageBlocks);
 
-        return langs is null ? [] : langs.OrderBy(static l => l, StringComparer.Ordinal).ToArray();
+        return langs is null ? [] : SortSetToArray(langs);
     }
 
-    private static bool ContainsLanguage(IReadOnlyList<string> languageIds, string normalizedLang)
+    private static string[] SortSetToArray(HashSet<string> set)
     {
-        for (int i = 0; i < languageIds.Count; i++)
-        {
-            if (string.Equals(languageIds[i], normalizedLang, StringComparison.Ordinal))
-                return true;
-        }
-        return false;
+        if (set.Count == 0)
+            return [];
+
+        var arr = new string[set.Count];
+        set.CopyTo(arr);
+        if (arr.Length > 1)
+            Array.Sort(arr, StringComparer.Ordinal);
+        return arr;
     }
 
     private static bool InsertDotPath(JsonObject root, ReadOnlySpan<char> keyPath, JsonElement value)
@@ -933,20 +1274,109 @@ public sealed class ConfigurationSnapshot
         return true;
     }
 
-    private static IReadOnlySet<string> CollectAllKeys(
+    private static string? NormalizeLanguageIdFast(string? languageId)
+    {
+        if (string.IsNullOrWhiteSpace(languageId))
+            return null;
+
+        if (!char.IsWhiteSpace(languageId[0]) && !char.IsWhiteSpace(languageId[^1]))
+        {
+            bool needsLower = false;
+            for (int i = 0; i < languageId.Length; i++)
+            {
+                char c = languageId[i];
+                if (char.IsUpper(c))
+                {
+                    needsLower = true;
+                    break;
+                }
+            }
+
+            if (!needsLower)
+                return languageId;
+        }
+
+        return ConfigurationKeyRules.NormalizeLanguageId(languageId);
+    }
+
+    private static FrozenDictionary<string, ConfigurationDefaultOverride[]> BuildDefaultOverridesByLanguage(
+        IReadOnlyList<ConfigurationDefaultOverride> overrides)
+    {
+        if (overrides.Count == 0)
+            return FrozenDictionary<string, ConfigurationDefaultOverride[]>.Empty;
+
+        var byLang = new Dictionary<string, List<ConfigurationDefaultOverride>>(StringComparer.Ordinal);
+        for (int i = 0; i < overrides.Count; i++)
+        {
+            var ov = overrides[i];
+            for (int j = 0; j < ov.LanguageIds.Count; j++)
+            {
+                var lang = ov.LanguageIds[j];
+                if (!byLang.TryGetValue(lang, out var list))
+                {
+                    list = [with(capacity: 2)];
+                    byLang[lang] = list;
+                }
+                if (list.Count == 0 || !ReferenceEquals(list[^1], ov))
+                    list.Add(ov);
+            }
+        }
+
+        return byLang.Count > 0
+            ? byLang.ToFrozenDictionary(static kv => kv.Key, static kv => kv.Value.ToArray(), StringComparer.Ordinal)
+            : FrozenDictionary<string, ConfigurationDefaultOverride[]>.Empty;
+    }
+
+    private static ResolvedFolderEntry[] BuildResolvedFolders(
+        IReadOnlyList<WorkspaceFolderDescriptor> workspaceFolders,
+        FrozenDictionary<string, ConfigurationLayerData> folderLayers)
+    {
+        if (workspaceFolders.Count == 0)
+            return [];
+
+        var entries = new ResolvedFolderEntry[workspaceFolders.Count];
+        for (int i = 0; i < workspaceFolders.Count; i++)
+        {
+            var folder = workspaceFolders[i];
+            string normalizedPath = NormalizePathForComparison(Path.GetFullPath(folder.FullPath))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string normalizedPrefix = normalizedPath + Path.DirectorySeparatorChar;
+            string canonicalKey = OperatingSystem.IsLinux() ? normalizedPath : normalizedPath.ToLowerInvariant();
+            bool hasLayer = folderLayers.TryGetValue(canonicalKey, out var layerData);
+            entries[i] = new ResolvedFolderEntry(
+                folder,
+                normalizedPath,
+                normalizedPrefix,
+                canonicalKey,
+                layerData,
+                hasLayer ? FrozenLayerLookup.Create(layerData!) : FrozenLayerLookup.Empty,
+                hasLayer);
+        }
+
+        Array.Sort(entries, static (a, b) =>
+        {
+            int lenCmp = b.NormalizedPrefix.Length.CompareTo(a.NormalizedPrefix.Length);
+            return lenCmp != 0 ? lenCmp : StringComparer.Ordinal.Compare(a.Descriptor.FullPath, b.Descriptor.FullPath);
+        });
+        return entries;
+    }
+
+    private static FrozenSet<string> CollectAllKeys(
         ConfigurationSchemaSnapshot schema,
         ConfigurationLayerData userLayer,
         ConfigurationLayerData workspaceLayer,
-        IReadOnlyDictionary<string, ConfigurationLayerData> folderLayers,
+        FrozenDictionary<string, ConfigurationLayerData> folderLayers,
         ConfigurationLayerData sessionLayer,
         ConfigurationLayerData policyLayer)
     {
-        HashSet<string> set = [with(StringComparer.Ordinal)];
+        HashSet<string> set = [with(capacity: schema.Definitions.Count + userLayer.Values.Count, comparer: StringComparer.Ordinal)];
         foreach (var key in schema.Definitions.Keys)
             set.Add(key);
-        foreach (var ov in schema.DefaultOverrides)
-            foreach (var key in ov.Values.Keys)
+        for (int i = 0; i < schema.DefaultOverrides.Count; i++)
+        {
+            foreach (var key in schema.DefaultOverrides[i].Values.Keys)
                 set.Add(key);
+        }
 
         AddLayerKeys(userLayer, set);
         AddLayerKeys(workspaceLayer, set);
@@ -954,7 +1384,7 @@ public sealed class ConfigurationSnapshot
             AddLayerKeys(fl, set);
         AddLayerKeys(sessionLayer, set);
         AddLayerKeys(policyLayer, set);
-        return set;
+        return set.Count > 0 ? set.ToFrozenSet(StringComparer.Ordinal) : FrozenSet<string>.Empty;
     }
 
     private static void AddLayerKeys(ConfigurationLayerData layer, HashSet<string> set)
@@ -968,18 +1398,21 @@ public sealed class ConfigurationSnapshot
         }
     }
 
-    private static IReadOnlySet<string> CollectAllLanguages(
+    private static FrozenSet<string> CollectAllLanguages(
         ConfigurationSchemaSnapshot schema,
         ConfigurationLayerData userLayer,
         ConfigurationLayerData workspaceLayer,
-        IReadOnlyDictionary<string, ConfigurationLayerData> folderLayers,
+        FrozenDictionary<string, ConfigurationLayerData> folderLayers,
         ConfigurationLayerData sessionLayer,
         ConfigurationLayerData policyLayer)
     {
         HashSet<string> set = [with(StringComparer.Ordinal)];
-        foreach (var ov in schema.DefaultOverrides)
-            foreach (var lang in ov.LanguageIds)
-                set.Add(lang);
+        for (int i = 0; i < schema.DefaultOverrides.Count; i++)
+        {
+            var langIds = schema.DefaultOverrides[i].LanguageIds;
+            for (int j = 0; j < langIds.Count; j++)
+                set.Add(langIds[j]);
+        }
 
         AddLayerLanguages(userLayer, set);
         AddLayerLanguages(workspaceLayer, set);
@@ -987,16 +1420,56 @@ public sealed class ConfigurationSnapshot
             AddLayerLanguages(fl, set);
         AddLayerLanguages(sessionLayer, set);
         AddLayerLanguages(policyLayer, set);
-        return set;
+        return set.Count > 0 ? set.ToFrozenSet(StringComparer.Ordinal) : FrozenSet<string>.Empty;
     }
 
     private static void AddLayerLanguages(ConfigurationLayerData layer, HashSet<string> set)
     {
         for (int i = 0; i < layer.LanguageBlocks.Count; i++)
         {
-            foreach (var lang in layer.LanguageBlocks[i].LanguageIds)
-                set.Add(lang);
+            var langIds = layer.LanguageBlocks[i].LanguageIds;
+            for (int j = 0; j < langIds.Count; j++)
+                set.Add(langIds[j]);
         }
+    }
+
+    private static FrozenDictionary<string, string[]> BuildSectionPrefixIndex(FrozenSet<string> keys)
+    {
+        if (keys.Count == 0)
+            return FrozenDictionary<string, string[]>.Empty;
+
+        var map = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var mapLookup = map.GetAlternateLookup<ReadOnlySpan<char>>();
+
+        foreach (var key in keys)
+        {
+            var span = key.AsSpan();
+            int start = 0;
+            while (start < span.Length)
+            {
+                int relDot = span[start..].IndexOf('.');
+                if (relDot < 0)
+                    break;
+
+                int dotIdx = start + relDot;
+                if (dotIdx > 0)
+                {
+                    var prefixSpan = span[..dotIdx];
+                    if (!mapLookup.TryGetValue(prefixSpan, out var list))
+                    {
+                        list = [with(capacity: 4)];
+                        map[prefixSpan.ToString()] = list;
+                    }
+                    list.Add(key);
+                }
+
+                start = dotIdx + 1;
+            }
+        }
+
+        return map.Count > 0
+            ? map.ToFrozenDictionary(static kv => kv.Key, static kv => kv.Value.ToArray(), StringComparer.Ordinal)
+            : FrozenDictionary<string, string[]>.Empty;
     }
 
     internal static string CanonicalFolderKey(string folderPath)
@@ -1006,13 +1479,71 @@ public sealed class ConfigurationSnapshot
         return OperatingSystem.IsLinux() ? normalized : normalized.ToLowerInvariant();
     }
 
-    private static string NormalizeFolderPrefix(string folderPath)
-    {
-        var normalized = NormalizePathForComparison(Path.GetFullPath(folderPath))
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return normalized + Path.DirectorySeparatorChar;
-    }
-
     private static string NormalizePathForComparison(string path) =>
         Path.DirectorySeparatorChar == '\\' ? path.Replace('/', '\\') : path.Replace('\\', '/');
+
+    private readonly struct FrozenLayerLookup(
+        FrozenDictionary<string, JsonElement> values,
+        FrozenDictionary<string, ConfigurationLanguageBlock[]> blocksByLanguage)
+    {
+        public static readonly FrozenLayerLookup Empty = new(
+            FrozenDictionary<string, JsonElement>.Empty,
+            FrozenDictionary<string, ConfigurationLanguageBlock[]>.Empty);
+
+        public readonly FrozenDictionary<string, JsonElement> Values = values;
+        public readonly FrozenDictionary<string, ConfigurationLanguageBlock[]> BlocksByLanguage = blocksByLanguage;
+
+        public bool HasLanguageBlocks => BlocksByLanguage.Count > 0;
+
+        public static FrozenLayerLookup Create(ConfigurationLayerData layer)
+        {
+            var frozenValues = layer.Values.Count > 0
+                ? layer.Values.ToFrozenDictionary(StringComparer.Ordinal)
+                : FrozenDictionary<string, JsonElement>.Empty;
+
+            if (layer.LanguageBlocks.Count == 0)
+                return new FrozenLayerLookup(frozenValues, FrozenDictionary<string, ConfigurationLanguageBlock[]>.Empty);
+
+            var byLang = new Dictionary<string, List<ConfigurationLanguageBlock>>(StringComparer.Ordinal);
+            for (int i = 0; i < layer.LanguageBlocks.Count; i++)
+            {
+                var block = layer.LanguageBlocks[i];
+                for (int j = 0; j < block.LanguageIds.Count; j++)
+                {
+                    var lang = block.LanguageIds[j];
+                    if (!byLang.TryGetValue(lang, out var list))
+                    {
+                        list = [with(capacity: 2)];
+                        byLang[lang] = list;
+                    }
+                    if (list.Count == 0 || !ReferenceEquals(list[^1], block))
+                        list.Add(block);
+                }
+            }
+
+            var frozenLangs = byLang.Count > 0
+                ? byLang.ToFrozenDictionary(static kv => kv.Key, static kv => kv.Value.ToArray(), StringComparer.Ordinal)
+                : FrozenDictionary<string, ConfigurationLanguageBlock[]>.Empty;
+
+            return new FrozenLayerLookup(frozenValues, frozenLangs);
+        }
+    }
+
+    private readonly struct ResolvedFolderEntry(
+        WorkspaceFolderDescriptor descriptor,
+        string normalizedPath,
+        string normalizedPrefix,
+        string canonicalKey,
+        ConfigurationLayerData? layerData,
+        FrozenLayerLookup lookup,
+        bool hasLayerData)
+    {
+        public readonly WorkspaceFolderDescriptor Descriptor = descriptor;
+        public readonly string NormalizedPath = normalizedPath;
+        public readonly string NormalizedPrefix = normalizedPrefix;
+        public readonly string CanonicalKey = canonicalKey;
+        public readonly ConfigurationLayerData? LayerData = layerData;
+        public readonly FrozenLayerLookup Lookup = lookup;
+        public readonly bool HasLayerData = hasLayerData;
+    }
 }

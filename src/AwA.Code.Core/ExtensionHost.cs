@@ -5,6 +5,7 @@ using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
+using AwA.Code.Core.Foundation;
 
 namespace AwA.Code.Core;
 
@@ -67,7 +68,6 @@ public static class TextDeltaCalculator
 
 public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDisposable
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static long s_nextGeneration;
 
     private readonly ExtensionHostLaunchOptions options;
@@ -234,28 +234,63 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
         try
         {
-            var payload = new
-            {
-                clientProtocolVersion = ExtensionHostConstants.ProtocolVersion,
-                minProtocolVersion = options.MinimumProtocolVersion,
-                generation = Generation,
-                requiredCapabilities = requiredCapabilities.ToArray(),
-                extensionPaths = options.ExtensionPaths.Select(Path.GetFullPath).ToArray(),
-                developmentExtensionPaths = options.DevelopmentExtensionPaths.Select(Path.GetFullPath).ToArray(),
-                workspaceFolder = options.WorkspaceFolder is null ? null : Path.GetFullPath(options.WorkspaceFolder),
-                workspaceFolders = options.WorkspaceFolders is { Count: > 0 }
-                    ? options.WorkspaceFolders.Select(static f => new { uri = f.Uri.AbsoluteUri, name = f.Name, index = f.Index }).ToArray()
-                    : null,
-                initialConfiguration = options.InitialConfiguration is null
-                    ? null
-                    : ToWireConfigurationSnapshot(options.InitialConfiguration),
-                dataDir = options.DataDirectory is null ? null : Path.GetFullPath(options.DataDirectory),
-                extHostScript = options.ExtHostScriptPath is null ? null : Path.GetFullPath(options.ExtHostScriptPath),
-                startupTimeoutMs = (int)options.StartupTimeout.TotalMilliseconds,
-                callbackTimeoutMs = (int)Math.Max(options.RequestTimeout.TotalMilliseconds, 15000),
-            };
+            var requiredCapabilitiesArr = requiredCapabilities.ToArray();
+            var extensionPaths = options.ExtensionPaths.Select(Path.GetFullPath).ToArray();
+            var developmentExtensionPaths = options.DevelopmentExtensionPaths.Select(Path.GetFullPath).ToArray();
+            var workspaceFolder = options.WorkspaceFolder is null ? null : Path.GetFullPath(options.WorkspaceFolder);
+            var dataDir = options.DataDirectory is null ? null : Path.GetFullPath(options.DataDirectory);
+            var extHostScript = options.ExtHostScriptPath is null ? null : Path.GetFullPath(options.ExtHostScriptPath);
+            int startupTimeoutMs = (int)options.StartupTimeout.TotalMilliseconds;
+            int callbackTimeoutMs = (int)Math.Max(options.RequestTimeout.TotalMilliseconds, 15000);
 
-            var result = await CallAsync("initialize", payload, options.StartupTimeout, cancellation).ConfigureAwait(false);
+            var result = await CallRawAsync(
+                "initialize",
+                writer =>
+                {
+                    writer.WriteNumber("clientProtocolVersion", ExtensionHostConstants.ProtocolVersion);
+                    writer.WriteNumber("minProtocolVersion", options.MinimumProtocolVersion);
+                    writer.WriteNumber("generation", Generation);
+                    WriteStringArrayProperty(writer, "requiredCapabilities", requiredCapabilitiesArr);
+                    WriteStringArrayProperty(writer, "extensionPaths", extensionPaths);
+                    WriteStringArrayProperty(writer, "developmentExtensionPaths", developmentExtensionPaths);
+                    WriteNullableString(writer, "workspaceFolder", workspaceFolder);
+                    if (options.WorkspaceFolders is { Count: > 0 } folders)
+                    {
+                        writer.WritePropertyName("workspaceFolders");
+                        writer.WriteStartArray();
+                        for (int i = 0; i < folders.Count; i++)
+                        {
+                            var f = folders[i];
+                            writer.WriteStartObject();
+                            writer.WriteString("uri", f.Uri.AbsoluteUri);
+                            WriteNullableString(writer, "name", f.Name);
+                            writer.WriteNumber("index", f.Index);
+                            writer.WriteEndObject();
+                        }
+                        writer.WriteEndArray();
+                    }
+                    else
+                    {
+                        writer.WriteNull("workspaceFolders");
+                    }
+
+                    if (options.InitialConfiguration is { } initialConfig)
+                    {
+                        writer.WritePropertyName("initialConfiguration");
+                        WriteConfigurationSnapshot(writer, initialConfig);
+                    }
+                    else
+                    {
+                        writer.WriteNull("initialConfiguration");
+                    }
+
+                    WriteNullableString(writer, "dataDir", dataDir);
+                    WriteNullableString(writer, "extHostScript", extHostScript);
+                    writer.WriteNumber("startupTimeoutMs", startupTimeoutMs);
+                    writer.WriteNumber("callbackTimeoutMs", callbackTimeoutMs);
+                },
+                options.StartupTimeout,
+                cancellation).ConfigureAwait(false);
             int protocolVersion = result.GetProperty("protocolVersion").GetInt32();
             long negotiatedGeneration = result.TryGetProperty("generation", out var genProp) && genProp.ValueKind == JsonValueKind.Number
                 ? genProp.GetInt64()
@@ -322,9 +357,18 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         ArgumentException.ThrowIfNullOrWhiteSpace(command);
         EnsureRunning();
 
-        var result = await CallAsync(
+        var effectiveArgs = args ?? [];
+        var result = await CallRawAsync(
             "executeCommand",
-            new { command, args = args ?? [] },
+            writer =>
+            {
+                writer.WriteString("command", command);
+                writer.WritePropertyName("args");
+                writer.WriteStartArray();
+                for (int i = 0; i < effectiveArgs.Length; i++)
+                    AotJson.WriteValue(writer, effectiveArgs[i]);
+                writer.WriteEndArray();
+            },
             options.RequestTimeout,
             cancellation,
             pauseDuringInteractiveUi: true).ConfigureAwait(false);
@@ -357,17 +401,17 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         EnsureRunning();
 
         var lines = text.Split('\n');
-        await CallAsync(
+        await CallRawAsync(
             "syncDocumentOpen",
-            new
+            writer =>
             {
-                uri = uri.AbsoluteUri,
-                languageId,
-                versionId,
-                lines,
-                eol,
-                isDirty,
-                encoding,
+                writer.WriteString("uri", uri.AbsoluteUri);
+                WriteNullableString(writer, "languageId", languageId);
+                writer.WriteNumber("versionId", versionId);
+                WriteStringArrayProperty(writer, "lines", lines);
+                WriteNullableString(writer, "eol", eol);
+                writer.WriteBoolean("isDirty", isDirty);
+                WriteNullableString(writer, "encoding", encoding);
             },
             options.RequestTimeout,
             cancellation).ConfigureAwait(false);
@@ -417,19 +461,23 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         ArgumentNullException.ThrowIfNull(changes);
         EnsureRunning();
 
-        await CallAsync(
+        await CallRawAsync(
             "syncDocumentChange",
-            new
+            writer =>
             {
-                uri = uri.AbsoluteUri,
-                versionId,
-                eol,
-                isDirty,
-                isUndoing,
-                isRedoing,
-                isFlush,
-                isEolChange,
-                changes,
+                writer.WriteString("uri", uri.AbsoluteUri);
+                writer.WriteNumber("versionId", versionId);
+                WriteNullableString(writer, "eol", eol);
+                writer.WriteBoolean("isDirty", isDirty);
+                writer.WriteBoolean("isUndoing", isUndoing);
+                writer.WriteBoolean("isRedoing", isRedoing);
+                writer.WriteBoolean("isFlush", isFlush);
+                writer.WriteBoolean("isEolChange", isEolChange);
+                writer.WritePropertyName("changes");
+                writer.WriteStartArray();
+                for (int i = 0; i < changes.Count; i++)
+                    WriteDocumentContentChange(writer, changes[i]);
+                writer.WriteEndArray();
             },
             options.RequestTimeout,
             cancellation).ConfigureAwait(false);
@@ -444,16 +492,29 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     {
         ArgumentNullException.ThrowIfNull(uri);
         EnsureRunning();
-        await CallAsync("syncDocumentSaved", new { uri = uri.AbsoluteUri, isDirty }, options.RequestTimeout, cancellation)
-            .ConfigureAwait(false);
+        await CallRawAsync(
+            "syncDocumentSaved",
+            writer =>
+            {
+                writer.WriteString("uri", uri.AbsoluteUri);
+                writer.WriteBoolean("isDirty", isDirty);
+            },
+            options.RequestTimeout,
+            cancellation).ConfigureAwait(false);
     }
 
     public async Task SyncDocumentCloseAsync(Uri uri, CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(uri);
         EnsureRunning();
-        await CallAsync("syncDocumentClose", new { uri = uri.AbsoluteUri }, options.RequestTimeout, cancellation)
-            .ConfigureAwait(false);
+        await CallRawAsync(
+            "syncDocumentClose",
+            writer =>
+            {
+                writer.WriteString("uri", uri.AbsoluteUri);
+            },
+            options.RequestTimeout,
+            cancellation).ConfigureAwait(false);
 
         lock (stateLock)
         {
@@ -469,36 +530,86 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         EnsureRunning();
         EnsureCapability(ExtensionHostCapabilities.DocumentsAndEditorsDelta);
 
-        var payload = new
-        {
-            removedDocuments = delta.RemovedDocuments?.Select(u => u.AbsoluteUri).ToArray(),
-            addedDocuments = delta.AddedDocuments?.Select(d => new
+        await CallRawAsync(
+            "syncDocumentsAndEditorsDelta",
+            writer =>
             {
-                uri = d.Uri.AbsoluteUri,
-                languageId = d.LanguageId,
-                versionId = d.VersionId,
-                lines = d.Text.Split('\n'),
-                eol = d.Eol,
-                isDirty = d.IsDirty,
-                encoding = d.Encoding,
-                isReadonly = d.IsReadonly,
-            }).ToArray(),
-            removedEditors = delta.RemovedEditors?.ToArray(),
-            addedEditors = delta.AddedEditors?.Select(e => new
-            {
-                id = e.Id,
-                documentUri = e.DocumentUri.AbsoluteUri,
-                selections = e.Selections,
-                visibleRanges = e.VisibleRanges,
-                viewColumn = e.ViewColumn,
-                options = e.Options is null ? null : ToWireOptions(e.Options),
-            }).ToArray(),
-            hasNewActiveEditor = delta.ActiveEditor.IsSpecified,
-            newActiveEditor = delta.ActiveEditor.IsSpecified ? delta.ActiveEditor.EditorId : null,
-        };
+                if (delta.RemovedDocuments is { } removedDocs)
+                {
+                    writer.WritePropertyName("removedDocuments");
+                    writer.WriteStartArray();
+                    for (int i = 0; i < removedDocs.Count; i++)
+                        writer.WriteStringValue(removedDocs[i].AbsoluteUri);
+                    writer.WriteEndArray();
+                }
+                else
+                {
+                    writer.WriteNull("removedDocuments");
+                }
 
-        await CallAsync("syncDocumentsAndEditorsDelta", payload, options.RequestTimeout, cancellation)
-            .ConfigureAwait(false);
+                if (delta.AddedDocuments is { } addedDocs)
+                {
+                    writer.WritePropertyName("addedDocuments");
+                    writer.WriteStartArray();
+                    for (int i = 0; i < addedDocs.Count; i++)
+                    {
+                        var d = addedDocs[i];
+                        writer.WriteStartObject();
+                        writer.WriteString("uri", d.Uri.AbsoluteUri);
+                        WriteNullableString(writer, "languageId", d.LanguageId);
+                        writer.WriteNumber("versionId", d.VersionId);
+                        WriteStringArrayProperty(writer, "lines", d.Text.Split('\n'));
+                        WriteNullableString(writer, "eol", d.Eol);
+                        writer.WriteBoolean("isDirty", d.IsDirty);
+                        WriteNullableString(writer, "encoding", d.Encoding);
+                        writer.WriteBoolean("isReadonly", d.IsReadonly);
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndArray();
+                }
+                else
+                {
+                    writer.WriteNull("addedDocuments");
+                }
+
+                WriteStringArrayProperty(writer, "removedEditors", delta.RemovedEditors);
+
+                if (delta.AddedEditors is { } addedEditors)
+                {
+                    writer.WritePropertyName("addedEditors");
+                    writer.WriteStartArray();
+                    for (int i = 0; i < addedEditors.Count; i++)
+                    {
+                        var e = addedEditors[i];
+                        writer.WriteStartObject();
+                        WriteNullableString(writer, "id", e.Id);
+                        writer.WriteString("documentUri", e.DocumentUri.AbsoluteUri);
+                        WriteSelectionsProperty(writer, "selections", e.Selections);
+                        WriteRangesProperty(writer, "visibleRanges", e.VisibleRanges);
+                        WriteNullableInt32(writer, "viewColumn", e.ViewColumn);
+                        if (e.Options is { } opts)
+                        {
+                            writer.WritePropertyName("options");
+                            WriteEditorOptions(writer, opts);
+                        }
+                        else
+                        {
+                            writer.WriteNull("options");
+                        }
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndArray();
+                }
+                else
+                {
+                    writer.WriteNull("addedEditors");
+                }
+
+                writer.WriteBoolean("hasNewActiveEditor", delta.ActiveEditor.IsSpecified);
+                WriteNullableString(writer, "newActiveEditor", delta.ActiveEditor.IsSpecified ? delta.ActiveEditor.EditorId : null);
+            },
+            options.RequestTimeout,
+            cancellation).ConfigureAwait(false);
 
         lock (stateLock)
         {
@@ -547,15 +658,23 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         EnsureRunning();
         EnsureCapability(ExtensionHostCapabilities.DocumentsAndEditorsDelta);
 
-        await CallAsync(
+        await CallRawAsync(
             "syncEditorProperties",
-            new
+            writer =>
             {
-                editorId,
-                selections = change.Selections,
-                selectionSource = change.SelectionSource,
-                visibleRanges = change.VisibleRanges,
-                options = change.Options is null ? null : ToWireOptions(change.Options),
+                writer.WriteString("editorId", editorId);
+                WriteSelectionsProperty(writer, "selections", change.Selections);
+                WriteNullableString(writer, "selectionSource", change.SelectionSource);
+                WriteRangesProperty(writer, "visibleRanges", change.VisibleRanges);
+                if (change.Options is { } opts)
+                {
+                    writer.WritePropertyName("options");
+                    WriteEditorOptions(writer, opts);
+                }
+                else
+                {
+                    writer.WriteNull("options");
+                }
             },
             options.RequestTimeout,
             cancellation).ConfigureAwait(false);
@@ -582,9 +701,16 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         EnsureRunning();
         EnsureCapability(ExtensionHostCapabilities.DocumentsAndEditorsDelta);
 
-        await CallAsync(
+        await CallRawAsync(
             "syncEditorPositions",
-            new { positions = editorViewColumns },
+            writer =>
+            {
+                writer.WritePropertyName("positions");
+                writer.WriteStartObject();
+                foreach (var (editorId, column) in editorViewColumns)
+                    writer.WriteNumber(editorId, column);
+                writer.WriteEndObject();
+            },
             options.RequestTimeout,
             cancellation).ConfigureAwait(false);
 
@@ -605,8 +731,15 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     {
         EnsureRunning();
         EnsureCapability(ExtensionHostCapabilities.QuickPick);
-        await CallAsync("quickPickItemSelected", new { instance, handle }, options.RequestTimeout, cancellation)
-            .ConfigureAwait(false);
+        await CallRawAsync(
+            "quickPickItemSelected",
+            writer =>
+            {
+                writer.WriteNumber("instance", instance);
+                writer.WriteNumber("handle", handle);
+            },
+            options.RequestTimeout,
+            cancellation).ConfigureAwait(false);
     }
 
     public async Task<bool> SyncConfigurationChangedAsync(
@@ -618,12 +751,21 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         EnsureRunning();
         EnsureCapability(ExtensionHostCapabilities.LayeredConfiguration);
 
-        var result = await CallAsync(
+        var result = await CallRawAsync(
             "syncConfigurationChanged",
-            new
+            writer =>
             {
-                configuration = ToWireConfigurationSnapshot(configuration),
-                change = change is null ? null : ToWireConfigurationChange(change),
+                writer.WritePropertyName("configuration");
+                WriteConfigurationSnapshot(writer, configuration);
+                if (change is not null)
+                {
+                    writer.WritePropertyName("change");
+                    WriteConfigurationChange(writer, change);
+                }
+                else
+                {
+                    writer.WriteNull("change");
+                }
             },
             options.RequestTimeout,
             cancellation).ConfigureAwait(false);
@@ -639,9 +781,14 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         EnsureRunning();
         EnsureCapability(ExtensionHostCapabilities.InputBox);
 
-        var result = await CallAsync(
+        var safeValue = value ?? string.Empty;
+        var result = await CallRawAsync(
             "inputBoxValidate",
-            new { instance, value = value ?? string.Empty },
+            writer =>
+            {
+                writer.WriteNumber("instance", instance);
+                writer.WriteString("value", safeValue);
+            },
             options.RequestTimeout,
             cancellation).ConfigureAwait(false);
 
@@ -664,18 +811,25 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     public Task NotifyQuickInputDidChangeValueAsync(
         int sessionId,
         string value,
-        CancellationToken cancellation = default) =>
-        SendQuickInputNotificationAsync(
+        CancellationToken cancellation = default)
+    {
+        var safeValue = value ?? string.Empty;
+        return SendQuickInputNotificationAsync(
             "quickInputDidChangeValue",
-            new { sessionId, value = value ?? string.Empty },
+            writer =>
+            {
+                writer.WriteNumber("sessionId", sessionId);
+                writer.WriteString("value", safeValue);
+            },
             cancellation);
+    }
 
     public Task NotifyQuickInputDidAcceptAsync(
         int sessionId,
         CancellationToken cancellation = default) =>
         SendQuickInputNotificationAsync(
             "quickInputDidAccept",
-            new { sessionId },
+            writer => writer.WriteNumber("sessionId", sessionId),
             cancellation);
 
     public Task NotifyQuickInputDidChangeActiveAsync(
@@ -684,9 +838,14 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(handles);
+        var copy = handles.ToArray();
         return SendQuickInputNotificationAsync(
             "quickInputDidChangeActive",
-            new { sessionId, handles = handles.ToArray() },
+            writer =>
+            {
+                writer.WriteNumber("sessionId", sessionId);
+                WriteIntArrayProperty(writer, "handles", copy);
+            },
             cancellation);
     }
 
@@ -696,9 +855,14 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(handles);
+        var copy = handles.ToArray();
         return SendQuickInputNotificationAsync(
             "quickInputDidChangeSelection",
-            new { sessionId, handles = handles.ToArray() },
+            writer =>
+            {
+                writer.WriteNumber("sessionId", sessionId);
+                WriteIntArrayProperty(writer, "handles", copy);
+            },
             cancellation);
     }
 
@@ -709,7 +873,12 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         CancellationToken cancellation = default) =>
         SendQuickInputNotificationAsync(
             "quickInputDidTriggerButton",
-            new { sessionId, handle = buttonHandle, @checked = checkedState },
+            writer =>
+            {
+                writer.WriteNumber("sessionId", sessionId);
+                writer.WriteNumber("handle", buttonHandle);
+                WriteNullableBoolean(writer, "checked", checkedState);
+            },
             cancellation);
 
     public Task NotifyQuickInputDidTriggerItemButtonAsync(
@@ -720,7 +889,13 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         CancellationToken cancellation = default) =>
         SendQuickInputNotificationAsync(
             "quickInputDidTriggerItemButton",
-            new { sessionId, itemHandle, buttonHandle, @checked = checkedState },
+            writer =>
+            {
+                writer.WriteNumber("sessionId", sessionId);
+                writer.WriteNumber("itemHandle", itemHandle);
+                writer.WriteNumber("buttonHandle", buttonHandle);
+                WriteNullableBoolean(writer, "checked", checkedState);
+            },
             cancellation);
 
     public Task NotifyQuickInputDidHideAsync(
@@ -731,13 +906,13 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             ReleaseQuickInputInteractiveHold(active);
         return SendQuickInputNotificationAsync(
             "quickInputDidHide",
-            new { sessionId },
+            writer => writer.WriteNumber("sessionId", sessionId),
             cancellation);
     }
 
     private async Task SendQuickInputNotificationAsync(
         string method,
-        object payload,
+        Action<Utf8JsonWriter> writeParams,
         CancellationToken cancellation)
     {
         if (disposed || Volatile.Read(ref disconnectSignaled) != 0 || process is null || process.HasExited)
@@ -748,7 +923,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
         try
         {
-            await CallAsync(method, payload, options.RequestTimeout, cancellation).ConfigureAwait(false);
+            await CallRawAsync(method, writeParams, options.RequestTimeout, cancellation).ConfigureAwait(false);
         }
         catch (ExtensionHostDisconnectedException)
         {
@@ -799,7 +974,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     public async Task<JsonElement> GetDiagnosticsAsync(CancellationToken cancellation = default)
     {
         EnsureRunning();
-        var result = await CallAsync("getDiagnostics", new { }, options.RequestTimeout, cancellation).ConfigureAwait(false);
+        var result = await CallRawAsync("getDiagnostics", static _ => { }, options.RequestTimeout, cancellation).ConfigureAwait(false);
         return result.Clone();
     }
 
@@ -815,7 +990,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         string? extHostSignal = null;
         try
         {
-            var result = await CallAsync("shutdown", new { }, TimeSpan.FromSeconds(10), cancellation).ConfigureAwait(false);
+            var result = await CallRawAsync("shutdown", static _ => { }, TimeSpan.FromSeconds(10), cancellation).ConfigureAwait(false);
             shutdownCompleted = true;
 
             using var exitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -931,26 +1106,6 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                 writer.WriteEndObject();
                 writer.WriteEndObject();
             }),
-            timeout,
-            cancellation,
-            pauseDuringInteractiveUi);
-
-    private Task<JsonElement> CallAsync(
-        string method,
-        object payload,
-        TimeSpan timeout,
-        CancellationToken cancellation,
-        bool pauseDuringInteractiveUi = false) =>
-        CallCoreAsync(
-            method,
-            id => JsonSerializer.Serialize(new
-            {
-                kind = "request",
-                generation = Generation,
-                id,
-                method,
-                @params = payload,
-            }, JsonOptions),
             timeout,
             cancellation,
             pauseDuringInteractiveUi);
@@ -1077,23 +1232,20 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
         try
         {
-            await SendWireMessageAsync(new
+            var json = BuildWireJson(writer =>
             {
-                kind = "cancel",
-                generation = Generation,
-                id = requestId,
-            }, CancellationToken.None).ConfigureAwait(false);
+                writer.WriteStartObject();
+                writer.WriteString("kind", "cancel");
+                writer.WriteNumber("generation", Generation);
+                writer.WriteNumber("id", requestId);
+                writer.WriteEndObject();
+            });
+            await SendRawWireJsonAsync(json, CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {
             // Best-effort cancellation notice; process may already be closing.
         }
-    }
-
-    private Task SendWireMessageAsync(object message, CancellationToken cancellation)
-    {
-        var json = JsonSerializer.Serialize(message, JsonOptions);
-        return SendRawWireJsonAsync(json, cancellation);
     }
 
     private static string BuildWireJson(Action<Utf8JsonWriter> write)
@@ -1538,16 +1690,16 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         {
             var result = await handler(active.Session, active.Token).ConfigureAwait(false);
             result ??= ExtensionQuickPickResult.Cancelled;
-            await SendCallbackResultAsync(callbackId, new
+            await SendCallbackResultAsync(callbackId, writer =>
             {
-                accepted = result.Accepted,
-                selectedHandle = result.SelectedHandle,
-                selectedHandles = result.SelectedHandles,
+                writer.WriteBoolean("accepted", result.Accepted);
+                WriteNullableInt32(writer, "selectedHandle", result.SelectedHandle);
+                WriteIntArrayProperty(writer, "selectedHandles", result.SelectedHandles);
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (active.Token.IsCancellationRequested)
         {
-            await SendCallbackResultAsync(callbackId, new { accepted = false }).ConfigureAwait(false);
+            await SendCallbackResultAsync(callbackId, static writer => writer.WriteBoolean("accepted", false)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1612,15 +1764,15 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         {
             var result = await handler(active.Session, active.Token).ConfigureAwait(false);
             result ??= ExtensionInputBoxResult.Cancelled;
-            await SendCallbackResultAsync(callbackId, new
+            await SendCallbackResultAsync(callbackId, writer =>
             {
-                accepted = result.Accepted,
-                value = result.Accepted ? (result.Value ?? string.Empty) : null,
+                writer.WriteBoolean("accepted", result.Accepted);
+                WriteNullableString(writer, "value", result.Accepted ? (result.Value ?? string.Empty) : null);
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (active.Token.IsCancellationRequested)
         {
-            await SendCallbackResultAsync(callbackId, new { accepted = false }).ConfigureAwait(false);
+            await SendCallbackResultAsync(callbackId, static writer => writer.WriteBoolean("accepted", false)).ConfigureAwait(false);
         }
         catch (ExtensionHostBridgeException ex)
         {
@@ -1697,7 +1849,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             try
             {
                 await handler(active.Handle, state, sessionCts.Token).ConfigureAwait(false);
-                await SendCallbackResultAsync(callbackId, new { ok = true }).ConfigureAwait(false);
+                await SendCallbackResultAsync(callbackId, static writer => writer.WriteBoolean("ok", true)).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (sessionCts.IsCancellationRequested)
             {
@@ -1746,7 +1898,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                 {
                     if (handler is not null)
                         await handler(Generation, sessionId, sessionCts.Token).ConfigureAwait(false);
-                    await SendCallbackResultAsync(callbackId, new { ok = true }).ConfigureAwait(false);
+                    await SendCallbackResultAsync(callbackId, static writer => writer.WriteBoolean("ok", true)).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (sessionCts.IsCancellationRequested)
                 {
@@ -1766,7 +1918,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             {
                 if (handler is not null)
                     await handler(Generation, sessionId, sessionCts.Token).ConfigureAwait(false);
-                await SendCallbackResultAsync(callbackId, new { ok = true }).ConfigureAwait(false);
+                await SendCallbackResultAsync(callbackId, static writer => writer.WriteBoolean("ok", true)).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (sessionCts.IsCancellationRequested)
             {
@@ -1804,10 +1956,10 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                     var request = ParseWorkspaceEditRequest(payload);
                     if (request.HasUnsupportedOperations)
                     {
-                        await SendCallbackResultAsync(callbackId, new
+                        await SendCallbackResultAsync(callbackId, static writer =>
                         {
-                            applied = false,
-                            rejectionReason = "Batch contains unsupported workspace edit operations.",
+                            writer.WriteBoolean("applied", false);
+                            writer.WriteString("rejectionReason", "Batch contains unsupported workspace edit operations.");
                         }).ConfigureAwait(false);
                         return;
                     }
@@ -1821,10 +1973,10 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                         return;
                     }
                     var result = await callbacks.ApplyWorkspaceEditAsync(request, ct).ConfigureAwait(false);
-                    await SendCallbackResultAsync(callbackId, new
+                    await SendCallbackResultAsync(callbackId, writer =>
                     {
-                        applied = result.Applied,
-                        rejectionReason = result.RejectionReason,
+                        writer.WriteBoolean("applied", result.Applied);
+                        WriteNullableString(writer, "rejectionReason", result.RejectionReason);
                     }).ConfigureAwait(false);
                     return;
                 }
@@ -1851,10 +2003,10 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                             "No ApplyTextEditorEditsAsync or ApplyWorkspaceEditAsync callback handler is registered.").ConfigureAwait(false);
                         return;
                     }
-                    await SendCallbackResultAsync(callbackId, new
+                    await SendCallbackResultAsync(callbackId, writer =>
                     {
-                        applied = result.Applied,
-                        rejectionReason = result.RejectionReason,
+                        writer.WriteBoolean("applied", result.Applied);
+                        WriteNullableString(writer, "rejectionReason", result.RejectionReason);
                     }).ConfigureAwait(false);
                     return;
                 }
@@ -1872,10 +2024,10 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                     }
                     var request = ParseShowTextDocumentRequest(payload);
                     var result = await callbacks.ShowTextDocumentAsync(request, ct).ConfigureAwait(false);
-                    await SendCallbackResultAsync(callbackId, new
+                    await SendCallbackResultAsync(callbackId, writer =>
                     {
-                        editorId = result.EditorId,
-                        rejectionReason = result.RejectionReason,
+                        WriteNullableString(writer, "editorId", result.EditorId);
+                        WriteNullableString(writer, "rejectionReason", result.RejectionReason);
                     }).ConfigureAwait(false);
                     return;
                 }
@@ -1897,10 +2049,10 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                         : null;
                     var result = await callbacks.OpenDocumentAsync(new ExtensionOpenDocumentRequest(Generation, uri, encoding), ct)
                         .ConfigureAwait(false);
-                    await SendCallbackResultAsync(callbackId, new
+                    await SendCallbackResultAsync(callbackId, writer =>
                     {
-                        uri = result.Uri?.AbsoluteUri,
-                        rejectionReason = result.RejectionReason,
+                        WriteNullableString(writer, "uri", result.Uri?.AbsoluteUri);
+                        WriteNullableString(writer, "rejectionReason", result.RejectionReason);
                     }).ConfigureAwait(false);
                     return;
                 }
@@ -1918,7 +2070,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                     }
                     var uri = new Uri(payload.GetProperty("uri").GetString()!);
                     bool saved = await callbacks.SaveDocumentAsync(uri, ct).ConfigureAwait(false);
-                    await SendCallbackResultAsync(callbackId, new { saved }).ConfigureAwait(false);
+                    await SendCallbackResultAsync(callbackId, writer => writer.WriteBoolean("saved", saved)).ConfigureAwait(false);
                     return;
                 }
 
@@ -1938,7 +2090,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                     var selections = ParseSelections(payload.GetProperty("selections"));
                     await callbacks.SetSelectionsAsync(new ExtensionSetSelectionsRequest(Generation, editorId, docUri, selections), ct)
                         .ConfigureAwait(false);
-                    await SendCallbackResultAsync(callbackId, new { ok = true }).ConfigureAwait(false);
+                    await SendCallbackResultAsync(callbackId, static writer => writer.WriteBoolean("ok", true)).ConfigureAwait(false);
                     return;
                 }
 
@@ -1962,11 +2114,12 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                     }
                     var result = await callbacks.ExecuteWorkbenchCommandAsync(
                         new ExtensionWorkbenchCommandRequest(Generation, cmd, args), ct).ConfigureAwait(false);
-                    await SendCallbackResultAsync(callbackId, new
+                    await SendCallbackResultAsync(callbackId, writer =>
                     {
-                        handled = result.Handled,
-                        result = result.Result,
-                        rejectionReason = result.RejectionReason,
+                        writer.WriteBoolean("handled", result.Handled);
+                        writer.WritePropertyName("result");
+                        AotJson.WriteValue(writer, result.Result);
+                        WriteNullableString(writer, "rejectionReason", result.RejectionReason);
                     }).ConfigureAwait(false);
                     return;
                 }
@@ -1992,21 +2145,27 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         }
     }
 
-    private async Task SendCallbackResultAsync(int callbackId, object result)
+    private async Task SendCallbackResultAsync(int callbackId, Action<Utf8JsonWriter> writeResult)
     {
         if (disposed || Volatile.Read(ref disconnectSignaled) != 0)
             return;
 
         try
         {
-            await SendWireMessageAsync(new
+            var json = BuildWireJson(writer =>
             {
-                kind = "callbackResponse",
-                generation = Generation,
-                id = callbackId,
-                ok = true,
-                result,
-            }, CancellationToken.None).ConfigureAwait(false);
+                writer.WriteStartObject();
+                writer.WriteString("kind", "callbackResponse");
+                writer.WriteNumber("generation", Generation);
+                writer.WriteNumber("id", callbackId);
+                writer.WriteBoolean("ok", true);
+                writer.WritePropertyName("result");
+                writer.WriteStartObject();
+                writeResult(writer);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            });
+            await SendRawWireJsonAsync(json, CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {
@@ -2021,14 +2180,21 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
         try
         {
-            await SendWireMessageAsync(new
+            var json = BuildWireJson(writer =>
             {
-                kind = "callbackResponse",
-                generation,
-                id = callbackId,
-                ok = false,
-                error = new { code, message },
-            }, CancellationToken.None).ConfigureAwait(false);
+                writer.WriteStartObject();
+                writer.WriteString("kind", "callbackResponse");
+                writer.WriteNumber("generation", generation);
+                writer.WriteNumber("id", callbackId);
+                writer.WriteBoolean("ok", false);
+                writer.WritePropertyName("error");
+                writer.WriteStartObject();
+                WriteNullableString(writer, "code", code);
+                WriteNullableString(writer, "message", message);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            });
+            await SendRawWireJsonAsync(json, CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {
@@ -2293,14 +2459,146 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         };
     }
 
-    private static object ToWireOptions(ExtensionTextEditorOptions opts) => new
+    private static void WriteEditorOptions(Utf8JsonWriter writer, ExtensionTextEditorOptions opts)
     {
-        tabSize = opts.TabSize,
-        indentSize = opts.IndentSize,
-        insertSpaces = opts.InsertSpaces,
-        cursorStyle = (int)opts.CursorStyle,
-        lineNumbers = (int)opts.LineNumbers,
-    };
+        writer.WriteStartObject();
+        writer.WriteNumber("tabSize", opts.TabSize);
+        writer.WriteNumber("indentSize", opts.IndentSize);
+        writer.WriteBoolean("insertSpaces", opts.InsertSpaces);
+        writer.WriteNumber("cursorStyle", (int)opts.CursorStyle);
+        writer.WriteNumber("lineNumbers", (int)opts.LineNumbers);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteNullableString(Utf8JsonWriter writer, string propertyName, string? value)
+    {
+        if (value is not null)
+            writer.WriteString(propertyName, value);
+        else
+            writer.WriteNull(propertyName);
+    }
+
+    private static void WriteNullableInt32(Utf8JsonWriter writer, string propertyName, int? value)
+    {
+        if (value.HasValue)
+            writer.WriteNumber(propertyName, value.Value);
+        else
+            writer.WriteNull(propertyName);
+    }
+
+    private static void WriteNullableBoolean(Utf8JsonWriter writer, string propertyName, bool? value)
+    {
+        if (value.HasValue)
+            writer.WriteBoolean(propertyName, value.Value);
+        else
+            writer.WriteNull(propertyName);
+    }
+
+    private static void WriteStringArrayProperty(Utf8JsonWriter writer, string propertyName, IReadOnlyList<string>? values)
+    {
+        if (values is null)
+        {
+            writer.WriteNull(propertyName);
+            return;
+        }
+        writer.WritePropertyName(propertyName);
+        writer.WriteStartArray();
+        for (int i = 0; i < values.Count; i++)
+        {
+            if (values[i] is { } item)
+                writer.WriteStringValue(item);
+            else
+                writer.WriteNullValue();
+        }
+        writer.WriteEndArray();
+    }
+
+    private static void WriteIntArrayProperty(Utf8JsonWriter writer, string propertyName, IReadOnlyList<int>? values)
+    {
+        if (values is null)
+        {
+            writer.WriteNull(propertyName);
+            return;
+        }
+        writer.WritePropertyName(propertyName);
+        writer.WriteStartArray();
+        for (int i = 0; i < values.Count; i++)
+            writer.WriteNumberValue(values[i]);
+        writer.WriteEndArray();
+    }
+
+    private static void WriteRange(Utf8JsonWriter writer, TextRange range)
+    {
+        writer.WriteStartObject();
+        writer.WriteNumber("startLineNumber", range.StartLineNumber);
+        writer.WriteNumber("startColumn", range.StartColumn);
+        writer.WriteNumber("endLineNumber", range.EndLineNumber);
+        writer.WriteNumber("endColumn", range.EndColumn);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteRangesProperty(Utf8JsonWriter writer, string propertyName, IReadOnlyList<TextRange>? ranges)
+    {
+        if (ranges is null)
+        {
+            writer.WriteNull(propertyName);
+            return;
+        }
+        writer.WritePropertyName(propertyName);
+        writer.WriteStartArray();
+        for (int i = 0; i < ranges.Count; i++)
+            WriteRange(writer, ranges[i]);
+        writer.WriteEndArray();
+    }
+
+    private static void WriteSelection(Utf8JsonWriter writer, ExtensionSelection selection)
+    {
+        writer.WriteStartObject();
+        writer.WriteNumber("selectionStartLineNumber", selection.SelectionStartLineNumber);
+        writer.WriteNumber("selectionStartColumn", selection.SelectionStartColumn);
+        writer.WriteNumber("positionLineNumber", selection.PositionLineNumber);
+        writer.WriteNumber("positionColumn", selection.PositionColumn);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteSelectionsProperty(Utf8JsonWriter writer, string propertyName, IReadOnlyList<ExtensionSelection>? selections)
+    {
+        if (selections is null)
+        {
+            writer.WriteNull(propertyName);
+            return;
+        }
+        writer.WritePropertyName(propertyName);
+        writer.WriteStartArray();
+        for (int i = 0; i < selections.Count; i++)
+            WriteSelection(writer, selections[i]);
+        writer.WriteEndArray();
+    }
+
+    private static void WriteDocumentContentChange(Utf8JsonWriter writer, TextDocumentContentChange change)
+    {
+        writer.WriteStartObject();
+        writer.WritePropertyName("range");
+        WriteRange(writer, change.Range);
+        writer.WriteNumber("rangeOffset", change.RangeOffset);
+        writer.WriteNumber("rangeLength", change.RangeLength);
+        WriteNullableString(writer, "text", change.Text);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteJsonElementDictionary(Utf8JsonWriter writer, IReadOnlyDictionary<string, JsonElement> values)
+    {
+        writer.WriteStartObject();
+        foreach (var kv in values)
+        {
+            writer.WritePropertyName(kv.Key);
+            if (kv.Value.ValueKind == JsonValueKind.Undefined)
+                writer.WriteNullValue();
+            else
+                kv.Value.WriteTo(writer);
+        }
+        writer.WriteEndObject();
+    }
 
     private static ExtensionQuickPickOptions ParseQuickPickOptions(JsonElement payload)
     {
@@ -2462,51 +2760,148 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             changed);
     }
 
-    private static object ToWireConfigurationModel(ExtensionConfigurationModelData? model)
+    private static void WriteConfigurationModel(Utf8JsonWriter writer, ExtensionConfigurationModelData? model)
     {
+        writer.WriteStartObject();
         if (model is null)
-            return new { values = new Dictionary<string, JsonElement>(), overrides = Array.Empty<object>() };
-
-        return new
         {
-            values = model.Values,
-            overrides = model.EffectiveOverrides
-                .Select(static ov => new
-                {
-                    identifiers = ov.Identifiers.ToArray(),
-                    values = ov.Values,
-                })
-                .ToArray(),
-        };
+            writer.WritePropertyName("values");
+            writer.WriteStartObject();
+            writer.WriteEndObject();
+            writer.WritePropertyName("overrides");
+            writer.WriteStartArray();
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+            return;
+        }
+
+        writer.WritePropertyName("values");
+        WriteJsonElementDictionary(writer, model.Values);
+        writer.WritePropertyName("overrides");
+        writer.WriteStartArray();
+        var overrides = model.EffectiveOverrides;
+        for (int i = 0; i < overrides.Count; i++)
+        {
+            var ov = overrides[i];
+            writer.WriteStartObject();
+            WriteStringArrayProperty(writer, "identifiers", ov.Identifiers);
+            writer.WritePropertyName("values");
+            WriteJsonElementDictionary(writer, ov.Values);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+        writer.WriteEndObject();
     }
 
-    private static object ToWireConfigurationSnapshot(ExtensionConfigurationSnapshot snapshot) => new
+    private static void WriteConfigurationSnapshot(Utf8JsonWriter writer, ExtensionConfigurationSnapshot snapshot)
     {
-        defaults = snapshot.Defaults is null ? null : ToWireConfigurationModel(snapshot.Defaults),
-        userLocal = snapshot.UserLocal is null ? null : ToWireConfigurationModel(snapshot.UserLocal),
-        workspace = snapshot.Workspace is null ? null : ToWireConfigurationModel(snapshot.Workspace),
-        folders = snapshot.Folders?.Select(static f => new
-        {
-            folderUri = f.FolderUri.AbsoluteUri,
-            folderName = f.FolderName,
-            model = ToWireConfigurationModel(f.Model),
-        }).ToArray(),
-        application = snapshot.Application is null ? null : ToWireConfigurationModel(snapshot.Application),
-        policy = snapshot.Policy is null ? null : ToWireConfigurationModel(snapshot.Policy),
-        scopes = snapshot.Scopes?.ToDictionary(static kv => kv.Key, static kv => (int)kv.Value, StringComparer.Ordinal),
-    };
+        writer.WriteStartObject();
 
-    private static object ToWireConfigurationChange(ExtensionConfigurationChange change) => new
-    {
-        keys = change.Keys.ToArray(),
-        overrides = change.EffectiveOverrides
-            .Select(static ov => new
+        if (snapshot.Defaults is not null)
+        {
+            writer.WritePropertyName("defaults");
+            WriteConfigurationModel(writer, snapshot.Defaults);
+        }
+        else
+        {
+            writer.WriteNull("defaults");
+        }
+
+        if (snapshot.UserLocal is not null)
+        {
+            writer.WritePropertyName("userLocal");
+            WriteConfigurationModel(writer, snapshot.UserLocal);
+        }
+        else
+        {
+            writer.WriteNull("userLocal");
+        }
+
+        if (snapshot.Workspace is not null)
+        {
+            writer.WritePropertyName("workspace");
+            WriteConfigurationModel(writer, snapshot.Workspace);
+        }
+        else
+        {
+            writer.WriteNull("workspace");
+        }
+
+        if (snapshot.Folders is { } folders)
+        {
+            writer.WritePropertyName("folders");
+            writer.WriteStartArray();
+            for (int i = 0; i < folders.Count; i++)
             {
-                languageId = ov.LanguageId,
-                keys = ov.Keys.ToArray(),
-            })
-            .ToArray(),
-    };
+                var f = folders[i];
+                writer.WriteStartObject();
+                writer.WriteString("folderUri", f.FolderUri.AbsoluteUri);
+                WriteNullableString(writer, "folderName", f.FolderName);
+                writer.WritePropertyName("model");
+                WriteConfigurationModel(writer, f.Model);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+        }
+        else
+        {
+            writer.WriteNull("folders");
+        }
+
+        if (snapshot.Application is not null)
+        {
+            writer.WritePropertyName("application");
+            WriteConfigurationModel(writer, snapshot.Application);
+        }
+        else
+        {
+            writer.WriteNull("application");
+        }
+
+        if (snapshot.Policy is not null)
+        {
+            writer.WritePropertyName("policy");
+            WriteConfigurationModel(writer, snapshot.Policy);
+        }
+        else
+        {
+            writer.WriteNull("policy");
+        }
+
+        if (snapshot.Scopes is { } scopes)
+        {
+            writer.WritePropertyName("scopes");
+            writer.WriteStartObject();
+            foreach (var kv in scopes)
+                writer.WriteNumber(kv.Key, (int)kv.Value);
+            writer.WriteEndObject();
+        }
+        else
+        {
+            writer.WriteNull("scopes");
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void WriteConfigurationChange(Utf8JsonWriter writer, ExtensionConfigurationChange change)
+    {
+        writer.WriteStartObject();
+        WriteStringArrayProperty(writer, "keys", change.Keys);
+        writer.WritePropertyName("overrides");
+        writer.WriteStartArray();
+        var overrides = change.EffectiveOverrides;
+        for (int i = 0; i < overrides.Count; i++)
+        {
+            var ov = overrides[i];
+            writer.WriteStartObject();
+            WriteNullableString(writer, "languageId", ov.LanguageId);
+            WriteStringArrayProperty(writer, "keys", ov.Keys);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+    }
 
     private static IReadOnlyList<int> ReadIntArray(JsonElement obj, string propertyName)
     {

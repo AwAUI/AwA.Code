@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime;
 
 namespace AwA.Code.Core.Foundation;
 
@@ -222,7 +223,12 @@ public sealed class MemoryTrimCoordinator
         }
 
         if (compactGc)
-            GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+        {
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        }
 
         long managedAfter = GC.GetTotalMemory(forceFullCollection: false);
         long workingSetAfter = RuntimeMemoryMonitor.ReadWorkingSetBytes();

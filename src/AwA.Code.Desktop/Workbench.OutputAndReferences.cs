@@ -558,8 +558,41 @@ public sealed partial class Workbench
         return locations;
     }
 
-    internal async Task<IReadOnlyList<LanguageClientLocation>> ShowCodeLensReferencesFromCommandAsync(
+    internal async Task<bool> TryExecuteReferenceCodeLensCommandAsync(
+        EditorTab sourceTab,
+        CodeEditorCommand command,
+        CancellationToken cancellation = default)
+    {
+        if (string.Equals(
+            command.Id,
+            LanguageFeatures.WorkspaceReferenceCodeLensAnalyzer.ShowReferencesCommandId,
+            StringComparison.Ordinal))
+        {
+            await ShowCodeLensReferencesCoreAsync(
+                command.Arguments,
+                openBottomPanel: false,
+                preferredSourceTab: sourceTab,
+                cancellation: cancellation).ConfigureAwait(false);
+            return true;
+        }
+
+        return await ExecuteArcLanguageCommandFromEditorAsync(sourceTab.Session.CanonicalUri, command, cancellation)
+            .ConfigureAwait(false);
+    }
+
+    internal Task<IReadOnlyList<LanguageClientLocation>> ShowCodeLensReferencesFromCommandAsync(
         IReadOnlyList<object?>? arguments,
+        CancellationToken cancellation) =>
+        ShowCodeLensReferencesCoreAsync(
+            arguments,
+            openBottomPanel: true,
+            preferredSourceTab: null,
+            cancellation: cancellation);
+
+    private async Task<IReadOnlyList<LanguageClientLocation>> ShowCodeLensReferencesCoreAsync(
+        IReadOnlyList<object?>? arguments,
+        bool openBottomPanel,
+        EditorTab? preferredSourceTab,
         CancellationToken cancellation)
     {
         Uri? uri = null;
@@ -589,7 +622,7 @@ public sealed partial class Workbench
         {
             EditorSession? session = uri is not null
                 ? FindOpenSessionByCanonicalOrRealUri(uri)
-                : current.Peek()?.Session;
+                : (preferredSourceTab is { Session.IsDisposed: false } ? preferredSourceTab.Session : current.Peek()?.Session);
             if (session is null || session.IsDisposed || session.Buffer.IsDisposed)
                 return ((Uri Uri, string Text, string LanguageId, string? WorkspaceRoot, Dictionary<string, (Uri CanonicalUri, string Text)> OpenDocs)?)null;
 
@@ -651,13 +684,33 @@ public sealed partial class Workbench
 
         if (WindowScope.IsActive && uiDispatcher.IsAlive && !cancellation.IsCancellationRequested)
         {
-            await ShowReferencesInPanelAsync(
-                locations,
-                originUri: info.Uri,
-                originLineNumber: line,
-                originColumn: col,
-                symbolLabel: symbolName,
-                ct: cancellation).ConfigureAwait(false);
+            if (openBottomPanel || locations.Count == 0)
+            {
+                await ShowReferencesInPanelAsync(
+                    locations,
+                    originUri: info.Uri,
+                    originLineNumber: line,
+                    originColumn: col,
+                    symbolLabel: symbolName,
+                    ct: cancellation).ConfigureAwait(false);
+            }
+
+            if (locations.Count > 0)
+            {
+                await InvokeOnUiAsync(() =>
+                {
+                    var targetTab = ResolvePeekSourceTabOnUi(info.Uri, preferredSourceTab);
+                    if (targetTab is null || targetTab.Session.IsDisposed)
+                        return false;
+                    OpenPeekViewOnUi(
+                        targetTab,
+                        new AwA.Arc.Editor.TextPosition(line, col),
+                        "引用",
+                        string.IsNullOrWhiteSpace(symbolName) ? "引用" : symbolName!,
+                        locations);
+                    return true;
+                }, cancellation).ConfigureAwait(false);
+            }
         }
 
         return locations;
@@ -680,6 +733,33 @@ public sealed partial class Workbench
         };
     }
 
+    private EditorTab? ResolvePeekSourceTabOnUi(Uri targetUri, EditorTab? preferredTab)
+    {
+        if (preferredTab is { Session.IsDisposed: false })
+            return preferredTab;
+
+        var active = current.Peek();
+        var targetKey = BuildPeekFileKey(targetUri, targetUri.OriginalString);
+        if (active is { Session.IsDisposed: false } &&
+            string.Equals(BuildPeekFileKey(active.Session.CanonicalUri, active.Document.Path), targetKey, StringComparison.Ordinal))
+        {
+            return active;
+        }
+
+        var openTabs = tabs.Peek();
+        for (int i = 0; i < openTabs.Length; i++)
+        {
+            var candidate = openTabs[i];
+            if (!candidate.Session.IsDisposed &&
+                string.Equals(BuildPeekFileKey(candidate.Session.CanonicalUri, candidate.Document.Path), targetKey, StringComparison.Ordinal))
+            {
+                return candidate;
+            }
+        }
+
+        return active is { Session.IsDisposed: false } ? active : null;
+    }
+
     internal void TriggerNavigateToReferenceFromUi(ReferenceLocationItem item)
     {
         if (!WindowScope.IsActive || !uiDispatcher.IsAlive)
@@ -697,6 +777,7 @@ public sealed partial class Workbench
         AppendOutputLine(WorkbenchOutputChannel, $"工作区已切换 (epoch={workspaceEpoch})。");
         RunProblemsUiMutation(() =>
         {
+            ClosePeekViewOnUi(restoreEditorFocus: false);
             activeReferencesResult.Value = null;
             if (collapsedReferenceFileGroups.Peek().Count > 0)
                 collapsedReferenceFileGroups.Value = new HashSet<string>(StringComparer.Ordinal);

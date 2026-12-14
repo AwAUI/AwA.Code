@@ -1,4 +1,7 @@
+using System.Buffers;
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Text;
 
 namespace AwA.Code.Core.Search;
 
@@ -27,7 +30,11 @@ public static class FuzzyMatcher
 {
     private const int MaxDpPatternLength = 128;
     private const int MaxDpTargetLength = 1024;
+    private const int StackAllocMaxTargetLength = 256;
+    private const int StackAllocMaxBacktrackLength = 2048;
     private const int NegInf = int.MinValue / 4;
+
+    private static readonly SearchValues<char> PathSeparatorChars = SearchValues.Create("/\\");
 
     // Scoring weights calibrated so:
     // - Exact & prefix matches rank highest
@@ -106,7 +113,11 @@ public static class FuzzyMatcher
         if (maxResults <= 0)
             return [];
 
-        var scored = new List<(T Item, string Text, FuzzyMatchResult Match)>();
+        int initialCapacity = items.TryGetNonEnumeratedCount(out int knownCount) && knownCount > 0
+            ? Math.Min(knownCount, 4096)
+            : 0;
+        List<(T Item, string Text, FuzzyMatchResult Match)> scored =
+            initialCapacity > 0 ? [with(capacity: initialCapacity)] : [];
         foreach (var item in items)
         {
             var text = textSelector(item) ?? string.Empty;
@@ -145,65 +156,150 @@ public static class FuzzyMatcher
         int m = pattern.Length;
         int n = target.Length;
 
-        // O(n) zero-allocation subsequence pre-filter.
-        int pi = 0;
-        for (int ti = 0; ti < n && pi < m; ti++)
-        {
-            if (CharsEqualIgnoreCase(pattern[pi], target[ti]))
-                pi++;
-        }
-
-        if (pi < m)
+        // O(n) zero-allocation SIMD ASCII / Unicode subsequence pre-filter.
+        if (!IsSubsequenceIgnoreCase(pattern.AsSpan(), target.AsSpan()))
             return FuzzyMatchResult.NoMatch;
 
-        int basenameStart = isPath ? FindBasenameStart(target) : 0;
+        int basenameStart = isPath ? FindBasenameStart(target.AsSpan()) : 0;
 
         if (m > MaxDpPatternLength || n > MaxDpTargetLength)
-            return ScoreGreedyFallback(pattern, target, isPath, basenameStart);
+            return ScoreGreedyFallback(pattern.AsSpan(), target.AsSpan(), isPath, basenameStart);
 
-        return ScoreOptimalDp(pattern, target, isPath, basenameStart);
+        return ScoreOptimalDp(pattern.AsSpan(), target.AsSpan(), isPath, basenameStart);
     }
 
-    private static FuzzyMatchResult ScoreOptimalDp(string pattern, string target, bool isPath, int basenameStart)
+    private static bool IsSubsequenceIgnoreCase(ReadOnlySpan<char> pattern, ReadOnlySpan<char> target)
     {
         int m = pattern.Length;
         int n = target.Length;
 
-        var posBonus = new int[n];
+        if (Ascii.IsValid(pattern) && Ascii.IsValid(target))
+        {
+            int ti = 0;
+            for (int pi = 0; pi < m; pi++)
+            {
+                char p = pattern[pi];
+                char lower = (uint)(p - 'A') <= ('Z' - 'A') ? (char)(p | 0x20) : p;
+                char upper = (uint)(lower - 'a') <= ('z' - 'a') ? (char)(lower & ~0x20) : lower;
+                ReadOnlySpan<char> slice = target.Slice(ti);
+                int found = lower == upper
+                    ? slice.IndexOf(lower)
+                    : slice.IndexOfAny(lower, upper);
+                if (found < 0)
+                    return false;
+
+                ti += found + 1;
+                if (n - ti < m - pi - 1)
+                    return false;
+            }
+
+            return true;
+        }
+
+        int pos = 0;
+        patternScan: for (int pi = 0; pi < m; pi++)
+        {
+            char p = pattern[pi];
+            while (pos < n)
+            {
+                if (CharsEqualIgnoreCase(p, target[pos++]))
+                {
+                    if (n - pos < m - pi - 1)
+                        return false;
+                    continue patternScan;
+                }
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
+    private static FuzzyMatchResult ScoreOptimalDp(
+        ReadOnlySpan<char> pattern,
+        ReadOnlySpan<char> target,
+        bool isPath,
+        int basenameStart)
+    {
+        int m = pattern.Length;
+        int n = target.Length;
+        int backtrackSize = m * n;
+
+        if (n <= StackAllocMaxTargetLength && backtrackSize <= StackAllocMaxBacktrackLength)
+        {
+            Span<int> posBonus = stackalloc int[n];
+            Span<int> prevRow = stackalloc int[n];
+            Span<int> currRow = stackalloc int[n];
+            Span<int> backtrack = stackalloc int[backtrackSize];
+            return ScoreOptimalDpCore(pattern, target, isPath, basenameStart, posBonus, prevRow, currRow, backtrack);
+        }
+
+        int totalSize = (3 * n) + backtrackSize;
+        int[] rented = ArrayPool<int>.Shared.Rent(totalSize);
+        try
+        {
+            Span<int> buffer = rented.AsSpan(0, totalSize);
+            Span<int> posBonus = buffer.Slice(0, n);
+            Span<int> prevRow = buffer.Slice(n, n);
+            Span<int> currRow = buffer.Slice(2 * n, n);
+            Span<int> backtrack = buffer.Slice(3 * n, backtrackSize);
+            return ScoreOptimalDpCore(pattern, target, isPath, basenameStart, posBonus, prevRow, currRow, backtrack);
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(rented);
+        }
+    }
+
+    private static FuzzyMatchResult ScoreOptimalDpCore(
+        ReadOnlySpan<char> pattern,
+        ReadOnlySpan<char> target,
+        bool isPath,
+        int basenameStart,
+        Span<int> posBonus,
+        Span<int> prevRow,
+        Span<int> currRow,
+        Span<int> backtrack)
+    {
+        int m = pattern.Length;
+        int n = target.Length;
+
         for (int j = 0; j < n; j++)
             posBonus[j] = ComputePositionBonus(target, j, isPath, basenameStart);
 
-        var prevRow = new int[n];
-        var currRow = new int[n];
-        var backtrack = new int[m * n];
-
-        Array.Fill(currRow, NegInf);
+        currRow.Fill(NegInf);
 
         // Row 0: match pattern[0] at any valid starting index j <= n - m.
         int maxFirstJ = n - m;
+        char firstPatternChar = pattern[0];
         for (int j = 0; j <= maxFirstJ; j++)
         {
-            if (!CharsEqualIgnoreCase(pattern[0], target[j]))
+            char targetChar = target[j];
+            if (!CharsEqualIgnoreCase(firstPatternChar, targetChar))
                 continue;
 
-            int exactCase = pattern[0] == target[j] ? ExactCaseBonus : 0;
+            int exactCase = firstPatternChar == targetChar ? ExactCaseBonus : 0;
             int leadDistance = (isPath && j >= basenameStart) ? (j - basenameStart) : j;
             int leadPenalty = Math.Min(leadDistance, MaxLeadingSkipChars) * LeadingSkipPerCharPenalty;
             currRow[j] = CharBase + posBonus[j] + exactCase - leadPenalty;
             backtrack[j] = -1;
         }
 
-        (prevRow, currRow) = (currRow, prevRow);
+        Span<int> swapRow = prevRow;
+        prevRow = currRow;
+        currRow = swapRow;
 
         // Rows 1 .. m - 1: O(m * n) DP with O(1) tracked best non-consecutive gap predecessor.
         for (int i = 1; i < m; i++)
         {
-            Array.Fill(currRow, NegInf);
+            currRow.Fill(NegInf);
 
             int maxJ = n - (m - i);
             int rowOffset = i * n;
             int bestGapScore = NegInf;
             int bestGapIdx = -1;
+            char patternChar = pattern[i];
 
             for (int j = i; j <= maxJ; j++)
             {
@@ -222,10 +318,11 @@ public static class FuzzyMatcher
                     }
                 }
 
-                if (!CharsEqualIgnoreCase(pattern[i], target[j]))
+                char targetChar = target[j];
+                if (!CharsEqualIgnoreCase(patternChar, targetChar))
                     continue;
 
-                int exactCase = pattern[i] == target[j] ? ExactCaseBonus : 0;
+                int exactCase = patternChar == targetChar ? ExactCaseBonus : 0;
                 int charGain = CharBase + posBonus[j] + exactCase;
 
                 int bestScore = NegInf;
@@ -253,7 +350,9 @@ public static class FuzzyMatcher
                 backtrack[rowOffset + j] = bestPred;
             }
 
-            (prevRow, currRow) = (currRow, prevRow);
+            swapRow = prevRow;
+            prevRow = currRow;
+            currRow = swapRow;
         }
 
         // Select the optimal ending position in the final row (stored in prevRow after swap).
@@ -277,14 +376,18 @@ public static class FuzzyMatcher
         for (int i = m - 1; i >= 0; i--)
         {
             matchedIndices[i] = cursor;
-            cursor = backtrack[i * n + cursor];
+            cursor = backtrack[(i * n) + cursor];
         }
 
         int finalScore = ApplyPostBonuses(bestEndScore, pattern, target, isPath, basenameStart, matchedIndices);
         return new FuzzyMatchResult(true, finalScore, matchedIndices);
     }
 
-    private static FuzzyMatchResult ScoreGreedyFallback(string pattern, string target, bool isPath, int basenameStart)
+    private static FuzzyMatchResult ScoreGreedyFallback(
+        ReadOnlySpan<char> pattern,
+        ReadOnlySpan<char> target,
+        bool isPath,
+        int basenameStart)
     {
         int m = pattern.Length;
         int n = target.Length;
@@ -324,8 +427,8 @@ public static class FuzzyMatcher
 
     private static int ApplyPostBonuses(
         int baseScore,
-        string pattern,
-        string target,
+        ReadOnlySpan<char> pattern,
+        ReadOnlySpan<char> target,
         bool isPath,
         int basenameStart,
         int[] matchedIndices)
@@ -343,17 +446,17 @@ public static class FuzzyMatcher
         }
         else if (isPath)
         {
-            var basename = target.AsSpan(basenameStart).TrimEnd(['/', '\\']);
-            if (basename.Equals(pattern.AsSpan(), StringComparison.OrdinalIgnoreCase))
+            var basename = target[basenameStart..].TrimEnd(['/', '\\']);
+            if (basename.Equals(pattern, StringComparison.OrdinalIgnoreCase))
             {
                 score += ExactBasenameBonus;
-                if (basename.Equals(pattern.AsSpan(), StringComparison.Ordinal))
+                if (basename.Equals(pattern, StringComparison.Ordinal))
                     score += ExactTargetCaseBonus;
             }
             else
             {
                 int dot = basename.LastIndexOf('.');
-                if (dot > 0 && basename[..dot].Equals(pattern.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                if (dot > 0 && basename[..dot].Equals(pattern, StringComparison.OrdinalIgnoreCase))
                     score += ExactBasenameStemBonus;
             }
         }
@@ -363,7 +466,7 @@ public static class FuzzyMatcher
         return score;
     }
 
-    private static int ComputePositionBonus(string target, int j, bool isPath, int basenameStart)
+    private static int ComputePositionBonus(ReadOnlySpan<char> target, int j, bool isPath, int basenameStart)
     {
         int bonus = 0;
 
@@ -398,21 +501,24 @@ public static class FuzzyMatcher
         return bonus;
     }
 
-    private static int FindBasenameStart(string path)
+    private static int FindBasenameStart(ReadOnlySpan<char> path)
     {
         int end = path.Length - 1;
         while (end > 0 && IsPathSeparator(path[end]))
             end--;
 
-        int lastSep = path.LastIndexOfAny(['/', '\\'], end);
+        int lastSep = path.Slice(0, end + 1).LastIndexOfAny(PathSeparatorChars);
         return lastSep >= 0 ? lastSep + 1 : 0;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsPathSeparator(char c) => c is '/' or '\\';
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsWordSeparator(char c) => c is '_' or '-' or '.' or ' ' or ':';
 
-    private static bool IsCamelCaseBoundary(string target, int j)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsCamelCaseBoundary(ReadOnlySpan<char> target, int j)
     {
         if (j <= 0 || !char.IsUpper(target[j]))
             return false;
@@ -425,8 +531,15 @@ public static class FuzzyMatcher
         return char.IsUpper(prev) && j + 1 < target.Length && char.IsLower(target[j + 1]);
     }
 
-    private static bool CharsEqualIgnoreCase(char a, char b) =>
-        a == b || char.ToLowerInvariant(a) == char.ToLowerInvariant(b);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool CharsEqualIgnoreCase(char a, char b)
+    {
+        if (a == b)
+            return true;
+        if ((a | b) <= 0x7F)
+            return (uint)((a | 0x20) - 'a') <= ('z' - 'a') && (a | 0x20) == (b | 0x20);
+        return char.ToLowerInvariant(a) == char.ToLowerInvariant(b);
+    }
 }
 
 /// <summary>
@@ -464,6 +577,8 @@ public sealed record QuickOpenParsedInput(
 /// </summary>
 public static class QuickOpenInputParser
 {
+    private static readonly SearchValues<char> LineColumnSeparatorChars = SearchValues.Create(":, \t");
+
     public static QuickOpenParsedInput Parse(string? rawInput)
     {
         var raw = rawInput ?? string.Empty;
@@ -531,7 +646,7 @@ public static class QuickOpenInputParser
             return;
 
         // Support ":42", ":42:10", ":42,10", ":42 10", and in-progress ":42:".
-        int sepIdx = body.IndexOfAny([':', ',', ' ', '\t']);
+        int sepIdx = body.AsSpan().IndexOfAny(LineColumnSeparatorChars);
         if (sepIdx < 0)
         {
             if (TryParsePositiveInt(body, out int parsedLine))

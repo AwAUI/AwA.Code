@@ -793,7 +793,7 @@ public sealed partial class Workbench
         SettingsScope? scope = null,
         CancellationToken ct = default)
     {
-        var element = JsonSerializer.SerializeToElement(value);
+        var element = AotJson.ElementFromObject(value);
         return UpdateSettingValueAsync(key, element, scope, ct);
     }
 
@@ -3809,15 +3809,15 @@ public sealed partial class Workbench
                         new SettingDefinition(
                             Key: KeyRenderWhitespace,
                             ValueType: ConfigurationValueType.String,
-                            DefaultValue: JsonSerializer.SerializeToElement("selection"),
+                            DefaultValue: AotJson.Element("selection"),
                             Scope: ConfigurationScopeKind.LanguageOverridable,
                             EnumValues:
                             [
-                                JsonSerializer.SerializeToElement("none"),
-                                JsonSerializer.SerializeToElement("boundary"),
-                                JsonSerializer.SerializeToElement("selection"),
-                                JsonSerializer.SerializeToElement("trailing"),
-                                JsonSerializer.SerializeToElement("all"),
+                                AotJson.Element("none"),
+                                AotJson.Element("boundary"),
+                                AotJson.Element("selection"),
+                                AotJson.Element("trailing"),
+                                AotJson.Element("all"),
                             ],
                             Description: "Controls how the editor should render whitespace characters."),
                     ]);
@@ -4293,7 +4293,7 @@ public sealed partial class Workbench
             Category: "文本编辑器",
             ControlKind: SettingControlKind.Number,
             Minimum: 1, Maximum: 10000, Step: 1, IsInteger: true,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(500),
+            FallbackDefaultValue: AotJson.Element(500),
             CategoryId: "editor", EnglishTitle: "Accessibility Page Size", CategoryPrefix: "Editor"),
 
         new(
@@ -4303,7 +4303,7 @@ public sealed partial class Workbench
             Category: "文本编辑器",
             ControlKind: SettingControlKind.Enum,
             Options: [new("auto", "auto"), new("on", "on"), new("off", "off")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("auto"),
+            FallbackDefaultValue: AotJson.Element("auto"),
             CategoryId: "editor", EnglishTitle: "Accessibility Support", CategoryPrefix: "Editor"),
 
         new(
@@ -4312,7 +4312,7 @@ public sealed partial class Workbench
             Description: "控制是否允许在编辑器中使用可变字体。",
             Category: "文本编辑器",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor", EnglishTitle: "Allow Variable Fonts", CategoryPrefix: "Editor",
             SecondaryCategoryIds: ["editor.font"]),
 
@@ -4322,7 +4322,7 @@ public sealed partial class Workbench
             Description: "控制是否允许在辅助功能模式下在编辑器中使用可变字体。",
             Category: "文本编辑器",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(false),
+            FallbackDefaultValue: AotJson.Element(false),
             CategoryId: "editor", EnglishTitle: "Allow Variable Fonts In Accessibility Mode", CategoryPrefix: "Editor",
             SecondaryCategoryIds: ["editor.font"]),
 
@@ -4332,7 +4332,7 @@ public sealed partial class Workbench
             Description: "控制是否允许在编辑器中使用可变行高。",
             Category: "文本编辑器",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor", EnglishTitle: "Allow Variable Line Heights", CategoryPrefix: "Editor",
             SecondaryCategoryIds: ["editor.font"]),
 
@@ -4343,7 +4343,7 @@ public sealed partial class Workbench
             Category: "文本编辑器",
             ControlKind: SettingControlKind.Enum,
             Options: [new("on", "on"), new("off", "off"), new("relative", "relative"), new("interval", "interval")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("on"),
+            FallbackDefaultValue: AotJson.Element("on"),
             CategoryId: "editor", EnglishTitle: "Line Numbers", CategoryPrefix: "Editor", IsCommonlyUsed: true),
 
         new(
@@ -4359,7 +4359,7 @@ public sealed partial class Workbench
                 new("wordWrapColumn", "wordWrapColumn（按列宽换行）"),
                 new("bounded", "bounded（视口与列宽最小值）"),
             ],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("off"),
+            FallbackDefaultValue: AotJson.Element("off"),
             CategoryId: "editor", EnglishTitle: "Word Wrap", CategoryPrefix: "Editor", IsCommonlyUsed: true),
 
         new(
@@ -4376,7 +4376,7 @@ public sealed partial class Workbench
                 new("trailing", "trailing（仅行尾空白）"),
                 new("all", "all（全部显示）"),
             ],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("selection"),
+            FallbackDefaultValue: AotJson.Element("selection"),
             CategoryId: "editor", EnglishTitle: "Render Whitespace", CategoryPrefix: "Editor", IsCommonlyUsed: true),
 
         new(
@@ -4385,7 +4385,7 @@ public sealed partial class Workbench
             Description: "在编辑器顶部显示嵌套的当前作用域。",
             Category: "文本编辑器",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor", EnglishTitle: "Sticky Scroll: Enabled", CategoryPrefix: "Editor"),
 
         new(
@@ -4395,7 +4395,7 @@ public sealed partial class Workbench
             Category: "文本编辑器",
             ControlKind: SettingControlKind.Number,
             Minimum: 1, Maximum: 20, Step: 1, IsInteger: true,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(5),
+            FallbackDefaultValue: AotJson.Element(5),
             CategoryId: "editor", EnglishTitle: "Sticky Scroll: Max Line Count", CategoryPrefix: "Editor"),
 
         new(
@@ -4404,7 +4404,7 @@ public sealed partial class Workbench
             Description: "控制是否启用括号对着色。",
             Category: "文本编辑器",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor", EnglishTitle: "Bracket Pair Colorization: Enabled", CategoryPrefix: "Editor"),
 
         new(
@@ -4413,7 +4413,7 @@ public sealed partial class Workbench
             Description: "控制编辑器是否使用动画滚动。",
             Category: "文本编辑器",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor", EnglishTitle: "Smooth Scrolling", CategoryPrefix: "Editor"),
 
         new(
@@ -4422,7 +4422,7 @@ public sealed partial class Workbench
             Description: "控制编辑器是否显示 CodeLens 内联引用与操作提示。",
             Category: "文本编辑器",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor", EnglishTitle: "Code Lens", CategoryPrefix: "Editor"),
 
         new(
@@ -4431,7 +4431,7 @@ public sealed partial class Workbench
             Description: "控制是否在鼠标悬停在符号上时显示悬停提示卡片。",
             Category: "文本编辑器",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor", EnglishTitle: "Hover: Enabled", CategoryPrefix: "Editor"),
 
         new(
@@ -4441,7 +4441,7 @@ public sealed partial class Workbench
             Category: "文本编辑器",
             ControlKind: SettingControlKind.Number,
             Minimum: 0, Maximum: 2000, Step: 50, IsInteger: true,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(300),
+            FallbackDefaultValue: AotJson.Element(300),
             CategoryId: "editor", EnglishTitle: "Hover: Delay", CategoryPrefix: "Editor"),
 
         // ---- 文本编辑器 / 光标 (editor.cursor) ----
@@ -4460,7 +4460,7 @@ public sealed partial class Workbench
                 new("block-outline", "block-outline"),
                 new("underline-thin", "underline-thin"),
             ],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("line"),
+            FallbackDefaultValue: AotJson.Element("line"),
             CategoryId: "editor.cursor", EnglishTitle: "Cursor Style", CategoryPrefix: "Editor", IsCommonlyUsed: true),
 
         new(
@@ -4470,7 +4470,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 光标",
             ControlKind: SettingControlKind.Enum,
             Options: [new("blink", "blink"), new("smooth", "smooth"), new("phase", "phase"), new("expand", "expand"), new("solid", "solid")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("blink"),
+            FallbackDefaultValue: AotJson.Element("blink"),
             CategoryId: "editor.cursor", EnglishTitle: "Cursor Blinking", CategoryPrefix: "Editor"),
 
         new(
@@ -4480,7 +4480,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 光标",
             ControlKind: SettingControlKind.Enum,
             Options: [new("off", "off"), new("explicit", "explicit"), new("on", "on")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("off"),
+            FallbackDefaultValue: AotJson.Element("off"),
             CategoryId: "editor.cursor", EnglishTitle: "Cursor Smooth Caret Animation", CategoryPrefix: "Editor"),
 
         // ---- 文本编辑器 / 查找 (editor.find) ----
@@ -4491,7 +4491,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 查找",
             ControlKind: SettingControlKind.Enum,
             Options: [new("never", "never"), new("always", "always"), new("selection", "selection")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("always"),
+            FallbackDefaultValue: AotJson.Element("always"),
             CategoryId: "editor.find", EnglishTitle: "Find: Seed Search String From Selection", CategoryPrefix: "Editor"),
 
         new(
@@ -4501,7 +4501,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 查找",
             ControlKind: SettingControlKind.Enum,
             Options: [new("never", "never"), new("always", "always"), new("multiline", "multiline")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("never"),
+            FallbackDefaultValue: AotJson.Element("never"),
             CategoryId: "editor.find", EnglishTitle: "Find: Auto Find In Selection", CategoryPrefix: "Editor"),
 
         // ---- 文本编辑器 / 字体 (editor.font) ----
@@ -4512,7 +4512,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 字体",
             ControlKind: SettingControlKind.Number,
             Minimum: 8, Maximum: 72, Step: 1, IsInteger: false,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(14),
+            FallbackDefaultValue: AotJson.Element(14),
             CategoryId: "editor.font", EnglishTitle: "Font Size", CategoryPrefix: "Editor", IsCommonlyUsed: true),
 
         new(
@@ -4521,7 +4521,7 @@ public sealed partial class Workbench
             Description: "控制编辑器使用的字体系列，多个字体使用逗号分隔。",
             Category: "文本编辑器 › 字体",
             ControlKind: SettingControlKind.String,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(""),
+            FallbackDefaultValue: AotJson.Element(""),
             CategoryId: "editor.font", EnglishTitle: "Font Family", CategoryPrefix: "Editor", IsCommonlyUsed: true,
             Placeholder: "Menlo, Monaco, 'Courier New', monospace"),
 
@@ -4532,7 +4532,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 字体",
             ControlKind: SettingControlKind.Number,
             Minimum: 0, Maximum: 100, Step: 1, IsInteger: false,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(0),
+            FallbackDefaultValue: AotJson.Element(0),
             CategoryId: "editor.font", EnglishTitle: "Line Height", CategoryPrefix: "Editor"),
 
         new(
@@ -4541,7 +4541,7 @@ public sealed partial class Workbench
             Description: "启用或禁用字体连字（'calt' 和 'liga' 字体特性）。",
             Category: "文本编辑器 › 字体",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(false),
+            FallbackDefaultValue: AotJson.Element(false),
             CategoryId: "editor.font", EnglishTitle: "Font Ligatures", CategoryPrefix: "Editor"),
 
         // ---- 文本编辑器 / 格式化 (editor.formatting) ----
@@ -4551,7 +4551,7 @@ public sealed partial class Workbench
             Description: "在保存文件前自动调用可用的语言服务器格式化文档。",
             Category: "文本编辑器 › 格式化",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(false),
+            FallbackDefaultValue: AotJson.Element(false),
             CategoryId: "editor.formatting", EnglishTitle: "Format On Save", CategoryPrefix: "Editor", IsCommonlyUsed: true),
 
         new(
@@ -4560,7 +4560,7 @@ public sealed partial class Workbench
             Description: "控制编辑器是否自动格式化粘贴的内容。",
             Category: "文本编辑器 › 格式化",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(false),
+            FallbackDefaultValue: AotJson.Element(false),
             CategoryId: "editor.formatting", EnglishTitle: "Format On Paste", CategoryPrefix: "Editor"),
 
         new(
@@ -4570,7 +4570,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 格式化",
             ControlKind: SettingControlKind.Number,
             Minimum: 1, Maximum: 16, Step: 1, IsInteger: true,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(4),
+            FallbackDefaultValue: AotJson.Element(4),
             CategoryId: "editor.formatting", EnglishTitle: "Tab Size", CategoryPrefix: "Editor", IsCommonlyUsed: true),
 
         new(
@@ -4579,7 +4579,7 @@ public sealed partial class Workbench
             Description: "按 Tab 键时插入空格而非制表符。",
             Category: "文本编辑器 › 格式化",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor.formatting", EnglishTitle: "Insert Spaces", CategoryPrefix: "Editor", IsCommonlyUsed: true),
 
         new(
@@ -4588,7 +4588,7 @@ public sealed partial class Workbench
             Description: "控制是否在打开文件时根据文件内容自动检测 Tab Size 和 Insert Spaces。",
             Category: "文本编辑器 › 格式化",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor.formatting", EnglishTitle: "Detect Indentation", CategoryPrefix: "Editor"),
 
         // ---- 文本编辑器 / 差异编辑器 (editor.diffEditor) ----
@@ -4598,7 +4598,7 @@ public sealed partial class Workbench
             Description: "控制差异编辑器以并排还是内联方式显示差异。",
             Category: "文本编辑器 › 差异编辑器",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor.diffEditor", EnglishTitle: "Render Side By Side", CategoryPrefix: "Diff Editor"),
 
         new(
@@ -4607,7 +4607,7 @@ public sealed partial class Workbench
             Description: "启用后，差异编辑器将忽略前导空格或尾随空格中的更改。",
             Category: "文本编辑器 › 差异编辑器",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor.diffEditor", EnglishTitle: "Ignore Trim Whitespace", CategoryPrefix: "Diff Editor"),
 
         // ---- 文本编辑器 / 缩略图 (editor.minimap) ----
@@ -4617,7 +4617,7 @@ public sealed partial class Workbench
             Description: "控制是否在编辑器右侧显示代码缩略图。",
             Category: "文本编辑器 › 缩略图",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor.minimap", EnglishTitle: "Minimap: Enabled", CategoryPrefix: "Editor", IsCommonlyUsed: true),
 
         new(
@@ -4627,7 +4627,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 缩略图",
             ControlKind: SettingControlKind.Number,
             Minimum: 1, Maximum: 3, Step: 1, IsInteger: true,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(1),
+            FallbackDefaultValue: AotJson.Element(1),
             CategoryId: "editor.minimap", EnglishTitle: "Minimap: Scale", CategoryPrefix: "Editor"),
 
         new(
@@ -4637,7 +4637,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 缩略图",
             ControlKind: SettingControlKind.Enum,
             Options: [new("always", "always"), new("mouseover", "mouseover")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("always"),
+            FallbackDefaultValue: AotJson.Element("always"),
             CategoryId: "editor.minimap", EnglishTitle: "Minimap: Show Slider", CategoryPrefix: "Editor"),
 
         new(
@@ -4647,7 +4647,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 缩略图",
             ControlKind: SettingControlKind.Number,
             Minimum: 40, Maximum: 240, Step: 10, IsInteger: true,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(120),
+            FallbackDefaultValue: AotJson.Element(120),
             CategoryId: "editor.minimap", EnglishTitle: "Minimap: Max Column", CategoryPrefix: "Editor"),
 
         new(
@@ -4656,7 +4656,7 @@ public sealed partial class Workbench
             Description: "呈现某行上的实际字符，而不是色块。",
             Category: "文本编辑器 › 缩略图",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor.minimap", EnglishTitle: "Minimap: Render Characters", CategoryPrefix: "Editor"),
 
         // ---- 文本编辑器 / 建议 (editor.suggest) ----
@@ -4666,7 +4666,7 @@ public sealed partial class Workbench
             Description: "控制在键入时是否自动显示建议。",
             Category: "文本编辑器 › 建议",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor.suggest", EnglishTitle: "Quick Suggestions", CategoryPrefix: "Editor"),
 
         new(
@@ -4675,7 +4675,7 @@ public sealed partial class Workbench
             Description: "控制在键入触发字符后是否自动显示建议。",
             Category: "文本编辑器 › 建议",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor.suggest", EnglishTitle: "Suggest On Trigger Characters", CategoryPrefix: "Editor"),
 
         new(
@@ -4685,7 +4685,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 建议",
             ControlKind: SettingControlKind.Enum,
             Options: [new("on", "on"), new("smart", "smart"), new("off", "off")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("on"),
+            FallbackDefaultValue: AotJson.Element("on"),
             CategoryId: "editor.suggest", EnglishTitle: "Accept Suggestion On Enter", CategoryPrefix: "Editor"),
 
         // ---- 文本编辑器 / 文件 (editor.files) ----
@@ -4702,7 +4702,7 @@ public sealed partial class Workbench
                 new("onFocusChange", "onFocusChange（失去焦点时保存）"),
                 new("onWindowChange", "onWindowChange（窗口失焦时保存）"),
             ],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("off"),
+            FallbackDefaultValue: AotJson.Element("off"),
             CategoryId: "editor.files", EnglishTitle: "Auto Save", CategoryPrefix: "Files", IsCommonlyUsed: true),
 
         new(
@@ -4712,7 +4712,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 文件",
             ControlKind: SettingControlKind.Number,
             Minimum: 100, Maximum: 60000, Step: 100, IsInteger: true,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(1000),
+            FallbackDefaultValue: AotJson.Element(1000),
             CategoryId: "editor.files", EnglishTitle: "Auto Save Delay", CategoryPrefix: "Files"),
 
         new(
@@ -4722,7 +4722,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 文件",
             ControlKind: SettingControlKind.Enum,
             Options: [new("auto", "auto（自动）"), new("\n", "LF (\\n)"), new("\r\n", "CRLF (\\r\\n)")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("auto"),
+            FallbackDefaultValue: AotJson.Element("auto"),
             CategoryId: "editor.files", EnglishTitle: "Eol", CategoryPrefix: "Files"),
 
         new(
@@ -4731,7 +4731,7 @@ public sealed partial class Workbench
             Description: "启用后在保存文件时自动删除每行末尾多余的空白字符。",
             Category: "文本编辑器 › 文件",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(false),
+            FallbackDefaultValue: AotJson.Element(false),
             CategoryId: "editor.files", EnglishTitle: "Trim Trailing Whitespace", CategoryPrefix: "Files"),
 
         new(
@@ -4740,7 +4740,7 @@ public sealed partial class Workbench
             Description: "启用后在保存文件时确保文件以换行符结尾。",
             Category: "文本编辑器 › 文件",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(false),
+            FallbackDefaultValue: AotJson.Element(false),
             CategoryId: "editor.files", EnglishTitle: "Insert Final Newline", CategoryPrefix: "Files"),
 
         new(
@@ -4750,7 +4750,7 @@ public sealed partial class Workbench
             Category: "文本编辑器 › 文件",
             ControlKind: SettingControlKind.Enum,
             Options: [new("utf8", "utf8"), new("utf8bom", "utf8bom"), new("utf16le", "utf16le"), new("utf16be", "utf16be")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("utf8"),
+            FallbackDefaultValue: AotJson.Element("utf8"),
             CategoryId: "editor.files", EnglishTitle: "Encoding", CategoryPrefix: "Files"),
 
         // ---- 工作台 (workbench) ----
@@ -4767,7 +4767,7 @@ public sealed partial class Workbench
                 new("Default Light Modern", "Default Light Modern"),
                 new("Default High Contrast", "Default High Contrast"),
             ],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("Default Dark Modern"),
+            FallbackDefaultValue: AotJson.Element("Default Dark Modern"),
             CategoryId: "workbench.appearance", EnglishTitle: "Color Theme", CategoryPrefix: "Workbench", IsCommonlyUsed: true),
 
         new(
@@ -4777,7 +4777,7 @@ public sealed partial class Workbench
             Category: "工作台 › 外观",
             ControlKind: SettingControlKind.Enum,
             Options: [new("compact", "compact（紧凑）"), new("default", "default（默认）"), new("comfortable", "comfortable（宽松）")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("compact"),
+            FallbackDefaultValue: AotJson.Element("compact"),
             AllowsWorkspaceScope: false,
             CategoryId: "workbench.appearance", EnglishTitle: "Layout Density", CategoryPrefix: "Workbench", IsCommonlyUsed: true),
 
@@ -4788,7 +4788,7 @@ public sealed partial class Workbench
             Category: "工作台 › 外观",
             ControlKind: SettingControlKind.Enum,
             Options: [new("welcomePage", "welcomePage（欢迎页）"), new("none", "none（空白）"), new("readme", "readme（README 文件）")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("welcomePage"),
+            FallbackDefaultValue: AotJson.Element("welcomePage"),
             AllowsWorkspaceScope: false,
             CategoryId: "workbench.appearance", EnglishTitle: "Startup Editor", CategoryPrefix: "Workbench"),
 
@@ -4798,7 +4798,7 @@ public sealed partial class Workbench
             Description: "控制工作台底部状态栏的可见性。",
             Category: "工作台 › 外观",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "workbench.appearance", EnglishTitle: "Status Bar: Visible", CategoryPrefix: "Workbench"),
 
         new(
@@ -4813,7 +4813,7 @@ public sealed partial class Workbench
                 new("single", "single（仅活动标签）"),
                 new("none", "none（隐藏标签栏）"),
             ],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("multiple"),
+            FallbackDefaultValue: AotJson.Element("multiple"),
             CategoryId: "workbench.appearance", EnglishTitle: "Editor: Show Tabs", CategoryPrefix: "Workbench"),
 
         new(
@@ -4822,7 +4822,7 @@ public sealed partial class Workbench
             Description: "启用或禁用编辑器顶部的导航痕迹（面包屑）。",
             Category: "工作台 › 导航痕迹",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "workbench.breadcrumbs", EnglishTitle: "Enabled", CategoryPrefix: "Breadcrumbs"),
 
         new(
@@ -4832,7 +4832,7 @@ public sealed partial class Workbench
             Category: "工作台 › 设置编辑器",
             ControlKind: SettingControlKind.Enum,
             Options: [new("ui", "ui（可视化编辑器）"), new("json", "json（settings.json）")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("ui"),
+            FallbackDefaultValue: AotJson.Element("ui"),
             CategoryId: "workbench.settings", EnglishTitle: "Settings: Editor", CategoryPrefix: "Workbench"),
 
         new(
@@ -4842,7 +4842,7 @@ public sealed partial class Workbench
             Category: "工作台 › 设置编辑器",
             ControlKind: SettingControlKind.Enum,
             Options: [new("modal", "modal（悬浮模态窗口）"), new("tab", "tab（编辑器标签页）")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("modal"),
+            FallbackDefaultValue: AotJson.Element("modal"),
             AllowsWorkspaceScope: false,
             CategoryId: "workbench.settings", EnglishTitle: "Settings: Open Mode", CategoryPrefix: "Workbench"),
 
@@ -4854,7 +4854,7 @@ public sealed partial class Workbench
             Category: "窗口",
             ControlKind: SettingControlKind.Enum,
             Options: [new("preserve", "preserve"), new("all", "all"), new("folders", "folders"), new("one", "one"), new("none", "none")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("all"),
+            FallbackDefaultValue: AotJson.Element("all"),
             AllowsWorkspaceScope: false,
             CategoryId: "window", EnglishTitle: "Restore Windows", CategoryPrefix: "Window"),
 
@@ -4865,7 +4865,7 @@ public sealed partial class Workbench
             Category: "窗口",
             ControlKind: SettingControlKind.Number,
             Minimum: -3, Maximum: 3, Step: 0.5, IsInteger: false,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(0),
+            FallbackDefaultValue: AotJson.Element(0),
             CategoryId: "window", EnglishTitle: "Zoom Level", CategoryPrefix: "Window"),
 
         // ---- 功能 (features) ----
@@ -4876,7 +4876,7 @@ public sealed partial class Workbench
             Category: "功能 › 终端",
             ControlKind: SettingControlKind.Number,
             Minimum: 8, Maximum: 36, Step: 1, IsInteger: true,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(13),
+            FallbackDefaultValue: AotJson.Element(13),
             CategoryId: "features.terminal", EnglishTitle: "Integrated: Font Size", CategoryPrefix: "Terminal"),
 
         new(
@@ -4886,7 +4886,7 @@ public sealed partial class Workbench
             Category: "功能 › 终端",
             ControlKind: SettingControlKind.Enum,
             Options: [new("block", "block"), new("line", "line"), new("underline", "underline")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("block"),
+            FallbackDefaultValue: AotJson.Element("block"),
             CategoryId: "features.terminal", EnglishTitle: "Integrated: Cursor Style", CategoryPrefix: "Terminal"),
 
         new(
@@ -4895,7 +4895,7 @@ public sealed partial class Workbench
             Description: "控制集成终端光标是否闪烁。",
             Category: "功能 › 终端",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "features.terminal", EnglishTitle: "Integrated: Cursor Blinking", CategoryPrefix: "Terminal"),
 
         new(
@@ -4905,7 +4905,7 @@ public sealed partial class Workbench
             Category: "功能 › 终端",
             ControlKind: SettingControlKind.Number,
             Minimum: 100, Maximum: 50000, Step: 100, IsInteger: true,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(1000),
+            FallbackDefaultValue: AotJson.Element(1000),
             CategoryId: "features.terminal", EnglishTitle: "Integrated: Scrollback", CategoryPrefix: "Terminal"),
 
         new(
@@ -4920,7 +4920,7 @@ public sealed partial class Workbench
                 new("nonUntitledEditorsInActiveGroup", "nonUntitledEditorsInActiveGroup"),
                 new("none", "none"),
             ],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("allEditorsInActiveGroup"),
+            FallbackDefaultValue: AotJson.Element("allEditorsInActiveGroup"),
             CategoryId: "features.debug", EnglishTitle: "Save Before Start", CategoryPrefix: "Debug"),
 
         new(
@@ -4930,7 +4930,7 @@ public sealed partial class Workbench
             Category: "功能 › 调试",
             ControlKind: SettingControlKind.Enum,
             Options: [new("auto", "auto"), new("on", "on"), new("off", "off")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("auto"),
+            FallbackDefaultValue: AotJson.Element("auto"),
             CategoryId: "features.debug", EnglishTitle: "Inline Values", CategoryPrefix: "Debug"),
 
         new(
@@ -4939,7 +4939,7 @@ public sealed partial class Workbench
             Description: "控制在工作区搜索时是否跟踪符号链接。",
             Category: "功能 › 搜索",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "features.search", EnglishTitle: "Follow Symlinks", CategoryPrefix: "Search"),
 
         new(
@@ -4948,7 +4948,7 @@ public sealed partial class Workbench
             Description: "控制在搜索文件时是否遵守 .gitignore 和 .ignore 规则。",
             Category: "功能 › 搜索",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "features.search", EnglishTitle: "Use Ignore Files", CategoryPrefix: "Search"),
 
         new(
@@ -4957,7 +4957,7 @@ public sealed partial class Workbench
             Description: "如果模式全部为小写，则不区分大小写地搜索；否则区分大小写地搜索。",
             Category: "功能 › 搜索",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(false),
+            FallbackDefaultValue: AotJson.Element(false),
             CategoryId: "features.search", EnglishTitle: "Smart Case", CategoryPrefix: "Search"),
 
         new(
@@ -4966,7 +4966,7 @@ public sealed partial class Workbench
             Description: "是否启用内置 Git 源代码管理集成。",
             Category: "功能 › 源代码管理",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "features.git", EnglishTitle: "Enabled", CategoryPrefix: "Git"),
 
         new(
@@ -4975,7 +4975,7 @@ public sealed partial class Workbench
             Description: "启用后，定期从当前 Git 仓库的远程仓库获取更改。",
             Category: "功能 › 源代码管理",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(false),
+            FallbackDefaultValue: AotJson.Element(false),
             CategoryId: "features.git", EnglishTitle: "Autofetch", CategoryPrefix: "Git"),
 
         new(
@@ -4984,7 +4984,7 @@ public sealed partial class Workbench
             Description: "控制打开文件时问题视图是否自动显示该文件的问题。",
             Category: "功能 › 问题",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "features.problems", EnglishTitle: "Auto Reveal", CategoryPrefix: "Problems"),
 
         // ---- 应用程序 (application) ----
@@ -4995,7 +4995,7 @@ public sealed partial class Workbench
             Category: "应用程序",
             ControlKind: SettingControlKind.Enum,
             Options: [new("default", "default"), new("none", "none"), new("manual", "manual")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("default"),
+            FallbackDefaultValue: AotJson.Element("default"),
             AllowsWorkspaceScope: false,
             CategoryId: "application", EnglishTitle: "Mode", CategoryPrefix: "Update"),
 
@@ -5006,7 +5006,7 @@ public sealed partial class Workbench
             Category: "应用程序",
             ControlKind: SettingControlKind.Enum,
             Options: [new("off", "off"), new("error", "error"), new("crash", "crash"), new("all", "all")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("off"),
+            FallbackDefaultValue: AotJson.Element("off"),
             AllowsWorkspaceScope: false,
             CategoryId: "application", EnglishTitle: "Telemetry Level", CategoryPrefix: "Telemetry"),
 
@@ -5017,7 +5017,7 @@ public sealed partial class Workbench
             Description: "控制是否启用工作区信任。如果禁用，则默认信任所有工作区。",
             Category: "安全性",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             AllowsWorkspaceScope: false,
             CategoryId: "security", EnglishTitle: "Workspace Trust: Enabled", CategoryPrefix: "Security"),
 
@@ -5028,7 +5028,7 @@ public sealed partial class Workbench
             Category: "安全性",
             ControlKind: SettingControlKind.Enum,
             Options: [new("always", "always"), new("once", "once"), new("never", "never")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("once"),
+            FallbackDefaultValue: AotJson.Element("once"),
             AllowsWorkspaceScope: false,
             CategoryId: "security", EnglishTitle: "Workspace Trust: Startup Prompt", CategoryPrefix: "Security"),
 
@@ -5039,7 +5039,7 @@ public sealed partial class Workbench
             Description: "控制扩展的自动更新行为。",
             Category: "扩展",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             AllowsWorkspaceScope: false,
             CategoryId: "extensions", EnglishTitle: "Auto Update", CategoryPrefix: "Extensions"),
 
@@ -5049,7 +5049,7 @@ public sealed partial class Workbench
             Description: "启用后，自动检查已安装的扩展是否有新版本。",
             Category: "扩展",
             ControlKind: SettingControlKind.Boolean,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement(true),
+            FallbackDefaultValue: AotJson.Element(true),
             AllowsWorkspaceScope: false,
             CategoryId: "extensions", EnglishTitle: "Auto Check Updates", CategoryPrefix: "Extensions"),
 
@@ -5059,7 +5059,7 @@ public sealed partial class Workbench
             Description: "指定 Open VSX 扩展市场服务的基础 URL（仅用户级生效）。",
             Category: "扩展",
             ControlKind: SettingControlKind.String,
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("https://open-vsx.org"),
+            FallbackDefaultValue: AotJson.Element("https://open-vsx.org"),
             AllowsWorkspaceScope: false,
             CategoryId: "extensions", EnglishTitle: "Open VSX Registry URL", CategoryPrefix: "AwA.Code"),
 
@@ -5070,7 +5070,7 @@ public sealed partial class Workbench
             Category: "扩展",
             ControlKind: SettingControlKind.Enum,
             Options: [new("full", "full（完整动效）"), new("reduced", "reduced（精简动效）"), new("off", "off（关闭动效）")],
-            FallbackDefaultValue: JsonSerializer.SerializeToElement("full"),
+            FallbackDefaultValue: AotJson.Element("full"),
             AllowsWorkspaceScope: false,
             CategoryId: "extensions", EnglishTitle: "Motion Level", CategoryPrefix: "AwA.Code"),
     ];

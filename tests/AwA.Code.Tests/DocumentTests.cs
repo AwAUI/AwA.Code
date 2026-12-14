@@ -98,12 +98,46 @@ public sealed class DocumentTests : IDisposable
     public async Task InvalidOrOversizeInputIsRejectedWithoutWriting()
     {
         var path = PathIn("data");
-        foreach (var bytes in new byte[][] { [1, 0, 2], [0xfe, 1], [13, 10, 10], new byte[LocalTextFiles.MaxBytes + 1] })
+        foreach (var bytes in new byte[][] { [1, 0, 2], [0xfe, 1], new byte[LocalTextFiles.MaxBytes + 1] })
         {
             await File.WriteAllBytesAsync(path, bytes);
             await Assert.ThrowsAsync<InvalidDataException>(() => documents.OpenAsync(path));
             Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
         }
+    }
+
+    [Fact]
+    public async Task MixedAndCrOnlyLineEndingsOpenCleanlyWithoutModifyingDisk()
+    {
+        // Mixed CRLF + LF (predominantly CRLF)
+        var mixedCrlfPath = PathIn("mixed-crlf.txt");
+        byte[] mixedCrlfBytes = "a\r\nb\r\nc\nd"u8.ToArray();
+        await File.WriteAllBytesAsync(mixedCrlfPath, mixedCrlfBytes);
+        var mixedCrlfDoc = await documents.OpenAsync(mixedCrlfPath);
+        Assert.Equal("a\nb\nc\nd", mixedCrlfDoc.Text);
+        Assert.Equal("\r\n", mixedCrlfDoc.Saved.Eol);
+        Assert.False(mixedCrlfDoc.Dirty);
+        Assert.Equal(mixedCrlfBytes, await File.ReadAllBytesAsync(mixedCrlfPath));
+
+        // Mixed LF + CRLF (predominantly LF)
+        var mixedLfPath = PathIn("mixed-lf.txt");
+        byte[] mixedLfBytes = "a\nb\nc\r\nd"u8.ToArray();
+        await File.WriteAllBytesAsync(mixedLfPath, mixedLfBytes);
+        var mixedLfDoc = await documents.OpenAsync(mixedLfPath);
+        Assert.Equal("a\nb\nc\nd", mixedLfDoc.Text);
+        Assert.Equal("\n", mixedLfDoc.Saved.Eol);
+        Assert.False(mixedLfDoc.Dirty);
+        Assert.Equal(mixedLfBytes, await File.ReadAllBytesAsync(mixedLfPath));
+
+        // Classic CR-only
+        var crOnlyPath = PathIn("cr-only.txt");
+        byte[] crOnlyBytes = "x\ry\rz"u8.ToArray();
+        await File.WriteAllBytesAsync(crOnlyPath, crOnlyBytes);
+        var crOnlyDoc = await documents.OpenAsync(crOnlyPath);
+        Assert.Equal("x\ny\nz", crOnlyDoc.Text);
+        Assert.Equal("\n", crOnlyDoc.Saved.Eol);
+        Assert.False(crOnlyDoc.Dirty);
+        Assert.Equal(crOnlyBytes, await File.ReadAllBytesAsync(crOnlyPath));
     }
 
     [Fact]

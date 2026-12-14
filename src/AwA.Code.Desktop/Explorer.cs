@@ -1,7 +1,9 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using AwA.Arc;
 using AwA.Code.Core;
 using AwA.Code.Core.Commands;
+using AwA.Code.Core.Git;
 using AwAUI;
 using AwAUI.Platform;
 using AwAUI.UI;
@@ -12,6 +14,26 @@ namespace AwA.Code.Desktop;
 
 public sealed partial class Workbench
 {
+    private enum FolderGitStatus : byte
+    {
+        None = 0,
+        Untracked = 1,
+        Modified = 2,
+        Conflict = 3,
+    }
+
+    private static readonly FrozenSet<string> DimmedExplorerFolderNames = new[]
+    {
+        "bin",
+        "obj",
+        "node_modules",
+        ".git",
+        ".vs",
+        ".vscode",
+        "__pycache__",
+        "dist",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
     private readonly State<string> folder = new("");
     private readonly State<Dictionary<string, Entry[]>> expanded = new(new Dictionary<string, Entry[]>(Documents.PathComparer));
     private readonly State<string> query = new("");
@@ -19,6 +41,8 @@ public sealed partial class Workbench
     private readonly State<bool> searching = new(false);
     private readonly State<bool> openEditorsExpanded = new(true);
     private CancellationTokenSource? search;
+    private GitRepositorySnapshot? cachedFolderGitSnapshot;
+    private Dictionary<string, FolderGitStatus>? cachedFolderGitStatuses;
 
     internal State<bool> OpenEditorsExpandedState => openEditorsExpanded;
     public bool IsOpenEditorsSectionExpanded => openEditorsExpanded.Peek();
@@ -150,7 +174,71 @@ public sealed partial class Workbench
         }
     }
 
-    private Node FileRow(string path, int depth, EditorTab? changed = null, bool showPath = false)
+    private Dictionary<string, FolderGitStatus>? GetFolderGitStatusMapOnUi()
+    {
+        var scmStatus = gitStatus.Value;
+        if (!scmStatus.IsRepository || !scmStatus.HasChanges)
+            return null;
+
+        if (ReferenceEquals(cachedFolderGitSnapshot, scmStatus))
+            return cachedFolderGitStatuses;
+
+        var map = new Dictionary<string, FolderGitStatus>(StringComparer.Ordinal);
+        Accumulate(map, scmStatus.UntrackedFiles, FolderGitStatus.Untracked);
+        Accumulate(map, scmStatus.StagedChanges, FolderGitStatus.Modified);
+        Accumulate(map, scmStatus.WorkingTreeChanges, FolderGitStatus.Modified);
+        Accumulate(map, scmStatus.MergeConflicts, FolderGitStatus.Conflict);
+
+        cachedFolderGitSnapshot = scmStatus;
+        cachedFolderGitStatuses = map;
+        return map;
+
+        static void Accumulate(
+            Dictionary<string, FolderGitStatus> acc,
+            IReadOnlyList<GitFileChange> changes,
+            FolderGitStatus status)
+        {
+            for (int i = 0; i < changes.Count; i++)
+            {
+                var fullPath = changes[i].FullPath;
+                if (string.IsNullOrWhiteSpace(fullPath))
+                    continue;
+
+                var normalizedFile = NormalizeRealPathKey(fullPath);
+                var dir = Path.GetDirectoryName(normalizedFile);
+                while (!string.IsNullOrEmpty(dir))
+                {
+                    var trimmed = Path.TrimEndingDirectorySeparator(dir);
+                    if (trimmed.Length == 0)
+                        break;
+
+                    if (!acc.TryGetValue(trimmed, out var existing) || status > existing)
+                        acc[trimmed] = status;
+
+                    var parent = Path.GetDirectoryName(trimmed);
+                    if (string.IsNullOrEmpty(parent) || string.Equals(parent, trimmed, StringComparison.Ordinal))
+                        break;
+                    dir = parent;
+                }
+            }
+        }
+    }
+
+    private static void AppendExplorerIndentGuides(NodeList children, int guideCount)
+    {
+        for (int level = 0; level < guideCount; level++)
+        {
+            var guide = new Div
+            {
+                Class = "wb-tree-indent-guide",
+                Style = string.Create(CultureInfo.InvariantCulture, $"left:{22 + 10 * level}px;"),
+            };
+            guide.Attributes["data-slot"] = "explorer-indent-guide";
+            children.Add(guide);
+        }
+    }
+
+    private Node FileRow(string path, int depth, EditorTab? changed = null, bool showPath = false, bool inheritedDimmed = false)
     {
         if (changed is null &&
             explorerInlineRename.Value is { } renameSession &&
@@ -177,11 +265,11 @@ public sealed partial class Workbench
         else if (visual.GitStatusLetter is "M" or "A" or "D" || tab?.Dirty.Value == true)
             labelClass += " wb-git-modified";
 
-        var rowChildren = new NodeList
-        {
-            FileIcon(name),
-            new Text(label) { Class = labelClass },
-        };
+        var rowChildren = new NodeList();
+        if (changed is null && !showPath && depth > 0)
+            AppendExplorerIndentGuides(rowChildren, depth);
+        rowChildren.Add(FileIcon(name));
+        rowChildren.Add(new Text(label) { Class = labelClass });
 
         if (visual.ErrorCount > 0)
         {
@@ -224,7 +312,11 @@ public sealed partial class Workbench
             rowChildren.Add(new Text("M") { Class = "wb-file-badge wb-git-modified" });
         }
 
-        var row = ActionButton(path, "wb-file" + (active ? " wb-current" : ""),
+        var rowClass = "wb-file";
+        if (active) rowClass += " wb-current";
+        if (inheritedDimmed) rowClass += " wb-explorer-dimmed";
+
+        var row = ActionButton(path, rowClass,
             () => { if (changed is null) OpenFileFromExplorerMenuOnUi(path); else Compare(changed); },
             [.. rowChildren]);
         var isCut = explorerFileClipboard.Value is { IsCut: true } clip &&
@@ -237,6 +329,8 @@ public sealed partial class Workbench
         {
             row.Attributes["data-slot"] = "explorer-file-row";
             row.Attributes["data-path"] = path;
+            if (inheritedDimmed)
+                row.Attributes["data-dimmed"] = "true";
             row.OnPointerDown = e =>
             {
                 if (e.Button != PointerButtons.Right)
@@ -254,7 +348,12 @@ public sealed partial class Workbench
         return row;
     }
 
-    private void Tree(NodeList rows, string path, int depth)
+    private void Tree(
+        NodeList rows,
+        string path,
+        int depth,
+        Dictionary<string, FolderGitStatus>? folderGitStatuses = null,
+        bool inheritedDimmed = false)
     {
         var open = expanded.Value.TryGetValue(path, out var children);
         var motionLevel = ArcThemeManager.MotionLevel;
@@ -262,9 +361,12 @@ public sealed partial class Workbench
         {
             Style = WorkbenchMotion.ChevronStyle(open, 14, motionLevel),
         };
+        bool currentDimmed = inheritedDimmed;
 
         if (depth == 0)
         {
+            folderGitStatuses ??= GetFolderGitStatusMapOnUi();
+
             // Keep original folder casing (e.g. "ArcGallery") matching modern VS Code Explorer.
             var rootActions = new NodeList();
             var inlineCreateRows = new NodeList();
@@ -345,8 +447,50 @@ public sealed partial class Workbench
         else
         {
             var label = Path.GetFileName(path);
-            var row = ActionButton(path, "wb-file wb-dir-row", () => ToggleDirectory(path),
-                chevron, new Text(label) { Class = "wb-truncate" });
+            currentDimmed = inheritedDimmed || DimmedExplorerFolderNames.Contains(label);
+
+            var folderGitStatus = FolderGitStatus.None;
+            if (folderGitStatuses is not null)
+            {
+                var folderKey = Path.TrimEndingDirectorySeparator(NormalizeRealPathKey(path));
+                folderGitStatuses.TryGetValue(folderKey, out folderGitStatus);
+            }
+
+            var labelClass = folderGitStatus switch
+            {
+                FolderGitStatus.Conflict => "wb-truncate wb-diag-error",
+                FolderGitStatus.Modified => "wb-truncate wb-git-modified",
+                FolderGitStatus.Untracked => "wb-truncate wb-git-untracked",
+                _ => "wb-truncate",
+            };
+
+            var rowChildren = new NodeList();
+            if (depth > 1)
+                AppendExplorerIndentGuides(rowChildren, depth - 1);
+            rowChildren.Add(chevron);
+            rowChildren.Add(new Text(label) { Class = labelClass });
+
+            string? gitStatusAttr = null;
+            if (folderGitStatus != FolderGitStatus.None)
+            {
+                var (dotClass, statusName, dotTitle) = folderGitStatus switch
+                {
+                    FolderGitStatus.Conflict => ("wb-explorer-folder-git-dot wb-explorer-folder-git-dot-conflict", "conflict", "包含合并冲突"),
+                    FolderGitStatus.Modified => ("wb-explorer-folder-git-dot wb-explorer-folder-git-dot-modified", "modified", "包含已修改的文件"),
+                    _ => ("wb-explorer-folder-git-dot wb-explorer-folder-git-dot-untracked", "untracked", "包含未跟踪的文件"),
+                };
+                gitStatusAttr = statusName;
+                var dot = new Div { Class = dotClass };
+                dot.Attributes["data-slot"] = "explorer-folder-git-dot";
+                dot.Attributes["data-git-status"] = statusName;
+                dot.Attributes["title"] = dotTitle;
+                rowChildren.Add(dot);
+            }
+
+            var rowClass = currentDimmed
+                ? "wb-file wb-dir-row wb-explorer-dimmed"
+                : "wb-file wb-dir-row";
+            var row = ActionButton(path, rowClass, () => ToggleDirectory(path), [.. rowChildren]);
             var isCut = explorerFileClipboard.Value is { IsCut: true } clip &&
                 Documents.PathComparer.Equals(clip.FullPath, path);
             row.Style = isCut
@@ -356,6 +500,10 @@ public sealed partial class Workbench
             row.Attributes["aria-expanded"] = open ? "true" : "false";
             row.Attributes["data-slot"] = "explorer-folder-row";
             row.Attributes["data-path"] = path;
+            if (currentDimmed)
+                row.Attributes["data-dimmed"] = "true";
+            if (gitStatusAttr is not null)
+                row.Attributes["data-git-status"] = gitStatusAttr;
             row.OnPointerDown = e =>
             {
                 if (e.Button != PointerButtons.Right)
@@ -390,8 +538,8 @@ public sealed partial class Workbench
         }
         foreach (var child in children)
         {
-            if (child.IsDirectory) Tree(rows, child.Path, depth + 1);
-            else rows.Add(FileRow(child.Path, depth));
+            if (child.IsDirectory) Tree(rows, child.Path, depth + 1, folderGitStatuses, currentDimmed);
+            else rows.Add(FileRow(child.Path, depth, inheritedDimmed: currentDimmed));
         }
     }
 
@@ -736,7 +884,6 @@ public sealed partial class Workbench
                     {
                         Key = $"open-editor:{tab.EditorId}",
                         Class = isActive ? "wb-open-editor-row wb-current" : "wb-open-editor-row",
-                        Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding:0 6px 0 14px;gap:5px;min-width:0;cursor:pointer;",
                         OnClick = _ => Activate(capturedTab),
                         OnPointerDown = e =>
                         {

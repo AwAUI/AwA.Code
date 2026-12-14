@@ -1,7 +1,9 @@
 using AwA.Code.Core;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Workspace;
 using AwA.Code.Desktop.Foundation;
 using AwAUI.Platform;
+using AwAUI.UI;
 
 namespace AwA.Code.Desktop;
 
@@ -10,10 +12,16 @@ public sealed partial class Workbench : IAsyncDisposable
     private readonly Lock teardownLock = new();
     private readonly Lock workspaceSwitchLock = new();
     private readonly Lock recentRecordGate = new();
+    private readonly State<CodeWorkspaceDocument?> currentCodeWorkspace = new((CodeWorkspaceDocument?)null);
+    private CodeWorkspaceDocument? activeCodeWorkspace;
     private string? lastRecordedRecentWorkspaceKey;
     private Task? teardownTask;
     private int resourcesDetached;
     private int uiVisualsDetached;
+
+    internal State<CodeWorkspaceDocument?> CurrentCodeWorkspaceState => currentCodeWorkspace;
+    public CodeWorkspaceDocument? CurrentCodeWorkspace =>
+        Volatile.Read(ref activeCodeWorkspace) ?? currentCodeWorkspace.Peek();
 
     public ApplicationScope ApplicationScope => composition.ApplicationScope;
     public ProfileScope ProfileScope => composition.ProfileScope;
@@ -88,6 +96,100 @@ public sealed partial class Workbench : IAsyncDisposable
     }
 
     /// <summary>
+    /// Parses a VS Code <c>.code-workspace</c> manifest via <see cref="CodeWorkspaceFile.LoadFromFileAsync"/>,
+    /// switches this window's active workspace root to its primary folder, records it in
+    /// <see cref="RecentWorkspacesStore"/>, and exposes the loaded manifest via <see cref="CurrentCodeWorkspace"/>.
+    /// Also cleanly opens a plain directory path when passed directly.
+    /// </summary>
+    public async Task<CodeWorkspaceDocument?> OpenCodeWorkspaceFileAsync(
+        string workspaceFilePath,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceFilePath);
+        ct.ThrowIfCancellationRequested();
+
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return null;
+
+        var fullPath = Path.GetFullPath(workspaceFilePath.Trim());
+        if (Directory.Exists(fullPath))
+        {
+            await SwitchWorkspaceAsync(fullPath, ct).ConfigureAwait(false);
+            return null;
+        }
+
+        if (!File.Exists(fullPath))
+        {
+            NotifyCodeWorkspaceWarning($"找不到工作区文件：{fullPath}");
+            return null;
+        }
+
+        var doc = await CodeWorkspaceFile.LoadFromFileAsync(fullPath, ct).ConfigureAwait(false);
+        if (doc.Folders.Count == 0 && doc.Diagnostics.Count > 0)
+        {
+            NotifyCodeWorkspaceWarning($"无法解析工作区文件：{doc.Diagnostics[0]}");
+            return null;
+        }
+
+        var primaryFolder = ResolvePrimaryFolderFromCodeWorkspace(doc);
+        if (string.IsNullOrWhiteSpace(primaryFolder))
+        {
+            NotifyCodeWorkspaceWarning($"工作区文件中没有可用的本地文件夹：{doc.FilePath}");
+            return null;
+        }
+
+        await SwitchWorkspaceCoreAsync(doc.FilePath, preloadedCodeWorkspace: doc, ct).ConfigureAwait(false);
+
+        if (!ct.IsCancellationRequested && WindowScope.IsActive && !IsTeardownStarted)
+        {
+            try
+            {
+                await RecordWorkspaceOrFileOpenedAsync(doc.FilePath, RecentEntryKind.WorkspaceFile, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // Best-effort recent workspace persistence.
+            }
+        }
+
+        return doc;
+    }
+
+    private void NotifyCodeWorkspaceWarning(string message)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return;
+
+        if (uiDispatcher.CheckAccess())
+            ShowNotificationOnUi(NotificationSeverity.Warning, message, source: "工作区");
+        else if (uiDispatcher.IsAlive)
+            Post(() => ShowNotificationOnUi(NotificationSeverity.Warning, message, source: "工作区"));
+    }
+
+    private static string? ResolvePrimaryFolderFromCodeWorkspace(CodeWorkspaceDocument? doc)
+    {
+        if (doc is null)
+            return null;
+
+        for (int i = 0; i < doc.Folders.Count; i++)
+        {
+            var candidate = doc.Folders[i].ResolvedPath;
+            if (!string.IsNullOrWhiteSpace(candidate) && Directory.Exists(candidate))
+                return Path.TrimEndingDirectorySeparator(candidate);
+        }
+
+        var parentDir = Path.GetDirectoryName(doc.FilePath);
+        return !string.IsNullOrWhiteSpace(parentDir) && Directory.Exists(parentDir)
+            ? Path.TrimEndingDirectorySeparator(parentDir)
+            : null;
+    }
+
+    /// <summary>
     /// Switches this window's active workspace lease atomically, captures the target workspace identity and
     /// UI/workspace epochs BEFORE any async release, invalidates stale in-flight queries/operations,
     /// releases the previous lease, and re-verifies identity and epochs before committing to the UI.
@@ -95,7 +197,13 @@ public sealed partial class Workbench : IAsyncDisposable
     public Task SwitchWorkspaceAsync(string workspaceRootPath) =>
         SwitchWorkspaceAsync(workspaceRootPath, CancellationToken.None);
 
-    public async Task SwitchWorkspaceAsync(string workspaceRootPath, CancellationToken cancellation)
+    public Task SwitchWorkspaceAsync(string workspaceRootPath, CancellationToken cancellation) =>
+        SwitchWorkspaceCoreAsync(workspaceRootPath, preloadedCodeWorkspace: null, cancellation);
+
+    private async Task SwitchWorkspaceCoreAsync(
+        string workspaceRootPath,
+        CodeWorkspaceDocument? preloadedCodeWorkspace,
+        CancellationToken cancellation)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRootPath);
         cancellation.ThrowIfCancellationRequested();
@@ -103,7 +211,18 @@ public sealed partial class Workbench : IAsyncDisposable
             return;
 
         var fullPath = Path.GetFullPath(workspaceRootPath);
-        var resolvedRoot = WorkbenchCompositionRoot.ResolveWorkspaceRoot(fullPath);
+        CodeWorkspaceDocument? parsedCodeWorkspace = preloadedCodeWorkspace;
+        string? codeWorkspacePrimaryFolder = null;
+        if (IsCodeWorkspaceFile(fullPath) && File.Exists(fullPath))
+        {
+            parsedCodeWorkspace ??= await CodeWorkspaceFile.LoadFromFileAsync(fullPath, cancellation)
+                .ConfigureAwait(false);
+            codeWorkspacePrimaryFolder = ResolvePrimaryFolderFromCodeWorkspace(parsedCodeWorkspace);
+        }
+
+        var resolvedRoot = !string.IsNullOrWhiteSpace(codeWorkspacePrimaryFolder)
+            ? codeWorkspacePrimaryFolder
+            : WorkbenchCompositionRoot.ResolveWorkspaceRoot(fullPath);
 
         WorkspaceLease? previousLease;
         WorkspaceId? targetWorkspaceId;
@@ -176,7 +295,10 @@ public sealed partial class Workbench : IAsyncDisposable
             return;
         }
 
-        var explorerPath = ResolveExplorerPathForWorkspace(fullPath, updatedConfigSnapshot);
+        Volatile.Write(ref activeCodeWorkspace, parsedCodeWorkspace);
+        var explorerPath = !string.IsNullOrWhiteSpace(codeWorkspacePrimaryFolder)
+            ? codeWorkspacePrimaryFolder
+            : ResolveExplorerPathForWorkspace(fullPath, updatedConfigSnapshot);
         NotifyLanguageServicesWorkspaceChanged(targetWorkspaceEpoch);
         OnDebugWorkspaceChanged();
         OnTasksWorkspaceChanged();
@@ -200,6 +322,8 @@ public sealed partial class Workbench : IAsyncDisposable
                 }
 
                 ResetTransientWorkspaceUiStateOnUi();
+                Volatile.Write(ref activeCodeWorkspace, parsedCodeWorkspace);
+                currentCodeWorkspace.Value = parsedCodeWorkspace;
                 ResetWorkspaceTrustBannerForSwitchOnUi();
                 ApplyConfigurationToUiOnUiThread(updatedConfigSnapshot, change: null, forceApplyWindowGlobals: true);
                 RecordWorkspaceOpenedForLifecycle(
@@ -266,6 +390,8 @@ public sealed partial class Workbench : IAsyncDisposable
             CloseSettingsModalOnUi();
             CloseKeybindingsEditorTabOnUi();
             CloseWorkspaceTrustPromptOnUi();
+            ClosePeekViewOnUi(restoreEditorFocus: false);
+            DisposeMarkdownPreviewOnUi();
             CancelAllQuickPicks();
         }
 
@@ -324,7 +450,11 @@ public sealed partial class Workbench : IAsyncDisposable
         startupReadmeAttempted = false;
         navHistoryRevision.Value = navHistoryRevision.Peek() + 1;
         timelineLoading.Value = false;
+        timelineCommitsByHash = new Dictionary<string, AwA.Code.Core.Git.GitCommitSummary>(StringComparer.Ordinal);
         timelineCommits.Value = Array.Empty<AwA.Code.Core.Git.GitCommitSummary>();
+        timelineEntries.Value = Array.Empty<UnifiedTimelineEntry>();
+        CloseMarkdownPreviewOnUi();
+        ClosePeekViewOnUi(restoreEditorFocus: false);
         // Any in-flight Run<T> from the previous workspace was invalidated by the UI epoch bump,
         // so clear busy before starting the new workspace load.
         busy.Value = false;
@@ -381,6 +511,11 @@ public sealed partial class Workbench : IAsyncDisposable
             return;
 
         var fullPath = Path.GetFullPath(path);
+        if (!IsCodeWorkspaceFile(fullPath))
+        {
+            Volatile.Write(ref activeCodeWorkspace, null);
+            currentCodeWorkspace.Value = null;
+        }
         var resolvedRoot = WorkbenchCompositionRoot.ResolveWorkspaceRoot(fullPath);
         RecordWorkspaceOpenedForLifecycle(
             resolvedRoot,

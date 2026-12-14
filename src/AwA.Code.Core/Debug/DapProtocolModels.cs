@@ -446,7 +446,7 @@ public sealed record LaunchConfiguration(
         {
             var argsArray = new JsonArray();
             for (int i = 0; i < Args.Count; i++)
-                argsArray.Add(Args[i]);
+                argsArray.Add((JsonNode?)JsonValue.Create(Args[i]));
             obj["args"] = argsArray;
         }
 

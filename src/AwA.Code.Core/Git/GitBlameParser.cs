@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 
 namespace AwA.Code.Core.Git;
@@ -11,13 +12,30 @@ public static class GitBlameParser
 {
     public const string UncommittedLabel = "未提交的更改";
 
-    private sealed class CommitHeaderState
+    private static readonly SearchValues<char> HexChars = SearchValues.Create("0123456789abcdefABCDEF");
+
+    private sealed class CommitHeaderState(string commitHash, string shortHash, bool isUncommitted)
     {
+        public readonly string CommitHash = commitHash;
+        public readonly string ShortHash = shortHash;
+        public readonly bool IsUncommitted = isUncommitted;
         public string Author = string.Empty;
         public string? AuthorEmail;
         public long AuthorTimeSeconds;
         public string? AuthorTimeZone;
+        public DateTimeOffset CachedAuthorTime = DateTimeOffset.UnixEpoch;
+        public bool AuthorTimeDirty;
         public string Summary = string.Empty;
+
+        public DateTimeOffset GetAuthorTime()
+        {
+            if (AuthorTimeDirty)
+            {
+                CachedAuthorTime = BuildAuthorTime(AuthorTimeSeconds, AuthorTimeZone);
+                AuthorTimeDirty = false;
+            }
+            return CachedAuthorTime;
+        }
     }
 
     public static IReadOnlyList<GitBlameLine> Parse(string porcelainOutput)
@@ -25,44 +43,23 @@ public static class GitBlameParser
         if (string.IsNullOrEmpty(porcelainOutput))
             return Array.Empty<GitBlameLine>();
 
-        var results = new List<GitBlameLine>();
-        var commitCache = new Dictionary<string, CommitHeaderState>(StringComparer.Ordinal);
+        int estimatedLines = Math.Clamp(porcelainOutput.Length / 220, 8, 4096);
+        List<GitBlameLine> results = [with(capacity: estimatedLines)];
+        var commitCache = new Dictionary<string, CommitHeaderState>(16, StringComparer.Ordinal);
+        var commitCacheLookup = commitCache.GetAlternateLookup<ReadOnlySpan<char>>();
 
-        string? currentHash = null;
         int currentFinalLine = 0;
         CommitHeaderState? currentMeta = null;
 
-        var span = porcelainOutput.AsSpan();
-        int pos = 0;
-
-        while (pos < span.Length)
+        foreach (var line in porcelainOutput.AsSpan().EnumerateLines())
         {
-            int lineEnd = span[pos..].IndexOfAny('\r', '\n');
-            ReadOnlySpan<char> line;
-            if (lineEnd < 0)
-            {
-                line = span[pos..];
-                pos = span.Length;
-            }
-            else
-            {
-                line = span.Slice(pos, lineEnd);
-                pos += lineEnd;
-                if (pos < span.Length && span[pos] == '\r')
-                    pos++;
-                if (pos < span.Length && span[pos] == '\n')
-                    pos++;
-            }
-
             // Content line starts with TAB and terminates the current blame record.
-            if (line.Length > 0 && line[0] == '\t')
+            if (!line.IsEmpty && line[0] == '\t')
             {
-                if (currentHash is not null && currentFinalLine > 0)
+                if (currentMeta is not null && currentFinalLine > 0)
                 {
-                    var meta = currentMeta ?? (commitCache.TryGetValue(currentHash, out var cached) ? cached : null);
-                    bool isUncommitted = IsAllZeroHash(currentHash);
-                    string shortHash = currentHash[..Math.Min(7, currentHash.Length)];
-                    DateTimeOffset authorTime = BuildAuthorTime(meta?.AuthorTimeSeconds ?? 0, meta?.AuthorTimeZone);
+                    bool isUncommitted = currentMeta.IsUncommitted;
+                    DateTimeOffset authorTime = currentMeta.GetAuthorTime();
 
                     string author;
                     string? authorEmail;
@@ -76,15 +73,15 @@ public static class GitBlameParser
                     }
                     else
                     {
-                        author = meta?.Author ?? string.Empty;
-                        authorEmail = meta?.AuthorEmail;
-                        summary = meta?.Summary ?? string.Empty;
+                        author = currentMeta.Author;
+                        authorEmail = currentMeta.AuthorEmail;
+                        summary = currentMeta.Summary;
                     }
 
                     results.Add(new GitBlameLine(
                         LineNumber: currentFinalLine,
-                        CommitHash: currentHash,
-                        ShortHash: shortHash,
+                        CommitHash: currentMeta.CommitHash,
+                        ShortHash: currentMeta.ShortHash,
                         Author: author,
                         AuthorEmail: authorEmail,
                         AuthorTime: authorTime,
@@ -92,82 +89,105 @@ public static class GitBlameParser
                         IsUncommitted: isUncommitted));
                 }
 
-                currentHash = null;
                 currentFinalLine = 0;
                 currentMeta = null;
                 continue;
             }
 
             // If we are not currently inside a blame entry, parse the `<hash> <origLine> <finalLine> [<count>]` header.
-            if (currentHash is null)
+            if (currentMeta is null)
             {
-                if (TryParseEntryHeader(line, out var hash, out int finalLine))
+                if (TryParseEntryHeader(line, out var hashSpan, out int finalLine))
                 {
-                    currentHash = hash;
                     currentFinalLine = finalLine;
-                    if (!commitCache.TryGetValue(hash, out currentMeta))
+                    if (!commitCacheLookup.TryGetValue(hashSpan, out currentMeta))
                     {
-                        currentMeta = new CommitHeaderState();
+                        string hash = hashSpan.ToString();
+                        string shortHash = hash[..Math.Min(7, hash.Length)];
+                        currentMeta = new CommitHeaderState(hash, shortHash, IsAllZeroHash(hashSpan));
                         commitCache[hash] = currentMeta;
                     }
                 }
                 continue;
             }
 
-            if (currentMeta is null)
+            if (line.Length < 8)
                 continue;
 
-            if (line.StartsWith("author ", StringComparison.Ordinal))
+            char firstChar = line[0];
+            if (firstChar == 'a')
             {
-                currentMeta.Author = line[7..].ToString();
+                if (line.StartsWith("author ", StringComparison.Ordinal))
+                {
+                    if (!currentMeta.IsUncommitted)
+                    {
+                        var val = line[7..];
+                        if (!currentMeta.Author.AsSpan().SequenceEqual(val))
+                            currentMeta.Author = val.ToString();
+                    }
+                }
+                else if (line.StartsWith("author-mail ", StringComparison.Ordinal))
+                {
+                    if (!currentMeta.IsUncommitted)
+                    {
+                        var normalized = TrimEmailSpan(line[12..]);
+                        if (normalized.IsEmpty)
+                        {
+                            currentMeta.AuthorEmail = null;
+                        }
+                        else if (currentMeta.AuthorEmail is null || !currentMeta.AuthorEmail.AsSpan().SequenceEqual(normalized))
+                        {
+                            currentMeta.AuthorEmail = normalized.ToString();
+                        }
+                    }
+                }
+                else if (line.StartsWith("author-time ", StringComparison.Ordinal))
+                {
+                    if (long.TryParse(line[12..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var unixSec) &&
+                        unixSec != currentMeta.AuthorTimeSeconds)
+                    {
+                        currentMeta.AuthorTimeSeconds = unixSec;
+                        currentMeta.AuthorTimeDirty = true;
+                    }
+                }
+                else if (line.StartsWith("author-tz ", StringComparison.Ordinal))
+                {
+                    var tzSpan = line[10..].Trim();
+                    if (currentMeta.AuthorTimeZone is null || !currentMeta.AuthorTimeZone.AsSpan().SequenceEqual(tzSpan))
+                    {
+                        currentMeta.AuthorTimeZone = tzSpan.ToString();
+                        currentMeta.AuthorTimeDirty = true;
+                    }
+                }
             }
-            else if (line.StartsWith("author-mail ", StringComparison.Ordinal))
+            else if (firstChar == 's' && line.StartsWith("summary ", StringComparison.Ordinal))
             {
-                currentMeta.AuthorEmail = NormalizeEmail(line[12..]);
-            }
-            else if (line.StartsWith("author-time ", StringComparison.Ordinal))
-            {
-                if (long.TryParse(line[12..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var unixSec))
-                    currentMeta.AuthorTimeSeconds = unixSec;
-            }
-            else if (line.StartsWith("author-tz ", StringComparison.Ordinal))
-            {
-                currentMeta.AuthorTimeZone = line[10..].Trim().ToString();
-            }
-            else if (line.StartsWith("summary ", StringComparison.Ordinal))
-            {
-                currentMeta.Summary = line[8..].ToString();
+                if (!currentMeta.IsUncommitted)
+                {
+                    var val = line[8..];
+                    if (!currentMeta.Summary.AsSpan().SequenceEqual(val))
+                        currentMeta.Summary = val.ToString();
+                }
             }
         }
 
         return results;
     }
 
-    internal static bool IsAllZeroHash(ReadOnlySpan<char> hash)
+    internal static bool IsAllZeroHash(ReadOnlySpan<char> hash) =>
+        hash.Length >= 40 && hash.IndexOfAnyExcept('0') < 0;
+
+    private static bool TryParseEntryHeader(ReadOnlySpan<char> line, out ReadOnlySpan<char> hashSpan, out int finalLine)
     {
-        if (hash.Length < 40)
-            return false;
-
-        for (int i = 0; i < hash.Length; i++)
-        {
-            if (hash[i] != '0')
-                return false;
-        }
-
-        return true;
-    }
-
-    private static bool TryParseEntryHeader(ReadOnlySpan<char> line, out string hash, out int finalLine)
-    {
-        hash = string.Empty;
+        hashSpan = default;
         finalLine = 0;
 
         int firstSpace = line.IndexOf(' ');
         if (firstSpace < 40)
             return false;
 
-        var hashSpan = line[..firstSpace];
-        if (!IsHexString(hashSpan))
+        var candidateHash = line[..firstSpace];
+        if (!IsHexString(candidateHash))
             return false;
 
         var rest = line[(firstSpace + 1)..];
@@ -185,31 +205,19 @@ public static class GitBlameParser
         if (!int.TryParse(finalSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out finalLine) || finalLine <= 0)
             return false;
 
-        hash = hashSpan.ToString();
+        hashSpan = candidateHash;
         return true;
     }
 
-    private static bool IsHexString(ReadOnlySpan<char> span)
-    {
-        for (int i = 0; i < span.Length; i++)
-        {
-            char c = span[i];
-            bool isHex = (c is >= '0' and <= '9') ||
-                         (c is >= 'a' and <= 'f') ||
-                         (c is >= 'A' and <= 'F');
-            if (!isHex)
-                return false;
-        }
-        return span.Length > 0;
-    }
+    private static bool IsHexString(ReadOnlySpan<char> span) =>
+        !span.IsEmpty && span.IndexOfAnyExcept(HexChars) < 0;
 
-    private static string? NormalizeEmail(ReadOnlySpan<char> raw)
+    private static ReadOnlySpan<char> TrimEmailSpan(ReadOnlySpan<char> raw)
     {
         var trimmed = raw.Trim();
         if (trimmed.Length >= 2 && trimmed[0] == '<' && trimmed[^1] == '>')
             trimmed = trimmed[1..^1].Trim();
-
-        return trimmed.Length == 0 ? null : trimmed.ToString();
+        return trimmed;
     }
 
     private static DateTimeOffset BuildAuthorTime(long unixSeconds, string? tz)

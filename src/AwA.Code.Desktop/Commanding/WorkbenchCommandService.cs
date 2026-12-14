@@ -89,6 +89,7 @@ internal sealed class WorkbenchCommandService :
         var next = Interlocked.Increment(ref focusEpoch);
         Keybindings.ClearPendingChord(ChordClearReason.FocusChanged);
         owner.UpdatePendingChordHint(null);
+        owner.ClosePeekViewIfSourceTabInactiveOnUi();
         return next;
     }
 
@@ -1626,6 +1627,31 @@ internal sealed class WorkbenchCommandService :
         Keybindings.Register(KeybindingRule.FromRaw(
             owner: builtinOwner,
             rawCommandId: "editor.action.goToReferences",
+            key: "shift+alt+f12",
+            mac: null,
+            win: null,
+            linux: null,
+            when: $"{noOverlay} && editorTextFocus",
+            source: KeybindingSource.Builtin,
+            targetPlatform: Keybindings.HostPlatform));
+
+        Commands.Register(
+            new CoreCommandDescriptor
+            {
+                Id = "editor.action.referenceSearch.trigger",
+                Owner = builtinOwner,
+                Title = "编辑: 速览引用",
+                Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff"),
+            },
+            async ctx =>
+            {
+                if (!ctx.IsStillValid(out _))
+                    return false;
+                return await owner.PeekReferencesOnTargetTabFromCommandAsync(ctx.Invocation.Target, ctx.CancellationToken).ConfigureAwait(false);
+            });
+        Keybindings.Register(KeybindingRule.FromRaw(
+            owner: builtinOwner,
+            rawCommandId: "editor.action.referenceSearch.trigger",
             key: "shift+f12",
             mac: null,
             win: null,
@@ -2416,6 +2442,38 @@ internal sealed class WorkbenchCommandService :
             enablement: editorWriteEnablement,
             requiresWrite: true);
 
+        // Wave 20: Live Markdown Preview & Multi-Root `.code-workspace` File Support.
+        RegisterUi(
+            "markdown.showPreviewToSide",
+            "Markdown: 打开侧边预览",
+            ctx => owner.OpenMarkdownPreviewFromCommandOnUi(ctx.Invocation.Target, toSide: true),
+            enablement: editorReadEnablement,
+            keybinding: "primary+k v",
+            keyWhen: $"{noOverlay} && activeEditor && !activeEditorIsDiff && editorLangId == 'markdown'");
+
+        RegisterUi(
+            "markdown.showPreview",
+            "Markdown: 打开预览",
+            ctx => owner.OpenMarkdownPreviewFromCommandOnUi(ctx.Invocation.Target, toSide: false),
+            enablement: editorReadEnablement,
+            keybinding: "primary+shift+v",
+            keyWhen: $"{noOverlay} && activeEditor && !activeEditorIsDiff && editorLangId == 'markdown'");
+
+        Commands.Register(
+            new CoreCommandDescriptor
+            {
+                Id = "workbench.action.openWorkspaceFile",
+                Owner = builtinOwner,
+                Title = "文件: 打开工作区文件 (.code-workspace)...",
+            },
+            async ctx =>
+            {
+                if (!ctx.IsStillValid(out _))
+                    return null;
+                return await owner.OpenCodeWorkspaceFileFromCommandAsync(ctx.Invocation.Arguments, ctx.CancellationToken)
+                    .ConfigureAwait(false);
+            });
+
         // Built-in editor/context menu items (grouped cleanly alongside any extension-contributed menus).
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "undo",
@@ -2451,8 +2509,11 @@ internal sealed class WorkbenchCommandService :
             builtinOwner, MenuIds.EditorContext, "editor.action.revealDeclaration",
             group: "2_navigation@6", when: "editorTextFocus", labelOverride: "转到声明"));
         Menus.RegisterItem(MenuContribution.ForCommand(
+            builtinOwner, MenuIds.EditorContext, "editor.action.referenceSearch.trigger",
+            group: "2_navigation@7", when: "editorTextFocus", labelOverride: "速览引用"));
+        Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.action.goToReferences",
-            group: "2_navigation@7", when: "editorTextFocus", labelOverride: "查找所有引用"));
+            group: "2_navigation@8", when: "editorTextFocus", labelOverride: "查找所有引用"));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "workbench.action.files.save",
             group: "8_file@1", when: "editorTextFocus && !editorReadonly", labelOverride: "保存"));

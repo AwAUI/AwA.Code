@@ -255,7 +255,7 @@ public sealed partial class Workbench
     private void PersistUserDoubleSettingFromShellOnUi(string key, double value)
     {
         var capturedUiEpoch = uiDispatcher.CurrentEpoch;
-        var jsonVal = JsonSerializer.SerializeToElement(value);
+        var jsonVal = AotJson.Element(value);
         Tasks.Run(
             DiagnosticCategories.Workspace,
             $"shell.persist.{key}",
@@ -281,7 +281,7 @@ public sealed partial class Workbench
     private void PersistUserSettingFromShellOnUi(string key, string value, string? successToastMessage = null)
     {
         var capturedUiEpoch = uiDispatcher.CurrentEpoch;
-        var jsonVal = JsonSerializer.SerializeToElement(value);
+        var jsonVal = AotJson.Element(value);
         Tasks.Run(
             DiagnosticCategories.Workspace,
             $"manage_menu.persist.{key}",

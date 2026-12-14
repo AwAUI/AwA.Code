@@ -1,0 +1,269 @@
+using System.Buffers;
+using System.Collections;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using AwA.Code.Core.Extensions;
+using AwA.Code.Core.Recovery;
+
+namespace AwA.Code.Core.Foundation;
+
+/// <summary>
+/// Native AOT-safe, zero-reflection <see cref="JsonElement"/> and <see cref="Utf8JsonWriter"/> helpers.
+/// Eliminates reflection-based <see cref="JsonSerializer.SerializeToElement{TValue}(TValue, JsonSerializerOptions?)"/>
+/// across <c>AwA.Code.Core</c> and <c>AwA.Code.Desktop</c>.
+/// </summary>
+public static class AotJson
+{
+    public static readonly JsonElement NullElement = ParseStatic("null");
+    private static readonly JsonElement TrueElement = ParseStatic("true");
+    private static readonly JsonElement FalseElement = ParseStatic("false");
+
+    public static JsonElement Element(bool value) => value ? TrueElement : FalseElement;
+
+    public static JsonElement Element(int value) =>
+        WriteElement(writer => writer.WriteNumberValue(value));
+
+    public static JsonElement Element(long value) =>
+        WriteElement(writer => writer.WriteNumberValue(value));
+
+    public static JsonElement Element(double value) =>
+        WriteElement(writer => writer.WriteNumberValue(value));
+
+    public static JsonElement Element(float value) =>
+        WriteElement(writer => writer.WriteNumberValue(value));
+
+    public static JsonElement Element(decimal value) =>
+        WriteElement(writer => writer.WriteNumberValue(value));
+
+    public static JsonElement Element(string? value) =>
+        value is null ? NullElement : WriteElement(writer => writer.WriteStringValue(value));
+
+    public static JsonElement Element(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Undefined ? NullElement : value.Clone();
+
+    public static JsonElement Element(JsonNode? node) =>
+        node is null ? NullElement : WriteElement(writer => node.WriteTo(writer));
+
+    public static JsonElement Element(IReadOnlyList<string>? values)
+    {
+        if (values is null)
+            return NullElement;
+
+        return WriteElement(writer =>
+        {
+            writer.WriteStartArray();
+            for (int i = 0; i < values.Count; i++)
+            {
+                if (values[i] is { } item)
+                    writer.WriteStringValue(item);
+                else
+                    writer.WriteNullValue();
+            }
+            writer.WriteEndArray();
+        });
+    }
+
+    public static JsonElement ElementFromObject(object? value) => value switch
+    {
+        null => NullElement,
+        bool b => Element(b),
+        JsonElement el => Element(el),
+        _ => WriteElement(writer => WriteValue(writer, value)),
+    };
+
+    public static void WriteValue(Utf8JsonWriter writer, object? value)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+
+        switch (value)
+        {
+            case null:
+                writer.WriteNullValue();
+                return;
+            case JsonElement el:
+                if (el.ValueKind == JsonValueKind.Undefined)
+                    writer.WriteNullValue();
+                else
+                    el.WriteTo(writer);
+                return;
+            case JsonDocument doc:
+                doc.RootElement.WriteTo(writer);
+                return;
+            case JsonNode node:
+                node.WriteTo(writer);
+                return;
+            case string s:
+                writer.WriteStringValue(s);
+                return;
+            case bool b:
+                writer.WriteBooleanValue(b);
+                return;
+            case int i:
+                writer.WriteNumberValue(i);
+                return;
+            case long l:
+                writer.WriteNumberValue(l);
+                return;
+            case double d:
+                writer.WriteNumberValue(d);
+                return;
+            case float f:
+                writer.WriteNumberValue(f);
+                return;
+            case decimal m:
+                writer.WriteNumberValue(m);
+                return;
+            case short s16:
+                writer.WriteNumberValue(s16);
+                return;
+            case ushort u16:
+                writer.WriteNumberValue(u16);
+                return;
+            case uint u32:
+                writer.WriteNumberValue(u32);
+                return;
+            case ulong u64:
+                writer.WriteNumberValue(u64);
+                return;
+            case byte b8:
+                writer.WriteNumberValue(b8);
+                return;
+            case sbyte sb8:
+                writer.WriteNumberValue(sb8);
+                return;
+            case Uri uri:
+                writer.WriteStringValue(uri.AbsoluteUri);
+                return;
+            case IReadOnlyDictionary<string, JsonElement> dictEl:
+                writer.WriteStartObject();
+                foreach (var kv in dictEl)
+                {
+                    writer.WritePropertyName(kv.Key);
+                    if (kv.Value.ValueKind == JsonValueKind.Undefined)
+                        writer.WriteNullValue();
+                    else
+                        kv.Value.WriteTo(writer);
+                }
+                writer.WriteEndObject();
+                return;
+            case IReadOnlyDictionary<string, string?> dictStr:
+                writer.WriteStartObject();
+                foreach (var kv in dictStr)
+                {
+                    if (kv.Value is not null)
+                        writer.WriteString(kv.Key, kv.Value);
+                    else
+                        writer.WriteNull(kv.Key);
+                }
+                writer.WriteEndObject();
+                return;
+            case IReadOnlyDictionary<string, bool> dictBool:
+                writer.WriteStartObject();
+                foreach (var kv in dictBool)
+                    writer.WriteBoolean(kv.Key, kv.Value);
+                writer.WriteEndObject();
+                return;
+            case IReadOnlyDictionary<string, int> dictInt:
+                writer.WriteStartObject();
+                foreach (var kv in dictInt)
+                    writer.WriteNumber(kv.Key, kv.Value);
+                writer.WriteEndObject();
+                return;
+            case IReadOnlyDictionary<string, object?> dictObj:
+                writer.WriteStartObject();
+                foreach (var kv in dictObj)
+                {
+                    writer.WritePropertyName(kv.Key);
+                    WriteValue(writer, kv.Value);
+                }
+                writer.WriteEndObject();
+                return;
+            case IDictionary<string, object?> mutDictObj:
+                writer.WriteStartObject();
+                foreach (var kv in mutDictObj)
+                {
+                    writer.WritePropertyName(kv.Key);
+                    WriteValue(writer, kv.Value);
+                }
+                writer.WriteEndObject();
+                return;
+            case IDictionary nonGenericDict:
+                writer.WriteStartObject();
+                foreach (DictionaryEntry entry in nonGenericDict)
+                {
+                    writer.WritePropertyName(entry.Key?.ToString() ?? string.Empty);
+                    WriteValue(writer, entry.Value);
+                }
+                writer.WriteEndObject();
+                return;
+            case IReadOnlyList<string?> strList:
+                writer.WriteStartArray();
+                for (int i = 0; i < strList.Count; i++)
+                {
+                    if (strList[i] is { } item)
+                        writer.WriteStringValue(item);
+                    else
+                        writer.WriteNullValue();
+                }
+                writer.WriteEndArray();
+                return;
+            case IReadOnlyList<int> intList:
+                writer.WriteStartArray();
+                for (int i = 0; i < intList.Count; i++)
+                    writer.WriteNumberValue(intList[i]);
+                writer.WriteEndArray();
+                return;
+            case IReadOnlyList<JsonElement> elList:
+                writer.WriteStartArray();
+                for (int i = 0; i < elList.Count; i++)
+                {
+                    if (elList[i].ValueKind == JsonValueKind.Undefined)
+                        writer.WriteNullValue();
+                    else
+                        elList[i].WriteTo(writer);
+                }
+                writer.WriteEndArray();
+                return;
+            case IEnumerable seq:
+                writer.WriteStartArray();
+                foreach (var item in seq)
+                    WriteValue(writer, item);
+                writer.WriteEndArray();
+                return;
+            default:
+                throw new NotSupportedException(
+                    $"Unsupported value type '{value.GetType().FullName}' for Native AOT JSON serialization.");
+        }
+    }
+
+    public static JsonElement WriteElement(Action<Utf8JsonWriter> write)
+    {
+        ArgumentNullException.ThrowIfNull(write);
+        var buffer = new ArrayBufferWriter<byte>(64);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            write(writer);
+        }
+        using var doc = JsonDocument.Parse(buffer.WrittenMemory);
+        return doc.RootElement.Clone();
+    }
+
+    private static JsonElement ParseStatic(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+}
+
+[JsonSourceGenerationOptions(
+    JsonSerializerDefaults.Web,
+    WriteIndented = true)]
+[JsonSerializable(typeof(ProfileStateDocument))]
+[JsonSerializable(typeof(PersistedExtensionRecord))]
+[JsonSerializable(typeof(PersistedRollbackRecord))]
+[JsonSerializable(typeof(ExtensionManifestInfo))]
+[JsonSerializable(typeof(WorkspaceRecoveryManifest))]
+[JsonSerializable(typeof(DraftBackupRecord))]
+[JsonSerializable(typeof(WorkspaceChromeSnapshot))]
+internal sealed partial class AwACodeCoreJsonContext : JsonSerializerContext;

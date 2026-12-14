@@ -105,7 +105,8 @@ public static class LayoutSizeSolver
                 Sashes: ImmutableArray<LayoutSashPlacement>.Empty);
         }
 
-        var minCache = new Dictionary<LayoutNode, LayoutSize>(ReferenceEqualityComparer.Instance);
+        int leafCount = Math.Max(1, state.Groups.Count);
+        var minCache = new Dictionary<LayoutNode, LayoutSize>((leafCount * 2) - 1, ReferenceEqualityComparer.Instance);
         var rootMin = ComputeMinimumSizeCore(state.Root, effectiveOptions, minCache);
 
         if (width + FitEpsilon < rootMin.Width || height + FitEpsilon < rootMin.Height)
@@ -124,8 +125,8 @@ public static class LayoutSizeSolver
         }
 
         var leavesBuilder = ImmutableDictionary.CreateBuilder<string, LayoutRect>(StringComparer.Ordinal);
-        var sashesBuilder = ImmutableArray.CreateBuilder<LayoutSashPlacement>();
-        DistributeTopDown(state.Root, fullRect, effectiveOptions, minCache, leavesBuilder, sashesBuilder);
+        List<LayoutSashPlacement> sashes = [with(capacity: Math.Max(0, leafCount - 1))];
+        _ = DistributeTopDown(state.Root, fullRect, effectiveOptions, minCache, leavesBuilder, sashes);
 
         return new LayoutSolveResult(
             ContainerBounds: sanitizedBounds,
@@ -133,7 +134,7 @@ public static class LayoutSizeSolver
             DegradedToActiveLeaf: false,
             IsMaximizedProjection: false,
             LeafRects: leavesBuilder.ToImmutable(),
-            Sashes: sashesBuilder.ToImmutable());
+            Sashes: sashes);
     }
 
     internal static bool TryComputeFeasibleShareRange(
@@ -151,7 +152,7 @@ public static class LayoutSizeSolver
         if (solved.DegradedToActiveLeaf || solved.IsMaximizedProjection)
             return false;
 
-        var minCache = new Dictionary<LayoutNode, LayoutSize>(ReferenceEqualityComparer.Instance);
+        var minCache = new Dictionary<LayoutNode, LayoutSize>(Math.Max(1, (state.Groups.Count * 2) - 1), ReferenceEqualityComparer.Instance);
         ComputeMinimumSizeCore(state.Root, options, minCache);
 
         double width = double.IsFinite(bounds.Width) ? Math.Max(0.0, bounds.Width) : 0.0;
@@ -222,7 +223,6 @@ public static class LayoutSizeSolver
                 ComputeMinimumSizeCore(split.First, options, cache),
                 ComputeMinimumSizeCore(split.Second, options, cache),
                 options.SashThickness),
-            _ => throw new InvalidOperationException($"Unsupported layout node type: {node.GetType().Name}."),
         };
 
         cache[node] = size;
@@ -240,37 +240,50 @@ public static class LayoutSizeSolver
             : new LayoutSize(Math.Max(first.Width, second.Width), first.Height + sashThickness + second.Height);
     }
 
-    private static void DistributeTopDown(
+    private static int DistributeTopDown(
         LayoutNode node,
         LayoutRect rect,
         LayoutSizeOptions options,
         Dictionary<LayoutNode, LayoutSize> minCache,
         ImmutableDictionary<string, LayoutRect>.Builder leaves,
-        ImmutableArray<LayoutSashPlacement>.Builder sashes)
-    {
-        switch (node)
+        List<LayoutSashPlacement> sashes) =>
+        node switch
         {
-            case LeafLayoutNode leaf:
-                leaves[leaf.GroupId] = rect;
-                return;
+            LeafLayoutNode leaf => AssignLeafRect(leaf, rect, leaves),
+            SplitLayoutNode split => DistributeSplitTopDown(split, rect, options, minCache, leaves, sashes),
+        };
 
-            case SplitLayoutNode split:
-                var minFirst = minCache[split.First];
-                var minSecond = minCache[split.Second];
-                var (firstRect, sashRect, secondRect, effectiveShare) =
-                    SplitRect(rect, split, minFirst, minSecond, options.SashThickness);
+    private static int AssignLeafRect(
+        LeafLayoutNode leaf,
+        LayoutRect rect,
+        ImmutableDictionary<string, LayoutRect>.Builder leaves)
+    {
+        leaves[leaf.GroupId] = rect;
+        return 1;
+    }
 
-                sashes.Add(new LayoutSashPlacement(
-                    split.SplitId,
-                    split.Axis,
-                    sashRect,
-                    effectiveShare,
-                    split.FirstShare));
+    private static int DistributeSplitTopDown(
+        SplitLayoutNode split,
+        LayoutRect rect,
+        LayoutSizeOptions options,
+        Dictionary<LayoutNode, LayoutSize> minCache,
+        ImmutableDictionary<string, LayoutRect>.Builder leaves,
+        List<LayoutSashPlacement> sashes)
+    {
+        var minFirst = minCache[split.First];
+        var minSecond = minCache[split.Second];
+        var (firstRect, sashRect, secondRect, effectiveShare) =
+            SplitRect(rect, split, minFirst, minSecond, options.SashThickness);
 
-                DistributeTopDown(split.First, firstRect, options, minCache, leaves, sashes);
-                DistributeTopDown(split.Second, secondRect, options, minCache, leaves, sashes);
-                return;
-        }
+        sashes.Add(new LayoutSashPlacement(
+            split.SplitId,
+            split.Axis,
+            sashRect,
+            effectiveShare,
+            split.FirstShare));
+
+        return DistributeTopDown(split.First, firstRect, options, minCache, leaves, sashes)
+            + DistributeTopDown(split.Second, secondRect, options, minCache, leaves, sashes);
     }
 
     private static (LayoutRect First, LayoutRect Sash, LayoutRect Second, double EffectiveShare) SplitRect(

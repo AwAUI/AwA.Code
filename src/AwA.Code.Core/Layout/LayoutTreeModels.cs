@@ -26,7 +26,7 @@ public enum EditorInputKind
     Custom = 2,
 }
 
-public abstract record LayoutNode
+public closed record class LayoutNode
 {
     private protected LayoutNode()
     {
@@ -36,21 +36,18 @@ public abstract record LayoutNode
     {
         LeafLayoutNode => 1,
         SplitLayoutNode split => 1 + Math.Max(split.First.GetDepth(), split.Second.GetDepth()),
-        _ => 1,
     };
 
     public int CountLeaves() => this switch
     {
         LeafLayoutNode => 1,
         SplitLayoutNode split => split.First.CountLeaves() + split.Second.CountLeaves(),
-        _ => 0,
     };
 
     public string GetFirstLeafGroupId() => this switch
     {
         LeafLayoutNode leaf => leaf.GroupId,
         SplitLayoutNode split => split.First.GetFirstLeafGroupId(),
-        _ => throw new InvalidOperationException("Unsupported layout node type."),
     };
 
     public void CollectLeafGroupIds(ICollection<string> target)
@@ -79,26 +76,24 @@ public abstract record LayoutNode
         }
     }
 
-    public SplitLayoutNode? FindSplit(string splitId)
+    public SplitLayoutNode? FindSplit(string splitId) => this switch
     {
-        if (this is not SplitLayoutNode split)
-            return null;
-        if (string.Equals(split.SplitId, splitId, StringComparison.Ordinal))
-            return split;
-        return split.First.FindSplit(splitId) ?? split.Second.FindSplit(splitId);
-    }
+        LeafLayoutNode => null,
+        SplitLayoutNode split => string.Equals(split.SplitId, splitId, StringComparison.Ordinal)
+            ? split
+            : split.First.FindSplit(splitId) ?? split.Second.FindSplit(splitId),
+    };
 
     public bool ContainsGroup(string groupId) => this switch
     {
         LeafLayoutNode leaf => string.Equals(leaf.GroupId, groupId, StringComparison.Ordinal),
         SplitLayoutNode split => split.First.ContainsGroup(groupId) || split.Second.ContainsGroup(groupId),
-        _ => false,
     };
 }
 
-public sealed record LeafLayoutNode(string GroupId) : LayoutNode;
+public sealed record class LeafLayoutNode(string GroupId) : LayoutNode;
 
-public sealed record SplitLayoutNode(
+public sealed record class SplitLayoutNode(
     string SplitId,
     SplitAxis Axis,
     double FirstShare,
@@ -309,7 +304,7 @@ public sealed record EditorGridState(
 
     public IReadOnlyList<string> GetLeafGroupIds()
     {
-        var leaves = new List<string>();
+        List<string> leaves = [with(capacity: Groups.Count)];
         Root.CollectLeafGroupIds(leaves);
         return leaves;
     }

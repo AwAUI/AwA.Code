@@ -7,6 +7,7 @@ using AwA.Code.Core.Commands;
 using AwA.Code.Core.Editing;
 using AwA.Code.Core.Extensions;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Workspace;
 using AwA.Code.Desktop.Commanding;
 using AwA.Code.Desktop.LanguageFeatures;
 using AwAUI;
@@ -60,6 +61,7 @@ public sealed partial class Workbench
                 {
                     if (uiDispatcher.CheckAccess())
                         CloseEditorContextMenu(restoreFocus: false);
+                    DisposePeekPreviewDocumentsOnTeardown();
                     created.Dispose();
                 }, "command_service");
                 Volatile.Write(ref commandService, created);
@@ -372,6 +374,7 @@ public sealed partial class Workbench
 
         CloseManageMenuOnUi();
         CloseExplorerOrTabContextMenuOnUi();
+        ClosePeekViewOnUi(restoreEditorFocus: false);
         targetTab.View?.HideSuggest();
         targetTab.View?.HideHover();
         // Capture live selection state on target view without modifying it.
@@ -547,6 +550,38 @@ public sealed partial class Workbench
             return;
         }
 
+        if (IsPeekViewOpenOnUi)
+        {
+            switch (e.PhysicalKey)
+            {
+                case PhysicalKey.Escape:
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    ClosePeekViewOnUi(restoreEditorFocus: true);
+                    return;
+                case PhysicalKey.ArrowDown:
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    StepPeekItemOnUi(+1);
+                    return;
+                case PhysicalKey.ArrowUp:
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    StepPeekItemOnUi(-1);
+                    return;
+                case PhysicalKey.F4:
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    StepPeekItemOnUi((e.Modifiers & KeyModifiers.Shift) != 0 ? -1 : +1);
+                    return;
+                case PhysicalKey.Enter:
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    TriggerConfirmPeekSelectionFromUi();
+                    return;
+            }
+        }
+
         if (DesktopKeyMapper.IsImeOrDeadKey(e) || IsImeComposingOnUi())
         {
             CommandService.Keybindings.ClearPendingChord(ChordClearReason.ImeStarted);
@@ -660,6 +695,7 @@ public sealed partial class Workbench
             [ContextKeyNames.SideBarVisible] = sidebar.Peek() is not null,
             [ContextKeyNames.ActiveEditorGroupCount] = GroupCount,
             [ContextKeyNames.HasDirtyFiles] = tabs.Peek().DistinctBy(t => t.Session).Any(t => !t.Session.IsDisposed && t.Document.Dirty),
+            ["referenceSearchVisible"] = IsPeekViewOpenOnUi,
             ["config.editor.wordWrap"] = wrap.Peek() ? "on" : "off",
             ["config.editor.minimap.enabled"] = minimap.Peek(),
         };
@@ -898,6 +934,7 @@ public sealed partial class Workbench
     internal void OpenCommandPaletteOnUi()
     {
         CloseEditorContextMenu(restoreFocus: false);
+        ClosePeekViewOnUi(restoreEditorFocus: false);
         current.Peek()?.View?.HideSuggest();
         current.Peek()?.View?.HideHover();
         // Capture context BEFORE flipping palette=true so command palette shortcut display
@@ -1009,7 +1046,8 @@ public sealed partial class Workbench
         if (ResolveTabForTargetOnUi(target) is not { } tab ||
             comparison.Peek()?.Tab == tab ||
             IsTabReadOnlyOnUi(tab) ||
-            ShouldSuppressSuggestOnUi())
+            ShouldSuppressSuggestOnUi() ||
+            IsPeekViewOpenOnUi)
         {
             return;
         }
@@ -1115,15 +1153,8 @@ public sealed partial class Workbench
         var links = await fallbackProvider.ProvideDefinitionAsync(info.Tab.Session.Buffer, targetPos, cancellation).ConfigureAwait(false);
         if (links.Count > 0)
         {
-            var sel = links[0].TargetSelectionRange;
-            return await NavigateToLocationTargetAsync(
-                info.Uri,
-                links[0].TargetUri,
-                sel.StartLineNumber,
-                sel.StartColumn,
-                sel.EndLineNumber,
-                sel.EndColumn,
-                cancellation).ConfigureAwait(false);
+            return await NavigateOrPeekWorkspaceLinksFromCommandAsync(info.Tab, info.Uri, targetPos, "定义", links, cancellation)
+                .ConfigureAwait(false);
         }
 
         return await NavigateToLspDefinitionAsync(info.Uri, info.Line, info.Column, cancellation).ConfigureAwait(false);
@@ -1137,25 +1168,21 @@ public sealed partial class Workbench
         {
             if (ResolveTabForTargetOnUi(target) is not { } tab ||
                 comparison.Peek()?.Tab == tab ||
-                tab.Session.IsDisposed)
+                tab.Session.IsDisposed ||
+                tab.Session.Buffer.IsDisposed)
             {
-                return ((EditorTab Tab, CodeEditor? Editor, EditorHoverAndNavigationRegistration? Registration, TextPosition Position)?)null;
+                return ((EditorTab Tab, EditorHoverAndNavigationRegistration? Registration, TextPosition Position)?)null;
             }
 
             var pos = tab.View?.GetPosition()
                 ?? (tab.Selections.Count > 0
                     ? new TextPosition(tab.Selections[0].PositionLineNumber, tab.Selections[0].PositionColumn)
                     : new TextPosition(1, 1));
-            return (tab, tab.View, tab.HoverAndNavigation, pos);
+            return (tab, tab.HoverAndNavigation, pos);
         }, cancellation).ConfigureAwait(false);
 
         if (captured is not { } info)
             return false;
-
-        if (info.Editor is { } editor)
-        {
-            await InvokeOnUiAsync(() => editor.GoToDefinitionAsync(peek: true), cancellation).ConfigureAwait(false);
-        }
 
         var defProvider = info.Registration is { IsDisposed: false } reg
             ? reg.DefinitionProvider
@@ -1164,9 +1191,129 @@ public sealed partial class Workbench
         if (links.Count == 0)
             return false;
 
-        var word = WorkspaceSymbolNavigationAnalyzer.TryExtractWordAtPosition(info.Tab.Session.Buffer, info.Position)?.Word;
         var locations = links.Select(static l => l.ToLanguageClientLocation()).ToArray();
-        await ShowReferencesInPanelAsync(string.IsNullOrWhiteSpace(word) ? "定义" : word, locations, cancellation).ConfigureAwait(false);
+        await InvokeOnUiAsync(() =>
+        {
+            if (info.Tab.Session.IsDisposed || info.Tab.Session.Buffer.IsDisposed)
+                return false;
+            var word = WorkspaceSymbolNavigationAnalyzer.TryExtractWordAtPosition(info.Tab.Session.Buffer, info.Position)?.Word;
+            OpenPeekViewOnUi(
+                info.Tab,
+                info.Position,
+                "定义",
+                string.IsNullOrWhiteSpace(word) ? "定义" : word,
+                locations);
+            return true;
+        }, cancellation).ConfigureAwait(false);
+        return true;
+    }
+
+    internal async Task<bool> PeekReferencesOnTargetTabFromCommandAsync(
+        CommandTarget? target,
+        CancellationToken cancellation)
+    {
+        var captured = await InvokeOnUiAsync(() =>
+        {
+            if (ResolveTabForTargetOnUi(target) is not { } tab ||
+                comparison.Peek()?.Tab == tab ||
+                tab.Session.IsDisposed ||
+                tab.Session.Buffer.IsDisposed)
+            {
+                return ((EditorTab Tab, EditorHoverAndNavigationRegistration? Registration, TextPosition Position)?)null;
+            }
+
+            var pos = tab.View?.GetPosition()
+                ?? (tab.Selections.Count > 0
+                    ? new TextPosition(tab.Selections[0].PositionLineNumber, tab.Selections[0].PositionColumn)
+                    : new TextPosition(1, 1));
+            return (tab, tab.HoverAndNavigation, pos);
+        }, cancellation).ConfigureAwait(false);
+
+        if (captured is not { } info)
+            return false;
+
+        var refProvider = info.Registration is { IsDisposed: false } reg
+            ? reg.ReferenceProvider
+            : new WorkspaceReferenceProvider(this);
+        var locations = await refProvider.ProvideReferencesAsync(
+            info.Tab.Session.Buffer,
+            info.Position,
+            includeDeclaration: true,
+            ct: cancellation).ConfigureAwait(false);
+
+        if (locations.Count == 0)
+            return false;
+
+        await InvokeOnUiAsync(() =>
+        {
+            if (info.Tab.Session.IsDisposed || info.Tab.Session.Buffer.IsDisposed)
+                return false;
+            var word = WorkspaceSymbolNavigationAnalyzer.TryExtractWordAtPosition(info.Tab.Session.Buffer, info.Position)?.Word;
+            OpenPeekViewOnUi(
+                info.Tab,
+                info.Position,
+                "引用",
+                string.IsNullOrWhiteSpace(word) ? "引用" : word,
+                locations);
+            return true;
+        }, cancellation).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task<bool> NavigateOrPeekWorkspaceLinksFromCommandAsync(
+        EditorTab tab,
+        Uri requestingUri,
+        TextPosition anchorPos,
+        string kindLabel,
+        IReadOnlyList<WorkspaceLocationLink> links,
+        CancellationToken cancellation)
+    {
+        if (links.Count == 0 || tab.Session.IsDisposed)
+            return false;
+
+        var unique = new List<WorkspaceLocationLink>(links.Count);
+        var seen = new HashSet<(string FileKey, int StartLine, int StartCol)>();
+        for (int i = 0; i < links.Count; i++)
+        {
+            var l = links[i];
+            if (l?.TargetUri is null)
+                continue;
+            var sel = l.TargetSelectionRange;
+            var key = BuildPeekFileKey(l.TargetUri, l.TargetUri.OriginalString);
+            if (seen.Add((key, Math.Max(1, sel.StartLineNumber), Math.Max(1, sel.StartColumn))))
+                unique.Add(l);
+        }
+
+        if (unique.Count == 0)
+            return false;
+
+        if (unique.Count == 1)
+        {
+            var sel = unique[0].TargetSelectionRange;
+            return await NavigateToLocationTargetAsync(
+                requestingUri,
+                unique[0].TargetUri,
+                sel.StartLineNumber,
+                sel.StartColumn,
+                sel.EndLineNumber,
+                sel.EndColumn,
+                cancellation).ConfigureAwait(false);
+        }
+
+        var locations = unique.Select(static l => l.ToLanguageClientLocation()).ToArray();
+        await InvokeOnUiAsync(() =>
+        {
+            if (tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed)
+                return false;
+            var word = WorkspaceSymbolNavigationAnalyzer.TryExtractWordAtPosition(tab.Session.Buffer, anchorPos)?.Word;
+            OpenPeekViewOnUi(
+                tab,
+                anchorPos,
+                kindLabel,
+                string.IsNullOrWhiteSpace(word) ? kindLabel : word,
+                locations);
+            return true;
+        }, cancellation).ConfigureAwait(false);
         return true;
     }
 
@@ -1200,15 +1347,8 @@ public sealed partial class Workbench
         var links = await provider.ProvideTypeDefinitionAsync(info.Tab.Session.Buffer, targetPos, cancellation).ConfigureAwait(false);
         if (links.Count > 0)
         {
-            var sel = links[0].TargetSelectionRange;
-            return await NavigateToLocationTargetAsync(
-                info.Uri,
-                links[0].TargetUri,
-                sel.StartLineNumber,
-                sel.StartColumn,
-                sel.EndLineNumber,
-                sel.EndColumn,
-                cancellation).ConfigureAwait(false);
+            return await NavigateOrPeekWorkspaceLinksFromCommandAsync(info.Tab, info.Uri, targetPos, "类型定义", links, cancellation)
+                .ConfigureAwait(false);
         }
 
         return await NavigateToLspTypeDefinitionAsync(info.Uri, info.Line, info.Column, cancellation).ConfigureAwait(false);
@@ -1244,15 +1384,8 @@ public sealed partial class Workbench
         var links = await provider.ProvideImplementationAsync(info.Tab.Session.Buffer, targetPos, cancellation).ConfigureAwait(false);
         if (links.Count > 0)
         {
-            var sel = links[0].TargetSelectionRange;
-            return await NavigateToLocationTargetAsync(
-                info.Uri,
-                links[0].TargetUri,
-                sel.StartLineNumber,
-                sel.StartColumn,
-                sel.EndLineNumber,
-                sel.EndColumn,
-                cancellation).ConfigureAwait(false);
+            return await NavigateOrPeekWorkspaceLinksFromCommandAsync(info.Tab, info.Uri, targetPos, "实现", links, cancellation)
+                .ConfigureAwait(false);
         }
 
         return await NavigateToLspImplementationAsync(info.Uri, info.Line, info.Column, cancellation).ConfigureAwait(false);
@@ -1288,15 +1421,8 @@ public sealed partial class Workbench
         var links = await provider.ProvideDeclarationAsync(info.Tab.Session.Buffer, targetPos, cancellation).ConfigureAwait(false);
         if (links.Count > 0)
         {
-            var sel = links[0].TargetSelectionRange;
-            return await NavigateToLocationTargetAsync(
-                info.Uri,
-                links[0].TargetUri,
-                sel.StartLineNumber,
-                sel.StartColumn,
-                sel.EndLineNumber,
-                sel.EndColumn,
-                cancellation).ConfigureAwait(false);
+            return await NavigateOrPeekWorkspaceLinksFromCommandAsync(info.Tab, info.Uri, targetPos, "声明", links, cancellation)
+                .ConfigureAwait(false);
         }
 
         return await NavigateToLspDeclarationAsync(info.Uri, info.Line, info.Column, cancellation).ConfigureAwait(false);
@@ -1367,6 +1493,70 @@ public sealed partial class Workbench
             Compare(tab);
     }
 
+    internal bool OpenMarkdownPreviewFromCommandOnUi(CommandTarget? target, bool toSide)
+    {
+        if (ResolveTabForTargetOnUi(target) is not { } tab ||
+            tab.Session.IsDisposed ||
+            comparison.Peek()?.Tab == tab)
+        {
+            return false;
+        }
+
+        if (gitDiff.Peek() is not null)
+            CloseGitDiff();
+
+        return OpenMarkdownPreviewOnUi(tab, toSide);
+    }
+
+    internal async Task<CodeWorkspaceDocument?> OpenCodeWorkspaceFileFromCommandAsync(
+        IReadOnlyList<object?>? arguments,
+        CancellationToken cancellation)
+    {
+        if (arguments is { Count: > 0 } args)
+        {
+            string? explicitPath = args[0] switch
+            {
+                string s => s,
+                Uri u when u.IsFile => u.LocalPath,
+                JsonElement je when je.ValueKind == JsonValueKind.String => je.GetString(),
+                _ => null,
+            };
+            if (!string.IsNullOrWhiteSpace(explicitPath))
+                return await OpenCodeWorkspaceFileAsync(explicitPath, cancellation).ConfigureAwait(false);
+        }
+
+        var storage = uiDispatcher.CheckAccess()
+            ? Root?.StorageProvider
+            : uiDispatcher.IsAlive
+                ? await InvokeOnUiAsync(() => Root?.StorageProvider, cancellation).ConfigureAwait(false)
+                : null;
+
+        if (storage is not null)
+        {
+            var picker = new FilePickerOptions { Title = "打开工作区文件 (.code-workspace)" };
+            var wsType = new FilePickerFileType("工作区文件 (*.code-workspace)");
+            wsType.Patterns.Add("*.code-workspace");
+            picker.FileTypes.Add(wsType);
+
+            var picked = await storage.OpenFileAsync(picker).ConfigureAwait(false);
+            if (picked is null || string.IsNullOrWhiteSpace(picked.Path))
+                return null;
+
+            return await OpenCodeWorkspaceFileAsync(picked.Path, cancellation).ConfigureAwait(false);
+        }
+
+        var input = await ShowInputBoxAsync(
+            new QuickInputBoxOptions(
+                Title: "打开工作区文件 (.code-workspace)",
+                Prompt: "输入 .code-workspace 文件路径",
+                PlaceHolder: "/path/to/project.code-workspace"),
+            cancellation: cancellation).ConfigureAwait(false);
+        if (!input.Accepted || string.IsNullOrWhiteSpace(input.Value))
+            return null;
+
+        return await OpenCodeWorkspaceFileAsync(input.Value.Trim(), cancellation).ConfigureAwait(false);
+    }
+
     internal void ReturnToEditorFromCommandOnUi(CommandTarget? target)
     {
         if (ResolveTabForTargetOnUi(target) is { } tab)
@@ -1388,7 +1578,11 @@ public sealed partial class Workbench
     internal void CloseTargetTabFromCommandOnUi(CommandTarget? target)
     {
         if (ResolveTabForTargetOnUi(target) is { } tab)
+        {
+            OnEditorPaneUnmountedForPeekViewOnUi(tab);
+            OnTabClosedForMarkdownPreviewOnUi(tab);
             CloseTab(tab);
+        }
     }
 
     internal void FocusEditorGroupFromCommandOnUi(int groupIndex)
@@ -1476,6 +1670,7 @@ public sealed partial class Workbench
 
         private static bool IsSecondaryPaletteCommand(string id) => id is
             "editor.action.peekDefinition" or
+            "editor.action.referenceSearch.trigger" or
             "editor.action.goToTypeDefinition" or
             "editor.action.goToImplementation" or
             "editor.action.revealDeclaration" or
@@ -1519,7 +1714,10 @@ public sealed partial class Workbench
             "editor.action.insertLineAfter" or
             "editor.action.insertLineBefore" or
             "editor.action.sortLinesAscending" or
-            "editor.action.trimTrailingWhitespace";
+            "editor.action.trimTrailingWhitespace" or
+            "markdown.showPreviewToSide" or
+            "markdown.showPreview" or
+            "workbench.action.openWorkspaceFile";
 
         private void Close(PaletteItem? chosen = null)
         {

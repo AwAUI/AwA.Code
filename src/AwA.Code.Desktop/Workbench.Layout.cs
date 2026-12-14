@@ -332,7 +332,7 @@ public sealed partial class Workbench
         var commandCenterLabel = FolderName is { Length: > 0 } workspaceTitle ? workspaceTitle : "搜索";
         var searchShortcutLabel = OperatingSystem.IsMacOS() ? "⌘P" : "Ctrl+P";
         var searchGlyph = Glyph(ArcIcons.Search, 13);
-        searchGlyph.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;color:#8e9299;";
+        searchGlyph.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;color:currentColor;opacity:0.78;";
         var quickOpenButton = ActionButton(
             "搜索文件",
             "wb-command",
@@ -362,7 +362,6 @@ public sealed partial class Workbench
         if (macControls)
         {
             leftBrandChildren.Add(BuildMacTrafficLightsOnUi());
-            leftBrandChildren.Add(new Div { Class = "wb-title-divider" });
         }
         if (AppBranding.LogoImageSource is { } titleLogoSource)
         {
@@ -456,9 +455,10 @@ public sealed partial class Workbench
             btnChildren.Add(badge);
         }
 
+        bool isSelected = activeCustomActivityContainerId.Value is null && sidebar.Value == id;
         var btn = ActionButton(
             label,
-            "wb-activity" + (activeCustomActivityContainerId.Value is null && sidebar.Value == id ? " wb-selected" : ""),
+            "wb-activity" + (isSelected ? " wb-selected" : ""),
             () =>
             {
                 if (activeCustomActivityContainerId.Peek() is not null)
@@ -480,6 +480,10 @@ public sealed partial class Workbench
                 }
             },
             [.. btnChildren]);
+        btn.Attributes["data-slot"] = "activity-item";
+        btn.Attributes["data-activity-id"] = id.ToString().ToLowerInvariant();
+        btn.Attributes["data-selected"] = isSelected ? "true" : "false";
+        btn.Attributes["aria-pressed"] = isSelected ? "true" : "false";
 
         return new Tooltip
         {
@@ -541,7 +545,9 @@ public sealed partial class Workbench
         railChildren.Add(accountTooltip);
         railChildren.Add(manageTooltip);
 
-        return new Div { Class = "wb-rail", Children = railChildren };
+        var rail = new Div { Class = "wb-rail", Children = railChildren };
+        rail.Attributes["data-slot"] = "activity-bar";
+        return rail;
     }
 
     private Node Tab(EditorTab tab)
@@ -615,7 +621,8 @@ public sealed partial class Workbench
         button.OnPointerMove = DragTab;
         button.OnPointerUp = e => EndDrag(e, false);
         button.OnPointerCancel = e => EndDrag(e, true);
-        var active = current.Value == tab ? " wb-active" : tab.Group.Selected.Value == tab ? " wb-inactive" : "";
+        bool isActiveTab = current.Value == tab;
+        var active = isActiveTab ? " wb-active" : tab.Group.Selected.Value == tab ? " wb-inactive" : "";
         var tabDiv = new Div
         {
             Key = tab,
@@ -636,6 +643,7 @@ public sealed partial class Workbench
         };
         tabDiv.Attributes["data-slot"] = "editor-tab";
         tabDiv.Attributes["data-tab-path"] = tab.Document.Path;
+        tabDiv.Attributes["data-active"] = isActiveTab ? "true" : "false";
         return tabDiv;
     }
 
@@ -649,6 +657,22 @@ public sealed partial class Workbench
                 actions.Add(Tool("保存", ArcIcons.Download, () => DispatchUiCommand("workbench.action.files.save", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
                 actions.Add(Tool("查找", ArcIcons.Search, () => DispatchUiCommand("actions.find", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
                 actions.Add(Tool("与已保存版本比较", ArcIcons.GitCompareArrows, () => DispatchUiCommand("workbench.action.compareSaved", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+                if (IsMarkdownFilePath(tab.Document.Path))
+                {
+                    var previewBtn = ActionButton(
+                        "打开侧边预览",
+                        "wb-tool",
+                        () => DispatchUiCommand("markdown.showPreviewToSide", CommandOrigin.Toolbar, CaptureTabTarget(tab)),
+                        Glyph(ArcIcons.BookOpen, 14));
+                    previewBtn.Attributes["data-slot"] = "tabstrip-markdown-preview";
+                    actions.Add(new Tooltip
+                    {
+                        Key = "打开侧边预览",
+                        Content = "打开侧边预览",
+                        Side = Side.Bottom,
+                        Children = [previewBtn],
+                    });
+                }
                 if (groups.Value.Length < 8)
                 {
                     actions.Add(Tool("向右拆分编辑器", ArcIcons.Columns2, () => DispatchUiCommand("workbench.action.splitEditorRight", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
@@ -676,8 +700,10 @@ public sealed partial class Workbench
     {
         var groupIndex = Array.IndexOf(groups.Value, group);
         var panes = new NodeList();
-        foreach (var tab in tabs.Value.Where(t => t.Group == group))
+        var mountedTabs = SelectMountedTabsForGroupOnUi(group, active);
+        for (int i = 0; i < mountedTabs.Count; i++)
         {
+            var tab = mountedTabs[i];
             var pane = new EditorPane(tab, minimap, wrap)
             {
                 OnContextMenuRequested = HandleEditorPaneContextMenuRequested,
@@ -813,7 +839,10 @@ public sealed partial class Workbench
         var baseline = tab?.Document.Saved;
         var host = extensionHostStatus.Value;
         var dirtyCount = UniqueFiles.Count(t => t.Dirty.Value);
-        bool hasExtensionHostError = !options.DisableExtensionHost && !string.IsNullOrWhiteSpace(host.ErrorMessage);
+        bool hasInstalledExtensions = extensionCatalog.Value.Extensions.Count > 0;
+        bool hasExtensionHostError = !options.DisableExtensionHost &&
+            !string.IsNullOrWhiteSpace(host.ErrorMessage) &&
+            (host.BundleAvailable || hasInstalledExtensions);
 
         var statusChildren = new NodeList
         {
@@ -910,11 +939,13 @@ public sealed partial class Workbench
                 statusChildren.Add(eolBtn);
             }
 
+            var langGlyph = new Text("{}") { Class = "wb-status-lang-glyph" };
+            langGlyph.Attributes["data-slot"] = "status-language-glyph";
             var langBtn = ActionButton(
                 "选择语言模式",
                 "wb-status-item wb-status-lang",
                 OpenLanguageModePickerOnUi,
-                new Text("{}") { Class = "wb-status-lang-glyph" },
+                langGlyph,
                 new Text(FormatStatusBarLanguage(tab.Language)));
             langBtn.Attributes["data-slot"] = "status-language";
             langBtn.Attributes["data-language-id"] = tab.Language;
@@ -949,11 +980,13 @@ public sealed partial class Workbench
             }
             if (!string.IsNullOrEmpty(pending.LanguageId))
             {
+                var langGlyph = new Text("{}") { Class = "wb-status-lang-glyph" };
+                langGlyph.Attributes["data-slot"] = "status-language-glyph";
                 var langBtn = ActionButton(
                     "选择语言模式",
                     "wb-status-item wb-status-lang",
                     OpenLanguageModePickerOnUi,
-                    new Text("{}") { Class = "wb-status-lang-glyph" },
+                    langGlyph,
                     new Text(FormatStatusBarLanguage(pending.LanguageId)));
                 langBtn.Attributes["data-slot"] = "status-language";
                 langBtn.Attributes["data-language-id"] = pending.LanguageId;
@@ -1104,14 +1137,44 @@ public sealed partial class Workbench
             gitDiffView is null &&
             !showKeybindingsEditorTab &&
             SettingsEditorTabOpenState.Value;
+        bool showEditorStage = gitDiffView is null && !showKeybindingsEditorTab && !showSettingsEditorTab;
+        var mdPreview = !wrappedByExternalSettingsHarness && showEditorStage
+            ? MarkdownPreviewState.Value
+            : null;
         var centerChildren = new NodeList();
         if (BuildRestrictedModeBannerOnUi() is { } restrictedBanner)
             centerChildren.Add(restrictedBanner);
+
+        var editorStageChildren = new NodeList
+        {
+            new Div
+            {
+                Key = "editor-grid-host",
+                Class = !showEditorStage || mdPreview is { IsSplitSide: false } ? "wb-hidden" : "wb-editor-stage",
+                Children = [Grid()],
+            },
+        };
+        if (mdPreview is not null)
+        {
+            var previewHost = new Div
+            {
+                Key = "markdown-preview-host",
+                Style = mdPreview.IsSplitSide
+                    ? "flex: 0 0 46%; min-width: 260px; height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--wb-border);"
+                    : "flex: 1; min-width: 0; height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden;",
+                Children = [new MarkdownPreviewView(this) { Key = "markdown-preview-view" }],
+            };
+            previewHost.Attributes["data-slot"] = "markdown-preview-host";
+            previewHost.Attributes["data-split-side"] = mdPreview.IsSplitSide ? "true" : "false";
+            editorStageChildren.Add(previewHost);
+        }
+
         centerChildren.Add(new Div
         {
-            Key = "editor-grid-host",
-            Class = gitDiffView is null && !showKeybindingsEditorTab && !showSettingsEditorTab ? "wb-editor-stage" : "wb-hidden",
-            Children = [Grid()],
+            Key = "editor-stage-shell",
+            Class = showEditorStage ? "wb-editor-stage" : "wb-hidden",
+            Style = "flex-direction: row;",
+            Children = editorStageChildren,
         });
         if (gitDiffView is not null)
             centerChildren.Add(gitDiffView);
@@ -1296,19 +1359,21 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
             {
                 var sym = chain[i];
                 var (badge, color, _, _) = DocumentSymbolDisplay.DescribeKind(sym.Kind);
+                var symGlyph = FormatBreadcrumbSymbolGlyph(sym.Kind, badge);
                 items.Add(BuildSeparator());
-                var symBadge = new Text(badge)
+                var symBadge = new Text(symGlyph)
                 {
                     Class = "wb-crumb-sym-badge",
                     Style = $"color:{color};",
                 };
+                symBadge.Attributes["data-slot"] = "breadcrumb-symbol-glyph";
                 var symNode = Workbench.ActionButton(
                     $"转到符号 {sym.Name} (@)",
                     "wb-crumb-symbol",
                     () => owner.OpenQuickOpenOnUi("@"),
                     symBadge,
                     new Text(sym.Name) { Class = "wb-truncate" });
-                symNode.Style = "height:20px;padding:0 4px;border-radius:3px;font-size:12px;min-width:0;flex-shrink:1;";
+                symNode.Style = "height:20px;padding:0 4px;border-radius:4px;font-size:12px;min-width:0;flex-shrink:1;";
                 symNode.Attributes["data-slot"] = "breadcrumb-symbol";
                 symNode.Attributes["data-symbol-name"] = sym.Name;
                 items.Add(symNode);
@@ -1320,13 +1385,15 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
             if (!string.IsNullOrWhiteSpace(heading))
             {
                 items.Add(BuildSeparator());
+                var mdGlyph = new Text("#") { Class = "wb-crumb-sym-badge", Style = "color:#519aba;" };
+                mdGlyph.Attributes["data-slot"] = "breadcrumb-symbol-glyph";
                 var mdNode = Workbench.ActionButton(
                     $"转到标题 {heading} (@)",
                     "wb-crumb-symbol",
                     () => owner.OpenQuickOpenOnUi("@"),
-                    new Text("#") { Class = "wb-crumb-sym-badge", Style = "color:#519aba;" },
+                    mdGlyph,
                     new Text(heading!) { Class = "wb-truncate" });
-                mdNode.Style = "height:20px;padding:0 4px;border-radius:3px;font-size:12px;min-width:0;flex-shrink:1;";
+                mdNode.Style = "height:20px;padding:0 4px;border-radius:4px;font-size:12px;min-width:0;flex-shrink:1;";
                 mdNode.Attributes["data-slot"] = "breadcrumb-symbol";
                 mdNode.Attributes["data-symbol-name"] = heading!;
                 items.Add(mdNode);
@@ -1347,12 +1414,20 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
         return bar;
     }
 
+    private static string FormatBreadcrumbSymbolGlyph(int kind, string fallbackBadge) => kind switch
+    {
+        2 or 3 or 4 or 5 or 19 or 23 => "{}",
+        6 or 9 or 12 => "ƒ",
+        18 => "[]",
+        _ => fallbackBadge,
+    };
+
     private static Node BuildSeparator()
     {
         var sep = new Svg(ArcIcons.ChevronRight)
         {
             Class = "wb-crumb-sep",
-            Style = "width:12px;height:12px;flex-shrink:0;pointer-events:none;color:#858585;",
+            Style = "width:12px;height:12px;flex-shrink:0;pointer-events:none;color:currentColor;opacity:0.65;",
         };
         return sep;
     }

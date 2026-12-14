@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.LanguageServices;
 using AwA.Code.Core.Terminal;
@@ -6,20 +7,130 @@ using AwA.Code.Core.Terminal;
 namespace AwA.Code.Desktop;
 
 /// <summary>
-/// Track P14D background-tab <see cref="AwA.Arc.CodeEditor.TrimMemoryCaches"/> automation,
-/// window-scoped <see cref="MemoryTrimCoordinator"/> registration, and Developer memory commands.
+/// Track P14D / P23B background-tab <see cref="AwA.Arc.CodeEditor.TrimMemoryCaches"/> automation,
+/// LRU bounded mounted-tab eviction, AwAUI GPU/Text host cache trimming, window-blur/startup
+/// automatic reclamation, window-scoped <see cref="MemoryTrimCoordinator"/> registration, and
+/// Developer memory commands.
 /// </summary>
 public sealed partial class Workbench
 {
+    /// <summary>
+    /// Maximum mounted <see cref="EditorPane"/> instances retained per <see cref="EditorGroup"/>
+    /// (active tab + up to 3 most-recently-used hidden tabs). Older hidden tabs unmount cleanly
+    /// while preserving full <c>ViewState</c> and <c>EditorSession</c> undo/redo history.
+    /// </summary>
+    internal const int MaxMountedTabsPerGroup = 4;
+
+    private static readonly TimeSpan PostStartupTrimDelay = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan WindowBlurTrimDelay = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan MinimumAutoGcInterval = TimeSpan.FromSeconds(15);
+
     private IDisposable? memoryTrimRegistration;
     private int memoryTrimRegistered;
     private long backgroundTabTrimCount;
+    private long hostMemoryTrimCount;
+    private long tabMruSequence;
+    private long lastAutoGcTimestampTicks;
+    private CancellationTokenSource? pendingAutoMemoryTrimCts;
+    private readonly Dictionary<string, long> tabMruOrder = new(StringComparer.Ordinal);
 
     /// <summary>Total number of background-tab <c>CodeEditor.TrimMemoryCaches()</c> invocations performed by this window.</summary>
     internal long BackgroundTabTrimCount => Interlocked.Read(ref backgroundTabTrimCount);
 
+    /// <summary>Total number of AwAUI host GPU/text <c>TrimMemory</c> invocations performed by this window.</summary>
+    internal long HostMemoryTrimCount => Interlocked.Read(ref hostMemoryTrimCount);
+
     /// <summary>True while this window's trimmer is actively registered with <see cref="MemoryTrimCoordinator.Shared"/>.</summary>
     internal bool IsMemoryTrimmerRegistered => Volatile.Read(ref memoryTrimRegistration) is not null;
+
+    internal void TouchTabMruOnUi(EditorTab? tab)
+    {
+        if (tab is null)
+            return;
+
+        tabMruOrder[tab.EditorId] = ++tabMruSequence;
+        if (tabMruOrder.Count > 64)
+            PruneClosedTabMruEntriesOnUi();
+    }
+
+    private void PruneClosedTabMruEntriesOnUi()
+    {
+        var live = tabs.Peek();
+        if (live.Length == 0)
+        {
+            tabMruOrder.Clear();
+            return;
+        }
+
+        var liveIds = new HashSet<string>(live.Length, StringComparer.Ordinal);
+        for (int i = 0; i < live.Length; i++)
+            liveIds.Add(live[i].EditorId);
+
+        List<string>? stale = null;
+        foreach (var id in tabMruOrder.Keys)
+        {
+            if (!liveIds.Contains(id))
+                (stale ??= new List<string>(8)).Add(id);
+        }
+
+        if (stale is not null)
+        {
+            for (int i = 0; i < stale.Count; i++)
+                tabMruOrder.Remove(stale[i]);
+        }
+    }
+
+    /// <summary>
+    /// Selects the bounded subset of tabs in <paramref name="group"/> to keep mounted in the DOM:
+    /// always includes <paramref name="active"/> plus up to <see cref="MaxMountedTabsPerGroup"/> - 1
+    /// most-recently-used hidden tabs so large tab counts never multiply CodeEditor/Minimap/GPU memory.
+    /// </summary>
+    private List<EditorTab> SelectMountedTabsForGroupOnUi(EditorGroup group, EditorTab? active)
+    {
+        var allTabs = tabs.Value;
+        var groupTabs = new List<EditorTab>(Math.Min(allTabs.Length, 8));
+        for (int i = 0; i < allTabs.Length; i++)
+        {
+            if (allTabs[i].Group == group)
+                groupTabs.Add(allTabs[i]);
+        }
+
+        if (active is not null)
+            TouchTabMruOnUi(active);
+
+        if (groupTabs.Count <= MaxMountedTabsPerGroup)
+            return groupTabs;
+
+        var keep = new HashSet<EditorTab>(MaxMountedTabsPerGroup);
+        if (active is not null)
+            keep.Add(active);
+
+        int remainingSlots = MaxMountedTabsPerGroup - keep.Count;
+        if (remainingSlots > 0)
+        {
+            var candidates = new List<(EditorTab Tab, long Rank)>(groupTabs.Count);
+            for (int i = 0; i < groupTabs.Count; i++)
+            {
+                var candidate = groupTabs[i];
+                if (keep.Contains(candidate))
+                    continue;
+                long rank = tabMruOrder.TryGetValue(candidate.EditorId, out var r) ? r : i;
+                candidates.Add((candidate, rank));
+            }
+
+            candidates.Sort(static (a, b) => b.Rank.CompareTo(a.Rank));
+            for (int i = 0; i < candidates.Count && i < remainingSlots; i++)
+                keep.Add(candidates[i].Tab);
+        }
+
+        var mounted = new List<EditorTab>(keep.Count);
+        for (int i = 0; i < groupTabs.Count; i++)
+        {
+            if (keep.Contains(groupTabs[i]))
+                mounted.Add(groupTabs[i]);
+        }
+        return mounted;
+    }
 
     internal void InitializeMemoryTrimCoordinatorOnMount()
     {
@@ -30,16 +141,139 @@ public sealed partial class Workbench
         var registration = MemoryTrimCoordinator.Shared.RegisterTrimmer(trimmerName, TrimInactiveEditorCachesFromCoordinator);
         Volatile.Write(ref memoryTrimRegistration, registration);
         WindowScope.RegisterCleanup(UnregisterMemoryTrimmerOnTeardown, "memory_trim_coordinator");
+
+        // On real desktop windows, schedule a one-shot post-startup memory settle trim to release
+        // transient initialization CSS/font/GPU/GC buffers (skipped in headless ArcTestHost tests).
+        if (ActiveHostWindow is not null)
+            ScheduleAutomaticMemoryTrimOnUi(PostStartupTrimDelay, aggressiveHost: false, compactGc: true);
     }
 
     internal void UnregisterMemoryTrimmerOnTeardown()
     {
+        CancelPendingAutoMemoryTrim();
+        tabMruOrder.Clear();
+
         var registration = Interlocked.Exchange(ref memoryTrimRegistration, null);
         if (registration is null)
             return;
 
         try { registration.Dispose(); }
         catch { }
+    }
+
+    internal void HandleHostWindowActiveChangedForMemoryOnUi(bool isActive)
+    {
+        if (!WindowScope.IsActive || IsTeardownStarted)
+            return;
+
+        if (isActive)
+        {
+            CancelPendingAutoMemoryTrim();
+            return;
+        }
+
+        // Window lost focus / moved to background: aggressively reclaim retained GPU layers,
+        // Metal staging buffers, TextEngine shape cache, inactive editor caches, and unused GC segments.
+        ScheduleAutomaticMemoryTrimOnUi(WindowBlurTrimDelay, aggressiveHost: true, compactGc: true);
+    }
+
+    private void CancelPendingAutoMemoryTrim()
+    {
+        var previous = Interlocked.Exchange(ref pendingAutoMemoryTrimCts, null);
+        if (previous is null)
+            return;
+
+        try { previous.Cancel(); } catch { }
+        try { previous.Dispose(); } catch { }
+    }
+
+    private void ScheduleAutomaticMemoryTrimOnUi(TimeSpan delay, bool aggressiveHost, bool compactGc)
+    {
+        if (!WindowScope.IsActive || IsTeardownStarted)
+            return;
+
+        CancelPendingAutoMemoryTrim();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(WindowScope.LifetimeToken);
+        Volatile.Write(ref pendingAutoMemoryTrimCts, cts);
+        var token = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delay, token).ConfigureAwait(false);
+                if (token.IsCancellationRequested || !WindowScope.IsActive || IsTeardownStarted)
+                    return;
+
+                if (uiDispatcher.IsAlive)
+                {
+                    Post(() =>
+                    {
+                        if (token.IsCancellationRequested || !WindowScope.IsActive || IsTeardownStarted)
+                            return;
+                        RunAutomaticMemoryTrimOnUi(aggressiveHost, compactGc);
+                    });
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled cleanly by window reactivation or teardown.
+            }
+            catch
+            {
+                // Background memory trim is strictly best-effort.
+            }
+            finally
+            {
+                if (ReferenceEquals(Interlocked.CompareExchange(ref pendingAutoMemoryTrimCts, null, cts), cts))
+                    cts.Dispose();
+            }
+        }, CancellationToken.None);
+    }
+
+    private void RunAutomaticMemoryTrimOnUi(bool aggressiveHost, bool compactGc)
+    {
+        if (!WindowScope.IsActive || IsTeardownStarted)
+            return;
+
+        TrimInactiveEditorCachesOnUi();
+        TrimHostRenderAndTextCachesOnUi(aggressive: aggressiveHost);
+
+        if (!compactGc)
+            return;
+
+        long nowTicks = DateTime.UtcNow.Ticks;
+        long prevTicks = Volatile.Read(ref lastAutoGcTimestampTicks);
+        if (prevTicks != 0 && nowTicks - prevTicks < MinimumAutoGcInterval.Ticks)
+            return;
+
+        Volatile.Write(ref lastAutoGcTimestampTicks, nowTicks);
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(2, GCCollectionMode.Aggressive, blocking: false, compacting: true);
+    }
+
+    /// <summary>
+    /// Trims AwAUI host GPU textures (retained layers, offscreen pool, transient dst copies,
+    /// Metal completed command/staging buffers) and <c>TextEngine</c> shape caches cleanly on the UI thread.
+    /// </summary>
+    internal void TrimHostRenderAndTextCachesOnUi(bool aggressive = true)
+    {
+        if (!WindowScope.IsActive || IsTeardownStarted)
+            return;
+
+        try
+        {
+            var host = Root?.Host;
+            if (host is not null)
+            {
+                host.TrimMemory(aggressive);
+                Interlocked.Increment(ref hostMemoryTrimCount);
+            }
+        }
+        catch
+        {
+            // Never disrupt workbench interaction if the render host cannot trim.
+        }
     }
 
     private void TrimInactiveEditorCachesFromCoordinator()
@@ -50,11 +284,18 @@ public sealed partial class Workbench
         if (uiDispatcher.CheckAccess())
         {
             TrimInactiveEditorCachesOnUi();
+            TrimHostRenderAndTextCachesOnUi(aggressive: true);
             return;
         }
 
         if (uiDispatcher.IsAlive)
-            Post(() => _ = TrimInactiveEditorCachesOnUi());
+        {
+            Post(() =>
+            {
+                _ = TrimInactiveEditorCachesOnUi();
+                TrimHostRenderAndTextCachesOnUi(aggressive: true);
+            });
+        }
     }
 
     /// <summary>

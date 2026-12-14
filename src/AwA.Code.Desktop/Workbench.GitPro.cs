@@ -2,9 +2,11 @@ using System.Globalization;
 using AwA.Arc;
 using AwA.Arc.Editor;
 using AwA.Code.Core;
+using AwA.Code.Core.Editing;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.Git;
 using AwA.Code.Core.LanguageServices;
+using AwA.Code.Core.Workspace;
 using AwAUI;
 using AwAUI.UI;
 using EditorTextRange = AwA.Arc.Editor.TextRange;
@@ -1283,6 +1285,229 @@ public sealed partial class Workbench
     {
         if (!CurrentGitEnabled || commit is null) return;
         TrackSourceControlUiOperation("scm.timeline_commit_diff", ct => OpenTimelineCommitDiffAsync(commit, ct));
+    }
+
+    internal void TriggerOpenLocalHistoryDiffFromUi(LocalHistoryEntry entry)
+    {
+        if (entry is null || IsTeardownStarted || !WindowScope.IsActive)
+            return;
+
+        var capturedEpoch = WorkspaceEpoch;
+        Tasks.Track(
+            DiagnosticCategories.Workspace,
+            "timeline.local_history_diff",
+            OpenLocalHistoryDiffSafeAsync(entry),
+            capturedEpoch);
+    }
+
+    private async Task OpenLocalHistoryDiffSafeAsync(LocalHistoryEntry entry)
+    {
+        try
+        {
+            await OpenLocalHistoryDiffAsync(entry, WindowScope.LifetimeToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.RecordException(
+                DiagnosticCategories.Workspace,
+                "timeline.local_history_diff_failed",
+                ex,
+                WindowId.Value,
+                WorkspaceEpoch);
+        }
+    }
+
+    internal async Task<(IReadOnlyList<GitCommitSummary> GitCommits, IReadOnlyList<UnifiedTimelineEntry> Entries)> LoadUnifiedTimelineDataForFileAsync(
+        string filePath,
+        CancellationToken ct)
+    {
+        IReadOnlyList<GitCommitSummary> gitCommits = Array.Empty<GitCommitSummary>();
+        IReadOnlyList<LocalHistoryEntry> localEntries = Array.Empty<LocalHistoryEntry>();
+
+        try
+        {
+            if (CurrentGitEnabled)
+            {
+                var service = GetGitService();
+                if (service.IsGitAvailable)
+                {
+                    var status = gitStatus.Peek();
+                    string? repoRoot = status.IsRepository && !string.IsNullOrWhiteSpace(status.RepositoryRoot)
+                        ? status.RepositoryRoot
+                        : await service.DiscoverRepositoryRootAsync(Path.GetDirectoryName(filePath) ?? filePath, ct).ConfigureAwait(false);
+
+                    if (!string.IsNullOrWhiteSpace(repoRoot) &&
+                        TryResolveRepoRelativePath(repoRoot, filePath, out var relPath, out _, out _))
+                    {
+                        gitCommits = await service.GetFileCommitsAsync(repoRoot, relPath, maxCount: 15, ct).ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            gitCommits = Array.Empty<GitCommitSummary>();
+        }
+
+        try
+        {
+            if (TryGetOrCreateLocalHistoryStore() is { } historyStore)
+                localEntries = await historyStore.ListEntriesAsync(filePath, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            localEntries = Array.Empty<LocalHistoryEntry>();
+        }
+
+        var merged = UnifiedTimelineMerger.Merge(gitCommits, localEntries);
+        return (gitCommits, merged);
+    }
+
+    public async Task<GitDiffSnapshot?> OpenLocalHistoryDiffAsync(
+        LocalHistoryEntry entry,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        ct.ThrowIfCancellationRequested();
+
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return null;
+
+        var store = TryGetOrCreateLocalHistoryStore();
+        if (store is null)
+            return null;
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var diffSeq = Interlocked.Increment(ref gitDiffRequestSequence);
+
+        var snapshotText = await store.ReadSnapshotTextAsync(entry, ct).ConfigureAwait(false);
+        if (snapshotText is null)
+        {
+            ShowGitProNotificationOnUi(NotificationSeverity.Warning, "该本地历史快照文件已不存在。");
+            return null;
+        }
+
+        var fullPath = entry.FilePath;
+        string? currentText = null;
+        bool hasUnsavedMemory = false;
+
+        if (uiDispatcher.CheckAccess() || uiDispatcher.IsAlive)
+        {
+            var openState = await InvokeOnUiAsync(() =>
+            {
+                try
+                {
+                    var uri = WorkspaceEditTransactionCoordinator.CanonicalizeUri(new Uri(Path.GetFullPath(fullPath)));
+                    var openSession = FindOpenSessionByUriCore(uri);
+                    if (openSession is null || openSession.IsDisposed)
+                    {
+                        var canonicalTarget = CodeWorkspaceFile.CanonicalizePath(fullPath);
+                        foreach (var candidate in GetAllOpenSessionsCore())
+                        {
+                            if (!candidate.IsDisposed &&
+                                Documents.PathComparer.Equals(
+                                    CodeWorkspaceFile.CanonicalizePath(candidate.Document.Path),
+                                    canonicalTarget))
+                            {
+                                openSession = candidate;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (openSession is not null && !openSession.IsDisposed)
+                        return (Found: true, Text: openSession.Document.Text, Dirty: openSession.Document.Dirty);
+                }
+                catch
+                {
+                }
+                return (Found: false, Text: string.Empty, Dirty: false);
+            }, ct).ConfigureAwait(false);
+
+            if (openState.Found)
+            {
+                currentText = openState.Text;
+                hasUnsavedMemory = openState.Dirty;
+            }
+        }
+
+        if (currentText is null)
+        {
+            var disk = await ReadWorkingTreeFileForDiffAsync(fullPath, ct).ConfigureAwait(false);
+            currentText = disk.Exists && !disk.IsBinary ? disk.Text : string.Empty;
+        }
+
+        var workspaceRoot = WorkspaceFolderPath ?? Path.GetDirectoryName(fullPath) ?? string.Empty;
+        var fileName = !string.IsNullOrWhiteSpace(entry.FileName) ? entry.FileName : Path.GetFileName(fullPath);
+        string relativePath = fileName;
+        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        {
+            try
+            {
+                var rel = Path.GetRelativePath(workspaceRoot, fullPath);
+                if (!string.IsNullOrWhiteSpace(rel) && !rel.StartsWith("..", StringComparison.Ordinal))
+                    relativePath = rel.Replace('\\', '/');
+            }
+            catch
+            {
+            }
+        }
+
+        var stamp = entry.TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        var sourceLabel = FormatLocalHistorySourceLabelForDiff(entry.Source);
+        var shortId = entry.Id.Length > 6 ? entry.Id[^6..] : entry.Id;
+        var leftLabel = $"本地历史 ({sourceLabel} · {stamp} · #{shortId})";
+        var rightLabel = hasUnsavedMemory ? "当前工作副本（未保存）" : "当前工作副本";
+        var title = $"{fileName} (本地历史 ↔ 当前)";
+
+        var diffSnapshot = new GitDiffSnapshot(
+            Kind: GitDiffKind.Commit,
+            RepositoryRoot: workspaceRoot,
+            RelativePath: relativePath,
+            FullPath: fullPath,
+            LanguageId: EditorTab.LanguageFor(fullPath),
+            Title: title,
+            LeftLabel: leftLabel,
+            RightLabel: rightLabel,
+            LeftText: snapshotText,
+            RightText: currentText,
+            IsReadOnly: true,
+            IsBinary: false,
+            HasUnsavedBufferWarning: false,
+            WarningMessage: null);
+
+        return await CommitGitDiffOnUiAsync(diffSnapshot, capturedWorkspaceId, capturedEpoch, diffSeq, ct)
+            .ConfigureAwait(false);
+    }
+
+    private static string FormatLocalHistorySourceLabelForDiff(string? source)
+    {
+        if (string.IsNullOrWhiteSpace(source))
+            return "已保存";
+
+        return source.Trim().ToLowerInvariant() switch
+        {
+            "save" or "saved" => "已保存",
+            "rename" or "renamed" or "move" or "moved" => "重命名",
+            "restore" or "restored" or "revert" or "reverted" => "还原",
+            "delete" or "deleted" => "已删除",
+            "create" or "created" => "已创建",
+            "refactor" or "refactored" => "重构",
+            "format" or "formatted" => "格式化",
+            _ => source.Trim(),
+        };
     }
 
     // -------------------------------------------------------------------------

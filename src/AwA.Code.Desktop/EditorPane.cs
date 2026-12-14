@@ -501,6 +501,9 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         if (e.Button != PointerButtons.Right || OnContextMenuRequested is not { } handler || tab.Session.IsDisposed)
             return;
 
+        if (IsInsidePeekView(e.Target))
+            return;
+
         // Capture live selection before focus shifts so right-clicking an inactive split view preserves target state.
         tab.CaptureViewState();
         var request = new EditorPaneContextRequest(
@@ -513,6 +516,18 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
             IsReadOnly: tab.IsReadOnly,
             HasSelection: tab.HasNonEmptySelection);
         handler(request);
+    }
+
+    private static bool IsInsidePeekView(Element? element)
+    {
+        var current = element;
+        while (current is not null)
+        {
+            if (string.Equals(current.GetAttribute("data-slot"), "vscode-peek-view", StringComparison.Ordinal))
+                return true;
+            current = current.Parent;
+        }
+        return false;
     }
 
     internal void CaptureBeforeChildUnmount()
@@ -564,7 +579,25 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
             if (!editorSettings.HasExplicitTabSizeOverride && detectedInsertSpaces)
                 effectiveTabSize = detectedTabSize;
         }
-        var suppressSuggest = SuppressSuggest ?? (ownerWorkbench is not null ? ownerWorkbench.ShouldSuppressSuggestOnUi : null);
+        var suppressSuggest = SuppressSuggest is { } explicitSuppress
+            ? () => explicitSuppress() || (ownerWorkbench?.IsPeekViewOpenOnUi ?? false)
+            : (ownerWorkbench is not null
+                ? () => ownerWorkbench.ShouldSuppressSuggestOnUi() || ownerWorkbench.IsPeekViewOpenOnUi
+                : (Func<bool>?)null);
+        var activePeek = ownerWorkbench?.ActivePeekViewState.Value;
+        var selectedInGroup = tab.Group.Selected.Value;
+        if (activePeek is not null &&
+            ReferenceEquals(activePeek.SourceTab, tab) &&
+            (tab.Session.IsDisposed || !ReferenceEquals(selectedInGroup, tab)))
+        {
+            var wbToClose = ownerWorkbench!;
+            UseEffect(() =>
+            {
+                wbToClose.ClosePeekViewIfSourceTabInactiveOnUi();
+                return null;
+            }, activePeek.SessionId, selectedInGroup);
+            activePeek = null;
+        }
         IReadOnlyList<DebugInlineValueEntry>? inlineDebugValues = null;
         if (ownerWorkbench is not null)
         {
@@ -641,7 +674,7 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
                 ExternalCommandHandler = ownerWorkbench is not null
                     ? (command, ct) => ownerWorkbench.TryExecuteGitConflictCodeLensCommandOnUi(tab, command)
                         ? Task.FromResult(true)
-                        : ownerWorkbench.ExecuteArcLanguageCommandFromEditorAsync(tab.Session.CanonicalUri, command, ct)
+                        : ownerWorkbench.TryExecuteReferenceCodeLensCommandAsync(tab, command, ct)
                     : null,
                 OnNavigateLocation = ownerWorkbench is not null
                     ? link =>
@@ -750,6 +783,17 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
             paneChildren.Add(overlay);
         }
 
+        if (ownerWorkbench is not null &&
+            activePeek is not null &&
+            ReferenceEquals(activePeek.SourceTab, tab) &&
+            !tab.Session.IsDisposed)
+        {
+            paneChildren.Add(new PeekViewOverlay(ownerWorkbench, activePeek, useDarkModernPalette)
+            {
+                Key = $"vscode-peek:{activePeek.SessionId}",
+            });
+        }
+
         return new Div
         {
             Style = "position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:0;",
@@ -831,6 +875,7 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
     {
         tab.FocusChanged -= HandleFocusChanged;
         var wb = ResolveOwnerWorkbench();
+        wb?.OnEditorPaneUnmountedForPeekViewOnUi(tab);
         wb?.DetachEditorPaneLanguageFeaturesOnUi(tab, this);
         wb?.OnEditorPaneUnmountForGitProOnUi(tab, this);
         if (mountedEditor is not null)

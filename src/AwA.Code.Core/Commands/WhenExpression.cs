@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 
@@ -49,7 +50,7 @@ public sealed class WhenExpression
     private const int MaxTokens = 512;
     private const int MaxDepth = 64;
 
-    private static readonly IReadOnlySet<string> EmptyKeys = new HashSet<string>(StringComparer.Ordinal);
+    private static readonly FrozenSet<string> EmptyKeys = FrozenSet<string>.Empty;
     private static readonly IReadOnlyList<CommandDiagnostic> EmptyDiagnostics = [];
 
     public static WhenExpression Always { get; } = new(
@@ -132,14 +133,19 @@ public sealed class WhenExpression
                 Position: 0,
                 Length: expression.Length));
 
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        var spans = new List<KeyReferenceSpan>();
-        CollectKeys(node, keys, spans);
+        int estimatedKeyCapacity = Math.Max(1, tokens.Count / 2);
+        HashSet<string> keys = [with(capacity: estimatedKeyCapacity, comparer: StringComparer.Ordinal)];
+        List<KeyReferenceSpan> spans = [with(capacity: estimatedKeyCapacity)];
+        _ = CollectKeys(node, keys, spans);
+
+        var compiledKeys = keys.Count == 0
+            ? EmptyKeys
+            : keys.ToFrozenSet(StringComparer.Ordinal);
 
         return new WhenExpression(
             source: expression,
             root: node,
-            referencedKeys: keys,
+            referencedKeys: compiledKeys,
             keySpans: spans,
             parseDiagnostics: EmptyDiagnostics,
             isAlways: node is BoolLiteralNode { Value: true });
@@ -198,20 +204,15 @@ public sealed class WhenExpression
             return false;
 
         // D => R holds iff every disjunct D_i of D entails at least one disjunct R_j of R.
-        foreach (var dClause in antecedentDnf)
+        antecedents: foreach (var dClause in antecedentDnf)
         {
-            bool clauseEntailsAny = false;
             foreach (var rClause in consequentDnf)
             {
                 if (ClauseEntails(dClause, rClause))
-                {
-                    clauseEntailsAny = true;
-                    break;
-                }
+                    continue antecedents;
             }
 
-            if (!clauseEntailsAny)
-                return false;
+            return false;
         }
 
         return true;
@@ -285,83 +286,68 @@ public sealed class WhenExpression
     private static WhenExpression Invalid(string? source, CommandDiagnostic diagnostic)
         => new(source, null, EmptyKeys, [], [diagnostic], isAlways: false);
 
-    private static void CollectKeys(AstNode node, HashSet<string> keys, List<KeyReferenceSpan> spans)
-    {
-        switch (node)
+    private static int CollectKeys(AstNode node, HashSet<string> keys, List<KeyReferenceSpan> spans) =>
+        node switch
         {
-            case KeyExistsNode exists:
-                keys.Add(exists.Key);
-                spans.Add(new KeyReferenceSpan(exists.Key, exists.Position, exists.Length));
-                break;
-            case ComparisonNode cmp:
-                keys.Add(cmp.Key);
-                spans.Add(new KeyReferenceSpan(cmp.Key, cmp.KeyPosition, cmp.KeyLength));
-                break;
-            case NotNode not:
-                CollectKeys(not.Operand, keys, spans);
-                break;
-            case BinaryNode bin:
-                CollectKeys(bin.Left, keys, spans);
-                CollectKeys(bin.Right, keys, spans);
-                break;
-        }
+            BoolLiteralNode => 0,
+            KeyExistsNode exists => AddKeySpan(exists.Key, exists.Position, exists.Length, keys, spans),
+            ComparisonNode cmp => AddKeySpan(cmp.Key, cmp.KeyPosition, cmp.KeyLength, keys, spans),
+            NotNode not => CollectKeys(not.Operand, keys, spans),
+            BinaryNode bin => CollectKeys(bin.Left, keys, spans) + CollectKeys(bin.Right, keys, spans),
+        };
+
+    private static int AddKeySpan(string key, int position, int length, HashSet<string> keys, List<KeyReferenceSpan> spans)
+    {
+        keys.Add(key);
+        spans.Add(new KeyReferenceSpan(key, position, length));
+        return 1;
     }
 
-    private static bool EvaluateNode(AstNode node, IContextKeyLookup context, ref List<CommandDiagnostic>? diagnostics)
-    {
-        switch (node)
+    private static bool EvaluateNode(AstNode node, IContextKeyLookup context, ref List<CommandDiagnostic>? diagnostics) =>
+        node switch
         {
-            case BoolLiteralNode lit:
-                return lit.Value;
+            BoolLiteralNode lit => lit.Value,
+            KeyExistsNode exists => context.TryGetValue(exists.Key, out var value) && value.EvaluateTruthiness(),
+            NotNode not => EvaluateNot(not, context, ref diagnostics),
+            BinaryNode bin => EvaluateBinary(bin, context, ref diagnostics),
+            ComparisonNode cmp => EvaluateComparison(cmp, context, ref diagnostics),
+        };
 
-            case KeyExistsNode exists:
-                return context.TryGetValue(exists.Key, out var value) && value.EvaluateTruthiness();
+    private static bool EvaluateNot(NotNode not, IContextKeyLookup context, ref List<CommandDiagnostic>? diagnostics)
+    {
+        var operand = EvaluateNode(not.Operand, context, ref diagnostics);
+        return diagnostics is null && !operand;
+    }
 
-            case NotNode not:
-                var operand = EvaluateNode(not.Operand, context, ref diagnostics);
-                return diagnostics is null && !operand;
+    private static bool EvaluateBinary(BinaryNode bin, IContextKeyLookup context, ref List<CommandDiagnostic>? diagnostics)
+    {
+        // Evaluate both sides so a runtime type error on the right side is never masked into true.
+        var left = EvaluateNode(bin.Left, context, ref diagnostics);
+        var right = EvaluateNode(bin.Right, context, ref diagnostics);
+        if (diagnostics is not null)
+            return false;
 
-            case BinaryNode bin:
-            {
-                // Evaluate both sides so a runtime type error on the right side is never masked into true.
-                var left = EvaluateNode(bin.Left, context, ref diagnostics);
-                var right = EvaluateNode(bin.Right, context, ref diagnostics);
-                if (diagnostics is not null)
-                    return false;
+        return bin.Operator == BinaryOperator.And ? left && right : left || right;
+    }
 
-                return bin.Operator == BinaryOperator.And ? left && right : left || right;
-            }
+    private static bool EvaluateComparison(ComparisonNode cmp, IContextKeyLookup context, ref List<CommandDiagnostic>? diagnostics)
+    {
+        if (!context.TryGetValue(cmp.Key, out var actual))
+            actual = ContextValue.Unset;
 
-            case ComparisonNode cmp:
-            {
-                if (!context.TryGetValue(cmp.Key, out var actual))
-                    actual = ContextValue.Unset;
-
-                if (!actual.TryCompareEquality(cmp.Expected, out var isEqual, out var typeError))
-                {
-                    diagnostics ??= [];
-                    diagnostics.Add(new CommandDiagnostic(
-                        CommandDiagnosticCode.WhenTypeError,
-                        CommandDiagnosticSeverity.Error,
-                        $"Type error evaluating '{cmp.Key}': {typeError}",
-                        cmp.Position,
-                        cmp.Length));
-                    return false;
-                }
-
-                return cmp.IsEquals ? isEqual : !isEqual;
-            }
-
-            default:
-                diagnostics ??= [];
-                diagnostics.Add(new CommandDiagnostic(
-                    CommandDiagnosticCode.InvalidWhenExpression,
-                    CommandDiagnosticSeverity.Error,
-                    "Unsupported AST node.",
-                    node.Position,
-                    node.Length));
-                return false;
+        if (!actual.TryCompareEquality(cmp.Expected, out var isEqual, out var typeError))
+        {
+            diagnostics ??= [];
+            diagnostics.Add(new CommandDiagnostic(
+                CommandDiagnosticCode.WhenTypeError,
+                CommandDiagnosticSeverity.Error,
+                $"Type error evaluating '{cmp.Key}': {typeError}",
+                cmp.Position,
+                cmp.Length));
+            return false;
         }
+
+        return cmp.IsEquals ? isEqual : !isEqual;
     }
 
     private enum NormalizedLiteralKind
@@ -381,92 +367,71 @@ public sealed class WhenExpression
 
     private static bool TryBuildDnf(AstNode node, bool negated, out List<HashSet<NormalizedLiteral>> clauses)
     {
-        switch (node)
+        var built = TryBuildDnfCore(node, negated);
+        if (built is null)
         {
-            case BoolLiteralNode lit:
-            {
-                bool effective = negated ? !lit.Value : lit.Value;
-                clauses = effective ? [[]] : [];
-                return true;
-            }
-
-            case KeyExistsNode exists:
-            {
-                var lit = new NormalizedLiteral(
-                    negated ? NormalizedLiteralKind.NotExists : NormalizedLiteralKind.Exists,
-                    exists.Key);
-                clauses = [[lit]];
-                return true;
-            }
-
-            case ComparisonNode cmp:
-            {
-                bool effectiveEquals = negated ? !cmp.IsEquals : cmp.IsEquals;
-                var lit = new NormalizedLiteral(
-                    effectiveEquals ? NormalizedLiteralKind.Equals : NormalizedLiteralKind.NotEquals,
-                    cmp.Key,
-                    cmp.Expected);
-                clauses = [[lit]];
-                return true;
-            }
-
-            case NotNode not:
-                return TryBuildDnf(not.Operand, !negated, out clauses);
-
-            case BinaryNode bin:
-            {
-                var effectiveOp = negated
-                    ? (bin.Operator == BinaryOperator.And ? BinaryOperator.Or : BinaryOperator.And)
-                    : bin.Operator;
-
-                if (!TryBuildDnf(bin.Left, negated, out var leftClauses) ||
-                    !TryBuildDnf(bin.Right, negated, out var rightClauses))
-                {
-                    clauses = [];
-                    return false;
-                }
-
-                if (effectiveOp == BinaryOperator.Or)
-                {
-                    if (leftClauses.Count + rightClauses.Count > MaxDnfClauses)
-                    {
-                        clauses = [];
-                        return false;
-                    }
-
-                    clauses = [.. leftClauses, .. rightClauses];
-                    return true;
-                }
-
-                // Conjunction: distribute over disjunctions.
-                clauses = [];
-                foreach (var lc in leftClauses)
-                {
-                    foreach (var rc in rightClauses)
-                    {
-                        var merged = new HashSet<NormalizedLiteral>(lc);
-                        foreach (var lit in rc)
-                            merged.Add(lit);
-
-                        if (IsContradictoryClause(merged))
-                            continue;
-
-                        if (clauses.Count >= MaxDnfClauses)
-                        {
-                            clauses = [];
-                            return false;
-                        }
-
-                        clauses.Add(merged);
-                    }
-                }
-                return true;
-            }
-
-            default:
-                clauses = [];
-                return false;
+            clauses = [];
+            return false;
         }
+
+        clauses = built;
+        return true;
+    }
+
+    private static List<HashSet<NormalizedLiteral>>? TryBuildDnfCore(AstNode node, bool negated) =>
+        node switch
+        {
+            BoolLiteralNode lit => (negated ? !lit.Value : lit.Value) ? [[]] : [],
+            KeyExistsNode exists => [[new NormalizedLiteral(
+                negated ? NormalizedLiteralKind.NotExists : NormalizedLiteralKind.Exists,
+                exists.Key)]],
+            ComparisonNode cmp => [[new NormalizedLiteral(
+                (negated ? !cmp.IsEquals : cmp.IsEquals) ? NormalizedLiteralKind.Equals : NormalizedLiteralKind.NotEquals,
+                cmp.Key,
+                cmp.Expected)]],
+            NotNode not => TryBuildDnfCore(not.Operand, !negated),
+            BinaryNode bin => TryBuildBinaryDnf(bin, negated),
+        };
+
+    private static List<HashSet<NormalizedLiteral>>? TryBuildBinaryDnf(BinaryNode bin, bool negated)
+    {
+        var effectiveOp = negated
+            ? (bin.Operator == BinaryOperator.And ? BinaryOperator.Or : BinaryOperator.And)
+            : bin.Operator;
+
+        var leftClauses = TryBuildDnfCore(bin.Left, negated);
+        var rightClauses = leftClauses is not null ? TryBuildDnfCore(bin.Right, negated) : null;
+        if (leftClauses is null || rightClauses is null)
+            return null;
+
+        if (effectiveOp == BinaryOperator.Or)
+        {
+            int combinedCount = leftClauses.Count + rightClauses.Count;
+            if (combinedCount > MaxDnfClauses)
+                return null;
+
+            return [with(capacity: combinedCount), .. leftClauses, .. rightClauses];
+        }
+
+        // Conjunction: distribute over disjunctions.
+        int estimatedCapacity = Math.Min(MaxDnfClauses, leftClauses.Count * rightClauses.Count);
+        List<HashSet<NormalizedLiteral>> clauses = [with(capacity: estimatedCapacity)];
+        foreach (var lc in leftClauses)
+        {
+            foreach (var rc in rightClauses)
+            {
+                HashSet<NormalizedLiteral> merged = [with(capacity: lc.Count + rc.Count), .. lc, .. rc];
+                if (IsContradictoryClause(merged))
+                    continue;
+
+                if (clauses.Count >= MaxDnfClauses)
+                    return null;
+
+                clauses.Add(merged);
+            }
+        }
+
+        return clauses;
     }
 
     private static bool IsContradictoryClause(HashSet<NormalizedLiteral> clause)
@@ -490,13 +455,12 @@ public sealed class WhenExpression
 
     private static bool ClauseEntails(HashSet<NormalizedLiteral> antecedent, HashSet<NormalizedLiteral> consequent)
     {
-        foreach (var required in consequent)
+        consequents: foreach (var required in consequent)
         {
             if (antecedent.Contains(required))
                 continue;
 
             // Basic sound semantic entailment: key == truthyLiteral implies key; key == false implies !key.
-            bool entailed = false;
             if (required.Kind == NormalizedLiteralKind.Exists)
             {
                 foreach (var lit in antecedent)
@@ -505,8 +469,7 @@ public sealed class WhenExpression
                         string.Equals(lit.Key, required.Key, StringComparison.Ordinal) &&
                         lit.Value.EvaluateTruthiness())
                     {
-                        entailed = true;
-                        break;
+                        continue consequents;
                     }
                 }
             }
@@ -518,14 +481,12 @@ public sealed class WhenExpression
                         string.Equals(lit.Key, required.Key, StringComparison.Ordinal) &&
                         !lit.Value.EvaluateTruthiness())
                     {
-                        entailed = true;
-                        break;
+                        continue consequents;
                     }
                 }
             }
 
-            if (!entailed)
-                return false;
+            return false;
         }
 
         return true;
@@ -539,12 +500,12 @@ public sealed class WhenExpression
         Or,
     }
 
-    private abstract record AstNode(int Position, int Length);
-    private sealed record BoolLiteralNode(bool Value, int Position, int Length) : AstNode(Position, Length);
-    private sealed record KeyExistsNode(string Key, int Position, int Length) : AstNode(Position, Length);
-    private sealed record NotNode(AstNode Operand, int Position, int Length) : AstNode(Position, Length);
-    private sealed record BinaryNode(BinaryOperator Operator, AstNode Left, AstNode Right, int Position, int Length) : AstNode(Position, Length);
-    private sealed record ComparisonNode(
+    private closed record class AstNode(int Position, int Length);
+    private sealed record class BoolLiteralNode(bool Value, int Position, int Length) : AstNode(Position, Length);
+    private sealed record class KeyExistsNode(string Key, int Position, int Length) : AstNode(Position, Length);
+    private sealed record class NotNode(AstNode Operand, int Position, int Length) : AstNode(Position, Length);
+    private sealed record class BinaryNode(BinaryOperator Operator, AstNode Left, AstNode Right, int Position, int Length) : AstNode(Position, Length);
+    private sealed record class ComparisonNode(
         string Key,
         int KeyPosition,
         int KeyLength,
@@ -576,7 +537,8 @@ public sealed class WhenExpression
 
         public bool Tokenize(out List<Token> tokens, out CommandDiagnostic? error)
         {
-            tokens = [];
+            int initialCapacity = Math.Clamp((text.Length / 4) + 2, 4, MaxTokens + 1);
+            tokens = [with(capacity: initialCapacity)];
             error = null;
 
             while (index < text.Length)

@@ -11,25 +11,27 @@
 AwA.Code is an attempt to recreate the practical VS Code workbench—editing, navigation, language services, Git, tasks, debugging, terminal, settings, and extensions—on a native .NET desktop stack instead of Electron. It uses AwAUI for the desktop shell, AwA.Arc editor/terminal components for the editing surface, and a locked MIT Code OSS extension host for carefully scoped VSIX compatibility.
 
 > [!IMPORTANT]
-> AwA.Code is under active development and is not a drop-in VS Code replacement. The current UI copy is primarily Simplified Chinese, verification is currently macOS-heavy, and VS Code extension compatibility is explicitly evidence-scoped rather than ecosystem-wide.
+> AwA.Code is under active development and is not a drop-in VS Code replacement. The current UI copy is primarily Simplified Chinese, most manual verification so far has been on macOS, and VS Code extension compatibility is explicitly evidence-scoped rather than ecosystem-wide.
 
 ## Highlights
 
 ### Workbench and editing
 
-- VS Code-style workbench: custom window chrome, activity bar, Explorer, searchable sidebars, editor tabs, breadcrumbs, bottom panels, notification center, and a detailed status bar.
+- VS Code-style workbench: custom window chrome, activity bar, Explorer, searchable sidebars, editor tabs, breadcrumbs, bottom panels (Problems, Output, References, Terminal, Debug Console), notification center, and a detailed status bar.
+- Explorer provides workspace-bounded file/folder creation, inline rename, delete, cut/copy/paste, path copying, context menus, dirty-file protection, and a collapsible document outline section.
 - Nested binary editor layout with horizontal/vertical splitting, drag-and-drop group operations, resizable sashes, equalize/maximize commands, bounded tree depth, and layout persistence.
 - Shared document model across split views: one text buffer and undo history, independent caret, selection, scroll, folding, and view state.
 - Arc editor actions including multi-cursor editing, folding, line/block comments, line move/copy/delete, sorting, whitespace trimming, find, minimap, word wrap, and indentation conversion.
-- Offline Monarch-style language detection/highlighting and local completion for common languages including C#, TypeScript/JavaScript, Python, C/C++, Go, Rust, Java, Markdown, JSON/JSONC, HTML/CSS, YAML, shell, SQL, XML, Dockerfile, GraphQL, and Razor.
-- Snippet catalog with VS Code-style precedence (user > workspace > extension > built-in), JSONC parsing, variable expansion, snippet insertion UI, LSP-backed inlay hints, and dual-engine signature help.
+- Offline language identification, Monarch-style syntax highlighting, and local completion for common languages including C#, TypeScript/JavaScript, Python, C/C++, Go, Rust, Java, Markdown, JSON/JSONC, HTML/CSS, YAML, shell, SQL, XML, Dockerfile, GraphQL, and Razor.
+- Snippet catalog with VS Code-style precedence (user > workspace > extension > built-in), JSONC parsing, variable expansion, and a snippet insertion UI.
+- Status-bar pickers cover go-to-line, indentation selection/conversion/detection, encoding reopen/save, end-of-line conversion, and language mode; LSP-backed inlay hints and dual-engine signature help integrate with the editor surface.
 
 ### Workspace, files, and recovery
 
 - Opens a folder workspace, a `.code-workspace` workspace file, or a single file; opening an ordinary file also uses its parent directory as the workspace. Multi-root workspace files participate in layered configuration resolution.
 - Atomic text save pipeline with disk-fingerprint conflict detection. Dirty files are never silently overwritten by external changes.
 - Hot-exit style recovery: layout snapshots and dirty drafts are stored in generational atomic records under the user profile, never inside the workspace.
-- Layered JSONC settings (default, user, workspace, folder, and language overrides) with schema validation, diagnostics, hot reload, settings UI, and direct JSON editing.
+- Layered settings resolution across defaults, user/workspace/folder JSONC files, language overrides, and programmatic session/policy layers, with schema validation, diagnostics, hot reload, settings UI, and direct JSON editing.
 - VS Code-style `keybindings.json`, removal rules, chords, conflict detection, hot reload, and a visual keyboard-shortcuts editor.
 - Workspace Trust is persisted independently from extension trust and gates process-executing features.
 - Quick Open supports files, `file:line:column`, `:line`, `@` document symbols, `#` workspace symbols, and `>` commands.
@@ -47,7 +49,7 @@ AwA.Code is an attempt to recreate the practical VS Code workbench—editing, na
 
 - Real Git integration powered by the `git` executable: status, staged/unstaged/merge-conflict groups, diffs against HEAD/index/commits, staging, discard, commit, branches, stash, fetch/pull/push, amend, undo-last-commit, file history/timeline, blame, editor gutter change markers, and merge-conflict actions.
 - VS Code-style `tasks.json` loading, DAG dependency planning, parallel/sequential execution, problem matchers, background readiness patterns, output streaming, cancellation, process-tree cleanup, and workspace-trust enforcement.
-- Debug Adapter Protocol client with `launch.json`, compounds, breakpoints (including conditional/hit-count/logpoint paths), variables, watch expressions, call stack, debug console/REPL, inline values, stepping toolbar, and pre-launch task integration.
+- Debug Adapter Protocol client with `launch.json`, compounds, conditional/hit-count/logpoint breakpoints, variables, watch expressions, call stack, debug console/REPL, inline values, stepping toolbar, and pre-launch task integration.
 - Built-in debug configuration scaffolding and adapter resolution for .NET (`coreclr` through Samsung netcoredbg), Python (`debugpy`), and Node.js; explicit `adapterCommand` / `adapterArgs` configurations are also supported.
 - Integrated multi-session terminal using AwA.Arc.Terminal. macOS/Linux use a kernel PTY; unsupported platforms explicitly fall back to a non-PTY pipe session. Hiding the panel does not terminate sessions.
 
@@ -122,7 +124,7 @@ dotnet run --project src/AwA.Code.Desktop -- --software "$PWD"
 
 | Option | Environment variable | Effect |
 | --- | --- | --- |
-| positional path | — | File or folder to open. A file also selects its parent folder as the workspace. |
+| positional path | — | File, folder, or `.code-workspace` file to open. An ordinary file also selects its parent folder as the workspace. |
 | `--software` | — | Use software rendering instead of GPU rendering. |
 | `--native-frame` / `--custom-frame` | `AWACODE_NATIVE_FRAME` | Use the OS window frame or AwA.Code's custom frame. |
 | `--profile <dir>` / `--user-data-dir <dir>` | `AWACODE_PROFILE_DIR` | Store settings, keybindings, trust, extensions, and recovery data in a specific profile. |
@@ -231,10 +233,14 @@ Saving writes a temporary file, flushes it, revalidates the disk fingerprint aga
 | `Primary+Shift+O` | Go to document symbol |
 | `Primary+T` | Go to workspace symbol |
 | `Primary+O` | Open file |
+| `Ctrl+R` | Open recent files/workspaces |
 | `Primary+S` | Save |
 | `Primary+W` | Close editor |
+| `Primary+,` | Open settings |
+| `Primary+K Primary+S` | Open keyboard shortcuts |
 | `Primary+B` | Toggle primary sidebar |
 | `Primary+J` | Toggle bottom panel |
+| `Primary+Shift+M` | Open problems panel |
 | ``Ctrl+` `` / ``Ctrl+Shift+` `` | Toggle/create terminal |
 | `Primary+Shift+F` / `Primary+Shift+H` | Search / replace in files |
 | `Primary+\` | Split editor right |
@@ -248,7 +254,8 @@ Saving writes a temporary file, flushes it, revalidates the disk fingerprint aga
 | `Primary+Shift+Space` | Parameter hints |
 | `Primary+K Primary+I` | Show hover |
 | `Shift+Alt+F` | Format document |
-| `F5` / `Shift+F5` / `Primary+Shift+F5` | Start-continue / stop / restart debugging |
+| `Primary+Shift+B` | Run build task |
+| `F5` / `F6` / `Shift+F5` / `Primary+Shift+F5` | Start-continue / pause / stop / restart debugging |
 | `F10` / `F11` / `Shift+F11` | Step over / into / out |
 
 ## Repository layout

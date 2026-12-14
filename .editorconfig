@@ -1,0 +1,5 @@
+root = true
+
+[*.cs]
+# C# 15: prefer labeled break/continue over boolean flags and goto in nested loops (IDE0410)
+csharp_style_prefer_labeled_jump_statements = true:suggestion

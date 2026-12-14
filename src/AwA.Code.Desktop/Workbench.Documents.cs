@@ -3,6 +3,7 @@ using AwA.Arc.Editor;
 using AwA.Code.Core;
 using AwA.Code.Core.Editing;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Workspace;
 using CoreTextRange = AwA.Code.Core.TextRange;
 
 namespace AwA.Code.Desktop;
@@ -16,6 +17,9 @@ public sealed partial class Workbench
     private DocumentSessionRegistry? sessionRegistry;
     private readonly Lock autoSaveGate = new();
     private readonly Dictionary<long, CancellationTokenSource> autoSaveTimers = new();
+    private readonly Lock localHistoryStoreGate = new();
+    private LocalHistoryStore? localHistoryStore;
+    private int localHistoryDisposed;
 
     internal DocumentSessionRegistry DocumentSessions => EnsureDocumentSessionsInitialized();
 
@@ -236,6 +240,7 @@ public sealed partial class Workbench
                 {
                     CancelAutoSaveForSession(tab.Session.SessionId);
                     NotifyRecoveryDocumentSaved(tab.Session);
+                    ScheduleLocalHistorySnapshotForSavedSession(tab.Session);
                 }
                 return outcome;
             })).ConfigureAwait(false);
@@ -373,6 +378,8 @@ public sealed partial class Workbench
         if (registry.FindByUri(canonicalUri) == session)
         {
             var outcome = await registry.SaveSessionAsync(session, cancellation).ConfigureAwait(false);
+            if (outcome.Saved && !session.IsDisposed)
+                ScheduleLocalHistorySnapshotForSavedSession(session);
             return outcome.Saved;
         }
 
@@ -385,7 +392,10 @@ public sealed partial class Workbench
                     session.Dirty.Value = session.Document.Dirty;
                 return true;
             }, cancellation).ConfigureAwait(false);
-            return !session.Document.Dirty;
+            bool savedClean = !session.Document.Dirty;
+            if (savedClean && !session.IsDisposed)
+                ScheduleLocalHistorySnapshotForSavedSession(session);
+            return savedClean;
         }
         catch
         {
@@ -708,5 +718,148 @@ public sealed partial class Workbench
 
         if (toSave.Count > 0)
             SaveTabsCore([.. toSave]);
+    }
+
+    // ---- Wave 20: Per-profile Local File History snapshot store ----
+
+    internal LocalHistoryStore? TryGetOrCreateLocalHistoryStore()
+    {
+        if (Volatile.Read(ref localHistoryDisposed) != 0 || IsTeardownStarted)
+            return null;
+
+        var existing = Volatile.Read(ref localHistoryStore);
+        if (existing is not null)
+            return existing;
+
+        var profileDir = ProfileDirectory;
+        if (string.IsNullOrWhiteSpace(profileDir))
+            return null;
+
+        LocalHistoryStore? created = null;
+        lock (localHistoryStoreGate)
+        {
+            if (Volatile.Read(ref localHistoryDisposed) != 0 || IsTeardownStarted)
+                return null;
+            if (localHistoryStore is not null)
+                return localHistoryStore;
+
+            try
+            {
+                var historyRoot = Path.Combine(profileDir, "history");
+                created = new LocalHistoryStore(historyRoot);
+                Volatile.Write(ref localHistoryStore, created);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        WindowScope.RegisterCleanup(DisposeLocalHistoryStoreOnTeardown, "local_history_store");
+        return created;
+    }
+
+    internal void DisposeLocalHistoryStoreOnTeardown()
+    {
+        if (Interlocked.Exchange(ref localHistoryDisposed, 1) != 0)
+            return;
+
+        LocalHistoryStore? storeToDispose;
+        lock (localHistoryStoreGate)
+        {
+            storeToDispose = localHistoryStore;
+            Volatile.Write(ref localHistoryStore, null);
+        }
+
+        if (storeToDispose is not null)
+        {
+            try { storeToDispose.Dispose(); } catch { }
+        }
+    }
+
+    private void ScheduleLocalHistorySnapshotForSavedSession(EditorSession session)
+    {
+        if (session is null || session.IsDisposed || IsTeardownStarted || !WindowScope.IsActive)
+            return;
+
+        var filePath = session.Document.Path;
+        if (string.IsNullOrWhiteSpace(filePath))
+            return;
+
+        var store = TryGetOrCreateLocalHistoryStore();
+        if (store is null)
+            return;
+
+        string savedText;
+        try
+        {
+            savedText = session.Document.Saved.Text;
+        }
+        catch
+        {
+            return;
+        }
+
+        var capturedEpoch = WorkspaceEpoch;
+        Tasks.Track(
+            DiagnosticCategories.Workspace,
+            "local_history.record_snapshot",
+            RecordLocalHistorySnapshotBestEffortAsync(store, filePath, savedText, capturedEpoch),
+            capturedEpoch);
+    }
+
+    private async Task RecordLocalHistorySnapshotBestEffortAsync(
+        LocalHistoryStore store,
+        string filePath,
+        string savedText,
+        long capturedEpoch)
+    {
+        try
+        {
+            var ct = WindowScope.LifetimeToken;
+            if (ct.IsCancellationRequested || IsTeardownStarted || Volatile.Read(ref localHistoryDisposed) != 0)
+                return;
+
+            var recorded = await store.RecordSnapshotAsync(filePath, savedText, source: "save", ct: ct)
+                .ConfigureAwait(false);
+            if (recorded is null || ct.IsCancellationRequested || IsTeardownStarted || !uiDispatcher.IsAlive)
+                return;
+
+            Post(() =>
+            {
+                if (IsTeardownStarted || !WindowScope.IsActive || WorkspaceEpoch != capturedEpoch)
+                    return;
+
+                var activeTab = current.Peek();
+                if (activeTab is not null &&
+                    !activeTab.Session.IsDisposed &&
+                    timelineExpanded.Peek() &&
+                    MatchesCanonicalFilePath(activeTab.Document.Path, filePath))
+                {
+                    NotifyTimelineRefreshNeededOnUi(activeTab);
+                }
+            });
+        }
+        catch
+        {
+            // Never allow Local History I/O or disposal races to disrupt document saves.
+        }
+    }
+
+    private static bool MatchesCanonicalFilePath(string? pathA, string? pathB)
+    {
+        if (string.IsNullOrWhiteSpace(pathA) || string.IsNullOrWhiteSpace(pathB))
+            return false;
+
+        try
+        {
+            return Documents.PathComparer.Equals(
+                CodeWorkspaceFile.CanonicalizePath(pathA),
+                CodeWorkspaceFile.CanonicalizePath(pathB));
+        }
+        catch
+        {
+            return Documents.PathComparer.Equals(pathA, pathB);
+        }
     }
 }

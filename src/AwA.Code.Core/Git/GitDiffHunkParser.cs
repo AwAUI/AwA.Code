@@ -17,30 +17,16 @@ public static class GitDiffHunkParser
         if (string.IsNullOrEmpty(unifiedDiffText))
             return Array.Empty<GitLineChange>();
 
-        var changes = new List<GitLineChange>();
         var span = unifiedDiffText.AsSpan();
-        int pos = 0;
+        int hunkHint = span.Count("@@ -");
+        if (hunkHint == 0)
+            return Array.Empty<GitLineChange>();
 
-        while (pos < span.Length)
+        List<GitLineChange> changes = [with(capacity: hunkHint)];
+
+        foreach (var line in span.EnumerateLines())
         {
-            int lineEnd = span[pos..].IndexOfAny('\r', '\n');
-            ReadOnlySpan<char> line;
-            if (lineEnd < 0)
-            {
-                line = span[pos..];
-                pos = span.Length;
-            }
-            else
-            {
-                line = span.Slice(pos, lineEnd);
-                pos += lineEnd;
-                if (pos < span.Length && span[pos] == '\r')
-                    pos++;
-                if (pos < span.Length && span[pos] == '\n')
-                    pos++;
-            }
-
-            if (TryParseHunkHeader(line, out var change))
+            if (line.Length >= 8 && line[0] == '@' && TryParseHunkHeader(line, out var change))
                 changes.Add(change);
         }
 
@@ -67,7 +53,7 @@ public static class GitDiffHunkParser
 
         var oldPart = rangeSegment[..spaceIndex];
         var newPart = rangeSegment[(spaceIndex + 1)..].TrimStart();
-        if (!newPart.StartsWith("+", StringComparison.Ordinal))
+        if (newPart.IsEmpty || newPart[0] != '+')
             return false;
 
         if (!TryParseRange(oldPart, out _, out int oldCount))
@@ -108,13 +94,7 @@ public static class GitDiffHunkParser
         if (string.IsNullOrEmpty(text))
             return 0;
 
-        int lines = 0;
-        for (int i = 0; i < text.Length; i++)
-        {
-            if (text[i] == '\n')
-                lines++;
-        }
-
+        int lines = text.AsSpan().Count('\n');
         if (text[^1] != '\n')
             lines++;
 

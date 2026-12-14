@@ -28,6 +28,9 @@ public sealed class WorkspaceSearchService
     private const int MaxRegexTimeoutsPerSearch = 8;
 
     private static readonly TimeSpan RegexMatchTimeout = TimeSpan.FromMilliseconds(250);
+    private static readonly SearchValues<char> LineBreakChars = SearchValues.Create("\r\n");
+    private static readonly SearchValues<char> GlobMetaChars = SearchValues.Create("*?[]{}");
+    private static readonly SearchValues<char> MultilineEscapeChars = SearchValues.Create("nrsWDvfxuc0pPAZz");
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly Encoding StrictUtf8Bom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true);
     private static readonly Encoding StrictUtf16Le = new UnicodeEncoding(bigEndian: false, byteOrderMark: true, throwOnInvalidBytes: true);
@@ -142,7 +145,7 @@ public sealed class WorkspaceSearchService
             .OrderByDescending(static r => r.Length)
             .ThenBy(static r => r, StringComparer.Ordinal)
             .ToArray();
-        var rootSet = new HashSet<string>(normalizedRoots, Documents.PathComparer);
+        HashSet<string> rootSet = [with(capacity: normalizedRoots.Count, comparer: Documents.PathComparer), .. normalizedRoots];
 
         var overlayMap = NormalizeOpenDocuments(openDocuments);
         var explicitlyIncludedSegments = CollectExplicitlyIncludedDirectorySegments(query.IncludeGlob);
@@ -155,14 +158,14 @@ public sealed class WorkspaceSearchService
         int maxFileSizeBytes = Math.Max(0, query.MaxFileSizeBytes);
         int previewMaxLength = Math.Max(32, query.PreviewMaxLength);
 
-        var visitedDirs = new HashSet<string>(Documents.PathComparer);
-        var visitedRealDirs = query.FollowSymlinks ? new HashSet<string>(Documents.PathComparer) : null;
-        var visitedFiles = new HashSet<string>(Documents.PathComparer);
-        var candidates = new List<SearchCandidate>(128);
+        HashSet<string> visitedDirs = [with(Documents.PathComparer)];
+        HashSet<string>? visitedRealDirs = query.FollowSymlinks ? [with(Documents.PathComparer)] : null;
+        HashSet<string> visitedFiles = [with(Documents.PathComparer)];
+        List<SearchCandidate> candidates = [with(capacity: 128)];
 
         // 1. Walk each workspace root deterministically with early directory pruning and zero FileInfo allocations.
-        var dirFiles = new List<DirEntry>(64);
-        var dirSubdirs = new List<DirEntry>(16);
+        List<DirEntry> dirFiles = [with(capacity: 64)];
+        List<DirEntry> dirSubdirs = [with(capacity: 16)];
 
         foreach (var root in normalizedRoots)
         {
@@ -308,7 +311,7 @@ public sealed class WorkspaceSearchService
         // (for example, dirty buffers whose backing file was deleted on disk or not yet saved to disk).
         if (overlayMap is { Count: > 0 })
         {
-            var remainingOverlays = new List<SearchCandidate>();
+            List<SearchCandidate> remainingOverlays = [with(capacity: overlayMap.Count)];
             foreach (var (fullPath, overlay) in overlayMap)
             {
                 cancellation.ThrowIfCancellationRequested();
@@ -365,7 +368,7 @@ public sealed class WorkspaceSearchService
             int offset = 0;
             bool isFirstBatch = true;
 
-            while (offset < candidates.Count && !isTruncated)
+            batches: while (offset < candidates.Count)
             {
                 cancellation.ThrowIfCancellationRequested();
 
@@ -411,7 +414,7 @@ public sealed class WorkspaceSearchService
 
                 // Commit batch outcomes in strict traversal order so MaxResults truncation and
                 // onFileMatched streaming remain 100% deterministic and serialized.
-                for (int i = 0; i < batchCount; i++)
+                batchItems: for (int i = 0; i < batchCount; i++)
                 {
                     cancellation.ThrowIfCancellationRequested();
 
@@ -422,12 +425,12 @@ public sealed class WorkspaceSearchService
                     {
                         case CandidateOutcomeKind.SkippedLarge:
                             skippedLargeCount++;
-                            continue;
+                            continue batchItems;
                         case CandidateOutcomeKind.SkippedBinary:
                             skippedBinaryCount++;
-                            continue;
+                            continue batchItems;
                         case CandidateOutcomeKind.IoError:
-                            continue;
+                            continue batchItems;
                         case CandidateOutcomeKind.Searched:
                             searchedFileCount++;
                             break;
@@ -440,7 +443,7 @@ public sealed class WorkspaceSearchService
                         if (remaining <= 0)
                         {
                             isTruncated = true;
-                            break;
+                            break batches;
                         }
 
                         List<WorkspaceSearchMatch> committedMatches;
@@ -477,14 +480,14 @@ public sealed class WorkspaceSearchService
                         if (fileTruncated)
                         {
                             isTruncated = true;
-                            break;
+                            break batches;
                         }
                     }
 
                     if (outcome.TimedOut && Volatile.Read(ref regexTimeoutCount) >= MaxRegexTimeoutsPerSearch)
                     {
                         isTruncated = true;
-                        break;
+                        break batches;
                     }
                 }
 
@@ -942,7 +945,7 @@ public sealed class WorkspaceSearchService
                 cancellation.ThrowIfCancellationRequested();
 
             ReadOnlySpan<char> remaining = text.AsSpan(pos);
-            int relBreak = remaining.IndexOfAny('\r', '\n');
+            int relBreak = remaining.IndexOfAny(LineBreakChars);
             int lineLen = relBreak < 0 ? remaining.Length : relBreak;
             int lineEnd = pos + lineLen;
             int nextPos;
@@ -1080,7 +1083,7 @@ public sealed class WorkspaceSearchService
                 return;
             }
 
-            matches ??= new List<WorkspaceSearchMatch>(4);
+            matches ??= [with(capacity: 4)];
             var matchedText = pattern.LiteralComparison == StringComparison.Ordinal
                 ? needle
                 : line.Substring(pos, needle.Length);
@@ -1158,7 +1161,7 @@ public sealed class WorkspaceSearchService
                     return;
                 }
 
-                matches ??= new List<WorkspaceSearchMatch>(4);
+                matches ??= [with(capacity: 4)];
                 ExtractCaptures(current, pattern.NamedGroupNames, out var capturedGroups, out var namedCapturedGroups);
 
                 matches.Add(CreateSingleLineMatch(
@@ -1587,11 +1590,16 @@ public sealed class WorkspaceSearchService
 
     private static int[] BuildLineStarts(string normalizedText)
     {
-        var starts = new List<int>(64) { 0 };
-        for (int i = 0; i < normalizedText.Length; i++)
+        List<int> starts = [with(capacity: 64), 0];
+        ReadOnlySpan<char> span = normalizedText.AsSpan();
+        int offset = 0;
+        while (offset < span.Length)
         {
-            if (normalizedText[i] == '\n')
-                starts.Add(i + 1);
+            int rel = span.Slice(offset).IndexOf('\n');
+            if (rel < 0)
+                break;
+            offset += rel + 1;
+            starts.Add(offset);
         }
         return [.. starts];
     }
@@ -1728,7 +1736,7 @@ public sealed class WorkspaceSearchService
             if (c == '\\' && i + 1 < pattern.Length)
             {
                 char next = pattern[++i];
-                if (next is 'n' or 'r' or 's' or 'W' or 'D' or 'v' or 'f' or 'x' or 'u' or 'c' or '0' or 'p' or 'P' or 'A' or 'Z' or 'z')
+                if (MultilineEscapeChars.Contains(next))
                     return true;
                 continue;
             }
@@ -1768,7 +1776,7 @@ public sealed class WorkspaceSearchService
 
     private static HashSet<string> CollectExplicitlyIncludedDirectorySegments(string? includeGlob)
     {
-        var segments = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> segments = [with(StringComparer.OrdinalIgnoreCase)];
         if (string.IsNullOrWhiteSpace(includeGlob))
             return segments;
 
@@ -1789,7 +1797,7 @@ public sealed class WorkspaceSearchService
             for (int i = 0; i < parts.Length; i++)
             {
                 var part = parts[i];
-                if (part.IndexOfAny(['*', '?', '[', ']', '{', '}']) >= 0)
+                if (part.AsSpan().IndexOfAny(GlobMetaChars) >= 0)
                     continue;
                 if (hasSlash || i < parts.Length - 1 || normalized.EndsWith('/'))
                     segments.Add(part);
@@ -1827,7 +1835,7 @@ public sealed class WorkspaceSearchService
             ? ExtraDefaultExcludedDirectories
             : HeavyBuildAndCacheDirectories;
 
-        var prefixes = new List<string>(extraDirs.Length);
+        List<string> prefixes = [with(capacity: extraDirs.Length)];
         for (int i = 0; i < extraDirs.Length; i++)
         {
             var dir = extraDirs[i];
@@ -1852,7 +1860,7 @@ public sealed class WorkspaceSearchService
         if (hasExcludeNegation || (!query.UseDefaultExcludes && !query.UseIgnoreFiles))
             return null;
 
-        var pruned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> pruned = [with(StringComparer.OrdinalIgnoreCase)];
         if (query.UseDefaultExcludes)
         {
             foreach (var dir in SearchGlobFilter.DefaultExcludedDirectories)
@@ -1890,8 +1898,8 @@ public sealed class WorkspaceSearchService
         if (extraSimpleDirs is { Count: > 0 })
         {
             rootFastPrunedDirs = baseFastPrunedDirs is not null
-                ? new HashSet<string>(baseFastPrunedDirs, StringComparer.OrdinalIgnoreCase)
-                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                ? [with(capacity: baseFastPrunedDirs.Count + extraSimpleDirs.Count, comparer: StringComparer.OrdinalIgnoreCase), .. baseFastPrunedDirs]
+                : [with(capacity: extraSimpleDirs.Count, comparer: StringComparer.OrdinalIgnoreCase)];
             for (int i = 0; i < extraSimpleDirs.Count; i++)
             {
                 var dir = extraSimpleDirs[i];
@@ -1945,7 +1953,7 @@ public sealed class WorkspaceSearchService
                     target.Add($"{trimmed}/**");
                     if (simpleDirectoryNames is not null &&
                         !trimmed.Contains('/') &&
-                        trimmed.IndexOfAny(['*', '?', '[', ']', '{', '}']) < 0)
+                        trimmed.AsSpan().IndexOfAny(GlobMetaChars) < 0)
                     {
                         simpleDirectoryNames.Add(trimmed);
                     }
@@ -1984,8 +1992,8 @@ public sealed class WorkspaceSearchService
 
     private static List<string> NormalizeRoots(IReadOnlyList<string> workspaceRoots)
     {
-        var seen = new HashSet<string>(Documents.PathComparer);
-        var result = new List<string>(workspaceRoots.Count);
+        HashSet<string> seen = [with(capacity: workspaceRoots.Count, comparer: Documents.PathComparer)];
+        List<string> result = [with(capacity: workspaceRoots.Count)];
         for (int i = 0; i < workspaceRoots.Count; i++)
         {
             var raw = workspaceRoots[i];

@@ -38,7 +38,8 @@ public sealed class TerminalSessionFactory : ITerminalSessionFactory
         this.diagnostics = diagnostics ?? NullDiagnosticSink.Instance;
     }
 
-    public static bool IsNativePtySupported => UnixPtyNative.IsSupportedUnix;
+    public static bool IsNativePtySupported =>
+        UnixPtyNative.IsSupportedUnix || WindowsConPtyTerminalSession.IsSupported;
 
     public bool IsPtySupported => IsNativePtySupported;
 
@@ -48,6 +49,9 @@ public sealed class TerminalSessionFactory : ITerminalSessionFactory
 
         if (UnixPtyNative.IsSupportedUnix)
             return new UnixPtyTerminalSession(options, diagnostics);
+
+        if (WindowsConPtyTerminalSession.IsSupported)
+            return new WindowsConPtyTerminalSession(options, diagnostics);
 
         return new PipeTerminalSession(options, diagnostics);
     }

@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Unicode;
 using System.Threading.Channels;
 using AwA.Code.Core.Foundation;
 
@@ -364,8 +367,7 @@ public sealed class PipeTerminalSession : ITerminalSession
                 if (read <= 0)
                     break;
 
-                var chunk = new byte[read];
-                Buffer.BlockCopy(buffer, 0, chunk, 0, read);
+                var chunk = NormalizeOutputChunk(buffer, read);
                 await outChannel.Writer.WriteAsync(chunk, shutdownToken).ConfigureAwait(false);
             }
         }
@@ -513,6 +515,43 @@ public sealed class PipeTerminalSession : ITerminalSession
         {
         }
     }
+
+    private static byte[] NormalizeOutputChunk(byte[] buffer, int count)
+    {
+        var raw = new byte[count];
+        Buffer.BlockCopy(buffer, 0, raw, 0, count);
+        if (!OperatingSystem.IsWindows() || Utf8.IsValid(raw))
+            return raw;
+
+        // Windows non-PTY fallback processes (e.g. cmd.exe on localized Windows) often emit OEM code page bytes (e.g. CP936 GBK).
+        // Transcode via native kernel32 MultiByteToWideChar(CP_OEMCP) so UTF-8 VT renderers display crisp localized text (100% Native AOT safe).
+        try
+        {
+            const uint CpOemCp = 1;
+            int wideLen = MultiByteToWideChar(CpOemCp, 0, raw, raw.Length, null, 0);
+            if (wideLen > 0)
+            {
+                var wide = new char[wideLen];
+                int written = MultiByteToWideChar(CpOemCp, 0, raw, raw.Length, wide, wide.Length);
+                if (written > 0)
+                    return Encoding.UTF8.GetBytes(wide, 0, written);
+            }
+        }
+        catch
+        {
+        }
+
+        return raw;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = false)]
+    private static extern int MultiByteToWideChar(
+        uint codePage,
+        uint dwFlags,
+        [In] byte[] lpMultiByteStr,
+        int cbMultiByte,
+        [Out] char[]? lpWideCharStr,
+        int cchWideChar);
 
     private static async Task AwaitQuietlyAsync(Task? task)
     {

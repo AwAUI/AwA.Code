@@ -501,10 +501,22 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
                 Assert.Contains(recToast.Actions, a => a.Label == "安装" && a.IsPrimary);
                 Assert.Contains(recToast.Actions, a => a.Label == "暂不" && !a.IsPrimary);
 
-                // Official curated banner rendered in Extensions sidebar!
+                // Official curated banner rendered in Extensions sidebar (C#, TypeScript, Python)!
                 var officialSection = Assert.Single(host.FindAllBySlot("official-extensions-section"));
                 Assert.Contains("AwA 官方扩展", CollectText(officialSection));
-                Assert.Single(host.FindAllBySlot("official-ext-install"));
+                var officialInstallButtons = host.FindAllBySlot("official-ext-install");
+                Assert.True(
+                    officialInstallButtons.Count >= 3,
+                    $"Expected at least 3 official extension install buttons (csharp, typescript, python), found {officialInstallButtons.Count}.");
+                Assert.Single(
+                    officialInstallButtons,
+                    b => string.Equals(b.GetAttribute("data-extension-id"), "awacode.csharp", StringComparison.OrdinalIgnoreCase));
+                Assert.Contains(
+                    officialInstallButtons,
+                    b => string.Equals(b.GetAttribute("data-extension-id"), "awacode.typescript", StringComparison.OrdinalIgnoreCase));
+                Assert.Contains(
+                    officialInstallButtons,
+                    b => string.Equals(b.GetAttribute("data-extension-id"), "awacode.python", StringComparison.OrdinalIgnoreCase));
 
                 // 3. Built-in `vscode.open` command opens workspace file with VS Code serialized Uri + 0-based selection!
                 using var openUriDoc = JsonDocument.Parse(

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 
@@ -14,6 +15,7 @@ public static class GitPorcelainV2Parser
     private const string BranchHeadPrefix = "# branch.head ";
     private const string BranchUpstreamPrefix = "# branch.upstream ";
     private const string BranchAheadBehindPrefix = "# branch.ab ";
+    private const int StackDecodeLimit = 512;
 
     private static readonly UTF8Encoding Utf8Decoder = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
 
@@ -21,8 +23,49 @@ public static class GitPorcelainV2Parser
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
 
-        var tokens = SplitZeroDelimitedBytes(porcelainV2ZeroDelimitedOutput);
-        return ParseTokens(repositoryRoot, tokens);
+        var normalizedRoot = NormalizeRepositoryRoot(repositoryRoot);
+        var state = new ParseState(normalizedRoot, EstimateEntryCapacity(porcelainV2ZeroDelimitedOutput.Length));
+
+        Span<char> stackBuf = stackalloc char[StackDecodeLimit];
+        char[]? rentedBuf = null;
+        int offset = 0;
+
+        try
+        {
+            while (TryReadNextZeroDelimitedBytes(porcelainV2ZeroDelimitedOutput, ref offset, out var recordBytes))
+            {
+                if (recordBytes.IsEmpty)
+                    continue;
+
+                // Skip ignored entries ("! <path>") before UTF-8 decoding.
+                if (recordBytes.Length >= 2 && recordBytes[0] == (byte)'!' && recordBytes[1] == (byte)' ')
+                    continue;
+
+                var token = DecodeRecordToSpan(recordBytes, stackBuf, ref rentedBuf);
+
+                if (token.StartsWith("2 ", StringComparison.Ordinal))
+                {
+                    string? originalPath = null;
+                    if (TryReadNextZeroDelimitedBytes(porcelainV2ZeroDelimitedOutput, ref offset, out var origBytes) &&
+                        !origBytes.IsEmpty)
+                    {
+                        originalPath = Utf8Decoder.GetString(origBytes);
+                    }
+
+                    ParseRenamedOrCopiedChange(token, originalPath, ref state);
+                    continue;
+                }
+
+                ProcessSingleRecord(token, ref state);
+            }
+        }
+        finally
+        {
+            if (rentedBuf is not null)
+                ArrayPool<char>.Shared.Return(rentedBuf);
+        }
+
+        return state.BuildSnapshot();
     }
 
     public static GitRepositorySnapshot Parse(string repositoryRoot, string porcelainV2ZeroDelimitedOutput)
@@ -30,138 +73,89 @@ public static class GitPorcelainV2Parser
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
         ArgumentNullException.ThrowIfNull(porcelainV2ZeroDelimitedOutput);
 
-        var tokens = SplitZeroDelimitedString(porcelainV2ZeroDelimitedOutput);
-        return ParseTokens(repositoryRoot, tokens);
-    }
-
-    private static GitRepositorySnapshot ParseTokens(string repositoryRoot, List<string> tokens)
-    {
         var normalizedRoot = NormalizeRepositoryRoot(repositoryRoot);
+        var span = porcelainV2ZeroDelimitedOutput.AsSpan();
+        var state = new ParseState(normalizedRoot, EstimateEntryCapacity(span.Length));
+        int offset = 0;
 
-        string? headOid = null;
-        string? rawBranchHead = null;
-        string? upstreamBranch = null;
-        int aheadCount = 0;
-        int behindCount = 0;
-        bool isDetachedHead = false;
-        bool isInitialBranch = false;
-
-        var staged = new List<GitFileChange>();
-        var workingTree = new List<GitFileChange>();
-        var untracked = new List<GitFileChange>();
-        var conflicts = new List<GitFileChange>();
-
-        for (int i = 0; i < tokens.Count; i++)
+        while (TryReadNextZeroDelimitedChars(span, ref offset, out var token))
         {
-            var token = tokens[i];
-            if (token.Length == 0)
+            if (token.IsEmpty)
                 continue;
-
-            if (token.StartsWith("# ", StringComparison.Ordinal))
-            {
-                ParseBranchHeader(
-                    token,
-                    ref headOid,
-                    ref rawBranchHead,
-                    ref upstreamBranch,
-                    ref aheadCount,
-                    ref behindCount,
-                    ref isDetachedHead,
-                    ref isInitialBranch);
-                continue;
-            }
-
-            if (token.StartsWith("1 ", StringComparison.Ordinal))
-            {
-                ParseOrdinaryChange(token, normalizedRoot, staged, workingTree);
-                continue;
-            }
 
             if (token.StartsWith("2 ", StringComparison.Ordinal))
             {
                 string? originalPath = null;
-                if (i + 1 < tokens.Count)
-                    originalPath = tokens[++i];
-
-                ParseRenamedOrCopiedChange(token, originalPath, normalizedRoot, staged, workingTree);
-                continue;
-            }
-
-            if (token.StartsWith("u ", StringComparison.Ordinal))
-            {
-                ParseUnmergedEntry(token, normalizedRoot, conflicts);
-                continue;
-            }
-
-            if (token.StartsWith("? ", StringComparison.Ordinal))
-            {
-                var path = token[2..];
-                if (path.Length > 0)
+                if (TryReadNextZeroDelimitedChars(span, ref offset, out var origSpan) &&
+                    !origSpan.IsEmpty)
                 {
-                    untracked.Add(new GitFileChange(
+                    originalPath = origSpan.ToString();
+                }
+
+                ParseRenamedOrCopiedChange(token, originalPath, ref state);
+                continue;
+            }
+
+            ProcessSingleRecord(token, ref state);
+        }
+
+        return state.BuildSnapshot();
+    }
+
+    private static void ProcessSingleRecord(ReadOnlySpan<char> token, ref ParseState state)
+    {
+        if (token.Length < 2 || token[1] != ' ')
+            return;
+
+        switch (token[0])
+        {
+            case '#':
+                ParseBranchHeader(token, ref state);
+                break;
+
+            case '1':
+                ParseOrdinaryChange(token, ref state);
+                break;
+
+            case 'u':
+                ParseUnmergedEntry(token, ref state);
+                break;
+
+            case '?':
+            {
+                var pathSpan = token[2..];
+                if (!pathSpan.IsEmpty)
+                {
+                    string path = pathSpan.ToString();
+                    state.GetUntracked().Add(new GitFileChange(
                         RelativePath: path,
-                        FullPath: CombineRepositoryPath(normalizedRoot, path),
+                        FullPath: CombineRepositoryPath(state.NormalizedRoot, path),
                         OriginalRelativePath: null,
                         Kind: GitFileChangeKind.Untracked,
                         IndexCode: '?',
                         WorkTreeCode: '?',
                         IsStaged: false));
                 }
+                break;
             }
             // Ignored entries ("! <path>") and unknown future header types are skipped safely.
         }
-
-        string? branchName;
-        if (isDetachedHead)
-        {
-            branchName = !string.IsNullOrEmpty(headOid)
-                ? $"HEAD (detached at {headOid[..Math.Min(7, headOid.Length)]})"
-                : "HEAD (detached)";
-        }
-        else
-        {
-            branchName = rawBranchHead;
-        }
-
-        return new GitRepositorySnapshot(
-            IsGitAvailable: true,
-            IsRepository: true,
-            RepositoryRoot: normalizedRoot,
-            BranchName: branchName,
-            HeadOid: headOid,
-            UpstreamBranch: upstreamBranch,
-            AheadCount: aheadCount,
-            BehindCount: behindCount,
-            StagedChanges: staged,
-            WorkingTreeChanges: workingTree,
-            UntrackedFiles: untracked,
-            MergeConflicts: conflicts,
-            IsDetachedHead: isDetachedHead,
-            IsInitialBranch: isInitialBranch);
     }
 
-    private static void ParseBranchHeader(
-        string token,
-        ref string? headOid,
-        ref string? rawBranchHead,
-        ref string? upstreamBranch,
-        ref int aheadCount,
-        ref int behindCount,
-        ref bool isDetachedHead,
-        ref bool isInitialBranch)
+    private static void ParseBranchHeader(ReadOnlySpan<char> token, ref ParseState state)
     {
         if (token.StartsWith(BranchOidPrefix, StringComparison.Ordinal))
         {
             var value = token[BranchOidPrefix.Length..];
-            if (string.Equals(value, "(initial)", StringComparison.Ordinal))
+            if (value.SequenceEqual("(initial)"))
             {
-                headOid = null;
-                isInitialBranch = true;
+                state.HeadOid = null;
+                state.IsInitialBranch = true;
             }
-            else if (value.Length > 0)
+            else if (!value.IsEmpty)
             {
-                headOid = value;
-                isInitialBranch = false;
+                state.HeadOid = value.ToString();
+                state.IsInitialBranch = false;
             }
             return;
         }
@@ -169,15 +163,15 @@ public static class GitPorcelainV2Parser
         if (token.StartsWith(BranchHeadPrefix, StringComparison.Ordinal))
         {
             var value = token[BranchHeadPrefix.Length..];
-            if (string.Equals(value, "(detached)", StringComparison.Ordinal))
+            if (value.SequenceEqual("(detached)"))
             {
-                rawBranchHead = null;
-                isDetachedHead = true;
+                state.RawBranchHead = null;
+                state.IsDetachedHead = true;
             }
-            else if (value.Length > 0)
+            else if (!value.IsEmpty)
             {
-                rawBranchHead = value;
-                isDetachedHead = false;
+                state.RawBranchHead = value.ToString();
+                state.IsDetachedHead = false;
             }
             return;
         }
@@ -185,48 +179,39 @@ public static class GitPorcelainV2Parser
         if (token.StartsWith(BranchUpstreamPrefix, StringComparison.Ordinal))
         {
             var value = token[BranchUpstreamPrefix.Length..];
-            upstreamBranch = value.Length > 0 ? value : null;
+            state.UpstreamBranch = !value.IsEmpty ? value.ToString() : null;
             return;
         }
 
         if (token.StartsWith(BranchAheadBehindPrefix, StringComparison.Ordinal))
         {
             var value = token[BranchAheadBehindPrefix.Length..];
-            var spaceIndex = value.IndexOf(' ');
+            int spaceIndex = value.IndexOf(' ');
             if (spaceIndex > 0 && spaceIndex + 1 < value.Length)
             {
-                var aheadSpan = value.AsSpan(0, spaceIndex).TrimStart('+');
-                var behindSpan = value.AsSpan(spaceIndex + 1).TrimStart('-');
+                var aheadSpan = value[..spaceIndex].TrimStart('+');
+                var behindSpan = value[(spaceIndex + 1)..].TrimStart('-');
 
                 if (int.TryParse(aheadSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ahead) && ahead >= 0)
-                    aheadCount = ahead;
+                    state.AheadCount = ahead;
                 if (int.TryParse(behindSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out var behind) && behind >= 0)
-                    behindCount = behind;
+                    state.BehindCount = behind;
             }
         }
     }
 
-    private static void ParseOrdinaryChange(
-        string token,
-        string repositoryRoot,
-        List<GitFileChange> staged,
-        List<GitFileChange> workingTree)
+    private static void ParseOrdinaryChange(ReadOnlySpan<char> token, ref ParseState state)
     {
         // Format: 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
-        if (!TrySplitFixedFieldsAndRemainder(token, fixedFieldCount: 8, out var fields, out var path))
+        if (!TryExtractXYAndRemainder(token, fixedFieldCount: 8, out char indexCode, out char workTreeCode, out var pathSpan))
             return;
 
-        var xy = fields[1];
-        if (xy.Length < 2 || path.Length == 0)
-            return;
-
-        var indexCode = xy[0];
-        var workTreeCode = xy[1];
-        var fullPath = CombineRepositoryPath(repositoryRoot, path);
+        string path = pathSpan.ToString();
+        string fullPath = CombineRepositoryPath(state.NormalizedRoot, path);
 
         if (indexCode != '.')
         {
-            staged.Add(new GitFileChange(
+            state.GetStaged().Add(new GitFileChange(
                 RelativePath: path,
                 FullPath: fullPath,
                 OriginalRelativePath: null,
@@ -238,7 +223,7 @@ public static class GitPorcelainV2Parser
 
         if (workTreeCode != '.')
         {
-            workingTree.Add(new GitFileChange(
+            state.GetWorkingTree().Add(new GitFileChange(
                 RelativePath: path,
                 FullPath: fullPath,
                 OriginalRelativePath: null,
@@ -250,28 +235,21 @@ public static class GitPorcelainV2Parser
     }
 
     private static void ParseRenamedOrCopiedChange(
-        string token,
+        ReadOnlySpan<char> token,
         string? originalPath,
-        string repositoryRoot,
-        List<GitFileChange> staged,
-        List<GitFileChange> workingTree)
+        ref ParseState state)
     {
         // Format (-z): 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\0<origPath>\0
-        if (!TrySplitFixedFieldsAndRemainder(token, fixedFieldCount: 9, out var fields, out var path))
+        if (!TryExtractXYAndRemainder(token, fixedFieldCount: 9, out char indexCode, out char workTreeCode, out var pathSpan))
             return;
 
-        var xy = fields[1];
-        if (xy.Length < 2 || path.Length == 0)
-            return;
-
-        var indexCode = xy[0];
-        var workTreeCode = xy[1];
-        var fullPath = CombineRepositoryPath(repositoryRoot, path);
-        var normalizedOriginal = string.IsNullOrEmpty(originalPath) ? null : originalPath;
+        string path = pathSpan.ToString();
+        string fullPath = CombineRepositoryPath(state.NormalizedRoot, path);
+        string? normalizedOriginal = string.IsNullOrEmpty(originalPath) ? null : originalPath;
 
         if (indexCode != '.')
         {
-            staged.Add(new GitFileChange(
+            state.GetStaged().Add(new GitFileChange(
                 RelativePath: path,
                 FullPath: fullPath,
                 OriginalRelativePath: normalizedOriginal,
@@ -283,7 +261,7 @@ public static class GitPorcelainV2Parser
 
         if (workTreeCode != '.')
         {
-            workingTree.Add(new GitFileChange(
+            state.GetWorkingTree().Add(new GitFileChange(
                 RelativePath: path,
                 FullPath: fullPath,
                 OriginalRelativePath: workTreeCode is 'R' or 'C' ? normalizedOriginal : null,
@@ -294,30 +272,32 @@ public static class GitPorcelainV2Parser
         }
     }
 
-    private static void ParseUnmergedEntry(
-        string token,
-        string repositoryRoot,
-        List<GitFileChange> conflicts)
+    private static void ParseUnmergedEntry(ReadOnlySpan<char> token, ref ParseState state)
     {
         // Format: u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
-        if (!TrySplitFixedFieldsAndRemainder(token, fixedFieldCount: 10, out var fields, out var path))
+        if (!TryExtractUnmergedFields(
+                token,
+                out var xySpan,
+                out var baseOidSpan,
+                out var oursOidSpan,
+                out var theirsOidSpan,
+                out var pathSpan))
+        {
             return;
+        }
 
-        var xy = fields[1];
-        if (xy.Length < 2 || path.Length == 0)
-            return;
-
-        var indexCode = xy[0];
-        var workTreeCode = xy[1];
+        char indexCode = xySpan[0];
+        char workTreeCode = xySpan[1];
         var conflict = new GitConflictInfo(
-            StatusCode: xy[..2],
-            BaseOid: NormalizeStageOid(fields[7]),
-            OursOid: NormalizeStageOid(fields[8]),
-            TheirsOid: NormalizeStageOid(fields[9]));
+            StatusCode: InternConflictStatusCode(xySpan[..2]),
+            BaseOid: NormalizeStageOid(baseOidSpan),
+            OursOid: NormalizeStageOid(oursOidSpan),
+            TheirsOid: NormalizeStageOid(theirsOidSpan));
 
-        conflicts.Add(new GitFileChange(
+        string path = pathSpan.ToString();
+        state.GetConflicts().Add(new GitFileChange(
             RelativePath: path,
-            FullPath: CombineRepositoryPath(repositoryRoot, path),
+            FullPath: CombineRepositoryPath(state.NormalizedRoot, path),
             OriginalRelativePath: null,
             Kind: GitFileChangeKind.Unmerged,
             IndexCode: indexCode,
@@ -326,71 +306,167 @@ public static class GitPorcelainV2Parser
             Conflict: conflict));
     }
 
-    private static bool TrySplitFixedFieldsAndRemainder(
-        string token,
+    private static bool TryExtractXYAndRemainder(
+        ReadOnlySpan<char> token,
         int fixedFieldCount,
-        out string[] fields,
-        out string remainder)
+        out char indexCode,
+        out char workTreeCode,
+        out ReadOnlySpan<char> remainder)
     {
-        fields = new string[fixedFieldCount];
-        int start = 0;
+        indexCode = default;
+        workTreeCode = default;
+        remainder = default;
 
-        for (int i = 0; i < fixedFieldCount; i++)
+        int start = 0;
+        for (int field = 0; field < fixedFieldCount; field++)
         {
-            int spaceIndex = token.IndexOf(' ', start);
-            if (spaceIndex < 0)
-            {
-                remainder = string.Empty;
+            int relSpace = token[start..].IndexOf(' ');
+            if (relSpace < 0)
                 return false;
+
+            if (field == 1)
+            {
+                if (relSpace < 2)
+                    return false;
+                indexCode = token[start];
+                workTreeCode = token[start + 1];
             }
 
-            fields[i] = token[start..spaceIndex];
-            start = spaceIndex + 1;
+            start += relSpace + 1;
         }
+
+        if (start >= token.Length)
+            return false;
 
         remainder = token[start..];
-        return remainder.Length > 0;
+        return true;
     }
 
-    private static List<string> SplitZeroDelimitedBytes(ReadOnlySpan<byte> bytes)
+    private static bool TryExtractUnmergedFields(
+        ReadOnlySpan<char> token,
+        out ReadOnlySpan<char> xySpan,
+        out ReadOnlySpan<char> baseOidSpan,
+        out ReadOnlySpan<char> oursOidSpan,
+        out ReadOnlySpan<char> theirsOidSpan,
+        out ReadOnlySpan<char> remainder)
     {
-        var tokens = new List<string>();
+        xySpan = default;
+        baseOidSpan = default;
+        oursOidSpan = default;
+        theirsOidSpan = default;
+        remainder = default;
+
         int start = 0;
-
-        for (int i = 0; i < bytes.Length; i++)
+        for (int field = 0; field < 10; field++)
         {
-            if (bytes[i] != 0)
-                continue;
+            int relSpace = token[start..].IndexOf(' ');
+            if (relSpace < 0)
+                return false;
 
-            tokens.Add(i > start ? Utf8Decoder.GetString(bytes.Slice(start, i - start)) : string.Empty);
-            start = i + 1;
+            switch (field)
+            {
+                case 1:
+                    xySpan = token.Slice(start, relSpace);
+                    if (xySpan.Length < 2)
+                        return false;
+                    break;
+                case 7:
+                    baseOidSpan = token.Slice(start, relSpace);
+                    break;
+                case 8:
+                    oursOidSpan = token.Slice(start, relSpace);
+                    break;
+                case 9:
+                    theirsOidSpan = token.Slice(start, relSpace);
+                    break;
+            }
+
+            start += relSpace + 1;
         }
 
-        if (start < bytes.Length)
-            tokens.Add(Utf8Decoder.GetString(bytes[start..]));
+        if (start >= token.Length)
+            return false;
 
-        return tokens;
+        remainder = token[start..];
+        return true;
     }
 
-    private static List<string> SplitZeroDelimitedString(string text)
+    private static bool TryReadNextZeroDelimitedBytes(
+        ReadOnlySpan<byte> data,
+        ref int offset,
+        out ReadOnlySpan<byte> record)
     {
-        var tokens = new List<string>();
-        int start = 0;
-
-        for (int i = 0; i < text.Length; i++)
+        if (offset >= data.Length)
         {
-            if (text[i] != '\0')
-                continue;
-
-            tokens.Add(i > start ? text[start..i] : string.Empty);
-            start = i + 1;
+            record = default;
+            return false;
         }
 
-        if (start < text.Length)
-            tokens.Add(text[start..]);
+        int nulIdx = data[offset..].IndexOf((byte)0);
+        if (nulIdx < 0)
+        {
+            record = data[offset..];
+            offset = data.Length;
+            return true;
+        }
 
-        return tokens;
+        record = data.Slice(offset, nulIdx);
+        offset += nulIdx + 1;
+        return true;
     }
+
+    private static bool TryReadNextZeroDelimitedChars(
+        ReadOnlySpan<char> data,
+        ref int offset,
+        out ReadOnlySpan<char> record)
+    {
+        if (offset >= data.Length)
+        {
+            record = default;
+            return false;
+        }
+
+        int nulIdx = data[offset..].IndexOf('\0');
+        if (nulIdx < 0)
+        {
+            record = data[offset..];
+            offset = data.Length;
+            return true;
+        }
+
+        record = data.Slice(offset, nulIdx);
+        offset += nulIdx + 1;
+        return true;
+    }
+
+    private static ReadOnlySpan<char> DecodeRecordToSpan(
+        ReadOnlySpan<byte> recordBytes,
+        Span<char> stackBuf,
+        ref char[]? rentedBuf)
+    {
+        int maxChars = Utf8Decoder.GetMaxCharCount(recordBytes.Length);
+        Span<char> dest;
+        if (maxChars <= stackBuf.Length)
+        {
+            dest = stackBuf;
+        }
+        else
+        {
+            if (rentedBuf is null || rentedBuf.Length < maxChars)
+            {
+                if (rentedBuf is not null)
+                    ArrayPool<char>.Shared.Return(rentedBuf);
+                rentedBuf = ArrayPool<char>.Shared.Rent(maxChars);
+            }
+            dest = rentedBuf;
+        }
+
+        int written = Utf8Decoder.GetChars(recordBytes, dest);
+        return dest[..written];
+    }
+
+    private static int EstimateEntryCapacity(int payloadLength) =>
+        Math.Clamp(payloadLength / 96, 4, 1024);
 
     private static GitFileChangeKind MapChangeKind(char code) => code switch
     {
@@ -404,19 +480,22 @@ public static class GitPorcelainV2Parser
         _ => GitFileChangeKind.Modified,
     };
 
-    private static string? NormalizeStageOid(string oid)
+    private static string InternConflictStatusCode(ReadOnlySpan<char> xy) => xy switch
     {
-        if (string.IsNullOrEmpty(oid))
-            return null;
+        "UU" => "UU",
+        "AA" => "AA",
+        "DD" => "DD",
+        "AU" => "AU",
+        "UA" => "UA",
+        "DU" => "DU",
+        "UD" => "UD",
+        _ => xy.ToString(),
+    };
 
-        for (int i = 0; i < oid.Length; i++)
-        {
-            if (oid[i] != '0')
-                return oid;
-        }
-
-        return null;
-    }
+    private static string? NormalizeStageOid(ReadOnlySpan<char> oid) =>
+        oid.IsEmpty || oid.IndexOfAnyExcept('0') < 0
+            ? null
+            : oid.ToString();
 
     internal static string NormalizeRepositoryRoot(string repositoryRoot)
     {
@@ -434,5 +513,60 @@ public static class GitPorcelainV2Parser
             : gitRelativePath.Replace('/', Path.DirectorySeparatorChar);
         osRelative = osRelative.TrimEnd(Path.DirectorySeparatorChar);
         return Path.Combine(normalizedRepositoryRoot, osRelative);
+    }
+
+    private struct ParseState(string normalizedRoot, int estimatedCapacity)
+    {
+        public readonly string NormalizedRoot = normalizedRoot;
+        private readonly int estimatedCapacity = estimatedCapacity;
+
+        public string? HeadOid;
+        public string? RawBranchHead;
+        public string? UpstreamBranch;
+        public int AheadCount;
+        public int BehindCount;
+        public bool IsDetachedHead;
+        public bool IsInitialBranch;
+
+        private List<GitFileChange>? staged;
+        private List<GitFileChange>? workingTree;
+        private List<GitFileChange>? untracked;
+        private List<GitFileChange>? conflicts;
+
+        public List<GitFileChange> GetStaged() => staged ??= [with(capacity: estimatedCapacity)];
+        public List<GitFileChange> GetWorkingTree() => workingTree ??= [with(capacity: estimatedCapacity)];
+        public List<GitFileChange> GetUntracked() => untracked ??= [with(capacity: Math.Min(estimatedCapacity, 64))];
+        public List<GitFileChange> GetConflicts() => conflicts ??= [with(capacity: 8)];
+
+        public readonly GitRepositorySnapshot BuildSnapshot()
+        {
+            string? branchName;
+            if (IsDetachedHead)
+            {
+                branchName = !string.IsNullOrEmpty(HeadOid)
+                    ? $"HEAD (detached at {HeadOid[..Math.Min(7, HeadOid.Length)]})"
+                    : "HEAD (detached)";
+            }
+            else
+            {
+                branchName = RawBranchHead;
+            }
+
+            return new GitRepositorySnapshot(
+                IsGitAvailable: true,
+                IsRepository: true,
+                RepositoryRoot: NormalizedRoot,
+                BranchName: branchName,
+                HeadOid: HeadOid,
+                UpstreamBranch: UpstreamBranch,
+                AheadCount: AheadCount,
+                BehindCount: BehindCount,
+                StagedChanges: staged ?? (IReadOnlyList<GitFileChange>)Array.Empty<GitFileChange>(),
+                WorkingTreeChanges: workingTree ?? (IReadOnlyList<GitFileChange>)Array.Empty<GitFileChange>(),
+                UntrackedFiles: untracked ?? (IReadOnlyList<GitFileChange>)Array.Empty<GitFileChange>(),
+                MergeConflicts: conflicts ?? (IReadOnlyList<GitFileChange>)Array.Empty<GitFileChange>(),
+                IsDetachedHead: IsDetachedHead,
+                IsInitialBranch: IsInitialBranch);
+        }
     }
 }

@@ -253,7 +253,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         var targetPos = position ?? editor.GetPosition() ?? new TextPosition(1, 1);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCts.Token, ct);
         var links = await DefinitionProvider.ProvideDefinitionAsync(tab.Session.Buffer, targetPos, linked.Token).ConfigureAwait(false);
-        return await NavigateToFirstLinkAsync(links, linked.Token).ConfigureAwait(false);
+        return await NavigateOrPeekLinksAsync(links, targetPos, "定义", linked.Token).ConfigureAwait(false);
     }
 
     public async Task<bool> GoToTypeDefinitionAsync(TextPosition? position = null, CancellationToken ct = default)
@@ -264,7 +264,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         var targetPos = position ?? editor.GetPosition() ?? new TextPosition(1, 1);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCts.Token, ct);
         var links = await TypeDefinitionProvider.ProvideTypeDefinitionAsync(tab.Session.Buffer, targetPos, linked.Token).ConfigureAwait(false);
-        return await NavigateToFirstLinkAsync(links, linked.Token).ConfigureAwait(false);
+        return await NavigateOrPeekLinksAsync(links, targetPos, "类型定义", linked.Token).ConfigureAwait(false);
     }
 
     public async Task<bool> GoToImplementationAsync(TextPosition? position = null, CancellationToken ct = default)
@@ -275,7 +275,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         var targetPos = position ?? editor.GetPosition() ?? new TextPosition(1, 1);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCts.Token, ct);
         var links = await ImplementationProvider.ProvideImplementationAsync(tab.Session.Buffer, targetPos, linked.Token).ConfigureAwait(false);
-        return await NavigateToFirstLinkAsync(links, linked.Token).ConfigureAwait(false);
+        return await NavigateOrPeekLinksAsync(links, targetPos, "实现", linked.Token).ConfigureAwait(false);
     }
 
     public async Task<bool> GoToDeclarationAsync(TextPosition? position = null, CancellationToken ct = default)
@@ -286,7 +286,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         var targetPos = position ?? editor.GetPosition() ?? new TextPosition(1, 1);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCts.Token, ct);
         var links = await DeclarationProvider.ProvideDeclarationAsync(tab.Session.Buffer, targetPos, linked.Token).ConfigureAwait(false);
-        return await NavigateToFirstLinkAsync(links, linked.Token).ConfigureAwait(false);
+        return await NavigateOrPeekLinksAsync(links, targetPos, "声明", linked.Token).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<LanguageClientLocation>> FindReferencesAndShowPanelAsync(
@@ -352,21 +352,109 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         return true;
     }
 
-    private async Task<bool> NavigateToFirstLinkAsync(IReadOnlyList<WorkspaceLocationLink> links, CancellationToken ct)
+    private async Task<bool> NavigateOrPeekLinksAsync(
+        IReadOnlyList<WorkspaceLocationLink> links,
+        TextPosition anchorPos,
+        string kindLabel,
+        CancellationToken ct)
     {
         if (links.Count == 0 || IsDisposed || tab.Session.IsDisposed)
             return false;
 
-        var first = links[0];
-        var sel = first.TargetSelectionRange;
-        return await owner.NavigateToLocationTargetAsync(
-            tab.Session.CanonicalUri,
-            first.TargetUri,
-            sel.StartLineNumber,
-            sel.StartColumn,
-            sel.EndLineNumber,
-            sel.EndColumn,
-            ct).ConfigureAwait(false);
+        var unique = DeduplicateLinks(links);
+        if (unique.Count == 0)
+            return false;
+
+        if (unique.Count == 1)
+        {
+            var first = unique[0];
+            var sel = first.TargetSelectionRange;
+            return await owner.NavigateToLocationTargetAsync(
+                tab.Session.CanonicalUri,
+                first.TargetUri,
+                sel.StartLineNumber,
+                sel.StartColumn,
+                sel.EndLineNumber,
+                sel.EndColumn,
+                ct).ConfigureAwait(false);
+        }
+
+        var locations = ToLanguageClientLocations(unique);
+        await OpenPeekViewOnUiAsync(anchorPos, kindLabel, locations, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task OpenPeekViewOnUiAsync(
+        TextPosition anchorPos,
+        string kindLabel,
+        IReadOnlyList<LanguageClientLocation> locations,
+        CancellationToken ct)
+    {
+        if (IsDisposed || tab.Session.IsDisposed || locations.Count == 0 || ct.IsCancellationRequested)
+            return;
+
+        void OpenCore()
+        {
+            if (IsDisposed || tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed)
+                return;
+
+            var symbolName = WorkspaceSymbolNavigationAnalyzer.TryExtractWordAtPosition(tab.Session.Buffer, anchorPos)?.Word
+                ?? kindLabel;
+            owner.OpenPeekViewOnUi(tab, anchorPos, kindLabel, symbolName, locations);
+        }
+
+        if (owner.UiDispatcher.CheckAccess() || !owner.UiDispatcher.IsAlive)
+            OpenCore();
+        else
+            await owner.InvokeOnUiAsync(() => { OpenCore(); return true; }, ct).ConfigureAwait(false);
+    }
+
+    private async ValueTask<IReadOnlyList<CodeEditorLocationLink>?> HandleArcNavigationLinksAsync(
+        TextPosition position,
+        string kindLabel,
+        IReadOnlyList<WorkspaceLocationLink> links,
+        CancellationToken ct)
+    {
+        if (IsDisposed || tab.Session.IsDisposed || links.Count == 0)
+            return null;
+
+        var unique = DeduplicateLinks(links);
+        if (unique.Count == 0)
+            return null;
+
+        if (unique.Count == 1)
+            return [unique[0].ToCodeEditorLocationLink()];
+
+        // Multi-target navigation opens our VS Code 2-pane Peek View instead of AwA.Arc 0.1.6's flat bottom list.
+        var locations = ToLanguageClientLocations(unique);
+        await OpenPeekViewOnUiAsync(position, kindLabel, locations, ct).ConfigureAwait(false);
+        return null;
+    }
+
+    private static List<WorkspaceLocationLink> DeduplicateLinks(IReadOnlyList<WorkspaceLocationLink> links)
+    {
+        var unique = new List<WorkspaceLocationLink>(links.Count);
+        var seen = new HashSet<(string FileKey, int StartLine, int StartCol)>();
+        for (int i = 0; i < links.Count; i++)
+        {
+            var link = links[i];
+            if (link?.TargetUri is null)
+                continue;
+
+            var sel = link.TargetSelectionRange;
+            var fileKey = Workbench.BuildPeekFileKey(link.TargetUri, link.TargetUri.OriginalString);
+            if (seen.Add((fileKey, Math.Max(1, sel.StartLineNumber), Math.Max(1, sel.StartColumn))))
+                unique.Add(link);
+        }
+        return unique;
+    }
+
+    private static LanguageClientLocation[] ToLanguageClientLocations(IReadOnlyList<WorkspaceLocationLink> links)
+    {
+        var locations = new LanguageClientLocation[links.Count];
+        for (int i = 0; i < links.Count; i++)
+            locations[i] = links[i].ToLanguageClientLocation();
+        return locations;
     }
 
     public void Dispose()
@@ -402,17 +490,6 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         {
             return null;
         }
-    }
-
-    private static IReadOnlyList<CodeEditorLocationLink>? MapWorkspaceLinks(IReadOnlyList<WorkspaceLocationLink> links)
-    {
-        if (links.Count == 0)
-            return null;
-
-        var mapped = new CodeEditorLocationLink[links.Count];
-        for (int i = 0; i < links.Count; i++)
-            mapped[i] = links[i].ToCodeEditorLocationLink();
-        return mapped;
     }
 
     private sealed class ArcHoverProviderAdapter(EditorHoverAndNavigationRegistration owner) : ICodeEditorHoverProvider
@@ -452,7 +529,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
                 return null;
 
             var links = await owner.DefinitionProvider.ProvideDefinitionAsync(document, position, linked.Token).ConfigureAwait(false);
-            return owner.IsDisposed ? null : MapWorkspaceLinks(links);
+            return await owner.HandleArcNavigationLinksAsync(position, "定义", links, linked.Token).ConfigureAwait(false);
         }
     }
 
@@ -471,7 +548,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
                 return null;
 
             var links = await owner.TypeDefinitionProvider.ProvideTypeDefinitionAsync(document, position, linked.Token).ConfigureAwait(false);
-            return owner.IsDisposed ? null : MapWorkspaceLinks(links);
+            return await owner.HandleArcNavigationLinksAsync(position, "类型定义", links, linked.Token).ConfigureAwait(false);
         }
     }
 
@@ -490,7 +567,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
                 return null;
 
             var links = await owner.ImplementationProvider.ProvideImplementationAsync(document, position, linked.Token).ConfigureAwait(false);
-            return owner.IsDisposed ? null : MapWorkspaceLinks(links);
+            return await owner.HandleArcNavigationLinksAsync(position, "实现", links, linked.Token).ConfigureAwait(false);
         }
     }
 
@@ -509,7 +586,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
                 return null;
 
             var links = await owner.DeclarationProvider.ProvideDeclarationAsync(document, position, linked.Token).ConfigureAwait(false);
-            return owner.IsDisposed ? null : MapWorkspaceLinks(links);
+            return await owner.HandleArcNavigationLinksAsync(position, "声明", links, linked.Token).ConfigureAwait(false);
         }
     }
 
@@ -532,15 +609,9 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
             if (owner.IsDisposed || locs.Count == 0)
                 return null;
 
-            var mapped = new CodeEditorLocationLink[locs.Count];
-            for (int i = 0; i < locs.Count; i++)
-            {
-                var loc = locs[i];
-                var range = new TextRange(loc.StartLineNumber, loc.StartColumn, loc.EndLineNumber, loc.EndColumn);
-                mapped[i] = new CodeEditorLocationLink(loc.TargetUri, range, OriginSelectionRange: null, TargetSelectionRange: range);
-            }
-
-            return mapped;
+            // Open our VS Code 2-pane Peek View directly and return null so AwA.Arc 0.1.6's flat box never double-opens.
+            await owner.OpenPeekViewOnUiAsync(position, "引用", locs, linked.Token).ConfigureAwait(false);
+            return null;
         }
     }
 }
@@ -748,8 +819,8 @@ internal sealed class WorkspaceHoverProvider : IWorkspaceHoverProvider
               .Append('`');
         }
 
-        var formattedValue = TruncateHoverValue(evalResult.Result, 200);
-        sb.Append("\n```\n")
+        var formattedValue = TruncateHoverValue(evalResult.Result, 200).Replace("```", "'''", StringComparison.Ordinal);
+        sb.Append("\n\n```\n")
           .Append(expression)
           .Append(" = ")
           .Append(formattedValue)

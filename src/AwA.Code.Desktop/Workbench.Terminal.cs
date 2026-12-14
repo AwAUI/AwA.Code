@@ -689,7 +689,7 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
             return;
 
         // Treat OSC window titles as untrusted terminal data: strip control chars and clamp length.
-        var sanitized = SanitizeUntrustedTitle(rawTitle);
+        var sanitized = NormalizeOscTitleForDisplay(SanitizeUntrustedTitle(rawTitle));
         if (string.IsNullOrEmpty(sanitized))
             return;
 
@@ -828,6 +828,27 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
         }
 
         return sb.ToString().Trim();
+    }
+
+    internal static string NormalizeOscTitleForDisplay(string sanitized)
+    {
+        if (string.IsNullOrEmpty(sanitized))
+            return string.Empty;
+
+        // Windows ConPTY shells (cmd.exe / powershell.exe / pwsh.exe) often emit full executable paths
+        // such as "C:\WINDOWS\system32\cmd.exe" as their OSC 0 title; display the clean file name instead.
+        if (sanitized.Length >= 7 &&
+            char.IsAsciiLetter(sanitized[0]) &&
+            sanitized[1] == ':' &&
+            (sanitized[2] == '\\' || sanitized[2] == '/') &&
+            sanitized.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            int sep = sanitized.LastIndexOfAny(['\\', '/']);
+            if (sep >= 0 && sep + 1 < sanitized.Length)
+                return sanitized[(sep + 1)..];
+        }
+
+        return sanitized;
     }
 }
 

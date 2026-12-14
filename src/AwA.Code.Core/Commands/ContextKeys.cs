@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace AwA.Code.Core.Commands;
 
@@ -43,10 +44,11 @@ public enum ContextValueKind
 }
 
 /// <summary>
-/// Strongly typed context key value. Comparisons between different non-unset kinds
-/// produce explicit type errors rather than implicit coercions.
+/// Strongly typed context key value modeled as a zero-boxing C# 15 union.
+/// Comparisons between different non-unset kinds produce explicit type errors rather than implicit coercions.
 /// </summary>
-public readonly record struct ContextValue
+[Union]
+public readonly record struct ContextValue : IUnion
 {
     public static ContextValue Unset => default;
 
@@ -57,23 +59,76 @@ public readonly record struct ContextValue
 
     public bool IsSet => Kind != ContextValueKind.Unset;
 
-    private ContextValue(ContextValueKind kind, bool boolValue = false, string? stringValue = null, double numberValue = 0)
+    /// <inheritdoc />
+    public object? Value => Kind switch
     {
-        Kind = kind;
-        BoolValue = boolValue;
-        StringValue = stringValue;
-        NumberValue = numberValue;
+        ContextValueKind.Boolean => BoolValue,
+        ContextValueKind.String => StringValue,
+        ContextValueKind.Number => NumberValue,
+        _ => null,
+    };
+
+    /// <summary>
+    /// Non-boxing union presence check used by C# 15 <c>null</c> pattern matching.
+    /// </summary>
+    public bool HasValue => Kind != ContextValueKind.Unset;
+
+    public ContextValue(bool value)
+    {
+        Kind = ContextValueKind.Boolean;
+        BoolValue = value;
     }
 
-    public static ContextValue FromBoolean(bool value) => new(ContextValueKind.Boolean, boolValue: value);
+    public ContextValue(string? value)
+    {
+        if (value is null)
+        {
+            Kind = ContextValueKind.Unset;
+            return;
+        }
 
-    public static ContextValue FromString(string? value)
-        => value is null ? Unset : new(ContextValueKind.String, stringValue: value);
+        Kind = ContextValueKind.String;
+        StringValue = value;
+    }
 
-    public static ContextValue FromNumber(double value)
-        => double.IsNaN(value) || double.IsInfinity(value)
-            ? throw new ArgumentOutOfRangeException(nameof(value), value, "Context number must be finite.")
-            : new(ContextValueKind.Number, numberValue: value);
+    public ContextValue(double value)
+    {
+        if (double.IsNaN(value) || double.IsInfinity(value))
+            throw new ArgumentOutOfRangeException(nameof(value), value, "Context number must be finite.");
+
+        Kind = ContextValueKind.Number;
+        NumberValue = value;
+    }
+
+    public bool TryGetValue(out bool value)
+    {
+        value = BoolValue;
+        return Kind == ContextValueKind.Boolean;
+    }
+
+    public bool TryGetValue(out string value)
+    {
+        if (Kind == ContextValueKind.String && StringValue is not null)
+        {
+            value = StringValue;
+            return true;
+        }
+
+        value = string.Empty;
+        return false;
+    }
+
+    public bool TryGetValue(out double value)
+    {
+        value = NumberValue;
+        return Kind == ContextValueKind.Number;
+    }
+
+    public static ContextValue FromBoolean(bool value) => new(value);
+
+    public static ContextValue FromString(string? value) => new(value);
+
+    public static ContextValue FromNumber(double value) => new(value);
 
     public static implicit operator ContextValue(bool value) => FromBoolean(value);
     public static implicit operator ContextValue(string? value) => FromString(value);
@@ -81,13 +136,12 @@ public readonly record struct ContextValue
     public static implicit operator ContextValue(long value) => FromNumber(value);
     public static implicit operator ContextValue(double value) => FromNumber(value);
 
-    public bool EvaluateTruthiness() => Kind switch
+    public bool EvaluateTruthiness() => this switch
     {
-        ContextValueKind.Unset => false,
-        ContextValueKind.Boolean => BoolValue,
-        ContextValueKind.String => !string.IsNullOrEmpty(StringValue),
-        ContextValueKind.Number => NumberValue != 0d && !double.IsNaN(NumberValue),
-        _ => false,
+        bool b => b,
+        string s => !string.IsNullOrEmpty(s),
+        double d => d != 0d && !double.IsNaN(d),
+        null => false,
     };
 
     /// <summary>
@@ -96,7 +150,7 @@ public readonly record struct ContextValue
     /// </summary>
     public bool TryCompareEquality(ContextValue other, out bool isEqual, out string? typeError)
     {
-        if (Kind == ContextValueKind.Unset || other.Kind == ContextValueKind.Unset)
+        if (!HasValue || !other.HasValue)
         {
             isEqual = Kind == other.Kind;
             typeError = null;
@@ -110,24 +164,23 @@ public readonly record struct ContextValue
             return false;
         }
 
-        isEqual = Kind switch
+        isEqual = this switch
         {
-            ContextValueKind.Boolean => BoolValue == other.BoolValue,
-            ContextValueKind.String => string.Equals(StringValue, other.StringValue, StringComparison.Ordinal),
-            ContextValueKind.Number => NumberValue.Equals(other.NumberValue),
-            _ => false,
+            bool b => b == other.BoolValue,
+            string s => string.Equals(s, other.StringValue, StringComparison.Ordinal),
+            double d => d.Equals(other.NumberValue),
+            null => true,
         };
         typeError = null;
         return true;
     }
 
-    public override string ToString() => Kind switch
+    public override string ToString() => this switch
     {
-        ContextValueKind.Unset => "<unset>",
-        ContextValueKind.Boolean => BoolValue ? "true" : "false",
-        ContextValueKind.String => $"'{StringValue}'",
-        ContextValueKind.Number => NumberValue.ToString(CultureInfo.InvariantCulture),
-        _ => "<unknown>",
+        bool b => b ? "true" : "false",
+        string s => $"'{s}'",
+        double d => d.ToString(CultureInfo.InvariantCulture),
+        null => "<unset>",
     };
 }
 
@@ -329,7 +382,10 @@ public sealed class ContextKeyScope : IContextKeyLookup, IDisposable
         }
 
         if (changed)
-            NotifyChanged(new HashSet<string>(StringComparer.Ordinal) { normalizedKey }, versionSnapshot, childSnapshot);
+        {
+            HashSet<string> changedKeys = [with(capacity: 1, comparer: StringComparer.Ordinal), normalizedKey];
+            NotifyChanged(changedKeys, versionSnapshot, childSnapshot);
+        }
 
         var capturedToken = token;
         return new GuardedRegistration(ScopeId, normalizedKey, owner, capturedToken, () => RevokeByToken(normalizedKey, capturedToken));
@@ -364,7 +420,10 @@ public sealed class ContextKeyScope : IContextKeyLookup, IDisposable
         }
 
         if (removed)
-            NotifyChanged(new HashSet<string>(StringComparer.Ordinal) { normalizedKey }, versionSnapshot, childSnapshot);
+        {
+            HashSet<string> changedKeys = [with(capacity: 1, comparer: StringComparer.Ordinal), normalizedKey];
+            NotifyChanged(changedKeys, versionSnapshot, childSnapshot);
+        }
 
         return removed;
     }
@@ -398,7 +457,7 @@ public sealed class ContextKeyScope : IContextKeyLookup, IDisposable
 
             if (toRemove is { Count: > 0 })
             {
-                changedKeys = new HashSet<string>(StringComparer.Ordinal);
+                changedKeys = [with(capacity: toRemove.Count, comparer: StringComparer.Ordinal)];
                 foreach (var key in toRemove)
                 {
                     entries.Remove(key);
@@ -548,7 +607,10 @@ public sealed class ContextKeyScope : IContextKeyLookup, IDisposable
         }
 
         if (removed)
-            NotifyChanged(new HashSet<string>(StringComparer.Ordinal) { key }, versionSnapshot, childSnapshot);
+        {
+            HashSet<string> changedKeys = [with(capacity: 1, comparer: StringComparer.Ordinal), key];
+            NotifyChanged(changedKeys, versionSnapshot, childSnapshot);
+        }
     }
 
     private void AttachChild(ContextKeyScope child)
@@ -590,7 +652,7 @@ public sealed class ContextKeyScope : IContextKeyLookup, IDisposable
             {
                 if (!entries.ContainsKey(key))
                 {
-                    visibleChanged ??= new HashSet<string>(StringComparer.Ordinal);
+                    visibleChanged ??= [with(StringComparer.Ordinal)];
                     visibleChanged.Add(key);
                 }
             }

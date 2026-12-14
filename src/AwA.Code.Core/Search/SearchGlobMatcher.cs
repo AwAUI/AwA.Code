@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -10,6 +11,9 @@ namespace AwA.Code.Core.Search;
 internal sealed class SearchGlobFilter
 {
     private static readonly TimeSpan GlobRegexTimeout = TimeSpan.FromSeconds(2);
+    private static readonly SearchValues<char> GlobMetaChars = SearchValues.Create("*?[]{}");
+    private static readonly SearchValues<char> GlobWildcardChars = SearchValues.Create("*?[{");
+    private static readonly SearchValues<char> RegexEscapeChars = SearchValues.Create(@"\.*+?|^$()[]{}#");
 
     public static IReadOnlyList<string> DefaultExcludedDirectories { get; } =
     [
@@ -21,8 +25,8 @@ internal sealed class SearchGlobFilter
         "dist",
     ];
 
-    private readonly List<CompiledGlobRule> includePositive = [];
-    private readonly List<CompiledGlobRule> excludeRules = [];
+    private readonly List<CompiledGlobRule> includePositive;
+    private readonly List<CompiledGlobRule> excludeRules;
 
     private SearchGlobFilter(
         string? includeGlob,
@@ -32,9 +36,12 @@ internal sealed class SearchGlobFilter
         var includeRawPatterns = SplitGlobList(includeGlob);
         var excludeRawPatterns = SplitGlobList(excludeGlob);
 
+        includePositive = [with(capacity: includeRawPatterns.Count)];
+        excludeRules = [with(capacity: (useDefaultExcludes ? DefaultExcludedDirectories.Count : 0) + excludeRawPatterns.Count)];
+
         // Identify any default-excluded directories explicitly referenced in positive include patterns
         // (e.g. IncludeGlob = "dist/**/*.js" overrides the implicit default exclude for "dist/").
-        var explicitlyIncludedSegments = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> explicitlyIncludedSegments = [with(StringComparer.OrdinalIgnoreCase)];
         foreach (var raw in includeRawPatterns)
         {
             if (raw.StartsWith('!'))
@@ -217,7 +224,7 @@ internal sealed class SearchGlobFilter
         {
             // When pattern has no slash (e.g. "dist" or "*.cs"), only plain non-wildcard names count.
             var part = parts[i];
-            if (part.IndexOfAny(['*', '?', '[', ']', '{', '}']) >= 0)
+            if (part.AsSpan().IndexOfAny(GlobMetaChars) >= 0)
                 continue;
             if (hasSlash || i < parts.Length - 1 || normalized.EndsWith('/'))
                 segments.Add(part);
@@ -247,7 +254,7 @@ internal sealed class SearchGlobFilter
         }
 
         bool isPathPattern = anchoredAtRoot || pattern.Contains('/');
-        bool hasWildcard = pattern.IndexOfAny(['*', '?', '[', '{']) >= 0;
+        bool hasWildcard = pattern.AsSpan().IndexOfAny(GlobWildcardChars) >= 0;
 
         // Build file-matching regex.
         string filePattern = BuildFileRegexPattern(pattern, isPathPattern, directoryOnly, hasWildcard);
@@ -345,10 +352,10 @@ internal sealed class SearchGlobFilter
             return null;
 
         var parts = pattern.Split('/');
-        var literal = new List<string>();
+        List<string> literal = [with(capacity: parts.Length)];
         foreach (var part in parts)
         {
-            if (part.IndexOfAny(['*', '?', '[', ']', '{', '}']) >= 0)
+            if (part.AsSpan().IndexOfAny(GlobMetaChars) >= 0)
                 break;
             literal.Add(part);
         }
@@ -458,7 +465,10 @@ internal sealed class SearchGlobFilter
             }
             else
             {
-                sb.Append(Regex.Escape(c.ToString()));
+                if (!RegexEscapeChars.Contains(c) && !char.IsWhiteSpace(c))
+                    sb.Append(c);
+                else
+                    sb.Append(Regex.Escape(c.ToString()));
                 i++;
             }
         }
@@ -537,12 +547,17 @@ internal sealed class SearchGlobFilter
             // Prefix matches if the directory is an ancestor of literalPrefix OR inside literalPrefix.
             if (normalizedDirPath.Equals(literalPrefix, StringComparison.OrdinalIgnoreCase))
                 return true;
-            if (literalPrefix.StartsWith(normalizedDirPath + "/", StringComparison.OrdinalIgnoreCase))
+            if (IsPathPrefix(literalPrefix, normalizedDirPath))
                 return true;
-            if (normalizedDirPath.StartsWith(literalPrefix + "/", StringComparison.OrdinalIgnoreCase))
+            if (IsPathPrefix(normalizedDirPath, literalPrefix))
                 return true;
 
             return false;
         }
+
+        private static bool IsPathPrefix(string path, string prefix) =>
+            path.Length > prefix.Length &&
+            path[prefix.Length] == '/' &&
+            path.AsSpan(0, prefix.Length).Equals(prefix.AsSpan(), StringComparison.OrdinalIgnoreCase);
     }
 }

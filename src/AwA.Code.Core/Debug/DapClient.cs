@@ -263,7 +263,7 @@ public sealed class DapClient : IAsyncDisposable
                 bpObj["hitCondition"] = bp.HitCondition;
             if (!string.IsNullOrEmpty(bp.LogMessage))
                 bpObj["logMessage"] = bp.LogMessage;
-            bpArray.Add(bpObj);
+            bpArray.Add((JsonNode?)bpObj);
         }
 
         var args = new JsonObject
@@ -301,7 +301,7 @@ public sealed class DapClient : IAsyncDisposable
 
         var filtersArray = new JsonArray();
         for (int i = 0; i < filters.Count; i++)
-            filtersArray.Add(filters[i]);
+            filtersArray.Add((JsonNode?)JsonValue.Create(filters[i]));
 
         var args = new JsonObject
         {

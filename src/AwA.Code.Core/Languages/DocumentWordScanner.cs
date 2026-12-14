@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace AwA.Code.Core.Languages;
 
 /// <summary>A unique identifier extracted from the current document along with proximity and frequency stats.</summary>
@@ -25,7 +28,7 @@ public static class DocumentWordScanner
         int maxUniqueWords = DefaultMaxUniqueWords)
     {
         ArgumentNullException.ThrowIfNull(getLine);
-        if (lineCount <= 0) return [];
+        if (lineCount <= 0 || maxUniqueWords <= 0) return [];
 
         int clampedCursorLine = Math.Clamp(cursorLineNumber, 1, lineCount);
         int startLine = Math.Max(1, clampedCursorLine - maxLinesRadius);
@@ -34,61 +37,83 @@ public static class DocumentWordScanner
         int excludeStartOffset = Math.Max(0, cursorWordStartColumn - 1);
         int excludeEndOffset = Math.Max(excludeStartOffset, cursorColumn - 1);
 
-        var stats = new Dictionary<string, (int MinDist, int Count)>(StringComparer.Ordinal);
+        var stats = new Dictionary<string, (int MinDist, int Count)>(Math.Min(maxUniqueWords, 256), StringComparer.Ordinal);
+        var lookup = stats.GetAlternateLookup<ReadOnlySpan<char>>();
 
         for (int lineNum = startLine; lineNum <= endLine; lineNum++)
         {
             var line = getLine(lineNum);
             if (string.IsNullOrEmpty(line)) continue;
 
-            int scanLimit = Math.Min(line.Length, DefaultMaxLineScanLength);
+            ReadOnlySpan<char> lineSpan = line.AsSpan(0, Math.Min(line.Length, DefaultMaxLineScanLength));
+            int scanLimit = lineSpan.Length;
             int dist = Math.Abs(lineNum - clampedCursorLine);
+            bool isCursorLine = lineNum == clampedCursorLine && excludeEndOffset > excludeStartOffset;
             int i = 0;
 
             while (i < scanLimit)
             {
-                if (!IsWordStart(line[i], allowHyphen))
+                char first = lineSpan[i];
+                if (!IsWordStart(first, allowHyphen))
                 {
                     i++;
                     continue;
                 }
 
                 int tokenStart = i;
+                bool hasLetter = first != '_' && first != '@';
                 i++;
-                while (i < scanLimit && IsWordPart(line[i], allowHyphen))
+                while (i < scanLimit)
                 {
+                    char c = lineSpan[i];
+                    if (!IsWordPart(c, allowHyphen))
+                        break;
+                    if (!hasLetter && IsLetterFast(c))
+                        hasLetter = true;
                     i++;
                 }
 
                 int tokenEnd = i;
                 int len = tokenEnd - tokenStart;
-                if (len < DefaultMinWordLength || len > 128)
+                if (!hasLetter || len < DefaultMinWordLength || len > 128)
                     continue;
 
                 // Skip the exact token span currently under the caret so a partial typo is not suggested as a word
                 // unless it actually appears elsewhere in the document.
-                if (lineNum == clampedCursorLine && tokenStart <= excludeEndOffset && tokenEnd >= excludeStartOffset && excludeEndOffset > excludeStartOffset)
+                if (isCursorLine && tokenStart <= excludeEndOffset && tokenEnd >= excludeStartOffset)
                     continue;
 
-                var span = line.AsSpan(tokenStart, len);
-                if (!ContainsLetter(span))
-                    continue;
-
-                var word = line.Substring(tokenStart, len);
-                if (stats.TryGetValue(word, out var prev))
+                var span = lineSpan.Slice(tokenStart, len);
+                if (stats.Count < maxUniqueWords)
                 {
-                    stats[word] = (Math.Min(prev.MinDist, dist), prev.Count + 1);
+                    ref var entry = ref CollectionsMarshal.GetValueRefOrAddDefault(lookup, span, out bool exists);
+                    if (exists)
+                    {
+                        if (dist < entry.MinDist)
+                            entry.MinDist = dist;
+                        entry.Count++;
+                    }
+                    else
+                    {
+                        entry = (dist, 1);
+                    }
                 }
-                else if (stats.Count < maxUniqueWords)
+                else
                 {
-                    stats[word] = (dist, 1);
+                    ref var entry = ref CollectionsMarshal.GetValueRefOrNullRef(lookup, span);
+                    if (!Unsafe.IsNullRef(ref entry))
+                    {
+                        if (dist < entry.MinDist)
+                            entry.MinDist = dist;
+                        entry.Count++;
+                    }
                 }
             }
         }
 
         if (stats.Count == 0) return [];
 
-        var result = new List<DocumentWordEntry>(stats.Count);
+        List<DocumentWordEntry> result = [with(capacity: stats.Count)];
         foreach (var (word, (minDist, count)) in stats)
         {
             result.Add(new DocumentWordEntry(word, minDist, count));
@@ -106,18 +131,19 @@ public static class DocumentWordScanner
         return result;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsLetterFast(char ch) =>
+        ch <= 0x7F ? char.IsAsciiLetter(ch) : char.IsLetter(ch);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsWordStart(char ch, bool allowHyphen) =>
-        char.IsLetter(ch) || ch == '_' || (allowHyphen && ch == '@');
+        ch <= 0x7F
+            ? char.IsAsciiLetter(ch) || ch == '_' || (allowHyphen && ch == '@')
+            : char.IsLetter(ch);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsWordPart(char ch, bool allowHyphen) =>
-        char.IsLetterOrDigit(ch) || ch == '_' || (allowHyphen && ch == '-');
-
-    private static bool ContainsLetter(ReadOnlySpan<char> span)
-    {
-        for (int i = 0; i < span.Length; i++)
-        {
-            if (char.IsLetter(span[i])) return true;
-        }
-        return false;
-    }
+        ch <= 0x7F
+            ? char.IsAsciiLetterOrDigit(ch) || ch == '_' || (allowHyphen && ch == '-')
+            : char.IsLetterOrDigit(ch);
 }

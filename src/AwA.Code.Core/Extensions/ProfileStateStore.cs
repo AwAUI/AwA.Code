@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AwA.Code.Core.Foundation;
 
 namespace AwA.Code.Core.Extensions;
 
@@ -53,11 +54,6 @@ internal static class ProfileStateStore
     internal const string PackagesDirectoryName = "packages";
     internal const string StagingDirectoryName = ".staging";
     internal const string TrashDirectoryName = ".trash";
-
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        WriteIndented = true,
-    };
 
     public static string GetStatePath(string profileDirectory) => Path.Combine(profileDirectory, StateFileName);
     public static string GetBackupStatePath(string profileDirectory) => Path.Combine(profileDirectory, BackupStateFileName);
@@ -163,7 +159,7 @@ internal static class ProfileStateStore
 
         try
         {
-            var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(state, JsonOptions);
+            var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(state, AwACodeCoreJsonContext.Default.ProfileStateDocument);
             await using (var fs = new FileStream(
                 tempStatePath,
                 FileMode.CreateNew,
@@ -250,7 +246,10 @@ internal static class ProfileStateStore
                 4096,
                 FileOptions.Asynchronous);
 
-            var doc = await JsonSerializer.DeserializeAsync<ProfileStateDocument>(stream, JsonOptions, cancellation).ConfigureAwait(false);
+            var doc = await JsonSerializer.DeserializeAsync(
+                stream,
+                AwACodeCoreJsonContext.Default.ProfileStateDocument,
+                cancellation).ConfigureAwait(false);
             if (doc is null)
                 return (null, "Deserialized state document is null.");
 

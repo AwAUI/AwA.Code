@@ -2,6 +2,7 @@ using System.Globalization;
 using AwA.Arc;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.Git;
+using AwA.Code.Core.Workspace;
 using AwAUI;
 using AwAUI.UI;
 using Button = AwAUI.UI.Button;
@@ -26,10 +27,12 @@ internal sealed class TimelineView(Workbench owner) : Component
 
     protected override Node Build()
     {
+        _ = owner.AppearanceRevisionState.Value;
         var activeTab = owner.ActiveTabState.Value;
         var isExpanded = owner.TimelineExpandedState.Value;
         var isLoading = owner.TimelineLoadingState.Value;
-        var commits = owner.TimelineCommitsState.Value;
+        var entries = owner.TimelineEntriesState.Value;
+        var isLight = owner.IsLightColorThemeOnUi;
         var motionLevel = ArcThemeManager.MotionLevel;
 
         UseEffect(() =>
@@ -88,7 +91,7 @@ internal sealed class TimelineView(Workbench owner) : Component
                 empty.Attributes["data-slot"] = "timeline-empty";
                 bodyRows.Add(empty);
             }
-            else if (isLoading && commits.Count == 0)
+            else if (isLoading && entries.Count == 0)
             {
                 var loading = new Div
                 {
@@ -99,7 +102,7 @@ internal sealed class TimelineView(Workbench owner) : Component
                 loading.Attributes["data-slot"] = "timeline-loading";
                 bodyRows.Add(loading);
             }
-            else if (commits.Count == 0)
+            else if (entries.Count == 0)
             {
                 var empty = new Text("暂无时间线记录") { Class = "wb-hint wb-timeline-empty" };
                 empty.Attributes["data-slot"] = "timeline-empty";
@@ -107,31 +110,89 @@ internal sealed class TimelineView(Workbench owner) : Component
             }
             else
             {
-                for (int i = 0; i < commits.Count; i++)
-                {
-                    var commit = commits[i];
-                    var capturedCommit = commit;
-                    var dotIcon = Workbench.Glyph(ArcIcons.Clock, 12);
-                    dotIcon.Style = "width:12px;height:12px;flex-shrink:0;pointer-events:none;color:#8c8c8c;";
+                var localBadgeStyle = isLight
+                    ? "font-size:10px;line-height:14px;padding:0 4px;border-radius:3px;flex-shrink:0;background:rgba(9,105,218,0.10);color:#0969da;border:1px solid rgba(9,105,218,0.24);"
+                    : "font-size:10px;line-height:14px;padding:0 4px;border-radius:3px;flex-shrink:0;background:rgba(55,148,255,0.16);color:#75beff;border:1px solid rgba(55,148,255,0.28);";
+                var gitBadgeStyle = isLight
+                    ? "font-size:10px;line-height:14px;padding:0 4px;border-radius:3px;flex-shrink:0;background:rgba(26,127,55,0.10);color:#1a7f37;border:1px solid rgba(26,127,55,0.24);"
+                    : "font-size:10px;line-height:14px;padding:0 4px;border-radius:3px;flex-shrink:0;background:rgba(137,209,133,0.14);color:#89d185;border:1px solid rgba(137,209,133,0.26);";
 
-                    var row = new Button
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    var entry = entries[i];
+                    if (entry.Kind == UnifiedTimelineEntryKind.LocalHistory && entry.LocalHistory is { } localEntry)
                     {
-                        Key = "tl:" + commit.Oid,
-                        Class = "wb-button wb-timeline-item",
-                        Style = "width:100%;text-align:left;",
-                        OnClick = _ => owner.TriggerOpenTimelineCommitDiffFromUi(capturedCommit),
-                        Children =
-                        [
-                            dotIcon,
-                            new Text(commit.Subject) { Class = "wb-timeline-subject wb-truncate" },
-                            new Text(FormatRelativeCommitAge(commit.AuthoredAt)) { Class = "wb-timeline-time" },
-                        ],
-                    };
-                    row.Attributes["type"] = "button";
-                    row.Attributes["data-slot"] = "timeline-item";
-                    row.Attributes["data-commit-hash"] = commit.ShortOid;
-                    row.Attributes["title"] = $"{commit.ShortOid} · {commit.AuthorName} · {commit.Subject}（点击查看提交差异）";
-                    bodyRows.Add(row);
+                        var capturedLocal = localEntry;
+                        var icon = Workbench.Glyph(ArcIcons.Clock, 12);
+                        icon.Style = "width:12px;height:12px;flex-shrink:0;pointer-events:none;color:#75beff;";
+
+                        var badge = new Text("本地历史") { Style = localBadgeStyle };
+                        badge.Attributes["data-slot"] = "timeline-source-badge";
+                        badge.Attributes["data-source-kind"] = "local-history";
+
+                        var row = new Button
+                        {
+                            Key = "tl:" + entry.Id,
+                            Class = "wb-button wb-timeline-item",
+                            Style = "width:100%;text-align:left;",
+                            OnClick = _ => owner.TriggerOpenLocalHistoryDiffFromUi(capturedLocal),
+                            Children =
+                            [
+                                icon,
+                                badge,
+                                new Text(entry.Title) { Class = "wb-timeline-subject wb-truncate" },
+                                new Text(FormatRelativeCommitAge(entry.TimestampUtc)) { Class = "wb-timeline-time" },
+                            ],
+                        };
+                        row.Attributes["type"] = "button";
+                        row.Attributes["data-slot"] = "timeline-local-history-row";
+                        row.Attributes["data-timeline-kind"] = "local-history";
+                        row.Attributes["data-local-history-id"] = localEntry.Id;
+                        row.Attributes["title"] = $"{entry.Title} · {entry.Subtitle} · {localEntry.TimestampUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}（点击与当前工作副本比较差异）";
+                        bodyRows.Add(row);
+                    }
+                    else
+                    {
+                        var commit = owner.TryGetTimelineCommitByHashOnUi(entry.CommitHash);
+                        var capturedCommit = commit;
+                        var icon = Workbench.Glyph(ArcIcons.GitBranch, 12);
+                        icon.Style = "width:12px;height:12px;flex-shrink:0;pointer-events:none;color:#8c8c8c;";
+
+                        var badge = new Text("Git") { Style = gitBadgeStyle };
+                        badge.Attributes["data-slot"] = "timeline-source-badge";
+                        badge.Attributes["data-source-kind"] = "git";
+
+                        var subjectText = commit?.Subject ?? entry.Title;
+                        var timestamp = commit?.AuthoredAt ?? entry.TimestampUtc;
+                        var shortOid = commit?.ShortOid ?? entry.CommitHash ?? string.Empty;
+
+                        var row = new Button
+                        {
+                            Key = "tl:" + entry.Id,
+                            Class = "wb-button wb-timeline-item",
+                            Style = "width:100%;text-align:left;",
+                            OnClick = _ =>
+                            {
+                                if (capturedCommit is not null)
+                                    owner.TriggerOpenTimelineCommitDiffFromUi(capturedCommit);
+                            },
+                            Children =
+                            [
+                                icon,
+                                badge,
+                                new Text(subjectText) { Class = "wb-timeline-subject wb-truncate" },
+                                new Text(FormatRelativeCommitAge(timestamp)) { Class = "wb-timeline-time" },
+                            ],
+                        };
+                        row.Attributes["type"] = "button";
+                        row.Attributes["data-slot"] = "timeline-item";
+                        row.Attributes["data-timeline-kind"] = "git";
+                        row.Attributes["data-commit-hash"] = shortOid;
+                        row.Attributes["title"] = commit is not null
+                            ? $"{commit.ShortOid} · {commit.AuthorName} · {commit.Subject}（点击查看提交差异）"
+                            : entry.Title;
+                        bodyRows.Add(row);
+                    }
                 }
             }
 
@@ -170,14 +231,25 @@ public sealed partial class Workbench
     private readonly State<bool> timelineExpanded = new(false);
     private readonly State<bool> timelineLoading = new(false);
     private readonly State<IReadOnlyList<GitCommitSummary>> timelineCommits = new(Array.Empty<GitCommitSummary>());
+    private readonly State<IReadOnlyList<UnifiedTimelineEntry>> timelineEntries = new(Array.Empty<UnifiedTimelineEntry>());
+    private Dictionary<string, GitCommitSummary> timelineCommitsByHash = new(StringComparer.Ordinal);
     private long timelineLoadSequence;
 
     internal State<bool> TimelineExpandedState => timelineExpanded;
     internal State<bool> TimelineLoadingState => timelineLoading;
     internal State<IReadOnlyList<GitCommitSummary>> TimelineCommitsState => timelineCommits;
+    internal State<IReadOnlyList<UnifiedTimelineEntry>> TimelineEntriesState => timelineEntries;
 
     public bool IsTimelineSectionExpanded => timelineExpanded.Peek();
     public IReadOnlyList<GitCommitSummary> ActiveTimelineCommits => timelineCommits.Peek();
+    public IReadOnlyList<UnifiedTimelineEntry> ActiveTimelineEntries => timelineEntries.Peek();
+
+    internal GitCommitSummary? TryGetTimelineCommitByHashOnUi(string? commitHash)
+    {
+        if (string.IsNullOrWhiteSpace(commitHash))
+            return null;
+        return timelineCommitsByHash.TryGetValue(commitHash, out var commit) ? commit : null;
+    }
 
     internal Node BuildTimelineSectionOnUi() => new TimelineView(this) { Key = "timeline-view" };
 
@@ -205,7 +277,9 @@ public sealed partial class Workbench
         {
             Interlocked.Increment(ref timelineLoadSequence);
             timelineLoading.Value = false;
+            timelineCommitsByHash = new Dictionary<string, GitCommitSummary>(StringComparer.Ordinal);
             timelineCommits.Value = Array.Empty<GitCommitSummary>();
+            timelineEntries.Value = Array.Empty<UnifiedTimelineEntry>();
             return;
         }
 
@@ -216,32 +290,20 @@ public sealed partial class Workbench
 
         Tasks.Track(
             DiagnosticCategories.Window,
-            "timeline.load_file_commits",
-            LoadTimelineCommitsAsync(filePath, seq, capturedEpoch),
+            "timeline.load_file_entries",
+            LoadTimelineEntriesAsync(filePath, seq, capturedEpoch),
             capturedEpoch);
     }
 
-    private async Task LoadTimelineCommitsAsync(string filePath, long seq, long capturedEpoch)
+    private async Task LoadTimelineEntriesAsync(string filePath, long seq, long capturedEpoch)
     {
         var ct = WindowScope.LifetimeToken;
-        IReadOnlyList<GitCommitSummary> loaded = Array.Empty<GitCommitSummary>();
+        IReadOnlyList<GitCommitSummary> loadedCommits;
+        IReadOnlyList<UnifiedTimelineEntry> mergedEntries;
 
         try
         {
-            var service = GetGitService();
-            if (service.IsGitAvailable)
-            {
-                var status = gitStatus.Peek();
-                string? repoRoot = status.IsRepository && !string.IsNullOrWhiteSpace(status.RepositoryRoot)
-                    ? status.RepositoryRoot
-                    : await service.DiscoverRepositoryRootAsync(Path.GetDirectoryName(filePath) ?? filePath, ct).ConfigureAwait(false);
-
-                if (!string.IsNullOrWhiteSpace(repoRoot) &&
-                    TryResolveRepoRelativePath(repoRoot, filePath, out var relPath, out _, out _))
-                {
-                    loaded = await service.GetFileCommitsAsync(repoRoot, relPath, maxCount: 15, ct).ConfigureAwait(false);
-                }
-            }
+            (loadedCommits, mergedEntries) = await LoadUnifiedTimelineDataForFileAsync(filePath, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -249,7 +311,17 @@ public sealed partial class Workbench
         }
         catch
         {
-            loaded = Array.Empty<GitCommitSummary>();
+            loadedCommits = Array.Empty<GitCommitSummary>();
+            mergedEntries = Array.Empty<UnifiedTimelineEntry>();
+        }
+
+        var commitLookup = new Dictionary<string, GitCommitSummary>(loadedCommits.Count, StringComparer.Ordinal);
+        for (int i = 0; i < loadedCommits.Count; i++)
+        {
+            var c = loadedCommits[i];
+            var key = !string.IsNullOrWhiteSpace(c.Oid) ? c.Oid : c.ShortOid;
+            if (!string.IsNullOrEmpty(key))
+                commitLookup.TryAdd(key, c);
         }
 
         Post(() =>
@@ -257,7 +329,9 @@ public sealed partial class Workbench
             if (Volatile.Read(ref timelineLoadSequence) != seq || WorkspaceEpoch != capturedEpoch)
                 return;
             timelineLoading.Value = false;
-            timelineCommits.Value = loaded;
+            timelineCommitsByHash = commitLookup;
+            timelineCommits.Value = loadedCommits;
+            timelineEntries.Value = mergedEntries;
         });
     }
 }

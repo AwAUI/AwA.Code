@@ -1,4 +1,9 @@
+using System.Buffers;
+using System.Collections.Frozen;
 using System.Globalization;
+using System.IO.Enumeration;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using AwA.Arc;
 using AwA.Arc.Editor;
@@ -38,8 +43,24 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
     private const int MaxWorkspaceFilesToScan = 160;
     private const long MaxFileSizeBytes = 256 * 1024;
     private const int MaxDeclarationsPerDocument = 120;
+    private const int StackLineBufferLimit = 512;
 
-    private static readonly HashSet<string> IgnoredDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly string[] CSharpExtensions = [".cs"];
+    private static readonly string[] TypeScriptExtensions = [".ts", ".tsx", ".js", ".jsx"];
+    private static readonly string[] PythonExtensions = [".py"];
+
+    private static readonly SearchValues<char> CStyleSpecialChars = SearchValues.Create("/\"'`@");
+    private static readonly SearchValues<char> PythonSpecialChars = SearchValues.Create("#\"'");
+
+    private static readonly EnumerationOptions WorkspaceDirectoryEnumerationOptions = new()
+    {
+        IgnoreInaccessible = true,
+        RecurseSubdirectories = false,
+        ReturnSpecialDirectories = false,
+        AttributesToSkip = FileAttributes.ReparsePoint,
+    };
+
+    private static readonly FrozenSet<string> IgnoredDirectoryNames = new[]
     {
         ".git",
         ".vs",
@@ -57,9 +78,12 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         "__pycache__",
         ".next",
         "TestResults",
-    };
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly HashSet<string> CSharpControlKeywords = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> IgnoredDirectoryNamesLookup =
+        IgnoredDirectoryNames.GetAlternateLookup<ReadOnlySpan<char>>();
+
+    private static readonly FrozenSet<string> CSharpControlKeywords = new[]
     {
         "if", "else", "for", "foreach", "while", "do", "switch", "case", "catch", "finally",
         "using", "lock", "fixed", "checked", "unchecked", "return", "throw", "yield", "await",
@@ -67,31 +91,50 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         "continue", "base", "this", "get", "set", "init", "add", "remove", "var", "class",
         "struct", "interface", "record", "enum", "namespace", "delegate", "event", "operator",
         "implicit", "explicit", "true", "false", "null", "is", "as", "in", "out", "ref",
-    };
+    }.ToFrozenSet(StringComparer.Ordinal);
 
-    private static readonly HashSet<string> TypeScriptControlKeywords = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> CSharpControlKeywordsLookup =
+        CSharpControlKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
+
+    private static readonly FrozenSet<string> TypeScriptControlKeywords = new[]
     {
         "if", "else", "for", "while", "do", "switch", "case", "catch", "finally", "try",
         "return", "throw", "new", "typeof", "instanceof", "void", "delete", "await", "yield",
         "import", "export", "from", "super", "this", "constructor", "function", "class",
         "interface", "type", "enum", "const", "let", "var", "default", "break", "continue",
-    };
+    }.ToFrozenSet(StringComparer.Ordinal);
 
-    private static readonly HashSet<string> CSharpMemberModifiers = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> TypeScriptControlKeywordsLookup =
+        TypeScriptControlKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
+
+    private static readonly FrozenSet<string> CSharpMemberModifiers = new[]
     {
         "public", "internal", "protected", "private", "static", "readonly", "const",
         "virtual", "override", "abstract", "sealed", "extern", "unsafe", "async",
         "partial", "new", "required", "volatile", "ref", "file",
-    };
+    }.ToFrozenSet(StringComparer.Ordinal);
 
-    public static bool IsSupportedLanguage(string? languageId) => languageId?.Trim().ToLowerInvariant() switch
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> CSharpMemberModifiersLookup =
+        CSharpMemberModifiers.GetAlternateLookup<ReadOnlySpan<char>>();
+
+    public static bool IsSupportedLanguage(string? languageId)
     {
-        "csharp" or "typescript" or "typescriptreact" or "javascript" or "javascriptreact" or "python" => true,
-        _ => false,
-    };
+        if (string.IsNullOrWhiteSpace(languageId))
+            return false;
+
+        var trimmed = languageId.AsSpan().Trim();
+        return trimmed.Equals("csharp", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.Equals("typescript", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.Equals("typescriptreact", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.Equals("javascript", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.Equals("javascriptreact", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.Equals("python", StringComparison.OrdinalIgnoreCase);
+    }
 
     public static string FormatReferenceLabel(int count) =>
-        string.Create(CultureInfo.InvariantCulture, $"{Math.Max(0, count)} 个引用");
+        count > 99
+            ? "99+ 个引用"
+            : string.Create(CultureInfo.InvariantCulture, $"{Math.Max(0, count)} 个引用");
 
     /// <summary>
     /// Extracts declarations and counts references across the current document plus bounded same-language
@@ -113,27 +156,25 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         if (declarations.Count == 0)
             return [];
 
-        var symbolSet = new HashSet<string>(StringComparer.Ordinal);
+        var counts = new Dictionary<string, int>(declarations.Count, StringComparer.Ordinal);
+        HashSet<(int Line, int StartCol)> docDeclPositions = [with(capacity: declarations.Count)];
         for (int i = 0; i < declarations.Count; i++)
-            symbolSet.Add(declarations[i].SymbolName);
+        {
+            var decl = declarations[i];
+            counts.TryAdd(decl.SymbolName, 0);
+            docDeclPositions.Add((decl.LineNumber, decl.StartColumn));
+        }
 
-        var counts = new Dictionary<string, int>(symbolSet.Count, StringComparer.Ordinal);
-        foreach (var sym in symbolSet)
-            counts[sym] = 0;
+        bool isPython = languageId.AsSpan().Trim().Equals("python", StringComparison.OrdinalIgnoreCase);
 
-        bool isPython = string.Equals(languageId, "python", StringComparison.OrdinalIgnoreCase);
-
-        // Count all identifier occurrences in the current document.
-        var docDeclPositions = new HashSet<(int Line, int StartCol)>();
-        for (int i = 0; i < declarations.Count; i++)
-            docDeclPositions.Add((declarations[i].LineNumber, declarations[i].StartColumn));
-
-        CountOccurrencesInText(documentText, isPython, symbolSet, counts, docDeclPositions, ct);
+        // Count all identifier occurrences in the current document without allocating per-token strings.
+        CountOccurrencesInText(documentText, isPython, counts, docDeclPositions, ct);
 
         // Count occurrences in bounded peer workspace files of compatible extensions.
         var currentPath = documentUri.IsFile ? NormalizePathKey(documentUri.LocalPath) : null;
         var extensions = GetExtensionsForLanguage(languageId);
-        var scannedPaths = new HashSet<string>(StringComparer.Ordinal);
+        int estimatedScanned = (openDocumentsByRealPath?.Count ?? 0) + 1;
+        HashSet<string> scannedPaths = [with(capacity: estimatedScanned, comparer: StringComparer.Ordinal)];
         if (currentPath is not null)
             scannedPaths.Add(currentPath);
 
@@ -142,9 +183,9 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
             foreach (var (pathKey, text) in openDocumentsByRealPath)
             {
                 ct.ThrowIfCancellationRequested();
-                if (!scannedPaths.Add(pathKey) || !HasAnyExtension(pathKey, extensions))
+                if (!scannedPaths.Add(pathKey) || !HasAnyExtension(pathKey.AsSpan(), extensions))
                     continue;
-                CountOccurrencesInText(text, isPython, symbolSet, counts, excludedPositions: null, ct);
+                CountOccurrencesInText(text, isPython, counts, excludedPositions: null, ct);
             }
         }
 
@@ -166,7 +207,7 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
                     continue;
 
                 filesScanned++;
-                CountOccurrencesInText(text, isPython, symbolSet, counts, excludedPositions: null, ct);
+                CountOccurrencesInText(text, isPython, counts, excludedPositions: null, ct);
             }
         }
 
@@ -197,9 +238,9 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         if (string.IsNullOrWhiteSpace(symbolName))
             return [];
 
-        bool isPython = string.Equals(languageId, "python", StringComparison.OrdinalIgnoreCase);
-        var results = new List<LanguageClientLocation>();
-        var scannedPaths = new HashSet<string>(StringComparer.Ordinal);
+        bool isPython = languageId.AsSpan().Trim().Equals("python", StringComparison.OrdinalIgnoreCase);
+        List<LanguageClientLocation> results = [with(capacity: 16)];
+        HashSet<string> scannedPaths = [with(StringComparer.Ordinal)];
 
         CollectLocationsInText(documentText, documentUri, isPython, symbolName, results, ct);
         if (documentUri.IsFile)
@@ -212,7 +253,7 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
             foreach (var (pathKey, (uri, text)) in openDocumentsByRealPath)
             {
                 ct.ThrowIfCancellationRequested();
-                if (!scannedPaths.Add(pathKey) || !HasAnyExtension(pathKey, extensions))
+                if (!scannedPaths.Add(pathKey) || !HasAnyExtension(pathKey.AsSpan(), extensions))
                     continue;
                 CollectLocationsInText(text, uri, isPython, symbolName, results, ct);
             }
@@ -260,122 +301,149 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         string languageId,
         CancellationToken ct = default)
     {
-        var normalizedLang = languageId.Trim().ToLowerInvariant();
-        return normalizedLang switch
+        var trimmed = languageId.AsSpan().Trim();
+        if (trimmed.Equals("csharp", StringComparison.OrdinalIgnoreCase))
+            return ExtractCSharpDeclarations(text, ct);
+        if (trimmed.Equals("typescript", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("typescriptreact", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("javascript", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("javascriptreact", StringComparison.OrdinalIgnoreCase))
         {
-            "csharp" => ExtractCSharpDeclarations(text, ct),
-            "typescript" or "typescriptreact" or "javascript" or "javascriptreact" => ExtractTypeScriptDeclarations(text, ct),
-            "python" => ExtractPythonDeclarations(text, ct),
-            _ => [],
-        };
+            return ExtractTypeScriptDeclarations(text, ct);
+        }
+        if (trimmed.Equals("python", StringComparison.OrdinalIgnoreCase))
+            return ExtractPythonDeclarations(text, ct);
+        return [];
     }
 
     private static IReadOnlyList<CodeLensDeclaration> ExtractCSharpDeclarations(string text, CancellationToken ct)
     {
-        var lines = SplitLines(text);
-        var decls = new List<CodeLensDeclaration>();
+        List<CodeLensDeclaration> decls = [with(capacity: 16)];
+        List<WordSpan> tokens = [with(capacity: 32)];
         bool inBlockComment = false;
+        bool inVerbatimString = false;
+        int rawQuoteCount = 0;
         int braceDepth = 0;
         var typeScopeStack = new Stack<(int OpenBraceDepth, bool IsInterface)>();
 
-        for (int lineIdx = 0; lineIdx < lines.Length && decls.Count < MaxDeclarationsPerDocument; lineIdx++)
+        Span<char> stackBuf = stackalloc char[StackLineBufferLimit];
+        char[]? rentedBuf = null;
+        int lineNumber = 0;
+
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            var rawLine = lines[lineIdx];
-            var codeLine = StripCStyleCommentsAndStrings(rawLine, ref inBlockComment);
-            var trimmed = codeLine.Trim();
-            int lineNumber = lineIdx + 1;
-
-            int lineBraceDepthBefore = braceDepth;
-            bool insideInterface = typeScopeStack.Count > 0 && typeScopeStack.Peek().IsInterface &&
-                                   lineBraceDepthBefore == typeScopeStack.Peek().OpenBraceDepth;
-
-            if (trimmed.Length > 0 &&
-                !trimmed.StartsWith('#') &&
-                !trimmed.StartsWith('['))
+            foreach (var rawLine in EnumerateSourceLines(text.AsSpan()))
             {
-                if (TryMatchCSharpTypeDeclaration(codeLine, lineNumber, out var typeDecl, out bool isInterface))
+                if (decls.Count >= MaxDeclarationsPerDocument)
+                    break;
+
+                lineNumber++;
+                if ((lineNumber & 63) == 1)
+                    ct.ThrowIfCancellationRequested();
+
+                var codeLine = StripCStyleLine(
+                    rawLine,
+                    stackBuf,
+                    ref rentedBuf,
+                    ref inBlockComment,
+                    ref inVerbatimString,
+                    ref rawQuoteCount);
+                var trimmed = codeLine.Trim();
+
+                int lineBraceDepthBefore = braceDepth;
+                bool insideInterface = typeScopeStack.Count > 0 && typeScopeStack.Peek().IsInterface &&
+                                       lineBraceDepthBefore == typeScopeStack.Peek().OpenBraceDepth;
+
+                if (trimmed.Length > 0 &&
+                    trimmed[0] != '#' &&
+                    trimmed[0] != '[')
                 {
-                    decls.Add(typeDecl);
-                    // Track scope depth where the type body opens.
-                    if (!trimmed.EndsWith(';'))
+                    if (TryMatchCSharpTypeDeclaration(codeLine, tokens, lineNumber, out var typeDecl, out bool isInterface))
                     {
-                        int openDepth = trimmed.Contains('{') ? lineBraceDepthBefore + 1 : lineBraceDepthBefore + 1;
-                        typeScopeStack.Push((openDepth, isInterface));
+                        decls.Add(typeDecl);
+                        if (trimmed[^1] != ';')
+                        {
+                            int openDepth = lineBraceDepthBefore + 1;
+                            typeScopeStack.Push((openDepth, isInterface));
+                        }
+                    }
+                    else if (TryMatchCSharpMemberDeclaration(codeLine, trimmed, tokens, lineNumber, insideInterface, out var memberDecl))
+                    {
+                        decls.Add(memberDecl);
                     }
                 }
-                else if (TryMatchCSharpMemberDeclaration(codeLine, trimmed, lineNumber, insideInterface, out var memberDecl))
-                {
-                    decls.Add(memberDecl);
-                }
-            }
 
-            // Advance brace depth for the line and pop closed type scopes.
-            for (int c = 0; c < codeLine.Length; c++)
-            {
-                if (codeLine[c] == '{')
-                    braceDepth++;
-                else if (codeLine[c] == '}')
+                // Advance brace depth for the line and pop closed type scopes.
+                for (int c = 0; c < codeLine.Length; c++)
                 {
-                    braceDepth = Math.Max(0, braceDepth - 1);
-                    while (typeScopeStack.Count > 0 && braceDepth < typeScopeStack.Peek().OpenBraceDepth)
-                        typeScopeStack.Pop();
+                    char ch = codeLine[c];
+                    if (ch == '{')
+                        braceDepth++;
+                    else if (ch == '}')
+                    {
+                        braceDepth = Math.Max(0, braceDepth - 1);
+                        while (typeScopeStack.Count > 0 && braceDepth < typeScopeStack.Peek().OpenBraceDepth)
+                            typeScopeStack.Pop();
+                    }
                 }
             }
+        }
+        finally
+        {
+            if (rentedBuf is not null)
+                ArrayPool<char>.Shared.Return(rentedBuf);
         }
 
         return decls;
     }
 
     private static bool TryMatchCSharpTypeDeclaration(
-        string codeLine,
+        ReadOnlySpan<char> codeLine,
+        List<WordSpan> tokens,
         int lineNumber,
         out CodeLensDeclaration declaration,
         out bool isInterface)
     {
         declaration = null!;
         isInterface = false;
-        var tokens = TokenizeLineWords(codeLine);
+        TokenizeLineWords(codeLine, tokens);
         if (tokens.Count < 2)
             return false;
 
         for (int i = 0; i < tokens.Count - 1; i++)
         {
-            var tok = tokens[i].Text;
+            var tok = SliceToken(codeLine, tokens[i]);
             if (tok is "class" or "interface" or "struct" or "enum" or "record")
             {
                 // All preceding tokens must be valid modifiers (or attribute remnants).
-                bool allModifiers = true;
                 for (int p = 0; p < i; p++)
                 {
-                    if (!CSharpMemberModifiers.Contains(tokens[p].Text))
-                    {
-                        allModifiers = false;
-                        break;
-                    }
+                    if (!CSharpMemberModifiersLookup.Contains(SliceToken(codeLine, tokens[p])))
+                        return false;
                 }
-                if (!allModifiers)
-                    return false;
 
                 int nameIdx = i + 1;
-                if (tok == "record" && nameIdx + 1 < tokens.Count &&
-                    tokens[nameIdx].Text is "class" or "struct")
+                if (tok is "record" && nameIdx + 1 < tokens.Count &&
+                    SliceToken(codeLine, tokens[nameIdx]) is "class" or "struct")
                 {
                     nameIdx++;
                 }
 
-                if (nameIdx < tokens.Count && IsValidIdentifier(tokens[nameIdx].Text) &&
-                    !CSharpControlKeywords.Contains(tokens[nameIdx].Text))
+                if (nameIdx < tokens.Count)
                 {
-                    var nameTok = tokens[nameIdx];
-                    isInterface = tok == "interface";
-                    declaration = new CodeLensDeclaration(
-                        SymbolName: nameTok.Text,
-                        LineNumber: lineNumber,
-                        StartColumn: nameTok.StartIndex + 1,
-                        EndColumn: nameTok.StartIndex + nameTok.Text.Length + 1,
-                        Kind: tok);
-                    return true;
+                    var nameSpan = SliceToken(codeLine, tokens[nameIdx]);
+                    if (IsValidIdentifier(nameSpan) && !CSharpControlKeywordsLookup.Contains(nameSpan))
+                    {
+                        var nameTok = tokens[nameIdx];
+                        isInterface = tok is "interface";
+                        declaration = new CodeLensDeclaration(
+                            SymbolName: nameSpan.ToString(),
+                            LineNumber: lineNumber,
+                            StartColumn: nameTok.StartIndex + 1,
+                            EndColumn: nameTok.StartIndex + nameTok.Length + 1,
+                            Kind: InternTypeKind(tok));
+                        return true;
+                    }
                 }
             }
         }
@@ -384,25 +452,26 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
     }
 
     private static bool TryMatchCSharpMemberDeclaration(
-        string codeLine,
-        string trimmed,
+        ReadOnlySpan<char> codeLine,
+        ReadOnlySpan<char> trimmed,
+        List<WordSpan> tokens,
         int lineNumber,
         bool insideInterface,
         out CodeLensDeclaration declaration)
     {
         declaration = null!;
 
-        // 1. Public/internal/protected const or property declarations (matches #图3 `public const string SpecialAssembly = ...`)
-        var tokens = TokenizeLineWords(codeLine);
+        // tokens was already populated by TryMatchCSharpTypeDeclaration on this same codeLine.
         if (tokens.Count < 2)
             return false;
 
-        bool hasVisibilityModifier = tokens[0].Text is "public" or "internal" or "protected" or "private";
+        var firstTok = SliceToken(codeLine, tokens[0]);
+        bool hasVisibilityModifier = firstTok is "public" or "internal" or "protected" or "private";
 
         // Skip statements (assignments, return, throw, var, using, namespace, etc.)
-        if (CSharpControlKeywords.Contains(tokens[0].Text) && !hasVisibilityModifier)
+        if (CSharpControlKeywordsLookup.Contains(firstTok) && !hasVisibilityModifier)
             return false;
-        if (tokens[0].Text is "namespace" or "using" or "return" or "throw" or "yield" or "await")
+        if (firstTok is "namespace" or "using" or "return" or "throw" or "yield" or "await")
             return false;
 
         // Check for method declaration: identifier immediately followed by '(' (or '<...>(')
@@ -416,17 +485,18 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
             {
                 if (tokens[i].StartIndex >= parenIdx)
                     break;
-                if (CSharpMemberModifiers.Contains(tokens[i].Text))
+                var tok = SliceToken(codeLine, tokens[i]);
+                if (CSharpMemberModifiersLookup.Contains(tok))
                 {
                     hasModifier = true;
-                    if (tokens[i].Text is "abstract" or "partial" or "extern")
+                    if (tok is "abstract" or "partial" or "extern")
                         isAbstractOrPartialOrExtern = true;
                 }
             }
 
             if (hasModifier || insideInterface)
             {
-                bool endsWithSemicolon = trimmed.EndsWith(';');
+                bool endsWithSemicolon = trimmed[^1] == ';';
                 bool hasArrowOrBody = trimmed.Contains("=>", StringComparison.Ordinal) || trimmed.Contains('{');
                 bool isDeclarationLine = !endsWithSemicolon || insideInterface || isAbstractOrPartialOrExtern || hasArrowOrBody;
                 // Exclude assignment RHS like `public static readonly Foo Bar = Create();`
@@ -434,10 +504,10 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
                 if (isDeclarationLine && (eqIdx < 0 || eqIdx > parenIdx))
                 {
                     if (TryExtractIdentifierBeforeMethodParen(codeLine, parenIdx, out var methodName, out var startIdx) &&
-                        !CSharpControlKeywords.Contains(methodName))
+                        !CSharpControlKeywordsLookup.Contains(methodName))
                     {
                         declaration = new CodeLensDeclaration(
-                            SymbolName: methodName,
+                            SymbolName: methodName.ToString(),
                             LineNumber: lineNumber,
                             StartColumn: startIdx + 1,
                             EndColumn: startIdx + methodName.Length + 1,
@@ -449,13 +519,16 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         }
 
         // Check for public/internal/protected const or property (`public const string X = ...`, `public int Prop { get; }`, `public string Prop => ...`)
-        if (tokens[0].Text is "public" or "internal" or "protected")
+        if (firstTok is "public" or "internal" or "protected")
         {
             bool isConst = false;
             int idx = 0;
-            while (idx < tokens.Count && CSharpMemberModifiers.Contains(tokens[idx].Text))
+            while (idx < tokens.Count)
             {
-                if (tokens[idx].Text == "const")
+                var tok = SliceToken(codeLine, tokens[idx]);
+                if (!CSharpMemberModifiersLookup.Contains(tok))
+                    break;
+                if (tok is "const")
                     isConst = true;
                 idx++;
             }
@@ -468,11 +541,11 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
                 // Find the identifier immediately before `=`, `=>`, or `{`.
                 int stopPos = FindMemberNameDelimiter(codeLine);
                 if (stopPos > 0 && TryExtractLastIdentifierBefore(codeLine, stopPos, out var memberName, out var memberStart) &&
-                    !CSharpControlKeywords.Contains(memberName) &&
-                    !CSharpMemberModifiers.Contains(memberName))
+                    !CSharpControlKeywordsLookup.Contains(memberName) &&
+                    !CSharpMemberModifiersLookup.Contains(memberName))
                 {
                     declaration = new CodeLensDeclaration(
-                        SymbolName: memberName,
+                        SymbolName: memberName.ToString(),
                         LineNumber: lineNumber,
                         StartColumn: memberStart + 1,
                         EndColumn: memberStart + memberName.Length + 1,
@@ -487,93 +560,126 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
 
     private static IReadOnlyList<CodeLensDeclaration> ExtractTypeScriptDeclarations(string text, CancellationToken ct)
     {
-        var lines = SplitLines(text);
-        var decls = new List<CodeLensDeclaration>();
+        List<CodeLensDeclaration> decls = [with(capacity: 16)];
+        List<WordSpan> tokens = [with(capacity: 32)];
         bool inBlockComment = false;
+        bool inVerbatimString = false;
+        int rawQuoteCount = 0;
         int braceDepth = 0;
         var classScopeDepths = new Stack<int>();
 
-        for (int lineIdx = 0; lineIdx < lines.Length && decls.Count < MaxDeclarationsPerDocument; lineIdx++)
+        Span<char> stackBuf = stackalloc char[StackLineBufferLimit];
+        char[]? rentedBuf = null;
+        int lineNumber = 0;
+
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            var rawLine = lines[lineIdx];
-            var codeLine = StripCStyleCommentsAndStrings(rawLine, ref inBlockComment);
-            var trimmed = codeLine.Trim();
-            int lineNumber = lineIdx + 1;
-
-            if (trimmed.Length > 0)
+            foreach (var rawLine in EnumerateSourceLines(text.AsSpan()))
             {
-                var tokens = TokenizeLineWords(codeLine);
-                if (tokens.Count >= 2)
+                if (decls.Count >= MaxDeclarationsPerDocument)
+                    break;
+
+                lineNumber++;
+                if ((lineNumber & 63) == 1)
+                    ct.ThrowIfCancellationRequested();
+
+                var codeLine = StripCStyleLine(
+                    rawLine,
+                    stackBuf,
+                    ref rentedBuf,
+                    ref inBlockComment,
+                    ref inVerbatimString,
+                    ref rawQuoteCount);
+                var trimmed = codeLine.Trim();
+
+                if (trimmed.Length > 0)
                 {
-                    int idx = 0;
-                    bool exported = false;
-                    while (idx < tokens.Count && tokens[idx].Text is "export" or "default" or "declare" or "abstract" or "async")
+                    TokenizeLineWords(codeLine, tokens);
+                    if (tokens.Count >= 2)
                     {
-                        if (tokens[idx].Text == "export") exported = true;
-                        idx++;
-                    }
-
-                    if (idx + 1 < tokens.Count && tokens[idx].Text is "class" or "interface" or "enum" or "type" or "function")
-                    {
-                        var kind = tokens[idx].Text;
-                        var nameTok = tokens[idx + 1];
-                        if (IsValidIdentifier(nameTok.Text) && !TypeScriptControlKeywords.Contains(nameTok.Text))
+                        int idx = 0;
+                        bool exported = false;
+                        while (idx < tokens.Count)
                         {
-                            decls.Add(new CodeLensDeclaration(
-                                SymbolName: nameTok.Text,
-                                LineNumber: lineNumber,
-                                StartColumn: nameTok.StartIndex + 1,
-                                EndColumn: nameTok.StartIndex + nameTok.Text.Length + 1,
-                                Kind: kind));
-
-                            if (kind is "class" or "interface")
-                                classScopeDepths.Push(braceDepth + 1);
+                            var mod = SliceToken(codeLine, tokens[idx]);
+                            if (mod is not ("export" or "default" or "declare" or "abstract" or "async"))
+                                break;
+                            if (mod is "export")
+                                exported = true;
+                            idx++;
                         }
-                    }
-                    else if (exported && idx + 1 < tokens.Count && tokens[idx].Text is "const" or "let" or "var")
-                    {
-                        var nameTok = tokens[idx + 1];
-                        if (IsValidIdentifier(nameTok.Text) && !TypeScriptControlKeywords.Contains(nameTok.Text))
+
+                        if (idx + 1 < tokens.Count &&
+                            SliceToken(codeLine, tokens[idx]) is "class" or "interface" or "enum" or "type" or "function")
                         {
-                            decls.Add(new CodeLensDeclaration(
-                                SymbolName: nameTok.Text,
-                                LineNumber: lineNumber,
-                                StartColumn: nameTok.StartIndex + 1,
-                                EndColumn: nameTok.StartIndex + nameTok.Text.Length + 1,
-                                Kind: "constant"));
+                            var kindSpan = SliceToken(codeLine, tokens[idx]);
+                            var nameTok = tokens[idx + 1];
+                            var nameSpan = SliceToken(codeLine, nameTok);
+                            if (IsValidIdentifier(nameSpan) && !TypeScriptControlKeywordsLookup.Contains(nameSpan))
+                            {
+                                decls.Add(new CodeLensDeclaration(
+                                    SymbolName: nameSpan.ToString(),
+                                    LineNumber: lineNumber,
+                                    StartColumn: nameTok.StartIndex + 1,
+                                    EndColumn: nameTok.StartIndex + nameTok.Length + 1,
+                                    Kind: InternTypeScriptKind(kindSpan)));
+
+                                if (kindSpan is "class" or "interface")
+                                    classScopeDepths.Push(braceDepth + 1);
+                            }
                         }
-                    }
-                    else if (classScopeDepths.Count > 0 && braceDepth == classScopeDepths.Peek())
-                    {
-                        // Class / interface method declaration.
-                        int parenIdx = FindMethodParameterListOpenParen(codeLine);
-                        if (parenIdx > 0 &&
-                            TryExtractIdentifierBeforeMethodParen(codeLine, parenIdx, out var methodName, out var startIdx) &&
-                            !TypeScriptControlKeywords.Contains(methodName))
+                        else if (exported && idx + 1 < tokens.Count &&
+                                 SliceToken(codeLine, tokens[idx]) is "const" or "let" or "var")
                         {
-                            decls.Add(new CodeLensDeclaration(
-                                SymbolName: methodName,
-                                LineNumber: lineNumber,
-                                StartColumn: startIdx + 1,
-                                EndColumn: startIdx + methodName.Length + 1,
-                                Kind: "method"));
+                            var nameTok = tokens[idx + 1];
+                            var nameSpan = SliceToken(codeLine, nameTok);
+                            if (IsValidIdentifier(nameSpan) && !TypeScriptControlKeywordsLookup.Contains(nameSpan))
+                            {
+                                decls.Add(new CodeLensDeclaration(
+                                    SymbolName: nameSpan.ToString(),
+                                    LineNumber: lineNumber,
+                                    StartColumn: nameTok.StartIndex + 1,
+                                    EndColumn: nameTok.StartIndex + nameTok.Length + 1,
+                                    Kind: "constant"));
+                            }
+                        }
+                        else if (classScopeDepths.Count > 0 && braceDepth == classScopeDepths.Peek())
+                        {
+                            // Class / interface method declaration.
+                            int parenIdx = FindMethodParameterListOpenParen(codeLine);
+                            if (parenIdx > 0 &&
+                                TryExtractIdentifierBeforeMethodParen(codeLine, parenIdx, out var methodName, out var startIdx) &&
+                                !TypeScriptControlKeywordsLookup.Contains(methodName))
+                            {
+                                decls.Add(new CodeLensDeclaration(
+                                    SymbolName: methodName.ToString(),
+                                    LineNumber: lineNumber,
+                                    StartColumn: startIdx + 1,
+                                    EndColumn: startIdx + methodName.Length + 1,
+                                    Kind: "method"));
+                            }
                         }
                     }
                 }
-            }
 
-            for (int c = 0; c < codeLine.Length; c++)
-            {
-                if (codeLine[c] == '{')
-                    braceDepth++;
-                else if (codeLine[c] == '}')
+                for (int c = 0; c < codeLine.Length; c++)
                 {
-                    braceDepth = Math.Max(0, braceDepth - 1);
-                    while (classScopeDepths.Count > 0 && braceDepth < classScopeDepths.Peek())
-                        classScopeDepths.Pop();
+                    char ch = codeLine[c];
+                    if (ch == '{')
+                        braceDepth++;
+                    else if (ch == '}')
+                    {
+                        braceDepth = Math.Max(0, braceDepth - 1);
+                        while (classScopeDepths.Count > 0 && braceDepth < classScopeDepths.Peek())
+                            classScopeDepths.Pop();
+                    }
                 }
             }
+        }
+        finally
+        {
+            if (rentedBuf is not null)
+                ArrayPool<char>.Shared.Return(rentedBuf);
         }
 
         return decls;
@@ -581,51 +687,70 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
 
     private static IReadOnlyList<CodeLensDeclaration> ExtractPythonDeclarations(string text, CancellationToken ct)
     {
-        var lines = SplitLines(text);
-        var decls = new List<CodeLensDeclaration>();
+        List<CodeLensDeclaration> decls = [with(capacity: 16)];
+        List<WordSpan> tokens = [with(capacity: 16)];
+        char tripleQuote = '\0';
+        int lineNumber = 0;
 
-        for (int lineIdx = 0; lineIdx < lines.Length && decls.Count < MaxDeclarationsPerDocument; lineIdx++)
+        foreach (var rawLine in EnumerateSourceLines(text.AsSpan()))
         {
-            ct.ThrowIfCancellationRequested();
-            var rawLine = lines[lineIdx];
-            var stripped = StripPythonComment(rawLine);
+            if (decls.Count >= MaxDeclarationsPerDocument)
+                break;
+
+            lineNumber++;
+            if ((lineNumber & 63) == 1)
+                ct.ThrowIfCancellationRequested();
+
+            var stripped = StripPythonCommentAndUpdateTripleQuote(rawLine, ref tripleQuote);
             var trimmed = stripped.TrimStart();
-            if (trimmed.Length == 0 || trimmed.StartsWith('@'))
+            if (trimmed.Length == 0 || trimmed[0] == '@')
                 continue;
 
-            int lineNumber = lineIdx + 1;
-            var tokens = TokenizeLineWords(stripped);
+            TokenizeLineWords(stripped, tokens);
             if (tokens.Count >= 2)
             {
-                if (tokens[0].Text == "class" && IsValidIdentifier(tokens[1].Text))
+                var first = SliceToken(stripped, tokens[0]);
+                if (first is "class")
                 {
                     var nameTok = tokens[1];
-                    decls.Add(new CodeLensDeclaration(
-                        nameTok.Text,
-                        lineNumber,
-                        nameTok.StartIndex + 1,
-                        nameTok.StartIndex + nameTok.Text.Length + 1,
-                        "class"));
+                    var nameSpan = SliceToken(stripped, nameTok);
+                    if (IsValidIdentifier(nameSpan))
+                    {
+                        decls.Add(new CodeLensDeclaration(
+                            nameSpan.ToString(),
+                            lineNumber,
+                            nameTok.StartIndex + 1,
+                            nameTok.StartIndex + nameTok.Length + 1,
+                            "class"));
+                    }
                 }
-                else if (tokens[0].Text == "def" && IsValidIdentifier(tokens[1].Text))
+                else if (first is "def")
                 {
                     var nameTok = tokens[1];
-                    decls.Add(new CodeLensDeclaration(
-                        nameTok.Text,
-                        lineNumber,
-                        nameTok.StartIndex + 1,
-                        nameTok.StartIndex + nameTok.Text.Length + 1,
-                        "function"));
+                    var nameSpan = SliceToken(stripped, nameTok);
+                    if (IsValidIdentifier(nameSpan))
+                    {
+                        decls.Add(new CodeLensDeclaration(
+                            nameSpan.ToString(),
+                            lineNumber,
+                            nameTok.StartIndex + 1,
+                            nameTok.StartIndex + nameTok.Length + 1,
+                            "function"));
+                    }
                 }
-                else if (tokens.Count >= 3 && tokens[0].Text == "async" && tokens[1].Text == "def" && IsValidIdentifier(tokens[2].Text))
+                else if (tokens.Count >= 3 && first is "async" && SliceToken(stripped, tokens[1]) is "def")
                 {
                     var nameTok = tokens[2];
-                    decls.Add(new CodeLensDeclaration(
-                        nameTok.Text,
-                        lineNumber,
-                        nameTok.StartIndex + 1,
-                        nameTok.StartIndex + nameTok.Text.Length + 1,
-                        "function"));
+                    var nameSpan = SliceToken(stripped, nameTok);
+                    if (IsValidIdentifier(nameSpan))
+                    {
+                        decls.Add(new CodeLensDeclaration(
+                            nameSpan.ToString(),
+                            lineNumber,
+                            nameTok.StartIndex + 1,
+                            nameTok.StartIndex + nameTok.Length + 1,
+                            "function"));
+                    }
                 }
             }
         }
@@ -636,44 +761,288 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
     private static void CountOccurrencesInText(
         string text,
         bool isPython,
-        HashSet<string> symbols,
         Dictionary<string, int> counts,
         HashSet<(int Line, int StartCol)>? excludedPositions,
         CancellationToken ct)
     {
-        var lines = SplitLines(text);
-        bool inBlockComment = false;
-        for (int lineIdx = 0; lineIdx < lines.Length; lineIdx++)
+        var countsLookup = counts.GetAlternateLookup<ReadOnlySpan<char>>();
+
+        if (isPython)
         {
-            if ((lineIdx & 63) == 0)
+            CountPythonOccurrencesInText(text.AsSpan(), countsLookup, excludedPositions, ct);
+        }
+        else
+        {
+            CountCStyleOccurrencesInText(text.AsSpan(), countsLookup, excludedPositions, ct);
+        }
+    }
+
+    private static void CountCStyleOccurrencesInText(
+        ReadOnlySpan<char> source,
+        Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> countsLookup,
+        HashSet<(int Line, int StartCol)>? excludedPositions,
+        CancellationToken ct)
+    {
+        bool inBlockComment = false;
+        bool inVerbatimString = false;
+        int rawQuoteCount = 0;
+        int lineNumber = 0;
+
+        lineLoop: foreach (var line in EnumerateSourceLines(source))
+        {
+            lineNumber++;
+            if ((lineNumber & 63) == 1)
                 ct.ThrowIfCancellationRequested();
 
-            var clean = isPython
-                ? StripPythonCommentAndStrings(lines[lineIdx])
-                : StripCStyleCommentsAndStrings(lines[lineIdx], ref inBlockComment);
-
             int i = 0;
-            while (i < clean.Length)
+            int len = line.Length;
+            while (i < len)
             {
-                if (!IsIdentStart(clean[i]))
+                if (inBlockComment)
                 {
-                    i++;
+                    int closeIdx = line[i..].IndexOf("*/", StringComparison.Ordinal);
+                    if (closeIdx < 0)
+                        continue lineLoop;
+                    i += closeIdx + 2;
+                    inBlockComment = false;
                     continue;
                 }
 
-                int start = i;
-                i++;
-                while (i < clean.Length && IsIdentPart(clean[i]))
+                if (rawQuoteCount > 0)
+                {
+                    while (i < len)
+                    {
+                        int q = line[i..].IndexOf('"');
+                        if (q < 0)
+                            continue lineLoop;
+                        i += q;
+                        int run = CountConsecutiveQuotes(line, i);
+                        i += run;
+                        if (run >= rawQuoteCount)
+                        {
+                            rawQuoteCount = 0;
+                            break;
+                        }
+                    }
+                    continue;
+                }
+
+                if (inVerbatimString)
+                {
+                    while (i < len)
+                    {
+                        int q = line[i..].IndexOf('"');
+                        if (q < 0)
+                            continue lineLoop;
+                        i += q + 1;
+                        if (i < len && line[i] == '"')
+                        {
+                            i++;
+                            continue;
+                        }
+                        inVerbatimString = false;
+                        break;
+                    }
+                    continue;
+                }
+
+                char ch = line[i];
+
+                if (ch == '/' && i + 1 < len)
+                {
+                    char next = line[i + 1];
+                    if (next == '/')
+                        continue lineLoop;
+                    if (next == '*')
+                    {
+                        inBlockComment = true;
+                        i += 2;
+                        continue;
+                    }
+                }
+
+                if (ch == '@')
+                {
+                    if (i + 1 < len && line[i + 1] == '"')
+                    {
+                        inVerbatimString = true;
+                        i += 2;
+                        continue;
+                    }
+                    if (i + 2 < len && line[i + 1] == '$' && line[i + 2] == '"')
+                    {
+                        inVerbatimString = true;
+                        i += 3;
+                        continue;
+                    }
+                }
+
+                if (ch == '"')
+                {
+                    int run = CountConsecutiveQuotes(line, i);
+                    if (run >= 3)
+                    {
+                        rawQuoteCount = run;
+                        i += run;
+                        continue;
+                    }
+
                     i++;
-
-                var word = clean[start..i];
-                if (!symbols.Contains(word))
+                    while (i < len)
+                    {
+                        int nextSpecial = line[i..].IndexOfAny('\\', '"');
+                        if (nextSpecial < 0)
+                            continue lineLoop;
+                        i += nextSpecial;
+                        if (line[i] == '\\')
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
                     continue;
+                }
 
-                if (excludedPositions is not null && excludedPositions.Contains((lineIdx + 1, start + 1)))
+                if (ch is '\'' or '`')
+                {
+                    char quote = ch;
+                    i++;
+                    while (i < len)
+                    {
+                        int nextSpecial = line[i..].IndexOfAny('\\', quote);
+                        if (nextSpecial < 0)
+                            continue lineLoop;
+                        i += nextSpecial;
+                        if (line[i] == '\\')
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
                     continue;
+                }
 
-                counts[word] = counts[word] + 1;
+                if (IsIdentStart(ch))
+                {
+                    int start = i;
+                    i++;
+                    while (i < len && IsIdentPart(line[i]))
+                        i++;
+
+                    var word = line[start..i];
+                    ref int countRef = ref CollectionsMarshal.GetValueRefOrNullRef(countsLookup, word);
+                    if (!Unsafe.IsNullRef(ref countRef))
+                    {
+                        if (excludedPositions is null || !excludedPositions.Contains((lineNumber, start + 1)))
+                            countRef++;
+                    }
+                    continue;
+                }
+
+                i++;
+            }
+        }
+    }
+
+    private static void CountPythonOccurrencesInText(
+        ReadOnlySpan<char> source,
+        Dictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> countsLookup,
+        HashSet<(int Line, int StartCol)>? excludedPositions,
+        CancellationToken ct)
+    {
+        char tripleQuote = '\0';
+        int lineNumber = 0;
+
+        lineLoop: foreach (var line in EnumerateSourceLines(source))
+        {
+            lineNumber++;
+            if ((lineNumber & 63) == 1)
+                ct.ThrowIfCancellationRequested();
+
+            int i = 0;
+            int len = line.Length;
+            while (i < len)
+            {
+                if (tripleQuote != '\0')
+                {
+                    char qChar = tripleQuote;
+                    while (i < len)
+                    {
+                        int nextSpecial = line[i..].IndexOfAny('\\', qChar);
+                        if (nextSpecial < 0)
+                            continue lineLoop;
+                        i += nextSpecial;
+                        if (line[i] == '\\')
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        if (i + 2 < len && line[i + 1] == qChar && line[i + 2] == qChar)
+                        {
+                            i += 3;
+                            tripleQuote = '\0';
+                            break;
+                        }
+                        i++;
+                    }
+                    continue;
+                }
+
+                char ch = line[i];
+
+                if (ch == '#')
+                    continue lineLoop;
+
+                if (ch is '"' or '\'')
+                {
+                    if (i + 2 < len && line[i + 1] == ch && line[i + 2] == ch)
+                    {
+                        tripleQuote = ch;
+                        i += 3;
+                        continue;
+                    }
+
+                    char quote = ch;
+                    i++;
+                    while (i < len)
+                    {
+                        int nextSpecial = line[i..].IndexOfAny('\\', quote);
+                        if (nextSpecial < 0)
+                            continue lineLoop;
+                        i += nextSpecial;
+                        if (line[i] == '\\')
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
+                    continue;
+                }
+
+                if (IsIdentStart(ch))
+                {
+                    int start = i;
+                    i++;
+                    while (i < len && IsIdentPart(line[i]))
+                        i++;
+
+                    var word = line[start..i];
+                    ref int countRef = ref CollectionsMarshal.GetValueRefOrNullRef(countsLookup, word);
+                    if (!Unsafe.IsNullRef(ref countRef))
+                    {
+                        if (excludedPositions is null || !excludedPositions.Contains((lineNumber, start + 1)))
+                            countRef++;
+                    }
+                    continue;
+                }
+
+                i++;
             }
         }
     }
@@ -686,43 +1055,293 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         List<LanguageClientLocation> results,
         CancellationToken ct)
     {
-        var lines = SplitLines(text);
-        bool inBlockComment = false;
-        for (int lineIdx = 0; lineIdx < lines.Length; lineIdx++)
+        var source = text.AsSpan();
+        var targetSpan = symbolName.AsSpan();
+
+        if (isPython)
         {
-            if ((lineIdx & 63) == 0)
+            CollectPythonLocationsInText(source, uri, targetSpan, results, ct);
+        }
+        else
+        {
+            CollectCStyleLocationsInText(source, uri, targetSpan, results, ct);
+        }
+    }
+
+    private static void CollectCStyleLocationsInText(
+        ReadOnlySpan<char> source,
+        Uri uri,
+        ReadOnlySpan<char> targetSymbol,
+        List<LanguageClientLocation> results,
+        CancellationToken ct)
+    {
+        bool inBlockComment = false;
+        bool inVerbatimString = false;
+        int rawQuoteCount = 0;
+        int lineNumber = 0;
+
+        lineLoop: foreach (var line in EnumerateSourceLines(source))
+        {
+            lineNumber++;
+            if ((lineNumber & 63) == 1)
                 ct.ThrowIfCancellationRequested();
 
-            var clean = isPython
-                ? StripPythonCommentAndStrings(lines[lineIdx])
-                : StripCStyleCommentsAndStrings(lines[lineIdx], ref inBlockComment);
-
             int i = 0;
-            while (i < clean.Length)
+            int len = line.Length;
+            while (i < len)
             {
-                if (!IsIdentStart(clean[i]))
+                if (inBlockComment)
                 {
-                    i++;
+                    int closeIdx = line[i..].IndexOf("*/", StringComparison.Ordinal);
+                    if (closeIdx < 0)
+                        continue lineLoop;
+                    i += closeIdx + 2;
+                    inBlockComment = false;
                     continue;
                 }
 
-                int start = i;
-                i++;
-                while (i < clean.Length && IsIdentPart(clean[i]))
-                    i++;
-
-                int len = i - start;
-                if (len == symbolName.Length &&
-                    string.Compare(clean, start, symbolName, 0, len, StringComparison.Ordinal) == 0)
+                if (rawQuoteCount > 0)
                 {
-                    int lineNumber = lineIdx + 1;
-                    results.Add(new LanguageClientLocation(
-                        TargetUri: uri,
-                        StartLineNumber: lineNumber,
-                        StartColumn: start + 1,
-                        EndLineNumber: lineNumber,
-                        EndColumn: start + len + 1));
+                    while (i < len)
+                    {
+                        int q = line[i..].IndexOf('"');
+                        if (q < 0)
+                            continue lineLoop;
+                        i += q;
+                        int run = CountConsecutiveQuotes(line, i);
+                        i += run;
+                        if (run >= rawQuoteCount)
+                        {
+                            rawQuoteCount = 0;
+                            break;
+                        }
+                    }
+                    continue;
                 }
+
+                if (inVerbatimString)
+                {
+                    while (i < len)
+                    {
+                        int q = line[i..].IndexOf('"');
+                        if (q < 0)
+                            continue lineLoop;
+                        i += q + 1;
+                        if (i < len && line[i] == '"')
+                        {
+                            i++;
+                            continue;
+                        }
+                        inVerbatimString = false;
+                        break;
+                    }
+                    continue;
+                }
+
+                char ch = line[i];
+
+                if (ch == '/' && i + 1 < len)
+                {
+                    char next = line[i + 1];
+                    if (next == '/')
+                        continue lineLoop;
+                    if (next == '*')
+                    {
+                        inBlockComment = true;
+                        i += 2;
+                        continue;
+                    }
+                }
+
+                if (ch == '@')
+                {
+                    if (i + 1 < len && line[i + 1] == '"')
+                    {
+                        inVerbatimString = true;
+                        i += 2;
+                        continue;
+                    }
+                    if (i + 2 < len && line[i + 1] == '$' && line[i + 2] == '"')
+                    {
+                        inVerbatimString = true;
+                        i += 3;
+                        continue;
+                    }
+                }
+
+                if (ch == '"')
+                {
+                    int run = CountConsecutiveQuotes(line, i);
+                    if (run >= 3)
+                    {
+                        rawQuoteCount = run;
+                        i += run;
+                        continue;
+                    }
+
+                    i++;
+                    while (i < len)
+                    {
+                        int nextSpecial = line[i..].IndexOfAny('\\', '"');
+                        if (nextSpecial < 0)
+                            continue lineLoop;
+                        i += nextSpecial;
+                        if (line[i] == '\\')
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
+                    continue;
+                }
+
+                if (ch is '\'' or '`')
+                {
+                    char quote = ch;
+                    i++;
+                    while (i < len)
+                    {
+                        int nextSpecial = line[i..].IndexOfAny('\\', quote);
+                        if (nextSpecial < 0)
+                            continue lineLoop;
+                        i += nextSpecial;
+                        if (line[i] == '\\')
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
+                    continue;
+                }
+
+                if (IsIdentStart(ch))
+                {
+                    int start = i;
+                    i++;
+                    while (i < len && IsIdentPart(line[i]))
+                        i++;
+
+                    int wordLen = i - start;
+                    if (wordLen == targetSymbol.Length && line.Slice(start, wordLen).SequenceEqual(targetSymbol))
+                    {
+                        results.Add(new LanguageClientLocation(
+                            TargetUri: uri,
+                            StartLineNumber: lineNumber,
+                            StartColumn: start + 1,
+                            EndLineNumber: lineNumber,
+                            EndColumn: start + wordLen + 1));
+                    }
+                    continue;
+                }
+
+                i++;
+            }
+        }
+    }
+
+    private static void CollectPythonLocationsInText(
+        ReadOnlySpan<char> source,
+        Uri uri,
+        ReadOnlySpan<char> targetSymbol,
+        List<LanguageClientLocation> results,
+        CancellationToken ct)
+    {
+        char tripleQuote = '\0';
+        int lineNumber = 0;
+
+        lineLoop: foreach (var line in EnumerateSourceLines(source))
+        {
+            lineNumber++;
+            if ((lineNumber & 63) == 1)
+                ct.ThrowIfCancellationRequested();
+
+            int i = 0;
+            int len = line.Length;
+            while (i < len)
+            {
+                if (tripleQuote != '\0')
+                {
+                    char qChar = tripleQuote;
+                    while (i < len)
+                    {
+                        int nextSpecial = line[i..].IndexOfAny('\\', qChar);
+                        if (nextSpecial < 0)
+                            continue lineLoop;
+                        i += nextSpecial;
+                        if (line[i] == '\\')
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        if (i + 2 < len && line[i + 1] == qChar && line[i + 2] == qChar)
+                        {
+                            i += 3;
+                            tripleQuote = '\0';
+                            break;
+                        }
+                        i++;
+                    }
+                    continue;
+                }
+
+                char ch = line[i];
+
+                if (ch == '#')
+                    continue lineLoop;
+
+                if (ch is '"' or '\'')
+                {
+                    if (i + 2 < len && line[i + 1] == ch && line[i + 2] == ch)
+                    {
+                        tripleQuote = ch;
+                        i += 3;
+                        continue;
+                    }
+
+                    char quote = ch;
+                    i++;
+                    while (i < len)
+                    {
+                        int nextSpecial = line[i..].IndexOfAny('\\', quote);
+                        if (nextSpecial < 0)
+                            continue lineLoop;
+                        i += nextSpecial;
+                        if (line[i] == '\\')
+                        {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
+                    continue;
+                }
+
+                if (IsIdentStart(ch))
+                {
+                    int start = i;
+                    i++;
+                    while (i < len && IsIdentPart(line[i]))
+                        i++;
+
+                    int wordLen = i - start;
+                    if (wordLen == targetSymbol.Length && line.Slice(start, wordLen).SequenceEqual(targetSymbol))
+                    {
+                        results.Add(new LanguageClientLocation(
+                            TargetUri: uri,
+                            StartLineNumber: lineNumber,
+                            StartColumn: start + 1,
+                            EndLineNumber: lineNumber,
+                            EndColumn: start + wordLen + 1));
+                    }
+                    continue;
+                }
+
+                i++;
             }
         }
     }
@@ -740,27 +1359,66 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
             ct.ThrowIfCancellationRequested();
             var dir = pending.Dequeue();
 
-            string[] files;
-            try { files = Directory.GetFiles(dir); }
-            catch { continue; }
-
-            for (int i = 0; i < files.Length; i++)
+            FileSystemEnumerable<(string FullPath, bool IsDirectory)> entries;
+            try
             {
-                if (HasAnyExtension(files[i], extensions))
-                    yield return files[i];
+                entries = new FileSystemEnumerable<(string FullPath, bool IsDirectory)>(
+                    dir,
+                    static (ref FileSystemEntry entry) => (entry.ToFullPath(), entry.IsDirectory),
+                    WorkspaceDirectoryEnumerationOptions)
+                {
+                    ShouldIncludePredicate = (ref FileSystemEntry entry) =>
+                        entry.IsDirectory
+                            ? !entry.FileName.IsEmpty && !IgnoredDirectoryNamesLookup.Contains(entry.FileName)
+                            : HasAnyExtension(entry.FileName, extensions),
+                };
+            }
+            catch
+            {
+                continue;
             }
 
-            string[] subdirs;
-            try { subdirs = Directory.GetDirectories(dir); }
-            catch { continue; }
-
-            for (int i = 0; i < subdirs.Length; i++)
+            IEnumerator<(string FullPath, bool IsDirectory)> enumerator;
+            try
             {
-                var name = Path.GetFileName(subdirs[i]);
-                if (!string.IsNullOrEmpty(name) && !IgnoredDirectoryNames.Contains(name))
-                    pending.Enqueue(subdirs[i]);
+                enumerator = entries.GetEnumerator();
+            }
+            catch
+            {
+                continue;
+            }
+
+            using (enumerator)
+            {
+                while (TryMoveNextEntry(enumerator, out var item))
+                {
+                    if (item.IsDirectory)
+                        pending.Enqueue(item.FullPath);
+                    else
+                        yield return item.FullPath;
+                }
             }
         }
+    }
+
+    private static bool TryMoveNextEntry(
+        IEnumerator<(string FullPath, bool IsDirectory)> enumerator,
+        out (string FullPath, bool IsDirectory) item)
+    {
+        try
+        {
+            if (enumerator.MoveNext())
+            {
+                item = enumerator.Current;
+                return true;
+            }
+        }
+        catch
+        {
+        }
+
+        item = default;
+        return false;
     }
 
     private static string? TryReadSmallTextFile(string filePath)
@@ -778,15 +1436,24 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         }
     }
 
-    private static string[] GetExtensionsForLanguage(string languageId) => languageId.Trim().ToLowerInvariant() switch
+    private static string[] GetExtensionsForLanguage(string languageId)
     {
-        "csharp" => [".cs"],
-        "typescript" or "typescriptreact" or "javascript" or "javascriptreact" => [".ts", ".tsx", ".js", ".jsx"],
-        "python" => [".py"],
-        _ => [],
-    };
+        var trimmed = languageId.AsSpan().Trim();
+        if (trimmed.Equals("csharp", StringComparison.OrdinalIgnoreCase))
+            return CSharpExtensions;
+        if (trimmed.Equals("typescript", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("typescriptreact", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("javascript", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("javascriptreact", StringComparison.OrdinalIgnoreCase))
+        {
+            return TypeScriptExtensions;
+        }
+        if (trimmed.Equals("python", StringComparison.OrdinalIgnoreCase))
+            return PythonExtensions;
+        return [];
+    }
 
-    private static bool HasAnyExtension(string path, string[] extensions)
+    private static bool HasAnyExtension(ReadOnlySpan<char> path, string[] extensions)
     {
         for (int i = 0; i < extensions.Length; i++)
         {
@@ -804,12 +1471,37 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         return OperatingSystem.IsLinux() ? full : full.ToLowerInvariant();
     }
 
-    private static string[] SplitLines(string text) =>
-        text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-
-    private static string StripCStyleCommentsAndStrings(string line, ref bool inBlockComment)
+    private static ReadOnlySpan<char> StripCStyleLine(
+        ReadOnlySpan<char> rawLine,
+        Span<char> stackBuf,
+        ref char[]? rentedBuf,
+        ref bool inBlockComment,
+        ref bool inVerbatimString,
+        ref int rawQuoteCount)
     {
-        var chars = line.ToCharArray();
+        if (rawLine.IsEmpty)
+            return rawLine;
+
+        if (!inBlockComment && !inVerbatimString && rawQuoteCount == 0 && !rawLine.ContainsAny(CStyleSpecialChars))
+            return rawLine;
+
+        Span<char> chars;
+        if (rawLine.Length <= stackBuf.Length)
+        {
+            chars = stackBuf[..rawLine.Length];
+        }
+        else
+        {
+            if (rentedBuf is null || rentedBuf.Length < rawLine.Length)
+            {
+                if (rentedBuf is not null)
+                    ArrayPool<char>.Shared.Return(rentedBuf);
+                rentedBuf = ArrayPool<char>.Shared.Rent(rawLine.Length);
+            }
+            chars = rentedBuf.AsSpan(0, rawLine.Length);
+        }
+
+        rawLine.CopyTo(chars);
         bool inString = false;
         char quote = '\0';
 
@@ -823,6 +1515,45 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
                     chars[i + 1] = ' ';
                     i++;
                     inBlockComment = false;
+                }
+                else
+                {
+                    chars[i] = ' ';
+                }
+                continue;
+            }
+
+            if (rawQuoteCount > 0)
+            {
+                if (chars[i] == '"')
+                {
+                    int run = CountConsecutiveQuotes(chars, i);
+                    chars.Slice(i, run).Fill(' ');
+                    i += run - 1;
+                    if (run >= rawQuoteCount)
+                        rawQuoteCount = 0;
+                }
+                else
+                {
+                    chars[i] = ' ';
+                }
+                continue;
+            }
+
+            if (inVerbatimString)
+            {
+                if (chars[i] == '"')
+                {
+                    chars[i] = ' ';
+                    if (i + 1 < chars.Length && chars[i + 1] == '"')
+                    {
+                        chars[i + 1] = ' ';
+                        i++;
+                    }
+                    else
+                    {
+                        inVerbatimString = false;
+                    }
                 }
                 else
                 {
@@ -851,8 +1582,7 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
             {
                 if (chars[i + 1] == '/')
                 {
-                    for (int j = i; j < chars.Length; j++)
-                        chars[j] = ' ';
+                    chars[i..].Fill(' ');
                     break;
                 }
                 if (chars[i + 1] == '*')
@@ -865,7 +1595,45 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
                 }
             }
 
-            if (chars[i] is '"' or '\'' or '`')
+            if (chars[i] == '@')
+            {
+                if (i + 1 < chars.Length && chars[i + 1] == '"')
+                {
+                    chars[i] = ' ';
+                    chars[i + 1] = ' ';
+                    i++;
+                    inVerbatimString = true;
+                    continue;
+                }
+                if (i + 2 < chars.Length && chars[i + 1] == '$' && chars[i + 2] == '"')
+                {
+                    chars[i] = ' ';
+                    chars[i + 1] = ' ';
+                    chars[i + 2] = ' ';
+                    i += 2;
+                    inVerbatimString = true;
+                    continue;
+                }
+            }
+
+            if (chars[i] == '"')
+            {
+                int run = CountConsecutiveQuotes(chars, i);
+                if (run >= 3)
+                {
+                    rawQuoteCount = run;
+                    chars.Slice(i, run).Fill(' ');
+                    i += run - 1;
+                    continue;
+                }
+
+                quote = '"';
+                chars[i] = ' ';
+                inString = true;
+                continue;
+            }
+
+            if (chars[i] is '\'' or '`')
             {
                 quote = chars[i];
                 chars[i] = ' ';
@@ -873,73 +1641,94 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
             }
         }
 
-        return new string(chars);
+        return chars;
     }
 
-    private static string StripPythonComment(string line)
+    private static ReadOnlySpan<char> StripPythonCommentAndUpdateTripleQuote(
+        ReadOnlySpan<char> line,
+        ref char tripleQuote)
     {
+        if (line.IsEmpty)
+            return line;
+
+        if (tripleQuote == '\0' && !line.ContainsAny(PythonSpecialChars))
+            return line;
+
+        bool startedInTripleQuote = tripleQuote != '\0';
         bool inString = false;
         char quote = '\0';
-        for (int i = 0; i < line.Length; i++)
+        int i = 0;
+
+        while (i < line.Length)
         {
+            if (tripleQuote != '\0')
+            {
+                char qChar = tripleQuote;
+                int nextSpecial = line[i..].IndexOfAny('\\', qChar);
+                if (nextSpecial < 0)
+                    return ReadOnlySpan<char>.Empty;
+                i += nextSpecial;
+                if (line[i] == '\\')
+                {
+                    i += 2;
+                    continue;
+                }
+                if (i + 2 < line.Length && line[i + 1] == qChar && line[i + 2] == qChar)
+                {
+                    i += 3;
+                    tripleQuote = '\0';
+                    continue;
+                }
+                i++;
+                continue;
+            }
+
             char ch = line[i];
             if (inString)
             {
-                if (ch == '\\' && i + 1 < line.Length) { i++; continue; }
-                if (ch == quote) inString = false;
-                continue;
-            }
-            if (ch is '"' or '\'') { inString = true; quote = ch; continue; }
-            if (ch == '#') return line[..i];
-        }
-        return line;
-    }
-
-    private static string StripPythonCommentAndStrings(string line)
-    {
-        var chars = line.ToCharArray();
-        bool inString = false;
-        char quote = '\0';
-        for (int i = 0; i < chars.Length; i++)
-        {
-            char ch = chars[i];
-            if (inString)
-            {
-                chars[i] = ' ';
-                if (ch == '\\' && i + 1 < chars.Length)
+                if (ch == '\\' && i + 1 < line.Length)
                 {
-                    chars[i + 1] = ' ';
-                    i++;
+                    i += 2;
+                    continue;
                 }
-                else if (ch == quote)
-                {
+                if (ch == quote)
                     inString = false;
-                }
+                i++;
                 continue;
-            }
-
-            if (ch == '#')
-            {
-                for (int j = i; j < chars.Length; j++)
-                    chars[j] = ' ';
-                break;
             }
 
             if (ch is '"' or '\'')
             {
+                if (i + 2 < line.Length && line[i + 1] == ch && line[i + 2] == ch)
+                {
+                    tripleQuote = ch;
+                    i += 3;
+                    continue;
+                }
                 inString = true;
                 quote = ch;
-                chars[i] = ' ';
+                i++;
+                continue;
             }
+
+            if (ch == '#')
+                return startedInTripleQuote ? ReadOnlySpan<char>.Empty : line[..i];
+
+            i++;
         }
-        return new string(chars);
+
+        return startedInTripleQuote ? ReadOnlySpan<char>.Empty : line;
     }
 
-    private readonly record struct LineWordToken(string Text, int StartIndex);
+    private readonly record struct WordSpan(int StartIndex, int Length);
 
-    private static List<LineWordToken> TokenizeLineWords(string line)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ReadOnlySpan<char> SliceToken(ReadOnlySpan<char> line, WordSpan tok) =>
+        line.Slice(tok.StartIndex, tok.Length);
+
+    private static void TokenizeLineWords(ReadOnlySpan<char> line, List<WordSpan> list)
     {
-        var list = new List<LineWordToken>();
+        list.Clear();
         int i = 0;
         while (i < line.Length)
         {
@@ -952,12 +1741,11 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
             i++;
             while (i < line.Length && IsIdentPart(line[i]))
                 i++;
-            list.Add(new LineWordToken(line[start..i], start));
+            list.Add(new WordSpan(start, i - start));
         }
-        return list;
     }
 
-    private static int FindMethodParameterListOpenParen(string codeLine)
+    private static int FindMethodParameterListOpenParen(ReadOnlySpan<char> codeLine)
     {
         int angleDepth = 0;
         for (int i = 0; i < codeLine.Length; i++)
@@ -971,7 +1759,7 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         return -1;
     }
 
-    private static int IndexOfNonArrowEquals(string codeLine)
+    private static int IndexOfNonArrowEquals(ReadOnlySpan<char> codeLine)
     {
         for (int i = 0; i < codeLine.Length; i++)
         {
@@ -986,7 +1774,7 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         return -1;
     }
 
-    private static int FindMemberNameDelimiter(string codeLine)
+    private static int FindMemberNameDelimiter(ReadOnlySpan<char> codeLine)
     {
         int eq = IndexOfNonArrowEquals(codeLine);
         int arrow = codeLine.IndexOf("=>", StringComparison.Ordinal);
@@ -1000,12 +1788,12 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
     }
 
     private static bool TryExtractIdentifierBeforeMethodParen(
-        string codeLine,
+        ReadOnlySpan<char> codeLine,
         int parenIdx,
-        out string name,
+        out ReadOnlySpan<char> name,
         out int startIndex)
     {
-        name = string.Empty;
+        name = default;
         startIndex = -1;
 
         int pos = parenIdx - 1;
@@ -1050,12 +1838,12 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
     }
 
     private static bool TryExtractLastIdentifierBefore(
-        string codeLine,
+        ReadOnlySpan<char> codeLine,
         int stopPos,
-        out string name,
+        out ReadOnlySpan<char> name,
         out int startIndex)
     {
-        name = string.Empty;
+        name = default;
         startIndex = -1;
         int pos = stopPos - 1;
         while (pos >= 0 && char.IsWhiteSpace(codeLine[pos]))
@@ -1074,14 +1862,84 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         return true;
     }
 
-    private static bool IsValidIdentifier(string s) =>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CountConsecutiveQuotes(ReadOnlySpan<char> span, int start)
+    {
+        int run = 0;
+        while (start + run < span.Length && span[start + run] == '"')
+            run++;
+        return run;
+    }
+
+    private static string InternTypeKind(ReadOnlySpan<char> kind) => kind switch
+    {
+        "class" => "class",
+        "interface" => "interface",
+        "struct" => "struct",
+        "enum" => "enum",
+        "record" => "record",
+        _ => kind.ToString(),
+    };
+
+    private static string InternTypeScriptKind(ReadOnlySpan<char> kind) => kind switch
+    {
+        "class" => "class",
+        "interface" => "interface",
+        "enum" => "enum",
+        "type" => "type",
+        "function" => "function",
+        _ => kind.ToString(),
+    };
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsValidIdentifier(ReadOnlySpan<char> s) =>
         s.Length > 0 && IsIdentStart(s[0]);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsIdentStart(char ch) =>
         ch == '_' || char.IsLetter(ch);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool IsIdentPart(char ch) =>
         ch == '_' || char.IsLetterOrDigit(ch);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static SourceLineEnumerator EnumerateSourceLines(ReadOnlySpan<char> text) => new(text);
+
+    /// <summary>
+    /// Zero-copy line enumerator splitting strictly on LF, CRLF, and CR to match editor 1-based UTF-16 line numbers.
+    /// </summary>
+    private ref struct SourceLineEnumerator(ReadOnlySpan<char> remaining)
+    {
+        private ReadOnlySpan<char> remaining = remaining;
+        private bool isEnumeratorActive = true;
+
+        public ReadOnlySpan<char> Current { get; private set; } = default;
+
+        public readonly SourceLineEnumerator GetEnumerator() => this;
+
+        public bool MoveNext()
+        {
+            if (!isEnumeratorActive)
+                return false;
+
+            int idx = remaining.IndexOfAny('\r', '\n');
+            if (idx < 0)
+            {
+                Current = remaining;
+                remaining = default;
+                isEnumeratorActive = false;
+                return true;
+            }
+
+            Current = remaining[..idx];
+            int advance = idx + 1;
+            if (remaining[idx] == '\r' && advance < remaining.Length && remaining[advance] == '\n')
+                advance++;
+            remaining = remaining[advance..];
+            return true;
+        }
+    }
 }
 
 /// <summary>
@@ -1164,9 +2022,9 @@ public sealed class WorkspaceReferenceCodeLensProvider : ICodeEditorCodeLensProv
         if (entries.Count == 0 && lspLenses.Count == 0)
             return [];
 
-        var merged = new List<CodeEditorCodeLens>(entries.Count + lspLenses.Count);
-        var seenLineTitles = new HashSet<(int Line, string Title)>();
-        var lspRefLines = new HashSet<int>();
+        List<CodeEditorCodeLens> merged = [with(capacity: entries.Count + lspLenses.Count)];
+        HashSet<(int Line, string Title)> seenLineTitles = [with(capacity: entries.Count + lspLenses.Count)];
+        HashSet<int> lspRefLines = [with(capacity: lspLenses.Count)];
 
         for (int i = 0; i < lspLenses.Count; i++)
         {
@@ -1221,7 +2079,7 @@ public sealed class WorkspaceReferenceCodeLensProvider : ICodeEditorCodeLensProv
             if (rawLenses.Count == 0 || ct.IsCancellationRequested)
                 return [];
 
-            var converted = new List<CodeEditorCodeLens>(rawLenses.Count);
+            List<CodeEditorCodeLens> converted = [with(capacity: rawLenses.Count)];
             int resolvedCount = 0;
 
             for (int i = 0; i < rawLenses.Count; i++)

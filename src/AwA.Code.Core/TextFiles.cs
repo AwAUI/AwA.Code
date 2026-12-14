@@ -61,11 +61,49 @@ public sealed class LocalTextFiles : ITextFiles
         catch (DecoderFallbackException ex) { throw new InvalidDataException("无法按 UTF-8 或带 BOM 的 UTF-16 解码。", ex); }
         if (text.Contains('\0')) throw new InvalidDataException("不能以文本方式编辑二进制文件。");
 
-        // Expose LF to the editor. Do not silently rewrite a file with mixed line endings.
-        string lf = text.Replace("\r\n", "\n");
-        if (lf.Contains('\r') || (text.Length != lf.Length && text.Length - lf.Length != lf.Count(c => c == '\n')))
-            throw new InvalidDataException("不支持混合换行或仅使用 CR 的文件，未修改原文件。");
-        return new TextFile(lf, encoding, text.Length == lf.Length ? "\n" : "\r\n", Fingerprint(bytes));
+        // Match VS Code: open mixed-EOL (CRLF + LF) and CR-only files cleanly by normalizing
+        // line breaks to LF in the editor buffer while selecting the predominant EOL (never modifying disk on open).
+        var (lf, eol) = NormalizeLineEndings(text);
+        return new TextFile(lf, encoding, eol, Fingerprint(bytes));
+    }
+
+    private static (string NormalizedLf, string PredominantEol) NormalizeLineEndings(string text)
+    {
+        var span = text.AsSpan();
+        int crlfCount = 0;
+        int lfCount = 0;
+        int crCount = 0;
+
+        for (int i = 0; i < span.Length; i++)
+        {
+            char c = span[i];
+            if (c == '\r')
+            {
+                if (i + 1 < span.Length && span[i + 1] == '\n')
+                {
+                    crlfCount++;
+                    i++;
+                }
+                else
+                {
+                    crCount++;
+                }
+            }
+            else if (c == '\n')
+            {
+                lfCount++;
+            }
+        }
+
+        if (crlfCount == 0 && crCount == 0)
+            return (text, "\n");
+
+        string normalized = crlfCount > 0 ? text.Replace("\r\n", "\n") : text;
+        if (crCount > 0)
+            normalized = normalized.Replace('\r', '\n');
+
+        string predominantEol = crlfCount > 0 && crlfCount >= lfCount ? "\r\n" : "\n";
+        return (normalized, predominantEol);
     }
 
     public Task<TextFile> WriteAsync(string path, TextFile baseline, string text, CancellationToken cancellation = default) =>

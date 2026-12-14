@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AwA.Code.Core.Foundation;
 
 namespace AwA.Code.Core.Configuration;
 
@@ -687,8 +688,12 @@ public static class BuiltInConfigurationDefinitions
         new("http.webSocketAdditionalSupport", ConfigurationValueType.Boolean, JsonValue(false), ConfigurationScopeKind.Application),
     ];
 
-    internal static JsonElement JsonValue<T>(T value) =>
-        JsonSerializer.SerializeToElement(value);
+    internal static JsonElement JsonValue(bool value) => AotJson.Element(value);
+    internal static JsonElement JsonValue(int value) => AotJson.Element(value);
+    internal static JsonElement JsonValue(long value) => AotJson.Element(value);
+    internal static JsonElement JsonValue(double value) => AotJson.Element(value);
+    internal static JsonElement JsonValue(string? value) => AotJson.Element(value);
+    internal static JsonElement JsonValue(IReadOnlyList<string> values) => AotJson.Element(values);
 
     internal static JsonElement JsonRaw(string rawJson)
     {

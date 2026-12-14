@@ -15,7 +15,9 @@ namespace AwA.Code.Desktop.LanguageFeatures;
 internal sealed class WorkspaceInlayHintsProvider : ICodeEditorInlayHintsProvider, IDisposable
 {
     public const string InlayHintsEnabledSettingKey = "editor.inlayHints.enabled";
+    public const string DebugInlineValuesSettingKey = "debug.inlineValues";
     public const int DefaultLspTimeoutMs = 1200;
+    private const int MaxDebugInlineValueDisplayLength = 80;
 
     private readonly Workbench owner;
     private readonly int lspTimeoutMs;
@@ -31,6 +33,7 @@ internal sealed class WorkspaceInlayHintsProvider : ICodeEditorInlayHintsProvide
         this.lspTimeoutMs = Math.Max(100, lspTimeoutMs);
         this.queryOverride = queryOverride;
         this.owner.ConfigurationChanged += OnOwnerConfigurationChanged;
+        this.owner.DebugInlineValuesChanged += OnDebugInlineValuesChanged;
     }
 
     public event Action? Changed;
@@ -97,32 +100,43 @@ internal sealed class WorkspaceInlayHintsProvider : ICodeEditorInlayHintsProvide
         if (IsDisposed || document.IsDisposed || cancellationToken.IsCancellationRequested)
             return [];
 
-        if (!IsEnabledForDocument(document))
+        IReadOnlyList<LspInlayHint> rawHints = [];
+        if (IsEnabledForDocument(document))
+        {
+            try
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeoutCts.CancelAfter(lspTimeoutMs);
+                rawHints = (queryOverride is not null
+                    ? await queryOverride(document.Resource, range, timeoutCts.Token).ConfigureAwait(false)
+                    : await owner.RequestLspInlayHintsAsync(document.Resource, range, timeoutCts.Token).ConfigureAwait(false))
+                    ?? [];
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return [];
+            }
+            catch (OperationCanceledException)
+            {
+                // Bounded LSP timeout expired: still return live debug inline values when paused.
+                rawHints = [];
+            }
+            catch
+            {
+                rawHints = [];
+            }
+        }
+
+        if (IsDisposed || document.IsDisposed || cancellationToken.IsCancellationRequested)
             return [];
 
-        IReadOnlyList<LspInlayHint> rawHints;
-        try
-        {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(lspTimeoutMs);
-            rawHints = queryOverride is not null
-                ? await queryOverride(document.Resource, range, timeoutCts.Token).ConfigureAwait(false)
-                : await owner.RequestLspInlayHintsAsync(document.Resource, range, timeoutCts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return [];
-        }
-        catch
-        {
-            return [];
-        }
-
-        if (IsDisposed || document.IsDisposed || cancellationToken.IsCancellationRequested || rawHints.Count == 0)
+        // Debug inline values are controlled independently by `debug.inlineValues` (NOT `editor.inlayHints.enabled`).
+        var debugEntries = owner.GetDebugInlineValuesForUri(document.Resource);
+        if (rawHints.Count == 0 && debugEntries.Count == 0)
             return [];
 
         int lineCount = Math.Max(1, document.LineCount);
-        var mapped = new List<CodeEditorInlayHint>(rawHints.Count);
+        var mapped = new List<CodeEditorInlayHint>(rawHints.Count + debugEntries.Count);
         for (int i = 0; i < rawHints.Count; i++)
         {
             var hint = rawHints[i];
@@ -149,10 +163,62 @@ internal sealed class WorkspaceInlayHintsProvider : ICodeEditorInlayHintsProvide
                 Tooltip: string.IsNullOrWhiteSpace(hint.Tooltip) ? null : hint.Tooltip));
         }
 
+        int rangeStartLine = Math.Min(range.StartLineNumber, range.EndLineNumber);
+        int rangeEndLine = Math.Max(range.StartLineNumber, range.EndLineNumber);
+        for (int i = 0; i < debugEntries.Count; i++)
+        {
+            var entry = debugEntries[i];
+            if (entry is null || string.IsNullOrWhiteSpace(entry.Text))
+                continue;
+
+            int lineNumber = Math.Clamp(entry.LineNumber, 1, lineCount);
+            if (lineNumber < rangeStartLine || lineNumber > rangeEndLine)
+                continue;
+
+            int col = Math.Max(1, document.GetLineMaxColumn(lineNumber));
+            var displayText = FormatDebugInlineValueDisplayText(entry.Text);
+            if (displayText.Length == 0)
+                continue;
+
+            mapped.Add(new CodeEditorInlayHint(
+                Position: new TextPosition(lineNumber, col),
+                Label: "  " + displayText,
+                Kind: CodeEditorInlayHintKind.Other,
+                PaddingLeft: true,
+                PaddingRight: false,
+                Tooltip: entry.Text));
+        }
+
         return mapped;
     }
 
+    private static string FormatDebugInlineValueDisplayText(string text)
+    {
+        var normalized = text.Trim();
+        if (normalized.IndexOfAny(['\r', '\n']) >= 0)
+        {
+            normalized = normalized
+                .Replace("\r\n", " ", StringComparison.Ordinal)
+                .Replace('\r', ' ')
+                .Replace('\n', ' ');
+        }
+
+        if (normalized.Length <= MaxDebugInlineValueDisplayLength)
+            return normalized;
+
+        int cutLength = MaxDebugInlineValueDisplayLength - 3;
+        if (cutLength > 0 && char.IsHighSurrogate(normalized[cutLength - 1]))
+            cutLength--;
+        return string.Concat(normalized.AsSpan(0, cutLength), "...");
+    }
+
     internal void NotifyChanged()
+    {
+        if (!IsDisposed)
+            Changed?.Invoke();
+    }
+
+    private void OnDebugInlineValuesChanged()
     {
         if (!IsDisposed)
             Changed?.Invoke();
@@ -165,7 +231,8 @@ internal sealed class WorkspaceInlayHintsProvider : ICodeEditorInlayHintsProvide
 
         if (change.AffectedKeys.Count == 0 ||
             change.AffectsConfiguration(InlayHintsEnabledSettingKey) ||
-            change.AffectsConfiguration("editor.inlayHints"))
+            change.AffectsConfiguration("editor.inlayHints") ||
+            change.AffectsConfiguration(DebugInlineValuesSettingKey))
         {
             Changed?.Invoke();
         }
@@ -177,6 +244,7 @@ internal sealed class WorkspaceInlayHintsProvider : ICodeEditorInlayHintsProvide
             return;
 
         owner.ConfigurationChanged -= OnOwnerConfigurationChanged;
+        owner.DebugInlineValuesChanged -= OnDebugInlineValuesChanged;
         Changed = null;
     }
 }

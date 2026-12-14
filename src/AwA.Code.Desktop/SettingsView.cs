@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using AwA.Arc;
 using AwA.Code.Core.Configuration;
+using AwA.Code.Core.Foundation;
 using AwAUI;
 using AwAUI.Platform;
 using AwAUI.Svg;
@@ -842,7 +843,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 {
                     if (next == currentVal)
                         return;
-                    owner.TriggerUpdateSettingFromUi(key, JsonSerializer.SerializeToElement(next), activeScope);
+                    owner.TriggerUpdateSettingFromUi(key, AotJson.Element(next), activeScope);
                 },
                 Rest = checkboxRest,
             };
@@ -853,7 +854,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 OnClick = _ =>
                 {
                     if (!controlDisabled)
-                        owner.TriggerUpdateSettingFromUi(key, JsonSerializer.SerializeToElement(!currentVal), activeScope);
+                        owner.TriggerUpdateSettingFromUi(key, AotJson.Element(!currentVal), activeScope);
                 },
             };
 
@@ -1385,7 +1386,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                     {
                         if (next == currentVal)
                             return;
-                        owner.TriggerUpdateSettingFromUi(key, JsonSerializer.SerializeToElement(next), activeScope);
+                        owner.TriggerUpdateSettingFromUi(key, AotJson.Element(next), activeScope);
                     },
                     Rest = rest,
                 };
@@ -1529,7 +1530,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             {
                 if (string.Equals(next, currentStr, StringComparison.Ordinal))
                     return;
-                owner.TriggerUpdateSettingFromUi(key, JsonSerializer.SerializeToElement(next), activeScope);
+                owner.TriggerUpdateSettingFromUi(key, AotJson.Element(next), activeScope);
             },
             Rest = rest,
         };
@@ -1855,15 +1856,15 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             clamped = desc.Maximum.Value;
 
         if (desc.IsInteger)
-            return JsonSerializer.SerializeToElement((int)Math.Round(clamped, MidpointRounding.AwayFromZero));
+            return AotJson.Element((int)Math.Round(clamped, MidpointRounding.AwayFromZero));
 
         if (double.IsFinite(clamped) && Math.Truncate(clamped) == clamped &&
             clamped >= long.MinValue && clamped <= long.MaxValue)
         {
-            return JsonSerializer.SerializeToElement((long)clamped);
+            return AotJson.Element((long)clamped);
         }
 
-        return JsonSerializer.SerializeToElement(clamped);
+        return AotJson.Element(clamped);
     }
 
     private static bool ReadBool(JsonElement? element, bool fallback) =>
@@ -1936,7 +1937,7 @@ internal sealed class SettingsStringInput(
         draft.Value = null;
         if (disabled || string.Equals(candidate, committedValue, StringComparison.Ordinal))
             return;
-        owner.TriggerUpdateSettingFromUi(settingKey, JsonSerializer.SerializeToElement(candidate), scope);
+        owner.TriggerUpdateSettingFromUi(settingKey, AotJson.Element(candidate), scope);
     }
 
     protected override Node Build()

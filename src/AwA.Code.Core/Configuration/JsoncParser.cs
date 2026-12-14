@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Collections.Frozen;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -70,7 +73,7 @@ public sealed record JsoncParseResult(
             TopLevelArrayElementLocations: []);
 
     internal static readonly IReadOnlyDictionary<string, JsoncLocation> EmptyPropertyLocations =
-        new Dictionary<string, JsoncLocation>(0, StringComparer.Ordinal);
+        FrozenDictionary<string, JsoncLocation>.Empty;
 }
 
 /// <summary>
@@ -83,6 +86,14 @@ public static class JsoncParser
     public const int DefaultMaxDepth = 64;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    private static readonly SearchValues<char> FastPathTriggerChars = SearchValues.Create("/*,\"");
+    private static readonly SearchValues<char> SlashOrCommaChars = SearchValues.Create("/,");
+    private static readonly SearchValues<char> BlockCommentStopChars = SearchValues.Create("*\r\n");
+    private static readonly SearchValues<char> DelimiterOrSlashChars = SearchValues.Create(" \t\r\n{}[]:,\"/");
+    private static readonly SearchValues<char> StringStopChars = SearchValues.Create(
+        "\"\\\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u0009\u000A\u000B\u000C\u000D\u000E\u000F" +
+        "\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001A\u001B\u001C\u001D\u001E\u001F");
 
     public static JsoncParseResult ParseBytes(
         ReadOnlySpan<byte> utf8Bytes,
@@ -122,352 +133,451 @@ public static class JsoncParser
             throw new ArgumentOutOfRangeException(nameof(maxDepth));
 
         var source = jsoncText.AsSpan();
+        int bomOffset = 0;
         if (source.Length > 0 && source[0] == '\uFEFF')
-            source = source[1..];
-
-        var comments = new List<JsoncCommentSpan>();
-        var diagnostics = new List<JsoncDiagnostic>();
-        var stripped = new char[source.Length];
-        var tokens = new List<ScannedToken>(Math.Min(source.Length / 2 + 4, 4096));
-
-        int line = 1;
-        int col = 1;
-        int i = 0;
-
-        while (i < source.Length)
         {
-            char c = source[i];
+            bomOffset = 1;
+            source = source[1..];
+        }
 
-            if (c is ' ' or '\t')
-            {
-                stripped[i] = c;
-                i++;
-                col++;
-                continue;
-            }
+        if (source.IsEmpty)
+            return JsoncParseResult.Empty();
 
-            if (c == '\r')
+        bool hasTrigger = source.ContainsAny(FastPathTriggerChars);
+        bool mayHaveCommentsOrTrailingCommas = hasTrigger && source.ContainsAny(SlashOrCommaChars);
+
+        List<JsoncCommentSpan>? comments = null;
+        List<JsoncDiagnostic>? diagnostics = null;
+        int estimatedTokens = Math.Clamp(source.Length / 4 + 8, 16, 4096);
+        var tokenBuffer = new PooledTokenBuffer(estimatedTokens);
+
+        char[]? rentedStripped = null;
+        try
+        {
+            int line = 1;
+            int col = 1;
+            int i = 0;
+
+            scan: while (i < source.Length)
             {
-                stripped[i] = '\r';
-                i++;
-                if (i < source.Length && source[i] == '\n')
+                char c = source[i];
+
+                if (c is ' ' or '\t')
                 {
-                    stripped[i] = '\n';
+                    int nonWs = source[i..].IndexOfAnyExcept(' ', '\t');
+                    if (nonWs < 0)
+                        break scan;
+
+                    i += nonWs;
+                    col += nonWs;
+                    continue;
+                }
+
+                if (c == '\r')
+                {
                     i++;
-                }
-                line++;
-                col = 1;
-                continue;
-            }
-
-            if (c == '\n')
-            {
-                stripped[i] = '\n';
-                i++;
-                line++;
-                col = 1;
-                continue;
-            }
-
-            // Single-line comment //
-            if (c == '/' && i + 1 < source.Length && source[i + 1] == '/')
-            {
-                int startOffset = i;
-                int startLine = line;
-                int startCol = col;
-                stripped[i++] = ' ';
-                stripped[i++] = ' ';
-                col += 2;
-
-                while (i < source.Length && source[i] is not '\r' and not '\n')
-                {
-                    stripped[i++] = ' ';
-                    col++;
+                    if (i < source.Length && source[i] == '\n')
+                        i++;
+                    line++;
+                    col = 1;
+                    continue;
                 }
 
-                comments.Add(new JsoncCommentSpan(
-                    JsoncCommentKind.SingleLine,
-                    new JsoncLocation(startLine, startCol, startOffset, i - startOffset)));
-                continue;
-            }
-
-            // Block comment /* ... */
-            if (c == '/' && i + 1 < source.Length && source[i + 1] == '*')
-            {
-                int startOffset = i;
-                int startLine = line;
-                int startCol = col;
-                stripped[i++] = ' ';
-                stripped[i++] = ' ';
-                col += 2;
-
-                bool closed = false;
-                while (i < source.Length)
+                if (c == '\n')
                 {
-                    if (source[i] == '*' && i + 1 < source.Length && source[i + 1] == '/')
+                    i++;
+                    line++;
+                    col = 1;
+                    continue;
+                }
+
+                if (mayHaveCommentsOrTrailingCommas && c == '/' && i + 1 < source.Length)
+                {
+                    char next = source[i + 1];
+
+                    // Single-line comment //
+                    if (next == '/')
                     {
-                        stripped[i++] = ' ';
-                        stripped[i++] = ' ';
+                        int startOffset = i;
+                        int startLine = line;
+                        int startCol = col;
+                        i += 2;
                         col += 2;
-                        closed = true;
-                        break;
-                    }
 
-                    if (source[i] == '\r')
-                    {
-                        stripped[i++] = '\r';
-                        if (i < source.Length && source[i] == '\n')
-                            stripped[i++] = '\n';
-                        line++;
-                        col = 1;
-                    }
-                    else if (source[i] == '\n')
-                    {
-                        stripped[i++] = '\n';
-                        line++;
-                        col = 1;
-                    }
-                    else
-                    {
-                        stripped[i++] = ' ';
-                        col++;
-                    }
-                }
-
-                if (!closed)
-                {
-                    diagnostics.Add(new JsoncDiagnostic(
-                        JsoncErrorCode.UnterminatedBlockComment,
-                        startLine,
-                        startCol,
-                        startOffset,
-                        Math.Max(2, i - startOffset),
-                        anonymousSourceId));
-                }
-                else
-                {
-                    comments.Add(new JsoncCommentSpan(
-                        JsoncCommentKind.Block,
-                        new JsoncLocation(startLine, startCol, startOffset, i - startOffset)));
-                }
-                continue;
-            }
-
-            // String literal
-            if (c == '"')
-            {
-                int startOffset = i;
-                int startLine = line;
-                int startCol = col;
-                stripped[i++] = '"';
-                col++;
-
-                bool closed = false;
-                while (i < source.Length)
-                {
-                    char sc = source[i];
-                    if (sc == '"')
-                    {
-                        stripped[i++] = '"';
-                        col++;
-                        closed = true;
-                        break;
-                    }
-
-                    if (sc == '\\')
-                    {
-                        int escOffset = i;
-                        int escCol = col;
-                        stripped[i++] = '\\';
-                        col++;
-                        if (i >= source.Length)
-                            break;
-
-                        char next = source[i];
-                        if (next is '"' or '\\' or '/' or 'b' or 'f' or 'n' or 'r' or 't')
+                        int eol = source[i..].IndexOfAny('\r', '\n');
+                        if (eol < 0)
                         {
-                            stripped[i++] = next;
-                            col++;
+                            col += source.Length - i;
+                            i = source.Length;
                         }
-                        else if (next == 'u')
+                        else
                         {
-                            stripped[i++] = 'u';
-                            col++;
-                            bool validHex = true;
-                            for (int h = 0; h < 4; h++)
+                            i += eol;
+                            col += eol;
+                        }
+
+                        (comments ??= [with(capacity: 8)]).Add(new JsoncCommentSpan(
+                            JsoncCommentKind.SingleLine,
+                            new JsoncLocation(startLine, startCol, startOffset, i - startOffset)));
+                        continue;
+                    }
+
+                    // Block comment /* ... */
+                    if (next == '*')
+                    {
+                        int startOffset = i;
+                        int startLine = line;
+                        int startCol = col;
+                        i += 2;
+                        col += 2;
+
+                        while (i < source.Length)
+                        {
+                            int stop = source[i..].IndexOfAny(BlockCommentStopChars);
+                            if (stop < 0)
                             {
-                                if (i >= source.Length || !IsHexDigit(source[i]))
+                                col += source.Length - i;
+                                i = source.Length;
+                                break;
+                            }
+
+                            i += stop;
+                            col += stop;
+                            char bc = source[i];
+
+                            if (bc == '*')
+                            {
+                                if (i + 1 < source.Length && source[i + 1] == '/')
                                 {
-                                    validHex = false;
-                                    break;
+                                    i += 2;
+                                    col += 2;
+                                    (comments ??= [with(capacity: 8)]).Add(new JsoncCommentSpan(
+                                        JsoncCommentKind.Block,
+                                        new JsoncLocation(startLine, startCol, startOffset, i - startOffset)));
+                                    continue scan;
                                 }
-                                stripped[i++] = source[i - 1];
+
+                                i++;
                                 col++;
                             }
-                            if (!validHex)
+                            else if (bc == '\r')
                             {
-                                diagnostics.Add(new JsoncDiagnostic(
+                                i++;
+                                if (i < source.Length && source[i] == '\n')
+                                    i++;
+                                line++;
+                                col = 1;
+                            }
+                            else
+                            {
+                                i++;
+                                line++;
+                                col = 1;
+                            }
+                        }
+
+                        (diagnostics ??= [with(capacity: 4)]).Add(new JsoncDiagnostic(
+                            JsoncErrorCode.UnterminatedBlockComment,
+                            startLine,
+                            startCol,
+                            startOffset,
+                            Math.Max(2, i - startOffset),
+                            anonymousSourceId));
+                        break scan;
+                    }
+                }
+
+                // String literal
+                if (c == '"')
+                {
+                    int startOffset = i;
+                    int startLine = line;
+                    int startCol = col;
+                    i++;
+                    col++;
+
+                    while (i < source.Length)
+                    {
+                        int stop = source[i..].IndexOfAny(StringStopChars);
+                        if (stop < 0)
+                        {
+                            col += source.Length - i;
+                            i = source.Length;
+                            break;
+                        }
+
+                        i += stop;
+                        col += stop;
+                        char sc = source[i];
+
+                        if (sc == '"')
+                        {
+                            i++;
+                            col++;
+                            tokenBuffer.Add(new ScannedToken(TokenKind.String, startLine, startCol, startOffset, i - startOffset));
+                            continue scan;
+                        }
+
+                        if (sc == '\\')
+                        {
+                            int escOffset = i;
+                            int escCol = col;
+                            i++;
+                            col++;
+                            if (i >= source.Length)
+                                break;
+
+                            char escNext = source[i];
+                            if (escNext is '"' or '\\' or '/' or 'b' or 'f' or 'n' or 'r' or 't')
+                            {
+                                i++;
+                                col++;
+                            }
+                            else if (escNext == 'u')
+                            {
+                                i++;
+                                col++;
+                                bool validHex = true;
+                                for (int h = 0; h < 4; h++)
+                                {
+                                    if (i >= source.Length || !IsHexDigit(source[i]))
+                                    {
+                                        validHex = false;
+                                        break;
+                                    }
+                                    i++;
+                                    col++;
+                                }
+                                if (!validHex)
+                                {
+                                    (diagnostics ??= [with(capacity: 4)]).Add(new JsoncDiagnostic(
+                                        JsoncErrorCode.InvalidEscapeSequence,
+                                        line,
+                                        escCol,
+                                        escOffset,
+                                        Math.Max(2, i - escOffset),
+                                        anonymousSourceId));
+                                }
+                            }
+                            else
+                            {
+                                if (escNext is '\r' or '\n')
+                                    break;
+
+                                i++;
+                                col++;
+                                (diagnostics ??= [with(capacity: 4)]).Add(new JsoncDiagnostic(
                                     JsoncErrorCode.InvalidEscapeSequence,
                                     line,
                                     escCol,
                                     escOffset,
-                                    Math.Max(2, i - escOffset),
+                                    2,
                                     anonymousSourceId));
                             }
+                            continue;
                         }
-                        else
-                        {
-                            if (next is '\r' or '\n')
-                                break;
 
-                            stripped[i++] = next;
-                            col++;
-                            diagnostics.Add(new JsoncDiagnostic(
-                                JsoncErrorCode.InvalidEscapeSequence,
-                                line,
-                                escCol,
-                                escOffset,
-                                2,
-                                anonymousSourceId));
-                        }
-                        continue;
-                    }
+                        if (sc is '\r' or '\n')
+                            break;
 
-                    if (sc is '\r' or '\n')
-                        break;
-
-                    if (sc < 0x20)
-                    {
-                        diagnostics.Add(new JsoncDiagnostic(
+                        // Control character < 0x20 (other than CR/LF)
+                        (diagnostics ??= [with(capacity: 4)]).Add(new JsoncDiagnostic(
                             JsoncErrorCode.InvalidControlCharacter,
                             line,
                             col,
                             i,
                             1,
                             anonymousSourceId));
+                        i++;
+                        col++;
                     }
 
-                    stripped[i++] = sc;
-                    col++;
-                }
-
-                if (!closed)
-                {
-                    diagnostics.Add(new JsoncDiagnostic(
+                    (diagnostics ??= [with(capacity: 4)]).Add(new JsoncDiagnostic(
                         JsoncErrorCode.UnterminatedString,
                         startLine,
                         startCol,
                         startOffset,
                         Math.Max(1, i - startOffset),
                         anonymousSourceId));
+                    tokenBuffer.Add(new ScannedToken(TokenKind.String, startLine, startCol, startOffset, i - startOffset));
+                    continue;
                 }
 
-                tokens.Add(new ScannedToken(TokenKind.String, startLine, startCol, startOffset, i - startOffset));
-                continue;
-            }
-
-            // Punctuation tokens
-            if (c is '{' or '}' or '[' or ']' or ':' or ',')
-            {
-                stripped[i] = c;
-                tokens.Add(new ScannedToken(ToPunctuationKind(c), line, col, i, 1));
-                i++;
-                col++;
-                continue;
-            }
-
-            // Primitive token (number, true, false, null, or invalid bareword)
-            {
-                int startOffset = i;
-                int startLine = line;
-                int startCol = col;
-                while (i < source.Length && !IsDelimiter(source[i]))
+                // Punctuation tokens
+                if (c is '{' or '}' or '[' or ']' or ':' or ',')
                 {
-                    if (source[i] == '/' && i + 1 < source.Length && (source[i + 1] is '/' or '*'))
+                    tokenBuffer.Add(new ScannedToken(ToPunctuationKind(c), line, col, i, 1));
+                    i++;
+                    col++;
+                    continue;
+                }
+
+                // Primitive token (number, true, false, null, or invalid bareword)
+                {
+                    int startOffset = i;
+                    int startLine = line;
+                    int startCol = col;
+
+                    while (i < source.Length)
+                    {
+                        int stop = source[i..].IndexOfAny(DelimiterOrSlashChars);
+                        if (stop < 0)
+                        {
+                            col += source.Length - i;
+                            i = source.Length;
+                            break;
+                        }
+
+                        i += stop;
+                        col += stop;
+                        if (source[i] == '/')
+                        {
+                            if (i + 1 < source.Length && source[i + 1] is '/' or '*')
+                                break;
+                            i++;
+                            col++;
+                            continue;
+                        }
                         break;
-                    stripped[i] = source[i];
-                    i++;
-                    col++;
-                }
+                    }
 
-                if (i == startOffset)
-                {
-                    stripped[i] = source[i];
-                    i++;
-                    col++;
-                }
+                    if (i == startOffset)
+                    {
+                        i++;
+                        col++;
+                    }
 
-                tokens.Add(new ScannedToken(TokenKind.Primitive, startLine, startCol, startOffset, i - startOffset));
+                    tokenBuffer.Add(new ScannedToken(TokenKind.Primitive, startLine, startCol, startOffset, i - startOffset));
+                }
             }
-        }
 
-        if (diagnostics.Count > 0)
-        {
-            return new JsoncParseResult(
-                Succeeded: false,
-                IsEmpty: false,
-                RootElement: null,
-                Diagnostics: diagnostics,
-                Comments: comments,
-                TopLevelPropertyLocations: JsoncParseResult.EmptyPropertyLocations,
-                TopLevelArrayElementLocations: []);
-        }
+            IReadOnlyList<JsoncCommentSpan> finalComments = comments is null ? [] : comments;
 
-        if (tokens.Count == 0)
-            return JsoncParseResult.Empty(comments);
+            if (diagnostics is { Count: > 0 })
+            {
+                return new JsoncParseResult(
+                    Succeeded: false,
+                    IsEmpty: false,
+                    RootElement: null,
+                    Diagnostics: diagnostics,
+                    Comments: finalComments,
+                    TopLevelPropertyLocations: JsoncParseResult.EmptyPropertyLocations,
+                    TopLevelArrayElementLocations: []);
+            }
 
-        // Strip legal trailing commas (comma preceded by a value/closing token and immediately followed by } or ]).
-        for (int t = 0; t < tokens.Count; t++)
-        {
-            if (tokens[t].Kind != TokenKind.Comma)
-                continue;
+            var tokens = tokenBuffer.AsSpan();
+            if (tokens.IsEmpty)
+                return JsoncParseResult.Empty(finalComments);
 
-            bool hasPrevValue = t > 0 && tokens[t - 1].Kind is
-                TokenKind.String or TokenKind.Primitive or TokenKind.CloseBrace or TokenKind.CloseBracket;
-            bool nextClosesContainer = t + 1 < tokens.Count && tokens[t + 1].Kind is
-                TokenKind.CloseBrace or TokenKind.CloseBracket;
+            // Identify legal trailing commas in place on the pooled token buffer (only when input contained '/' or ',').
+            bool hasTrailingCommas = false;
+            if (mayHaveCommentsOrTrailingCommas)
+            {
+                for (int t = 0; t < tokens.Length; t++)
+                {
+                    if (tokens[t].Kind != TokenKind.Comma)
+                        continue;
 
-            if (hasPrevValue && nextClosesContainer)
-                stripped[tokens[t].Offset] = ' ';
-        }
+                    bool hasPrevValue = t > 0 && tokens[t - 1].Kind is
+                        TokenKind.String or TokenKind.Primitive or TokenKind.CloseBrace or TokenKind.CloseBracket;
+                    bool nextClosesContainer = t + 1 < tokens.Length && tokens[t + 1].Kind is
+                        TokenKind.CloseBrace or TokenKind.CloseBracket;
 
-        // Collect top-level property and array element locations before handing off to JsonDocument.
-        var topLevelProps = new Dictionary<string, JsoncLocation>(StringComparer.Ordinal);
-        var topLevelArrayElements = new List<JsoncLocation>();
-        CollectTopLevelLocations(source, tokens, topLevelProps, topLevelArrayElements);
+                    if (hasPrevValue && nextClosesContainer)
+                    {
+                        tokens[t] = tokens[t] with { Kind = TokenKind.TrailingComma };
+                        hasTrailingCommas = true;
+                    }
+                }
+            }
 
-        var normalizedJson = new string(stripped);
-        try
-        {
-            using var document = JsonDocument.Parse(normalizedJson, new JsonDocumentOptions
+            // Collect top-level property and array element locations before handing off to JsonDocument.
+            IReadOnlyDictionary<string, JsoncLocation> topLevelProps = JsoncParseResult.EmptyPropertyLocations;
+            IReadOnlyList<JsoncLocation> topLevelArrayElements = [];
+            CollectTopLevelLocations(source, tokens, ref topLevelProps, ref topLevelArrayElements);
+
+            var options = new JsonDocumentOptions
             {
                 AllowTrailingCommas = false,
                 CommentHandling = JsonCommentHandling.Disallow,
                 MaxDepth = maxDepth,
-            });
+            };
 
-            var root = document.RootElement.Clone();
-            return new JsoncParseResult(
-                Succeeded: true,
-                IsEmpty: false,
-                RootElement: root,
-                Diagnostics: [],
-                Comments: comments,
-                TopLevelPropertyLocations: topLevelProps,
-                TopLevelArrayElementLocations: topLevelArrayElements);
+            // Fast path: zero comments and zero trailing commas -> parse directly from source memory without copying!
+            bool needsStripping = comments is not null || hasTrailingCommas;
+            try
+            {
+                ReadOnlyMemory<char> parseMemory;
+                if (!needsStripping)
+                {
+                    parseMemory = bomOffset == 0 ? jsoncText.AsMemory() : jsoncText.AsMemory(bomOffset);
+                }
+                else
+                {
+                    rentedStripped = ArrayPool<char>.Shared.Rent(source.Length);
+                    var bufSpan = rentedStripped.AsSpan(0, source.Length);
+                    source.CopyTo(bufSpan);
+
+                    if (comments is not null)
+                    {
+                        for (int cIdx = 0; cIdx < comments.Count; cIdx++)
+                        {
+                            var comment = comments[cIdx];
+                            var loc = comment.Location;
+                            var slice = bufSpan.Slice(loc.Offset, loc.Length);
+                            if (comment.Kind == JsoncCommentKind.SingleLine)
+                            {
+                                slice.Fill(' ');
+                            }
+                            else
+                            {
+                                BlankPreservingLineBreaks(slice);
+                            }
+                        }
+                    }
+
+                    if (hasTrailingCommas)
+                    {
+                        for (int t = 0; t < tokens.Length; t++)
+                        {
+                            if (tokens[t].Kind == TokenKind.TrailingComma)
+                                bufSpan[tokens[t].Offset] = ' ';
+                        }
+                    }
+
+                    parseMemory = rentedStripped.AsMemory(0, source.Length);
+                }
+
+                using var document = JsonDocument.Parse(parseMemory, options);
+                var root = document.RootElement.Clone();
+                return new JsoncParseResult(
+                    Succeeded: true,
+                    IsEmpty: false,
+                    RootElement: root,
+                    Diagnostics: [],
+                    Comments: finalComments,
+                    TopLevelPropertyLocations: topLevelProps,
+                    TopLevelArrayElementLocations: topLevelArrayElements);
+            }
+            catch (JsonException ex)
+            {
+                var (errLine, errCol, errOffset) = MapJsonExceptionLocation(source, ex);
+                var code = IsDepthError(tokens, maxDepth) ? JsoncErrorCode.MaxDepthExceeded : JsoncErrorCode.SyntaxError;
+                return new JsoncParseResult(
+                    Succeeded: false,
+                    IsEmpty: false,
+                    RootElement: null,
+                    Diagnostics: [new JsoncDiagnostic(code, errLine, errCol, errOffset, 1, anonymousSourceId)],
+                    Comments: finalComments,
+                    TopLevelPropertyLocations: JsoncParseResult.EmptyPropertyLocations,
+                    TopLevelArrayElementLocations: []);
+            }
         }
-        catch (JsonException ex)
+        finally
         {
-            var (errLine, errCol, errOffset) = MapJsonExceptionLocation(source, ex);
-            var code = IsDepthError(tokens, maxDepth) ? JsoncErrorCode.MaxDepthExceeded : JsoncErrorCode.SyntaxError;
-            return new JsoncParseResult(
-                Succeeded: false,
-                IsEmpty: false,
-                RootElement: null,
-                Diagnostics: [new JsoncDiagnostic(code, errLine, errCol, errOffset, 1, anonymousSourceId)],
-                Comments: comments,
-                TopLevelPropertyLocations: JsoncParseResult.EmptyPropertyLocations,
-                TopLevelArrayElementLocations: []);
+            if (rentedStripped is not null)
+                ArrayPool<char>.Shared.Return(rentedStripped);
+            tokenBuffer.Dispose();
         }
     }
 
@@ -515,19 +625,37 @@ public static class JsoncParser
             TopLevelArrayElementLocations: []);
     }
 
+    private static void BlankPreservingLineBreaks(Span<char> slice)
+    {
+        int pos = 0;
+        while (pos < slice.Length)
+        {
+            int br = slice[pos..].IndexOfAny('\r', '\n');
+            if (br < 0)
+            {
+                slice[pos..].Fill(' ');
+                break;
+            }
+            if (br > 0)
+                slice.Slice(pos, br).Fill(' ');
+            pos += br + 1;
+        }
+    }
+
     private static void CollectTopLevelLocations(
         ReadOnlySpan<char> source,
-        List<ScannedToken> tokens,
-        Dictionary<string, JsoncLocation> topLevelProps,
-        List<JsoncLocation> topLevelArrayElements)
+        ReadOnlySpan<ScannedToken> tokens,
+        ref IReadOnlyDictionary<string, JsoncLocation> topLevelProps,
+        ref IReadOnlyList<JsoncLocation> topLevelArrayElements)
     {
-        if (tokens.Count == 0)
+        if (tokens.IsEmpty)
             return;
 
         if (tokens[0].Kind == TokenKind.OpenBrace)
         {
+            Dictionary<string, JsoncLocation>? props = null;
             int depth = 0;
-            for (int t = 0; t < tokens.Count; t++)
+            for (int t = 0; t < tokens.Length; t++)
             {
                 var tok = tokens[t];
                 switch (tok.Kind)
@@ -538,41 +666,42 @@ public static class JsoncParser
                     case TokenKind.CloseBrace or TokenKind.CloseBracket:
                         depth--;
                         break;
-                    case TokenKind.String when depth == 1 && t + 1 < tokens.Count && tokens[t + 1].Kind == TokenKind.Colon:
+                    case TokenKind.String when depth == 1 && t + 1 < tokens.Length && tokens[t + 1].Kind == TokenKind.Colon:
                     {
                         var keyLiteral = source.Slice(tok.Offset, tok.Length);
                         if (TryDecodeJsonString(keyLiteral, out var decodedKey))
-                            topLevelProps[decodedKey] = new JsoncLocation(tok.Line, tok.Column, tok.Offset, tok.Length);
+                        {
+                            props ??= new Dictionary<string, JsoncLocation>(Math.Clamp(tokens.Length / 4, 4, 256), StringComparer.Ordinal);
+                            props[decodedKey] = new JsoncLocation(tok.Line, tok.Column, tok.Offset, tok.Length);
+                        }
                         break;
                     }
                 }
             }
+
+            if (props is not null)
+                topLevelProps = props;
         }
         else if (tokens[0].Kind == TokenKind.OpenBracket)
         {
-            int depth = 0;
+            List<JsoncLocation>? elements = null;
+            int depth = 1;
             bool expectElement = true;
-            for (int t = 0; t < tokens.Count; t++)
+            for (int t = 1; t < tokens.Length; t++)
             {
                 var tok = tokens[t];
-                if (t == 0)
-                {
-                    depth = 1;
-                    continue;
-                }
-
                 if (depth == 1)
                 {
                     if (tok.Kind == TokenKind.CloseBracket)
                         break;
-                    if (tok.Kind == TokenKind.Comma)
+                    if (tok.Kind is TokenKind.Comma or TokenKind.TrailingComma)
                     {
                         expectElement = true;
                         continue;
                     }
                     if (expectElement)
                     {
-                        topLevelArrayElements.Add(new JsoncLocation(tok.Line, tok.Column, tok.Offset, tok.Length));
+                        (elements ??= [with(capacity: 8)]).Add(new JsoncLocation(tok.Line, tok.Column, tok.Offset, tok.Length));
                         expectElement = false;
                     }
                 }
@@ -582,35 +711,110 @@ public static class JsoncParser
                 else if (tok.Kind is TokenKind.CloseBrace or TokenKind.CloseBracket)
                     depth--;
             }
+
+            if (elements is not null)
+                topLevelArrayElements = elements;
         }
     }
 
+    /// <summary>
+    /// Reflection-free, AOT-safe RFC 8259 JSON string literal decoder with zero-overhead unescaped fast path.
+    /// </summary>
     private static bool TryDecodeJsonString(ReadOnlySpan<char> jsonStringLiteral, out string value)
     {
-        try
-        {
-            value = JsonSerializer.Deserialize<string>(jsonStringLiteral) ?? string.Empty;
-            return true;
-        }
-        catch (JsonException)
+        if (jsonStringLiteral.Length < 2 || jsonStringLiteral[0] != '"' || jsonStringLiteral[^1] != '"')
         {
             value = string.Empty;
             return false;
         }
+
+        var inner = jsonStringLiteral[1..^1];
+        if (inner.IsEmpty)
+        {
+            value = string.Empty;
+            return true;
+        }
+
+        int firstBackslash = inner.IndexOf('\\');
+        if (firstBackslash < 0)
+        {
+            value = inner.ToString();
+            return true;
+        }
+
+        char[]? rented = inner.Length > 256 ? ArrayPool<char>.Shared.Rent(inner.Length) : null;
+        Span<char> dest = rented is not null ? rented.AsSpan(0, inner.Length) : stackalloc char[inner.Length];
+        try
+        {
+            inner[..firstBackslash].CopyTo(dest);
+            int written = firstBackslash;
+            int pos = firstBackslash;
+
+            while (pos < inner.Length)
+            {
+                char ch = inner[pos++];
+                if (ch != '\\')
+                {
+                    dest[written++] = ch;
+                    continue;
+                }
+
+                if (pos >= inner.Length)
+                {
+                    value = string.Empty;
+                    return false;
+                }
+
+                char esc = inner[pos++];
+                switch (esc)
+                {
+                    case '"': dest[written++] = '"'; break;
+                    case '\\': dest[written++] = '\\'; break;
+                    case '/': dest[written++] = '/'; break;
+                    case 'b': dest[written++] = '\b'; break;
+                    case 'f': dest[written++] = '\f'; break;
+                    case 'n': dest[written++] = '\n'; break;
+                    case 'r': dest[written++] = '\r'; break;
+                    case 't': dest[written++] = '\t'; break;
+                    case 'u':
+                        if (pos + 4 > inner.Length ||
+                            !ushort.TryParse(inner.Slice(pos, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ushort codeUnit))
+                        {
+                            value = string.Empty;
+                            return false;
+                        }
+                        dest[written++] = (char)codeUnit;
+                        pos += 4;
+                        break;
+                    default:
+                        value = string.Empty;
+                        return false;
+                }
+            }
+
+            value = new string(dest[..written]);
+            return true;
+        }
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<char>.Shared.Return(rented);
+        }
     }
 
-    private static bool IsDepthError(List<ScannedToken> tokens, int maxDepth)
+    private static bool IsDepthError(ReadOnlySpan<ScannedToken> tokens, int maxDepth)
     {
         int depth = 0;
-        foreach (var tok in tokens)
+        for (int i = 0; i < tokens.Length; i++)
         {
-            if (tok.Kind is TokenKind.OpenBrace or TokenKind.OpenBracket)
+            var kind = tokens[i].Kind;
+            if (kind is TokenKind.OpenBrace or TokenKind.OpenBracket)
             {
                 depth++;
                 if (depth > maxDepth)
                     return true;
             }
-            else if (tok.Kind is TokenKind.CloseBrace or TokenKind.CloseBracket)
+            else if (kind is TokenKind.CloseBrace or TokenKind.CloseBracket)
             {
                 depth = Math.Max(0, depth - 1);
             }
@@ -671,9 +875,6 @@ public static class JsoncParser
     private static bool IsHexDigit(char c) =>
         (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 
-    private static bool IsDelimiter(char c) =>
-        c is ' ' or '\t' or '\r' or '\n' or '{' or '}' or '[' or ']' or ':' or ',' or '"';
-
     private static TokenKind ToPunctuationKind(char c) => c switch
     {
         '{' => TokenKind.OpenBrace,
@@ -693,9 +894,46 @@ public static class JsoncParser
         CloseBracket,
         Colon,
         Comma,
+        TrailingComma,
         String,
         Primitive,
     }
 
     private readonly record struct ScannedToken(TokenKind Kind, int Line, int Column, int Offset, int Length);
+
+    private ref struct PooledTokenBuffer(int initialCapacity)
+    {
+        private ScannedToken[]? array = ArrayPool<ScannedToken>.Shared.Rent(initialCapacity);
+        private int count = 0;
+
+        public void Add(ScannedToken token)
+        {
+            var arr = array!;
+            if ((uint)count >= (uint)arr.Length)
+                arr = Grow(arr);
+
+            arr[count++] = token;
+        }
+
+        public readonly Span<ScannedToken> AsSpan() =>
+            array is not null ? array.AsSpan(0, count) : Span<ScannedToken>.Empty;
+
+        public void Dispose()
+        {
+            if (array is not null)
+            {
+                ArrayPool<ScannedToken>.Shared.Return(array);
+                array = null;
+            }
+        }
+
+        private ScannedToken[] Grow(ScannedToken[] current)
+        {
+            var next = ArrayPool<ScannedToken>.Shared.Rent(current.Length * 2);
+            current.AsSpan(0, count).CopyTo(next);
+            ArrayPool<ScannedToken>.Shared.Return(current);
+            array = next;
+            return next;
+        }
+    }
 }

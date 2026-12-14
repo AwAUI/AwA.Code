@@ -171,7 +171,13 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
 
         var activeId = owner.ActiveTerminalIdState.Value;
         var findOpen = owner.TerminalFindOpenState.Value;
-        var hasActive = !string.IsNullOrEmpty(activeId) && owner.GetActiveTerminalInstance() is not null;
+        var activeInstance = !string.IsNullOrEmpty(activeId) ? owner.GetActiveTerminalInstance() : null;
+        var hasActive = activeInstance is not null;
+        var activeShellLabel = activeInstance is not null
+            ? (string.IsNullOrWhiteSpace(activeInstance.Title.Value) ? activeInstance.BaseTitle : activeInstance.Title.Value)
+            : string.Empty;
+        if (hasActive && string.IsNullOrWhiteSpace(activeShellLabel))
+            activeShellLabel = "shell";
 
         var newButton = Workbench.ActionButton(
             "新建终端",
@@ -240,17 +246,36 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
             killButton.Style = "opacity:0.4;cursor:default;";
         }
 
+        var headerChildren = new NodeList(8);
+        if (activeInstance is not null)
+        {
+            var capturedActiveId = activeInstance.TerminalId;
+            var shellPill = Workbench.ActionButton(
+                $"当前终端 {activeShellLabel}",
+                "wb-terminal-shell-pill",
+                () => owner.SelectTerminalSession(capturedActiveId),
+                Workbench.Glyph(ArcIcons.Terminal, 12),
+                new Text(activeShellLabel) { Class = "wb-truncate" });
+            shellPill.Attributes["data-slot"] = "terminal-active-shell-pill";
+            shellPill.Attributes["data-terminal-id"] = capturedActiveId;
+            shellPill.Attributes["data-terminal-shell"] = activeShellLabel;
+            shellPill.Attributes["title"] = $"{activeShellLabel} ({activeInstance.WorkingDirectory})";
+            headerChildren.Add(shellPill);
+        }
+        headerChildren.Add(new Tooltip { Key = "term-new", Content = "新建终端", Side = Side.Top, Children = [newButton] });
+        headerChildren.Add(new Tooltip { Key = "term-profiles", Content = "选择终端配置文件", Side = Side.Top, Children = [profilesButton] });
+        headerChildren.Add(new Tooltip { Key = "term-find", Content = "查找终端输出 (⌘F)", Side = Side.Top, Children = [findButton] });
+        headerChildren.Add(new Tooltip { Key = "term-clear", Content = "清空终端", Side = Side.Top, Children = [clearButton] });
+        headerChildren.Add(new Tooltip { Key = "term-kill", Content = "终止终端", Side = Side.Top, Children = [killButton] });
+
+        var headerDivider = new Div { Class = "wb-panel-header-divider" };
+        headerDivider.Attributes["data-slot"] = "terminal-header-divider";
+        headerChildren.Add(headerDivider);
+
         var container = new Div
         {
             Class = "wb-panel-actions",
-            Children =
-            [
-                new Tooltip { Key = "term-new", Content = "新建终端", Side = Side.Top, Children = [newButton] },
-                new Tooltip { Key = "term-profiles", Content = "选择终端配置文件", Side = Side.Top, Children = [profilesButton] },
-                new Tooltip { Key = "term-find", Content = "查找终端输出 (⌘F)", Side = Side.Top, Children = [findButton] },
-                new Tooltip { Key = "term-clear", Content = "清空终端", Side = Side.Top, Children = [clearButton] },
-                new Tooltip { Key = "term-kill", Content = "终止终端", Side = Side.Top, Children = [killButton] },
-            ],
+            Children = headerChildren,
         };
         container.Attributes["data-slot"] = "terminal-header-actions";
         container.Attributes["data-terminal-theme"] = terminalTheme;
@@ -267,7 +292,9 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 {
     private const float TerminalFontSize = 13f;
     private const double TerminalLineHeight = 1.25;
-    private const float TerminalPadding = 6f;
+    private const float TerminalPadding = 0f;
+    private const float ViewportPaddingHorizontal = 26f; // 14px left + 12px right
+    private const float ViewportPaddingVertical = 12f;   // 8px top + 4px bottom
 
     private Workbench owner = owner;
     private readonly Ref<Element> viewportRef = new();
@@ -317,7 +344,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         var activeExitCode = active?.ExitCode.Value;
         var activeTitle = active?.Title.Value ?? string.Empty;
 
-        bool showSidebar = instances.Count > 1;
+        bool showSidebar = instances.Count >= 2;
         bool showExitedBanner = active is not null && activeState is TerminalSessionState.Exited or TerminalSessionState.Faulted;
         IReadOnlyList<TerminalFileLink> detectedLinks = active is not null
             ? owner.GetActiveTerminalFileLinksOnUi(active)
@@ -422,7 +449,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         {
             Ref = viewportRef,
             TabIndex = 0,
-            Style = $"display:flex;flex:1;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;background:{chrome.SurfaceBg};outline:none;",
+            Style = $"display:flex;flex:1;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;padding:8px 12px 4px 14px;background:{chrome.SurfaceBg};outline:none;",
             OnPointerDown = _ => FocusTerminalSurface(),
             OnFocusIn = _ =>
             {
@@ -633,7 +660,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         var sidebar = new Div
         {
-            Style = $"width:140px;flex-shrink:0;display:flex;flex-direction:column;background:{chrome.ChromeBg};border-left:1px solid {chrome.Border};overflow-y:auto;overflow-x:hidden;padding:2px 0;",
+            Style = $"width:140px;flex-shrink:0;display:flex;flex-direction:column;background:{chrome.ChromeBg};border-left:1px solid {chrome.Border};overflow-y:auto;overflow-x:hidden;padding:4px 0;gap:1px;",
             Children = rows,
         };
         sidebar.Attributes["data-slot"] = "terminal-session-list";
@@ -887,8 +914,8 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             return false;
 
         var metrics = CellMetrics.FromFont(fontSize > 0f ? fontSize : TerminalFontSize, TerminalLineHeight);
-        float usableW = MathF.Max(0f, rect.Width - TerminalPadding * 2f);
-        float usableH = MathF.Max(0f, rect.Height - TerminalPadding * 2f);
+        float usableW = MathF.Max(0f, rect.Width - ViewportPaddingHorizontal - TerminalPadding * 2f);
+        float usableH = MathF.Max(0f, rect.Height - ViewportPaddingVertical - TerminalPadding * 2f);
         int cols = (int)MathF.Floor(usableW / metrics.CellWidth);
         int rows = (int)MathF.Floor(usableH / metrics.CellHeight);
 

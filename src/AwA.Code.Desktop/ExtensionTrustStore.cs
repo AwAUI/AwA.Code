@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Text;
 using System.Text.Json;
 using AwA.Code.Core;
 using AwA.Code.Core.Extensions;
@@ -13,12 +15,6 @@ public sealed record TrustedExtensionRecord(
 internal sealed class ExtensionTrustStore
 {
     private const string TrustFileName = "extension-trust.json";
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        WriteIndented = true,
-    };
-
-    private sealed record TrustDocument(int SchemaVersion, IReadOnlyList<TrustedExtensionRecord> Entries);
 
     private readonly string profileDirectory;
     private readonly string filePath;
@@ -46,24 +42,39 @@ internal sealed class ExtensionTrustStore
                 try
                 {
                     var json = await File.ReadAllTextAsync(filePath, cancellation).ConfigureAwait(false);
-                    var doc = JsonSerializer.Deserialize<TrustDocument>(json, JsonOptions);
-                    if (doc?.Entries is not null)
+                    using var doc = JsonDocument.Parse(json);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                        TryGetPropertyIgnoreCase(doc.RootElement, "entries", out var entriesEl) &&
+                        entriesEl.ValueKind == JsonValueKind.Array)
                     {
-                        foreach (var item in doc.Entries)
+                        foreach (var itemEl in entriesEl.EnumerateArray())
                         {
-                            if (string.IsNullOrWhiteSpace(item.ExtensionId) ||
-                                string.IsNullOrWhiteSpace(item.PackageSha256) ||
-                                string.IsNullOrWhiteSpace(item.EntryDirectory))
+                            if (itemEl.ValueKind != JsonValueKind.Object)
+                                continue;
+
+                            var extensionId = TryGetStringIgnoreCase(itemEl, "extensionId");
+                            var packageSha256 = TryGetStringIgnoreCase(itemEl, "packageSha256");
+                            var entryDirectory = TryGetStringIgnoreCase(itemEl, "entryDirectory");
+                            if (string.IsNullOrWhiteSpace(extensionId) ||
+                                string.IsNullOrWhiteSpace(packageSha256) ||
+                                string.IsNullOrWhiteSpace(entryDirectory))
                             {
                                 continue;
                             }
 
-                            var normalized = item with
+                            DateTimeOffset trustedAtUtc = default;
+                            if (TryGetPropertyIgnoreCase(itemEl, "trustedAtUtc", out var trustedAtEl) &&
+                                trustedAtEl.ValueKind == JsonValueKind.String &&
+                                trustedAtEl.TryGetDateTimeOffset(out var parsedTime))
                             {
-                                ExtensionId = item.ExtensionId.Trim(),
-                                PackageSha256 = item.PackageSha256.Trim().ToLowerInvariant(),
-                                EntryDirectory = Path.GetFullPath(item.EntryDirectory),
-                            };
+                                trustedAtUtc = parsedTime;
+                            }
+
+                            var normalized = new TrustedExtensionRecord(
+                                extensionId.Trim(),
+                                packageSha256.Trim().ToLowerInvariant(),
+                                Path.GetFullPath(entryDirectory),
+                                trustedAtUtc);
                             loaded[normalized.ExtensionId] = normalized;
                         }
                     }
@@ -226,7 +237,27 @@ internal sealed class ExtensionTrustStore
         var ordered = next.Values
             .OrderBy(static e => e.ExtensionId, StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        var json = JsonSerializer.Serialize(new TrustDocument(1, ordered), JsonOptions);
+        var buffer = new ArrayBufferWriter<byte>(512);
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("schemaVersion", 1);
+            writer.WritePropertyName("entries");
+            writer.WriteStartArray();
+            for (int i = 0; i < ordered.Length; i++)
+            {
+                var entry = ordered[i];
+                writer.WriteStartObject();
+                writer.WriteString("extensionId", entry.ExtensionId);
+                writer.WriteString("packageSha256", entry.PackageSha256);
+                writer.WriteString("entryDirectory", entry.EntryDirectory);
+                writer.WriteString("trustedAtUtc", entry.TrustedAtUtc);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+        var json = Encoding.UTF8.GetString(buffer.WrittenSpan);
         var temp = Path.Combine(profileDirectory, $".{TrustFileName}.{Guid.NewGuid():N}.tmp");
         try
         {
@@ -255,4 +286,27 @@ internal sealed class ExtensionTrustStore
             : StringComparison.Ordinal;
         return fullCandidate.StartsWith(prefix, comparison);
     }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement obj, string name, out JsonElement value)
+    {
+        if (obj.TryGetProperty(name, out value))
+            return true;
+
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = prop.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static string? TryGetStringIgnoreCase(JsonElement obj, string name) =>
+        TryGetPropertyIgnoreCase(obj, name, out var el) && el.ValueKind == JsonValueKind.String
+            ? el.GetString()
+            : null;
 }

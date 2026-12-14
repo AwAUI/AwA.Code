@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using AwA.Code.Core.Foundation;
 
 namespace AwA.Code.Core.Recovery;
 
@@ -20,11 +21,6 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
     public const string ChunksDirectoryName = "chunks";
 
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        WriteIndented = true,
-    };
 
     private readonly string profileRoot;
     private readonly TimeProvider timeProvider;
@@ -554,7 +550,9 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
             Chrome: chrome);
 
         // Step 2: Write manifest temp file and flush to disk.
-        var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(nextManifest, JsonOptions);
+        var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(
+            nextManifest,
+            AwACodeCoreJsonContext.Default.WorkspaceRecoveryManifest);
         var tempManifestPath = Path.Combine(workspaceDir, $"{ManifestFileName}.tmp.{Guid.NewGuid():N}");
 
         try
@@ -843,9 +841,9 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
                 4096,
                 FileOptions.Asynchronous);
 
-            var manifest = await JsonSerializer.DeserializeAsync<WorkspaceRecoveryManifest>(
+            var manifest = await JsonSerializer.DeserializeAsync(
                 stream,
-                JsonOptions,
+                AwACodeCoreJsonContext.Default.WorkspaceRecoveryManifest,
                 cancellationToken).ConfigureAwait(false);
 
             if (manifest is null)

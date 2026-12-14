@@ -2,14 +2,14 @@ using System.Collections.Immutable;
 
 namespace AwA.Code.Core.Layout;
 
-public abstract record LayoutOperation
+public closed record class LayoutOperation
 {
     private protected LayoutOperation()
     {
     }
 }
 
-public sealed record OpenInputOperation(
+public sealed record class OpenInputOperation(
     EditorInputRef Input,
     string? TargetGroupId = null,
     bool AsPreview = false,
@@ -20,17 +20,17 @@ public sealed record OpenInputOperation(
     int? InsertIndex = null,
     string? RequestedViewId = null) : LayoutOperation;
 
-public sealed record PinViewOperation(string ViewId) : LayoutOperation;
+public sealed record class PinViewOperation(string ViewId) : LayoutOperation;
 
-public sealed record SelectViewOperation(string ViewId, bool FocusGroup = true) : LayoutOperation;
+public sealed record class SelectViewOperation(string ViewId, bool FocusGroup = true) : LayoutOperation;
 
-public sealed record FocusGroupOperation(string GroupId) : LayoutOperation;
+public sealed record class FocusGroupOperation(string GroupId) : LayoutOperation;
 
-public sealed record ToggleMaximizeGroupOperation(string? GroupId = null) : LayoutOperation;
+public sealed record class ToggleMaximizeGroupOperation(string? GroupId = null) : LayoutOperation;
 
-public sealed record UpdateViewStateOperation(string ViewId, EditorViewSnapshot ViewState) : LayoutOperation;
+public sealed record class UpdateViewStateOperation(string ViewId, EditorViewSnapshot ViewState) : LayoutOperation;
 
-public sealed record SplitGroupOperation(
+public sealed record class SplitGroupOperation(
     string SourceViewId,
     string TargetGroupId,
     LayoutDropEdge Edge,
@@ -39,23 +39,23 @@ public sealed record SplitGroupOperation(
     string? RequestedSplitId = null,
     string? RequestedViewId = null) : LayoutOperation;
 
-public sealed record ReorderViewInGroupOperation(
+public sealed record class ReorderViewInGroupOperation(
     string GroupId,
     string ViewId,
     int TargetIndex) : LayoutOperation;
 
-public sealed record MoveViewToGroupOperation(
+public sealed record class MoveViewToGroupOperation(
     string ViewId,
     string TargetGroupId,
     int? TargetIndex = null) : LayoutOperation;
 
-public sealed record CloseViewOperation(string ViewId) : LayoutOperation;
+public sealed record class CloseViewOperation(string ViewId) : LayoutOperation;
 
-public sealed record CloseGroupOperation(string GroupId) : LayoutOperation;
+public sealed record class CloseGroupOperation(string GroupId) : LayoutOperation;
 
-public sealed record ResizeSplitOperation(string SplitId, double NewShare) : LayoutOperation;
+public sealed record class ResizeSplitOperation(string SplitId, double NewShare) : LayoutOperation;
 
-public sealed record EqualizeSplitOperation(string SplitId) : LayoutOperation;
+public sealed record class EqualizeSplitOperation(string SplitId) : LayoutOperation;
 
 public sealed record LayoutPlanEffects
 {
@@ -138,7 +138,6 @@ public sealed class LayoutTreePlanner
             CloseGroupOperation op => PlanCloseGroup(state, op),
             ResizeSplitOperation op => PlanResizeSplit(state, op, bounds),
             EqualizeSplitOperation op => PlanEqualizeSplit(state, op),
-            _ => LayoutPlanResult.Rejected($"Unsupported layout operation '{operation.GetType().Name}'."),
         };
     }
 
@@ -213,11 +212,11 @@ public sealed class LayoutTreePlanner
         if (!TryResolveNewId(op.RequestedViewId, "v", views.Keys, out var newViewId, out var idError))
             return LayoutPlanResult.Rejected(idError!);
 
-        var ordered = targetGroup.OrderedViewIds.ToList();
-        var mruList = targetGroup.MruViewIds.ToList();
+        List<string> ordered = [with(capacity: targetGroup.OrderedViewIds.Count + 1), .. targetGroup.OrderedViewIds];
+        List<string> mruList = [with(capacity: targetGroup.MruViewIds.Count + 1), .. targetGroup.MruViewIds];
         string? nextPreviewId = targetGroup.PreviewViewId;
-        var closedViews = new List<string>();
-        var replacedPreviewViews = new List<string>();
+        List<string> closedViews = [];
+        List<string> replacedPreviewViews = [];
 
         int? replaceIndex = null;
         if (op.AsPreview && targetGroup.PreviewViewId is not null)
@@ -483,7 +482,7 @@ public sealed class LayoutTreePlanner
         if (!actuallyMove && !sourceView.Input.IsSplittable)
             return LayoutPlanResult.Rejected($"Input for view '{op.SourceViewId}' cannot be duplicated into a split group.");
 
-        var existingSplitIds = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> existingSplitIds = [with(capacity: Math.Max(0, state.Groups.Count - 1), comparer: StringComparer.Ordinal)];
         state.Root.CollectSplitIds(existingSplitIds);
 
         if (!TryResolveNewId(op.RequestedGroupId, "g", state.Groups.Keys, out var newGroupId, out var groupErr))
@@ -621,7 +620,7 @@ public sealed class LayoutTreePlanner
         if (op.TargetIndex == currentIndex)
             return LayoutPlanResult.Rejected("View is already at the target index.");
 
-        var reordered = group.OrderedViewIds.ToList();
+        List<string> reordered = [with(capacity: group.OrderedViewIds.Count), .. group.OrderedViewIds];
         reordered.RemoveAt(currentIndex);
         reordered.Insert(op.TargetIndex, op.ViewId);
 
@@ -702,7 +701,7 @@ public sealed class LayoutTreePlanner
             views = views.Remove(sourceView.ViewId);
             closedViews.Add(sourceView.ViewId);
 
-            var targetOrdered = targetGroup.OrderedViewIds.ToList();
+            List<string> targetOrdered = [with(capacity: targetGroup.OrderedViewIds.Count), .. targetGroup.OrderedViewIds];
             if (op.TargetIndex.HasValue && targetOrdered.Count > 1)
             {
                 int existingIdx = targetOrdered.FindIndex(id => string.Equals(id, existingTextInTarget.ViewId, StringComparison.Ordinal));
@@ -752,7 +751,7 @@ public sealed class LayoutTreePlanner
                 }
             }
 
-            var targetOrdered = targetGroup.OrderedViewIds.ToList();
+            List<string> targetOrdered = [with(capacity: targetGroup.OrderedViewIds.Count + 1), .. targetGroup.OrderedViewIds];
             targetOrdered.Insert(insertAt, movedView.ViewId);
             var finalTargetOrdered = targetOrdered.ToImmutableArray();
 
@@ -1027,10 +1026,16 @@ public sealed class LayoutTreePlanner
         int removedIndex,
         ImmutableArray<string> remainingOrdered)
     {
-        var remainingMru = group.MruViewIds
-            .Where(id => !string.Equals(id, removedViewId, StringComparison.Ordinal) &&
-                         remainingOrdered.Contains(id, StringComparer.Ordinal))
-            .ToList();
+        List<string> remainingMru = [with(capacity: remainingOrdered.Length)];
+        for (int i = 0; i < group.MruViewIds.Count; i++)
+        {
+            var id = group.MruViewIds[i];
+            if (!string.Equals(id, removedViewId, StringComparison.Ordinal) &&
+                remainingOrdered.Contains(id, StringComparer.Ordinal))
+            {
+                remainingMru.Add(id);
+            }
+        }
 
         string? nextSelected = group.SelectedViewId;
         if (string.Equals(nextSelected, removedViewId, StringComparison.Ordinal) ||
@@ -1069,8 +1074,8 @@ public sealed class LayoutTreePlanner
         var beforeCounts = before.GetDocumentReferenceCounts();
         var afterCounts = after.GetDocumentReferenceCounts();
 
-        var acquired = new List<string>();
-        var acquiredSeen = new HashSet<string>(StringComparer.Ordinal);
+        List<string> acquired = [with(capacity: createdViewIds.Count)];
+        HashSet<string> acquiredSeen = [with(capacity: createdViewIds.Count, comparer: StringComparer.Ordinal)];
         foreach (var vid in createdViewIds)
         {
             if (after.Views.TryGetValue(vid, out var view) &&
@@ -1082,9 +1087,9 @@ public sealed class LayoutTreePlanner
             }
         }
 
-        var released = new List<string>();
-        var releasedSeen = new HashSet<string>(StringComparer.Ordinal);
-        var lastRef = new List<string>();
+        List<string> released = [with(capacity: closedViewIds.Count)];
+        HashSet<string> releasedSeen = [with(capacity: closedViewIds.Count, comparer: StringComparer.Ordinal)];
+        List<string> lastRef = [with(capacity: closedViewIds.Count)];
         var remaining = ImmutableDictionary.CreateBuilder<string, int>(StringComparer.Ordinal);
 
         foreach (var vid in closedViewIds)
@@ -1126,38 +1131,35 @@ public sealed class LayoutTreePlanner
         LayoutNode replacement,
         out bool replaced)
     {
-        switch (node)
+        (LayoutNode updated, replaced) = ReplaceLeafCore(node, targetGroupId, replacement);
+        return updated;
+    }
+
+    private static (LayoutNode Node, bool Replaced) ReplaceLeafCore(
+        LayoutNode node,
+        string targetGroupId,
+        LayoutNode replacement) =>
+        node switch
         {
-            case LeafLayoutNode leaf when string.Equals(leaf.GroupId, targetGroupId, StringComparison.Ordinal):
-                replaced = true;
-                return replacement;
+            LeafLayoutNode leaf when string.Equals(leaf.GroupId, targetGroupId, StringComparison.Ordinal) => (replacement, true),
+            LeafLayoutNode => (node, false),
+            SplitLayoutNode split => ReplaceLeafInSplit(split, targetGroupId, replacement),
+        };
 
-            case LeafLayoutNode:
-                replaced = false;
-                return node;
+    private static (LayoutNode Node, bool Replaced) ReplaceLeafInSplit(
+        SplitLayoutNode split,
+        string targetGroupId,
+        LayoutNode replacement)
+    {
+        var (newFirst, replacedFirst) = ReplaceLeafCore(split.First, targetGroupId, replacement);
+        if (replacedFirst)
+            return (split with { First = newFirst }, true);
 
-            case SplitLayoutNode split:
-                var newFirst = ReplaceLeaf(split.First, targetGroupId, replacement, out bool replacedFirst);
-                if (replacedFirst)
-                {
-                    replaced = true;
-                    return split with { First = newFirst };
-                }
+        var (newSecond, replacedSecond) = ReplaceLeafCore(split.Second, targetGroupId, replacement);
+        if (replacedSecond)
+            return (split with { Second = newSecond }, true);
 
-                var newSecond = ReplaceLeaf(split.Second, targetGroupId, replacement, out bool replacedSecond);
-                if (replacedSecond)
-                {
-                    replaced = true;
-                    return split with { Second = newSecond };
-                }
-
-                replaced = false;
-                return node;
-
-            default:
-                replaced = false;
-                return node;
-        }
+        return (split, false);
     }
 
     internal static bool CollapseLeaf(
@@ -1166,91 +1168,75 @@ public sealed class LayoutTreePlanner
         out LayoutNode? result,
         out LayoutNode? promotedSibling)
     {
-        switch (node)
+        (bool collapsed, result, promotedSibling) = CollapseLeafCore(node, removeGroupId);
+        return collapsed;
+    }
+
+    private static (bool Collapsed, LayoutNode? Result, LayoutNode? PromotedSibling) CollapseLeafCore(
+        LayoutNode node,
+        string removeGroupId) =>
+        node switch
         {
-            case LeafLayoutNode leaf:
-                if (string.Equals(leaf.GroupId, removeGroupId, StringComparison.Ordinal))
-                {
-                    result = null;
-                    promotedSibling = null;
-                    return true;
-                }
-                result = node;
-                promotedSibling = null;
-                return false;
+            LeafLayoutNode leaf when string.Equals(leaf.GroupId, removeGroupId, StringComparison.Ordinal) => (true, null, null),
+            LeafLayoutNode => (false, node, null),
+            SplitLayoutNode split => CollapseLeafInSplit(split, removeGroupId),
+        };
 
-            case SplitLayoutNode split:
-                if (CollapseLeaf(split.First, removeGroupId, out var newFirst, out var firstSibling))
-                {
-                    if (newFirst is null)
-                    {
-                        result = split.Second;
-                        promotedSibling = split.Second;
-                    }
-                    else
-                    {
-                        result = split with { First = newFirst };
-                        promotedSibling = firstSibling;
-                    }
-                    return true;
-                }
-
-                if (CollapseLeaf(split.Second, removeGroupId, out var newSecond, out var secondSibling))
-                {
-                    if (newSecond is null)
-                    {
-                        result = split.First;
-                        promotedSibling = split.First;
-                    }
-                    else
-                    {
-                        result = split with { Second = newSecond };
-                        promotedSibling = secondSibling;
-                    }
-                    return true;
-                }
-
-                result = node;
-                promotedSibling = null;
-                return false;
-
-            default:
-                result = node;
-                promotedSibling = null;
-                return false;
+    private static (bool Collapsed, LayoutNode? Result, LayoutNode? PromotedSibling) CollapseLeafInSplit(
+        SplitLayoutNode split,
+        string removeGroupId)
+    {
+        var (collapsedFirst, newFirst, firstSibling) = CollapseLeafCore(split.First, removeGroupId);
+        if (collapsedFirst)
+        {
+            return newFirst is null
+                ? (true, split.Second, split.Second)
+                : (true, split with { First = newFirst }, firstSibling);
         }
+
+        var (collapsedSecond, newSecond, secondSibling) = CollapseLeafCore(split.Second, removeGroupId);
+        if (collapsedSecond)
+        {
+            return newSecond is null
+                ? (true, split.First, split.First)
+                : (true, split with { Second = newSecond }, secondSibling);
+        }
+
+        return (false, split, null);
     }
 
     private static LayoutNode UpdateSplitShare(LayoutNode node, string splitId, double newShare, out bool updated)
     {
-        if (node is not SplitLayoutNode split)
-        {
-            updated = false;
-            return node;
-        }
+        (LayoutNode next, updated) = UpdateSplitShareCore(node, splitId, newShare);
+        return next;
+    }
 
-        if (string.Equals(split.SplitId, splitId, StringComparison.Ordinal))
+    private static (LayoutNode Node, bool Updated) UpdateSplitShareCore(
+        LayoutNode node,
+        string splitId,
+        double newShare) =>
+        node switch
         {
-            updated = true;
-            return split with { FirstShare = newShare };
-        }
+            LeafLayoutNode => (node, false),
+            SplitLayoutNode split when string.Equals(split.SplitId, splitId, StringComparison.Ordinal) =>
+                (split with { FirstShare = newShare }, true),
+            SplitLayoutNode split => UpdateSplitShareInChildren(split, splitId, newShare),
+        };
 
-        var newFirst = UpdateSplitShare(split.First, splitId, newShare, out bool updatedFirst);
+    private static (LayoutNode Node, bool Updated) UpdateSplitShareInChildren(
+        SplitLayoutNode split,
+        string splitId,
+        double newShare)
+    {
+        var (newFirst, updatedFirst) = UpdateSplitShareCore(split.First, splitId, newShare);
         if (updatedFirst)
-        {
-            updated = true;
-            return split with { First = newFirst };
-        }
+            return (split with { First = newFirst }, true);
 
-        var newSecond = UpdateSplitShare(split.Second, splitId, newShare, out bool updatedSecond);
+        var (newSecond, updatedSecond) = UpdateSplitShareCore(split.Second, splitId, newShare);
         if (updatedSecond)
-        {
-            updated = true;
-            return split with { Second = newSecond };
-        }
+            return (split with { Second = newSecond }, true);
 
-        updated = false;
-        return node;
+        return (split, false);
     }
 
     internal static ImmutableArray<string> MoveToFrontOfMru(
@@ -1258,8 +1244,8 @@ public sealed class LayoutTreePlanner
         string frontViewId,
         IReadOnlyList<string> validOrdered)
     {
-        var validSet = new HashSet<string>(validOrdered, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> validSet = [with(capacity: validOrdered.Count, comparer: StringComparer.Ordinal), .. validOrdered];
+        HashSet<string> seen = [with(capacity: validOrdered.Count, comparer: StringComparer.Ordinal)];
         var builder = ImmutableArray.CreateBuilder<string>(validOrdered.Count);
 
         if (validSet.Contains(frontViewId) && seen.Add(frontViewId))
@@ -1384,10 +1370,10 @@ public static class LayoutTreeValidator
         if (depth > maxDepth)
             errors.Add($"Tree depth {depth} exceeds max depth {maxDepth}.");
 
-        var leafIds = new List<string>();
-        var leafSet = new HashSet<string>(StringComparer.Ordinal);
-        var splitSet = new HashSet<string>(StringComparer.Ordinal);
-        ValidateNode(state.Root, leafIds, leafSet, splitSet, errors);
+        List<string> leafIds = [with(capacity: state.Groups.Count)];
+        HashSet<string> leafSet = [with(capacity: state.Groups.Count, comparer: StringComparer.Ordinal)];
+        HashSet<string> splitSet = [with(capacity: Math.Max(0, state.Groups.Count - 1), comparer: StringComparer.Ordinal)];
+        _ = ValidateNode(state.Root, leafIds, leafSet, splitSet, errors);
 
         if (leafSet.Count != state.Groups.Count)
             errors.Add($"Leaf count ({leafSet.Count}) does not match Groups count ({state.Groups.Count}).");
@@ -1410,7 +1396,7 @@ public static class LayoutTreeValidator
         if (state.MaximizedGroupId is not null && !state.Groups.ContainsKey(state.MaximizedGroupId))
             errors.Add($"MaximizedGroupId '{state.MaximizedGroupId}' does not exist in Groups.");
 
-        var assignedViews = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> assignedViews = [with(capacity: state.Views.Count, comparer: StringComparer.Ordinal)];
         foreach (var (groupId, group) in state.Groups)
         {
             if (!string.Equals(groupId, group.GroupId, StringComparison.Ordinal))
@@ -1419,8 +1405,8 @@ public static class LayoutTreeValidator
             if (state.Groups.Count > 1 && group.OrderedViewIds.Count == 0)
                 errors.Add($"Non-root group '{groupId}' cannot be empty.");
 
-            var seenInGroup = new HashSet<string>(StringComparer.Ordinal);
-            var textInputsInGroup = new HashSet<EditorInputRef>();
+            HashSet<string> seenInGroup = [with(capacity: group.OrderedViewIds.Count, comparer: StringComparer.Ordinal)];
+            HashSet<EditorInputRef> textInputsInGroup = [with(capacity: group.OrderedViewIds.Count)];
             foreach (var viewId in group.OrderedViewIds)
             {
                 if (!seenInGroup.Add(viewId))
@@ -1466,7 +1452,7 @@ public static class LayoutTreeValidator
                     errors.Add($"Group '{groupId}' MruViewIds count ({group.MruViewIds.Count}) does not match OrderedViewIds ({group.OrderedViewIds.Count}).");
                 else
                 {
-                    var mruSet = new HashSet<string>(group.MruViewIds, StringComparer.Ordinal);
+                    HashSet<string> mruSet = [with(capacity: group.MruViewIds.Count, comparer: StringComparer.Ordinal), .. group.MruViewIds];
                     if (mruSet.Count != group.OrderedViewIds.Count || !mruSet.SetEquals(seenInGroup))
                         errors.Add($"Group '{groupId}' MruViewIds is not a permutation of OrderedViewIds.");
                     else if (!string.Equals(group.MruViewIds[0], group.SelectedViewId, StringComparison.Ordinal))
@@ -1484,39 +1470,49 @@ public static class LayoutTreeValidator
         return errors;
     }
 
-    private static void ValidateNode(
+    private static int ValidateNode(
         LayoutNode node,
+        List<string> leafIds,
+        HashSet<string> leafSet,
+        HashSet<string> splitSet,
+        List<string> errors) =>
+        node switch
+        {
+            LeafLayoutNode leaf => ValidateLeaf(leaf, leafIds, leafSet, errors),
+            SplitLayoutNode split => ValidateSplit(split, leafIds, leafSet, splitSet, errors),
+        };
+
+    private static int ValidateLeaf(
+        LeafLayoutNode leaf,
+        List<string> leafIds,
+        HashSet<string> leafSet,
+        List<string> errors)
+    {
+        if (string.IsNullOrWhiteSpace(leaf.GroupId))
+            errors.Add("LeafLayoutNode has blank GroupId.");
+        else if (!leafSet.Add(leaf.GroupId))
+            errors.Add($"Duplicate leaf GroupId '{leaf.GroupId}'.");
+        leafIds.Add(leaf.GroupId);
+        return 1;
+    }
+
+    private static int ValidateSplit(
+        SplitLayoutNode split,
         List<string> leafIds,
         HashSet<string> leafSet,
         HashSet<string> splitSet,
         List<string> errors)
     {
-        switch (node)
-        {
-            case LeafLayoutNode leaf:
-                if (string.IsNullOrWhiteSpace(leaf.GroupId))
-                    errors.Add("LeafLayoutNode has blank GroupId.");
-                else if (!leafSet.Add(leaf.GroupId))
-                    errors.Add($"Duplicate leaf GroupId '{leaf.GroupId}'.");
-                leafIds.Add(leaf.GroupId);
-                break;
+        if (string.IsNullOrWhiteSpace(split.SplitId))
+            errors.Add("SplitLayoutNode has blank SplitId.");
+        else if (!splitSet.Add(split.SplitId))
+            errors.Add($"Duplicate SplitId '{split.SplitId}'.");
 
-            case SplitLayoutNode split:
-                if (string.IsNullOrWhiteSpace(split.SplitId))
-                    errors.Add("SplitLayoutNode has blank SplitId.");
-                else if (!splitSet.Add(split.SplitId))
-                    errors.Add($"Duplicate SplitId '{split.SplitId}'.");
+        if (!double.IsFinite(split.FirstShare) || split.FirstShare <= 0.0 || split.FirstShare >= 1.0)
+            errors.Add($"Split '{split.SplitId}' has invalid FirstShare '{split.FirstShare}'.");
 
-                if (!double.IsFinite(split.FirstShare) || split.FirstShare <= 0.0 || split.FirstShare >= 1.0)
-                    errors.Add($"Split '{split.SplitId}' has invalid FirstShare '{split.FirstShare}'.");
-
-                ValidateNode(split.First, leafIds, leafSet, splitSet, errors);
-                ValidateNode(split.Second, leafIds, leafSet, splitSet, errors);
-                break;
-
-            default:
-                errors.Add($"Unsupported LayoutNode type '{node.GetType().Name}'.");
-                break;
-        }
+        return 1
+            + ValidateNode(split.First, leafIds, leafSet, splitSet, errors)
+            + ValidateNode(split.Second, leafIds, leafSet, splitSet, errors);
     }
 }

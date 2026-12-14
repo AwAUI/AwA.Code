@@ -53,6 +53,7 @@ public sealed partial class Workbench
     private readonly State<bool> trafficLightsHovered = new(false);
     private long lastTitleBarPointerDownTick;
     private Point lastTitleBarPointerDownPos;
+    private string? lastScheduledHostWindowTitle;
 
     private Window? ActiveHostWindow => window ?? HostWindow;
 
@@ -107,6 +108,7 @@ public sealed partial class Workbench
             windowActive.Value = isActive;
             if (!isActive && trafficLightsHovered.Peek())
                 trafficLightsHovered.Value = false;
+            HandleHostWindowActiveChangedForMemoryOnUi(isActive);
         });
     }
 
@@ -172,8 +174,23 @@ public sealed partial class Workbench
         else
             nextTitle = "AwA.Code";
 
-        if (!string.Equals(w.Title, nextTitle, StringComparison.Ordinal))
-            w.Title = nextTitle;
+        if (string.Equals(lastScheduledHostWindowTitle, nextTitle, StringComparison.Ordinal) ||
+            string.Equals(w.Title, nextTitle, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        // Defer native window title updates out of Build()/RunFrame() so Win32 SetWindowTextW
+        // never dispatches synchronous WM_SETTEXT/UIA hooks mid-frame.
+        lastScheduledHostWindowTitle = nextTitle;
+        Post(() =>
+        {
+            var targetWindow = ActiveHostWindow;
+            var desired = lastScheduledHostWindowTitle;
+            if (targetWindow is null || desired is null) return;
+            if (!string.Equals(targetWindow.Title, desired, StringComparison.Ordinal))
+                targetWindow.Title = desired;
+        });
     }
 
     private static void StopTitleBarDrag(PointerEvent e) => e.StopPropagation();

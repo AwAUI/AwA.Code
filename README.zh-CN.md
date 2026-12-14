@@ -17,19 +17,21 @@ AwA.Code 试图在原生 .NET 桌面技术栈上重现 VS Code 的实用工作�
 
 ### 工作台与编辑
 
-- VS Code 风格工作台：自定义窗口边框、活动栏、资源管理器、可搜索侧栏、编辑器标签、面包屑、底部面板、通知中心与详细信息状态栏。
+- VS Code 风格工作台：自定义窗口边框、活动栏、资源管理器、可搜索侧栏、编辑器标签、面包屑、底部面板（问题、输出、引用、终端、调试控制台）、通知中心与详细信息状态栏。
+- 资源管理器提供工作区边界内的文件/文件夹新建、行内重命名、删除、剪切/复制/粘贴、路径复制、上下文菜单、脏文件保护，以及可折叠的文档大纲区。
 - 嵌套二叉编辑器布局：支持水平/垂直拆分、拖放分组、可调分隔条、等分/最大化命令、有界树深度与布局持久化。
 - 分屏视图共享文档模型：同一文本缓冲与撤销历史，光标、选区、滚动、折叠和视图状态相互独立。
 - Arc 编辑动作：多光标、折叠、行/块注释、移动/复制/删除行、排序、裁剪尾随空格、查找、缩略图、自动换行与缩进转换。
 - 离线语言识别、Monarch 风格高亮与本地补全，覆盖 C#、TypeScript/JavaScript、Python、C/C++、Go、Rust、Java、Markdown、JSON/JSONC、HTML/CSS、YAML、Shell、SQL、XML、Dockerfile、GraphQL、Razor 等常见语言。
-- 代码片段目录遵循 VS Code 优先级（用户 > 工作区 > 扩展 > 内置），支持 JSONC、变量展开、片段插入 UI、LSP 内联提示，以及 LSP/本地双引擎参数提示。
+- 代码片段目录遵循 VS Code 优先级（用户 > 工作区 > 扩展 > 内置），支持 JSONC、变量展开与片段插入 UI。
+- 状态栏选择器覆盖转到行、缩进选择/转换/检测、按编码重新打开/保存、行尾转换与语言模式；LSP 内联提示和 LSP/本地双引擎参数提示会接入编辑表面。
 
 ### 工作区、文件与恢复
 
 - 可打开文件夹工作区、`.code-workspace` 工作区文件或单个文件；打开普通文件时会把所在目录作为工作区。多根工作区文件会参与分层配置解析。
 - 原子文本保存管线带磁盘指纹冲突检测；外部修改不会静默覆盖脏文件。
 - 热退出式恢复：布局快照与脏草稿以原子代际记录存放在用户 profile 中，绝不写入工作区。
-- 分层 JSONC 设置（默认、用户、工作区、文件夹与语言覆盖），带架构校验、诊断、热更新、设置 UI 与直接 JSON 编辑。
+- 分层设置解析覆盖默认值、用户/工作区/文件夹 JSONC 文件、语言覆盖，以及程序化会话/策略层；带架构校验、诊断、热更新、设置 UI 与直接 JSON 编辑。
 - VS Code 风格 `keybindings.json`：支持移除规则、组合键、冲突检测、热更新和可视化键盘快捷键编辑器。
 - Workspace Trust 与扩展信任相互独立并分别持久化；会执行进程的功能受工作区信任约束。
 - Quick Open 支持文件、`文件:行:列`、`:行号`、`@` 文档符号、`#` 工作区符号与 `>` 命令。
@@ -45,9 +47,9 @@ AwA.Code 试图在原生 .NET 桌面技术栈上重现 VS Code 的实用工作�
 
 ### Git、任务、调试与终端
 
-- 通过 `git` 可执行文件实现真实 Git 集成：状态、暂存/更改/合并冲突分组、与 HEAD/索引/提交对比、暂存、丢弃、提交、分支、储藏、fetch/pull/push、amend、撤销上次提交、文件历史/时间线、blame、编辑器 gutter 修改标记与合并冲突操作。
+- 通过 `git` 可执行文件实现真实 Git 集成：状态、暂存/更改/合并冲突分组、与 HEAD/索引/提交对比、暂存、丢弃、提交、分支、储藏（stash）、fetch/pull/push、修正提交（amend）、撤销上次提交、文件历史/时间线、blame、编辑器 gutter 修改标记与合并冲突操作。
 - VS Code 风格的 `tasks.json`：DAG 依赖规划、并行/顺序执行、problem matcher、后台就绪模式、输出流、取消、进程树清理与 Workspace Trust 强制检查。
-- Debug Adapter Protocol 客户端：支持 `launch.json`、compound、断点（含条件/命中次数/日志点路径）、变量、监视表达式、调用栈、调试控制台/REPL、内联值、单步工具栏与 preLaunchTask。
+- Debug Adapter Protocol 客户端：支持 `launch.json`、compound、条件/命中次数/日志点断点、变量、监视表达式、调用栈、调试控制台/REPL、内联值、单步工具栏与 preLaunchTask。
 - 内置调试配置脚手架与适配器解析，覆盖 .NET（通过 Samsung netcoredbg 的 `coreclr`）、Python（`debugpy`）与 Node.js；也支持显式 `adapterCommand` / `adapterArgs`。
 - 基于 AwA.Arc.Terminal 的多会话集成终端。macOS/Linux 使用内核 PTY；不支持的平台明确降级为非 PTY pipe 会话。隐藏面板不会终止终端进程。
 
@@ -122,7 +124,7 @@ dotnet run --project src/AwA.Code.Desktop -- --software "$PWD"
 
 | 参数 | 环境变量 | 作用 |
 | --- | --- | --- |
-| 位置路径 | — | 要打开的文件或文件夹。打开文件时会使用其父目录作为工作区。 |
+| 位置路径 | — | 要打开的文件、文件夹或 `.code-workspace` 文件。打开普通文件时会使用其父目录作为工作区。 |
 | `--software` | — | 使用软件渲染而不是 GPU 渲染。 |
 | `--native-frame` / `--custom-frame` | `AWACODE_NATIVE_FRAME` | 使用系统窗口边框或 AwA.Code 自定义边框。 |
 | `--profile <dir>` / `--user-data-dir <dir>` | `AWACODE_PROFILE_DIR` | 指定存放设置、快捷键、信任、扩展与恢复数据的 profile。 |
@@ -214,7 +216,7 @@ AwA.Code 当前读写不超过 **4 MiB** 的本地文本文件。支持编码为
 - UTF-32 文件。
 - 含 NUL 的二进制文件。
 - 混合行尾或仅 CR 行尾文件。
-- reparse point / 符号链接路径。
+- 重解析点（reparse point）/符号链接路径。
 - 超过 4 MiB 的文件。
 
 保存时会写入临时文件、刷盘、按最初加载基线重新校验磁盘指纹、尽可能保留 Unix 权限，然后替换目标文件。如果磁盘指纹已变化，保存会失败而不会覆盖。脏文件遇到外部修改时需要手动比较/解决；没有自动合并，也没有静默强制覆盖。
@@ -231,10 +233,14 @@ AwA.Code 当前读写不超过 **4 MiB** 的本地文本文件。支持编码为
 | `Primary+Shift+O` | 转到文档符号 |
 | `Primary+T` | 转到工作区符号 |
 | `Primary+O` | 打开文件 |
+| `Ctrl+R` | 打开最近的文件/工作区 |
 | `Primary+S` | 保存 |
 | `Primary+W` | 关闭编辑器 |
+| `Primary+,` | 打开设置 |
+| `Primary+K Primary+S` | 打开键盘快捷键 |
 | `Primary+B` | 显示/隐藏主侧栏 |
 | `Primary+J` | 显示/隐藏底部面板 |
+| `Primary+Shift+M` | 打开问题面板 |
 | ``Ctrl+` `` / ``Ctrl+Shift+` `` | 切换/新建终端 |
 | `Primary+Shift+F` / `Primary+Shift+H` | 文件中查找 / 替换 |
 | `Primary+\` | 向右拆分编辑器 |
@@ -248,7 +254,8 @@ AwA.Code 当前读写不超过 **4 MiB** 的本地文本文件。支持编码为
 | `Primary+Shift+Space` | 参数提示 |
 | `Primary+K Primary+I` | 显示悬停 |
 | `Shift+Alt+F` | 格式化文档 |
-| `F5` / `Shift+F5` / `Primary+Shift+F5` | 启动-继续 / 停止 / 重启调试 |
+| `Primary+Shift+B` | 运行生成任务 |
+| `F5` / `F6` / `Shift+F5` / `Primary+Shift+F5` | 启动-继续 / 暂停 / 停止 / 重启调试 |
 | `F10` / `F11` / `Shift+F11` | 单步跳过 / 单步进入 / 单步跳出 |
 
 ## 仓库结构

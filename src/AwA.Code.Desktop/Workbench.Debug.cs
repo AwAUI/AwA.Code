@@ -217,6 +217,8 @@ public sealed partial class Workbench
     internal State<bool> DebugCallStackExpandedState => debugCallStackExpanded;
     internal State<bool> DebugBreakpointsExpandedState => debugBreakpointsExpanded;
 
+    internal event Action? DebugInlineValuesChanged;
+
     // ---- Public zero-reflection API ----
 
     public BreakpointStore BreakpointStore => breakpointStore;
@@ -224,6 +226,34 @@ public sealed partial class Workbench
     public DebugSessionState DebugState => debugSessionState.Peek();
 
     public State<IReadOnlyDictionary<string, IReadOnlyList<DebugInlineValueEntry>>> DebugInlineValuesState => debugInlineValues;
+
+    internal IReadOnlyList<DebugInlineValueEntry> GetDebugInlineValuesForUri(Uri? uri)
+    {
+        if (uri is null || !uri.IsAbsoluteUri || !uri.IsFile || !IsDebugPaused || !IsDebugInlineValuesEnabled)
+            return Array.Empty<DebugInlineValueEntry>();
+
+        var localPath = uri.LocalPath;
+        if (string.IsNullOrWhiteSpace(localPath))
+            return Array.Empty<DebugInlineValueEntry>();
+
+        var allInline = debugInlineValues.Peek();
+        if (allInline.Count == 0)
+            return Array.Empty<DebugInlineValueEntry>();
+
+        string normalizedKey;
+        try
+        {
+            normalizedKey = BreakpointStore.NormalizeSourceKey(localPath);
+        }
+        catch
+        {
+            return Array.Empty<DebugInlineValueEntry>();
+        }
+
+        return allInline.TryGetValue(normalizedKey, out var entries) && entries.Count > 0
+            ? entries
+            : Array.Empty<DebugInlineValueEntry>();
+    }
 
     public bool IsDebugPaused =>
         debugSessionState.Peek() == Core.Debug.DebugSessionState.Stopped &&
@@ -1219,6 +1249,7 @@ public sealed partial class Workbench
         if (!session.IsPaused || session.ActivePauseGeneration != pauseGen || !IsDebugEpochValid(capturedWorkspaceId, capturedEpoch))
             return false;
 
+        bool hadOpenTabForSource = false;
         await InvokeDebugOnUiAsync(() =>
         {
             if (!ReferenceEquals(GetActiveDebugSession(), session) ||
@@ -1236,12 +1267,14 @@ public sealed partial class Workbench
             debugEditingVariable.Value = null;
             if (watches is not null)
                 debugWatchValues.Value = watches;
-            if (inlineValues is not null)
-                debugInlineValues.Value = inlineValues;
             debugActivePausedSourcePath.Value = sourcePath;
             debugActivePausedLineNumber.Value = lineNumber;
             debugIsTopFrameSelected.Value = isTopFrame;
             SyncAllEditorsDebugDecorationsOnUi();
+            if (inlineValues is not null)
+                SetDebugInlineValuesOnUi(inlineValues);
+            if (!string.IsNullOrWhiteSpace(sourcePath))
+                hadOpenTabForSource = HasAttachedEditorTabForSourcePathOnUi(sourcePath);
         }, ct).ConfigureAwait(false);
 
         if (!string.IsNullOrWhiteSpace(sourcePath) && File.Exists(sourcePath) && lineNumber is >= 1)
@@ -1254,7 +1287,12 @@ public sealed partial class Workbench
                 preserveVisibleSplits: false,
                 ct).ConfigureAwait(false);
 
-            await InvokeDebugOnUiAsync(SyncAllEditorsDebugDecorationsOnUi, ct).ConfigureAwait(false);
+            await InvokeDebugOnUiAsync(() =>
+            {
+                SyncAllEditorsDebugDecorationsOnUi();
+                if (!hadOpenTabForSource && debugInlineValues.Peek().Count > 0)
+                    RefreshOpenTabsInlayHintsForDebugInlineValuesOnUi(null, debugInlineValues.Peek(), refreshAllOpenTabs: false);
+            }, ct).ConfigureAwait(false);
         }
 
         return true;
@@ -1765,7 +1803,7 @@ public sealed partial class Workbench
                 if (watches is not null)
                     debugWatchValues.Value = watches;
                 if (inlineValues is not null)
-                    debugInlineValues.Value = inlineValues;
+                    SetDebugInlineValuesOnUi(inlineValues);
             }, ct).ConfigureAwait(false);
 
             return result;
@@ -2355,11 +2393,7 @@ public sealed partial class Workbench
     {
         if (!IsDebugInlineValuesEnabled)
         {
-            RunDebugUiMutation(() =>
-            {
-                if (debugInlineValues.Peek().Count > 0)
-                    debugInlineValues.Value = EmptyInlineValuesByFile;
-            });
+            RunDebugUiMutation(ClearDebugInlineValuesOnUi);
             return;
         }
 
@@ -3271,6 +3305,7 @@ public sealed partial class Workbench
                 return;
             }
 
+            bool hadOpenTabForSource = false;
             await InvokeDebugOnUiAsync(() =>
             {
                 if (!ReferenceEquals(GetActiveDebugSession(), session) ||
@@ -3291,12 +3326,16 @@ public sealed partial class Workbench
                 debugEditingVariable.Value = null;
                 if (watches is not null)
                     debugWatchValues.Value = watches;
-                if (inlineValues is not null)
-                    debugInlineValues.Value = inlineValues;
                 debugActivePausedSourcePath.Value = sourcePath;
                 debugActivePausedLineNumber.Value = lineNumber;
                 debugIsTopFrameSelected.Value = true;
                 SyncAllEditorsDebugDecorationsOnUi();
+                if (inlineValues is not null)
+                    SetDebugInlineValuesOnUi(inlineValues);
+                else if (topFrame is null)
+                    ClearDebugInlineValuesOnUi();
+                if (!string.IsNullOrWhiteSpace(sourcePath))
+                    hadOpenTabForSource = HasAttachedEditorTabForSourcePathOnUi(sourcePath);
             }, ct).ConfigureAwait(false);
 
             if (!string.IsNullOrWhiteSpace(sourcePath) && File.Exists(sourcePath) && lineNumber is >= 1)
@@ -3309,7 +3348,12 @@ public sealed partial class Workbench
                     preserveVisibleSplits: true,
                     ct).ConfigureAwait(false);
 
-                await InvokeDebugOnUiAsync(SyncAllEditorsDebugDecorationsOnUi, ct).ConfigureAwait(false);
+                await InvokeDebugOnUiAsync(() =>
+                {
+                    SyncAllEditorsDebugDecorationsOnUi();
+                    if (!hadOpenTabForSource && debugInlineValues.Peek().Count > 0)
+                        RefreshOpenTabsInlayHintsForDebugInlineValuesOnUi(null, debugInlineValues.Peek(), refreshAllOpenTabs: false);
+                }, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
@@ -3825,9 +3869,151 @@ public sealed partial class Workbench
                 session.IsPaused &&
                 session.ActivePauseGeneration == pauseGen)
             {
-                debugInlineValues.Value = inlineValues;
+                SetDebugInlineValuesOnUi(inlineValues);
             }
         }, ct).ConfigureAwait(false);
+    }
+
+    internal void SetDebugInlineValuesOnUi(IReadOnlyDictionary<string, IReadOnlyList<DebugInlineValueEntry>> nextValues)
+    {
+        var previous = debugInlineValues.Peek();
+        var effectiveNext = nextValues ?? EmptyInlineValuesByFile;
+        debugInlineValues.Value = effectiveNext;
+
+        bool isClearing = effectiveNext.Count == 0;
+        NotifyDebugInlineValuesChangedOnUi(previous, effectiveNext, refreshAllOpenTabs: isClearing);
+    }
+
+    internal void ClearDebugInlineValuesOnUi()
+    {
+        var previous = debugInlineValues.Peek();
+        debugInlineValues.Value = EmptyInlineValuesByFile;
+        if (Volatile.Read(ref debugServiceDetached) != 0)
+            return;
+
+        NotifyDebugInlineValuesChangedOnUi(previous, EmptyInlineValuesByFile, refreshAllOpenTabs: true);
+    }
+
+    private void NotifyDebugInlineValuesChangedOnUi(
+        IReadOnlyDictionary<string, IReadOnlyList<DebugInlineValueEntry>>? previousValues,
+        IReadOnlyDictionary<string, IReadOnlyList<DebugInlineValueEntry>>? currentValues,
+        bool refreshAllOpenTabs)
+    {
+        if (Volatile.Read(ref debugServiceDetached) != 0)
+            return;
+
+        try
+        {
+            DebugInlineValuesChanged?.Invoke();
+        }
+        catch
+        {
+            // Never let a subscriber exception disrupt debug state transitions.
+        }
+
+        if (!WindowScope.IsActive)
+            return;
+
+        RefreshOpenTabsInlayHintsForDebugInlineValuesOnUi(previousValues, currentValues, refreshAllOpenTabs);
+    }
+
+    private void RefreshOpenTabsInlayHintsForDebugInlineValuesOnUi(
+        IReadOnlyDictionary<string, IReadOnlyList<DebugInlineValueEntry>>? previousValues,
+        IReadOnlyDictionary<string, IReadOnlyList<DebugInlineValueEntry>>? currentValues,
+        bool refreshAllOpenTabs)
+    {
+        var allTabs = tabs.Peek();
+        for (int i = 0; i < allTabs.Length; i++)
+        {
+            var tab = allTabs[i];
+            if (tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed || tab.View is not { } editor)
+                continue;
+
+            bool shouldRefresh = refreshAllOpenTabs;
+            if (!shouldRefresh)
+            {
+                var tabKey = TryGetNormalizedTabSourceKey(tab);
+                if (tabKey is not null)
+                {
+                    shouldRefresh =
+                        (currentValues is not null && currentValues.ContainsKey(tabKey)) ||
+                        (previousValues is not null && previousValues.ContainsKey(tabKey));
+                }
+            }
+
+            if (shouldRefresh)
+                RefreshEditorInlayHintsSafely(editor);
+        }
+    }
+
+    private bool HasAttachedEditorTabForSourcePathOnUi(string sourcePath)
+    {
+        string targetKey;
+        try
+        {
+            targetKey = BreakpointStore.NormalizeSourceKey(sourcePath);
+        }
+        catch
+        {
+            return false;
+        }
+
+        var allTabs = tabs.Peek();
+        for (int i = 0; i < allTabs.Length; i++)
+        {
+            var tab = allTabs[i];
+            if (tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed || tab.View is null)
+                continue;
+
+            var tabKey = TryGetNormalizedTabSourceKey(tab);
+            if (tabKey is not null && string.Equals(tabKey, targetKey, DebugPathComparison))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static string? TryGetNormalizedTabSourceKey(EditorTab tab)
+    {
+        var filePath = tab.Document.Path;
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            var uri = tab.Session.CanonicalUri;
+            if (uri.IsAbsoluteUri && uri.IsFile)
+                filePath = uri.LocalPath;
+        }
+
+        if (string.IsNullOrWhiteSpace(filePath))
+            return null;
+
+        try
+        {
+            return BreakpointStore.NormalizeSourceKey(filePath);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void RefreshEditorInlayHintsSafely(CodeEditor editor)
+    {
+        try
+        {
+            var task = editor.RefreshInlayHintsAsync();
+            if (!task.IsCompletedSuccessfully)
+            {
+                _ = task.ContinueWith(
+                    static t => _ = t.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+        }
+        catch
+        {
+            // Safely ignore disposed/detached editors.
+        }
     }
 
     private async Task<LaunchCompoundConfiguration?> TryResolveSelectedCompoundAsync(CancellationToken ct)
@@ -3953,13 +4139,13 @@ public sealed partial class Workbench
         debugActiveScopes.Value = Array.Empty<DapScope>();
         debugExpandedVariables.Value = EmptyVariablesByRef;
         debugExpandedVariableRefs.Value = new HashSet<int>();
-        debugInlineValues.Value = EmptyInlineValuesByFile;
         debugEditingVariable.Value = null;
         debugEditVariableInput.Value = string.Empty;
         debugActivePausedSourcePath.Value = null;
         debugActivePausedLineNumber.Value = null;
         debugIsTopFrameSelected.Value = true;
         SyncAllEditorsDebugDecorationsOnUi();
+        ClearDebugInlineValuesOnUi();
     }
 
     private void ReplayEarlySessionOutputsOnUi(DebugSession session)
