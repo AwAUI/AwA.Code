@@ -180,6 +180,47 @@ public sealed class WorkbenchTests : IDisposable
     }
 
     [Fact]
+    public void CommandPaletteKeepsToggleWordWrapInsideInitialViewport()
+    {
+        for (int i = 0; i < 30; i++)
+        {
+            shell.CommandService.Commands.RegisterLegacy(
+                $"aaa.testExtension.fake{i:D2}",
+                $"测试扩展命令 {i:D2}",
+                "test-extension",
+                () => { },
+                source: AwA.Code.Core.Commands.CommandSourceKind.Extension);
+        }
+
+        host.KeyDown(host.Focused, PhysicalKey.F1);
+        host.Frame();
+
+        var palette = Assert.Single(host.FindAll(e => e.Classes.Contains("wb-palette")));
+        var list = Assert.Single(host.FindAll(e => e.Classes.Contains("wb-command-list")));
+        var wordWrapRow = Assert.Single(host.FindAll(e => e.GetAttribute("data-command-id") == "editor.action.toggleWordWrap"));
+        var paletteRect = palette.GetBoundingClientRect();
+        var listRect = list.GetBoundingClientRect();
+        var rowRect = wordWrapRow.GetBoundingClientRect();
+        var rows = host.FindAll(e => e.GetAttribute("data-command-id") is not null)
+            .OrderBy(e => e.GetBoundingClientRect().Y)
+            .Select(e => e.GetAttribute("data-command-id"))
+            .ToArray();
+        var wordWrapIndex = Array.IndexOf(rows, "editor.action.toggleWordWrap");
+
+        Assert.True(wordWrapIndex >= 0 && wordWrapIndex < 24,
+            $"toggleWordWrap should stay in the first command-palette page even before filtering. index={wordWrapIndex} first={string.Join(",", rows.Take(32))}");
+        Assert.True(
+            rowRect.Center.Y >= listRect.Y &&
+            rowRect.Center.Y <= listRect.Y + listRect.Height &&
+            rowRect.Center.Y >= paletteRect.Y &&
+            rowRect.Center.Y <= paletteRect.Y + paletteRect.Height,
+            $"toggleWordWrap should be clickable in the initial command-palette viewport. index={wordWrapIndex} row={rowRect.X:0},{rowRect.Y:0},{rowRect.Width:0}x{rowRect.Height:0} list={listRect.X:0},{listRect.Y:0},{listRect.Width:0}x{listRect.Height:0} palette={paletteRect.X:0},{paletteRect.Y:0},{paletteRect.Width:0}x{paletteRect.Height:0} first={string.Join(",", rows.Take(32))}");
+
+        host.KeyDown(host.Focused, PhysicalKey.Escape);
+        Settle();
+    }
+
+    [Fact]
     public void KeyboardFindsAndOpensFileWithoutMouse()
     {
         host.KeyDown(host.Focused, PhysicalKey.KeyP, "p", Shortcuts.PrimaryModifier);

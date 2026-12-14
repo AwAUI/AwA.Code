@@ -1446,6 +1446,34 @@ public sealed partial class Workbench
             input.Current?.Focus();
         }
 
+        private static bool IsPrimaryPaletteCommand(string id) => id is
+            "actions.find" or
+            "editor.action.formatDocument" or
+            "editor.action.quickFix" or
+            "editor.action.rename" or
+            "editor.action.showHover" or
+            "editor.action.toggleMinimap" or
+            "editor.action.toggleWordWrap" or
+            "editor.action.triggerSuggest" or
+            "explorer.newFile" or
+            "explorer.newFolder" or
+            "workbench.action.closeActiveEditor" or
+            "workbench.action.files.openFile" or
+            "workbench.action.files.openFolder" or
+            "workbench.action.files.save" or
+            "workbench.action.files.saveAll" or
+            "workbench.action.findInFiles" or
+            "workbench.action.openSettings" or
+            "workbench.action.quickOpen" or
+            "workbench.action.splitEditorRight" or
+            "workbench.action.terminal.toggleTerminal" or
+            "workbench.action.togglePanel" or
+            "workbench.action.toggleSidebarVisibility" or
+            "workbench.view.extensions";
+
+        private static int GetPaletteCommandRank(string id) =>
+            IsPrimaryPaletteCommand(id) ? 0 : IsSecondaryPaletteCommand(id) ? 2 : 1;
+
         private static bool IsSecondaryPaletteCommand(string id) => id is
             "editor.action.peekDefinition" or
             "editor.action.goToTypeDefinition" or
@@ -1579,7 +1607,7 @@ public sealed partial class Workbench
             }
 
             var commands = term.Length == 0 && items.Count > 1
-                ? items.OrderBy(static i => IsSecondaryPaletteCommand(i.Id) ? 1 : 0).ToArray()
+                ? items.OrderBy(static i => GetPaletteCommandRank(i.Id)).ToArray()
                 : items.ToArray();
             var rows = new NodeList();
             for (int i = 0; i < commands.Length; i++)
