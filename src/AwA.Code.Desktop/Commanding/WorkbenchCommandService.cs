@@ -1320,6 +1320,11 @@ internal sealed class WorkbenchCommandService :
             });
 
         RegisterUi(
+            Workbench.ConfigureLocaleCommand,
+            owner.L("locale.title"),
+            _ => owner.OpenDisplayLanguagePickerOnUi());
+
+        RegisterUi(
             "workbench.action.openSettings",
             "首选项: 打开设置",
             _ => owner.OpenSettingsOnUi(),

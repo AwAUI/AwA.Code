@@ -59,7 +59,7 @@ AwA.Code 试图在原生 .NET 桌面技术栈上重现 VS Code 的实用工作�
 - Open VSX Registry 浏览、搜索、详情/README 查看、目标平台选择、有大小上限的下载（注册表提供校验元数据时执行 SHA-256 校验）、安装/升级与更新检查；不使用 Microsoft Visual Studio Marketplace。
 - VSIX 包会校验路径穿越、链接/特殊条目、重复路径、大小/数量/深度限制、清单一致性、引擎范围、目标平台与入口边界。
 - 扩展默认以禁用状态安装。执行扩展代码前必须显式信任，并且信任绑定扩展 ID、包 SHA-256 与解析后的入口目录。
-- 扩展宿主构建器使用锁定提交 `c1c08d4bc39acf595a956a93846b9cd257d466af` 的未修改 MIT Code OSS 1.150.0 源码，核验上游文件哈希，并通过 TypeScript RPC 兼容桥（协议 v2）连接 AwA.Code。
+- 扩展宿主构建器使用锁定提交 `c1c08d4bc39acf595a956a93846b9cd257d466af` 的 MIT Code OSS 1.150.0 源码，核验上游文件哈希，打包时适配桌面 Webview 资源地址，并通过 TypeScript RPC 兼容桥（协议 v2）连接 AwA.Code。
 - 桥当前协商的能力包括命令生命周期事件、文档/编辑器增量、反向工作区/编辑器编辑、`showTextDocument`、取消、QuickPick/InputBox/quick-input 会话、分层配置、状态栏条目、树视图、消息、进度与输出通道。
 
 ## 当前兼容状态
@@ -68,9 +68,13 @@ AwA.Code 试图在原生 .NET 桌面技术栈上重现 VS Code 的实用工作�
 
 本地范围限定验证证据覆盖了若干同包 VSIX 对照，例如 `Tyriar.sort-lines@1.12.0`、`wmaurer.change-case@1.0.0`、`thangckt.align-regex@1.0.7`、`dani84bs.quickfire@0.0.3`，以及声明式包生命周期场景。这些测试只验证固定命令与 UI 路径；不证明这些扩展的全部命令、原生窗口中的物理操作系统输入，或任何其他扩展也可通过。
 
+受信任工作区内的本地 Node 扩展可使用实验性的 WebviewPanel 和 WebviewView。编辑器标签页和侧栏通过系统 WebView 加载扩展资源，支持双向消息、页面状态和基础主题变量。仅按扩展授予的本地资源目录提供文件。
+
+已在 macOS arm64 上使用现有登录状态和原版 Claude Code 扩展（`anthropic.claude-code@2.1.347`）验证会话列表、真实对话和原生 Diff 审阅。调用扩展的拒绝命令后文件保持原样，调用接受命令后修改写入磁盘。首次登录和其他操作系统尚未验证。
+
 目前未实现、不完整或未广泛验证的范围包括：
 
-- 仅 Browser/Worker 入口的扩展、远程扩展宿主、Webview、Notebook、认证、聊天/语言模型 API 与 proposed API。
+- 仅 Browser/Worker 入口的扩展、远程扩展宿主、Webview 跨重启恢复与端口映射、Notebook、认证、聊天/语言模型 API 与 proposed API。
 - 各平台三元组上的原生 Node-API/ABI 扩展模块。
 - 完整 `vscode` API 面、所有内置扩展导出，以及所有命令/菜单/配置贡献类型。
 - 跨操作系统、DPI、输入法与窗口管理器的逐像素 VS Code 视觉一致性。
@@ -122,7 +126,9 @@ dotnet run --project src/AwA.Code.Desktop -- --software "$PWD"
 
 ### 终端快捷命令（`awacode`）
 
-对标 VS Code 的 `code` 命令，AwA.Code 提供 **`awacode`** 快捷命令（Windows / Linux 安装包会自动加入 `PATH`；macOS 及绿色压缩包可在命令面板执行 `Shell 命令: 在 PATH 中安装 'awacode' 命令` 一键安装）：
+Windows 和 Linux 的安装包会自动注册 **`awacode`**。macOS 上，把应用拖进「应用程序」后，首次启动会尝试把命令链接到 `~/.local/bin`，不需要管理员权限，也不会覆盖已有命令或改写 shell 配置。如果终端尚未将该目录加入 `PATH`，请在 shell 配置中添加 `export PATH="$HOME/.local/bin:$PATH"`（zsh 可用 `~/.zshrc`），然后打开新终端。
+
+绿色压缩包或需要重新注册时，可在命令面板执行 `Shell 命令: 在 PATH 中安装 'awacode' 命令`。
 
 ```sh
 awacode .                         # 打开当前目录

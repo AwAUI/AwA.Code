@@ -297,9 +297,6 @@ public sealed partial class Workbench
             Class = isActive
                 ? "wb-button wb-secondary-tab wb-secondary-tab-active"
                 : "wb-button wb-secondary-tab",
-            Style = isActive
-                ? "height:24px;padding:0 7px;border-radius:4px;font-size:11px;font-weight:600;gap:4px;flex-shrink:0;border-bottom:2px solid var(--wb-accent);"
-                : "height:24px;padding:0 7px;border-radius:4px;font-size:11px;gap:4px;flex-shrink:0;opacity:0.78;",
             OnClick = _ => SelectSecondarySideBarViewOnUi(capturedView),
             Children = children,
         };
@@ -411,7 +408,9 @@ public sealed partial class Workbench
     private IReadOnlyList<ResolvedExtensionViewDescriptor> CollectSecondarySideBarExtensionViewsOnUi()
     {
         var explorerViews = GetContributedExplorerViewsOnUi();
-        var containers = GetContributedActivityBarContainersOnUi();
+        var secondary = GetContributedContainersOnUi("secondarySidebar");
+        IReadOnlyList<AwA.Code.Core.Extensions.ExtensionViewContainerContribution> containers =
+            [.. secondary, .. GetContributedActivityBarContainersOnUi()];
         if (containers.Count == 0)
             return explorerViews;
 
@@ -429,7 +428,7 @@ public sealed partial class Workbench
             var containerViews = GetContributedViewsForContainerOnUi(containers[c].Id);
             for (int v = 0; v < containerViews.Count; v++)
             {
-                if (seen.Add(containerViews[v].ViewId))
+                if ((c < secondary.Count || containerViews[v].Kind != AwA.Code.Core.Extensions.ExtensionViewKind.Webview) && seen.Add(containerViews[v].ViewId))
                     merged.Add(containerViews[v]);
             }
         }

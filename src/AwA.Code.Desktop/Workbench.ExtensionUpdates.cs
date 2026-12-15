@@ -532,7 +532,7 @@ public sealed partial class Workbench
 
             await ApplyOpenVsxUiUpdateAsync(() =>
             {
-                extensionCatalog.Value = refreshedSnapshot;
+                extensionCatalog.Value = extensions.ProjectDisplayCatalog(refreshedSnapshot);
                 extensionHostStatus.Value = extensions.GetStatusSnapshot();
                 SyncExtensionConfigurationSchemas(refreshedSnapshot);
                 commandService?.SyncContributions();

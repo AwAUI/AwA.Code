@@ -65,6 +65,8 @@ public sealed partial class Workbench : Component
         ArgumentNullException.ThrowIfNull(options);
         this.options = options;
         composition = WorkbenchCompositionRoot.ComposeWindow(options);
+        Localizer = composition.ApplicationScope.Localizer ??
+            new(composition.ApplicationScope.DisplayLocale, Localization.WorkbenchCatalog.Instance);
         uiDispatcher = composition.UiDispatcher;
         initialPath = composition.ResolvedInitialPath;
         documents = composition.Documents;
@@ -99,7 +101,7 @@ public sealed partial class Workbench : Component
         // 4) Initialize P0-E lease-backed DocumentSessionRegistry.
         EnsureDocumentSessionsInitialized();
 
-        extensionCatalog = new(composition.ExtensionManager.GetSnapshot());
+        extensionCatalog = new(extensions.ProjectDisplayCatalog(composition.ExtensionManager.GetSnapshot()));
         extensionHostStatus = new(extensions.GetStatusSnapshot());
         var parsedView = ParseInitialView(options.InitialSidebarView);
         initialOverlayView = ParseInitialOverlayView(options.InitialSidebarView);
@@ -260,7 +262,7 @@ public sealed partial class Workbench : Component
         Post(() =>
         {
             var snap = extensions.Manager.GetSnapshot();
-            extensionCatalog.Value = snap;
+            extensionCatalog.Value = extensions.ProjectDisplayCatalog(snap);
             extensionHostStatus.Value = extensions.GetStatusSnapshot();
             SyncExtensionConfigurationSchemas(snap);
             commandService?.SyncContributions();
@@ -399,7 +401,7 @@ public sealed partial class Workbench : Component
         }
         Run(async () =>
         {
-            var options = new FilePickerOptions { Title = folder ? "打开文件夹" : "打开文件" };
+            var options = new FilePickerOptions { Title = folder ? L("explorer.openFolder") : L("explorer.openFile") };
             return folder ? (await storage.OpenFolderAsync(options))?.Path : (await storage.OpenFileAsync(options))?.Path;
         }, path =>
         {
@@ -444,7 +446,13 @@ public sealed partial class Workbench : Component
         tab.Group.Selected.Value = tab;
         TouchTabMruOnUi(tab);
         comparison.Value = null;
-        if (!changed && GetFocusedExplorerEntryOnUi() is null) tab.View?.FocusEditor();
+        if (!changed && GetFocusedExplorerEntryOnUi() is null)
+        {
+            if (GetInPlaceMarkdownPreviewOnUi(tab) is not null)
+                FocusMountedSlotElementOnUi("markdown-preview-body");
+            else
+                tab.View?.FocusEditor();
+        }
         current.Value = tab;
         TrimInactiveEditorCachesOnUi();
 
@@ -806,6 +814,9 @@ public sealed partial class Workbench : Component
     {
         var list = groups.Peek();
         var activeGroup = current.Peek()?.Group ?? list[0];
+
+        if (viewColumn is null && activeGroup.LockedByExtensionHost is not null && list.Length > 1)
+            return list.FirstOrDefault(g => g.LockedByExtensionHost is null) ?? activeGroup;
 
         if (viewColumn == ExtensionViewColumn.One)
             return list[0];

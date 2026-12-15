@@ -684,11 +684,15 @@ public sealed partial class Workbench
             ? "wb-status-item wb-status-update wb-status-update-ready"
             : "wb-status-item wb-status-update";
 
+        var glyph = Glyph(info.icon, 13);
+        if (state is UpdateState.Checking)
+            glyph.Class = "wb-spin";
+
         var btn = ActionButton(
             info.tooltip,
             cls,
             TriggerPrimaryUpdateActionFromUi,
-            Glyph(info.icon, 13),
+            glyph,
             new Text(info.label));
         btn.Attributes["data-slot"] = "status-update";
         return btn;

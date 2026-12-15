@@ -172,7 +172,7 @@ public sealed class FirstRunEditorImportTests : IDisposable
     }
 
     [Fact]
-    public void Workbench_FirstRunLaunch_AutoOpensMultiIdeWizard_ImportsFromCursor_AndNeverReopensOnSecondLaunch()
+    public void Workbench_FirstRunWelcome_ImportsFromCursorAndCompletesOnlyAtTheFinalStep()
     {
         var workspaceDir = Path.Combine(tempRoot.FullName, "first-run-ws");
         var profileDir = Path.Combine(tempRoot.FullName, "first-run-profile");
@@ -196,7 +196,7 @@ public sealed class FirstRunEditorImportTests : IDisposable
         {
             var shell = new Workbench(new WorkbenchOptions
             {
-                InitialPath = filePath,
+                InitialPath = workspaceDir,
                 ProfileDirectory = profileDir,
                 DisableExtensionHost = true,
                 DisableConfigurationWatching = true,
@@ -206,7 +206,10 @@ public sealed class FirstRunEditorImportTests : IDisposable
             });
             host.Mount(shell);
 
-            // First launch automatically displays the First-Run Import Wizard with VS Code, Cursor & Windsurf cards!
+            WaitUiCondition(host, () => host.FindAllBySlot("first-run-step-language").Count == 1);
+            Assert.Empty(host.FindAllBySlot("vscode-import-dialog"));
+            Assert.Empty(host.FindAllBySlot("workbench-titlebar"));
+            host.Click(Assert.Single(host.FindAllBySlot("first-run-next")));
             WaitUiCondition(host, () =>
                 shell.IsFirstRunImportOnboardingActiveOnUi
                 && !shell.VsCodeImportBusyState.Peek()
@@ -216,12 +219,14 @@ public sealed class FirstRunEditorImportTests : IDisposable
             Assert.Equal(3, sources.Count);
             Assert.Equal("vscode", shell.VsCodeImportSelectedSourceState.Peek()?.Id);
 
-            var rendered = shell.RenderVsCodeImportDialogOnUi();
+            Assert.Single(host.FindAllBySlot("first-run-step-import"));
+            Assert.Empty(host.FindAllBySlot("vscode-import-backdrop"));
+            var rendered = shell.RenderVsCodeImportDialogOnUi(embedded: true);
             Assert.NotNull(rendered);
             var dialogCard = FindNodeBySlot(rendered!, "vscode-import-dialog");
             Assert.NotNull(dialogCard);
             Assert.Equal("true", dialogCard!.Attributes["data-first-run"]);
-            Assert.NotNull(FindNodeBySlot(rendered!, "vscode-import-first-run-badge"));
+            Assert.NotNull(FindNodeBySlot(rendered!, "first-run-import-back"));
             Assert.NotNull(FindNodeBySlot(rendered!, "vscode-import-source-vscode"));
             Assert.NotNull(FindNodeBySlot(rendered!, "vscode-import-source-cursor"));
             Assert.NotNull(FindNodeBySlot(rendered!, "vscode-import-source-windsurf"));
@@ -257,7 +262,10 @@ public sealed class FirstRunEditorImportTests : IDisposable
             Assert.Equal("on", shell.ConfigurationSnapshot.Get<string>("editor.wordWrap", fallback: "off"));
             Assert.Contains(shell.UserKeybindingsSnapshot.Rules, r => r.CommandId == "workbench.action.toggleMinimap");
             Assert.Contains(shell.GetSnippetsForLanguage("csharp"), s => s.Prefixes.Contains("cqk"));
-            Assert.Contains(shell.Notifications, n => n.Source == "Cursor 导入" && n.Severity == NotificationSeverity.Info);
+            Assert.Single(host.FindAllBySlot("first-run-step-ready"));
+            Assert.False(shell.FirstRunOnboardingStore.IsCompleted());
+            host.Click(Assert.Single(host.FindAllBySlot("first-run-finish")));
+            WaitUiCondition(host, () => !shell.IsFirstRunWelcomeOpenOnUi);
 
             // Onboarding completion persisted cleanly.
             var persisted = shell.FirstRunOnboardingStore.TryLoadSnapshot();
@@ -273,7 +281,7 @@ public sealed class FirstRunEditorImportTests : IDisposable
         {
             var shell2 = new Workbench(new WorkbenchOptions
             {
-                InitialPath = filePath,
+                InitialPath = workspaceDir,
                 ProfileDirectory = profileDir,
                 DisableExtensionHost = true,
                 DisableConfigurationWatching = true,
@@ -290,6 +298,7 @@ public sealed class FirstRunEditorImportTests : IDisposable
                 host2.Frame();
             }
 
+            Assert.False(shell2.IsFirstRunWelcomeOpenOnUi);
             Assert.False(shell2.IsVsCodeImportDialogOpenOnUi);
             Assert.Equal(17, shell2.ConfigurationSnapshot.Get<int>("editor.fontSize", fallback: 14));
         }
@@ -311,6 +320,7 @@ public sealed class FirstRunEditorImportTests : IDisposable
         {
             InitialPath = workspaceDir,
             ProfileDirectory = profileDir,
+            DisplayLocaleOverride = "en",
             DisableExtensionHost = true,
             DisableConfigurationWatching = true,
             IsWorkspaceTrusted = false,
@@ -320,19 +330,79 @@ public sealed class FirstRunEditorImportTests : IDisposable
         });
         host.Mount(shell);
 
-        // First-Run Import opens FIRST; Workspace Trust modal is cleanly deferred (never stacked!).
+        // Setup opens first; Workspace Trust cannot stack on any step.
+        WaitUiCondition(host, () => shell.IsFirstRunWelcomeOpenOnUi);
+        Assert.False(shell.IsWorkspaceTrustPromptOpenOnUi);
+        host.Click(Assert.Single(host.FindAllBySlot("first-run-next")));
         WaitUiCondition(host, () =>
             shell.IsFirstRunImportOnboardingActiveOnUi
             && !shell.VsCodeImportBusyState.Peek());
         Assert.False(shell.IsWorkspaceTrustPromptOpenOnUi);
 
-        // User clicks "跳过，从零开始" -> onboarding marked skipped, then Workspace Trust opens cleanly!
+        Assert.Single(host.FindAllBySlot("vscode-import-cancel"));
         shell.CloseVsCodeImportDialogOnUi();
+        host.Frame();
+        WaitUiCondition(host, () => host.FindAllBySlot("first-run-step-ready").Count == 1);
         Assert.False(shell.IsVsCodeImportDialogOpenOnUi);
-        Assert.Equal("skipped", shell.FirstRunOnboardingStore.TryLoadSnapshot()?.Action);
+        Assert.False(shell.IsWorkspaceTrustPromptOpenOnUi);
+        Assert.False(shell.FirstRunOnboardingStore.IsCompleted());
 
+        Assert.Single(host.FindAllBySlot("first-run-finish"));
+        shell.FinishFirstRunWelcomeOnUi();
+        host.Frame();
         WaitUiCondition(host, () => shell.IsWorkspaceTrustPromptOpenOnUi);
+        Assert.Equal("skipped", shell.FirstRunOnboardingStore.TryLoadSnapshot()?.Action);
+        Assert.False(shell.IsWorkspaceTrusted);
         Assert.True(shell.IsWorkspaceTrustPromptOpenOnUi);
+        Assert.NotEmpty(host.FindAll(e => e is TextElement { Content: "Do you trust the authors of the files in this folder?" }));
+        Assert.NotEmpty(host.FindAll(e => e is TextElement { Content: "No, stay in Restricted Mode" }));
+    }
+
+    [Fact]
+    public void Workbench_FreshProfileWithNoImportSources_CanPreviewLanguageGoBackAndFinish()
+    {
+        var workspaceDir = Directory.CreateDirectory(Path.Combine(tempRoot.FullName, "empty-source-ws")).FullName;
+        var importRoot = Directory.CreateDirectory(Path.Combine(tempRoot.FullName, "empty-source-appdata")).FullName;
+        string profile = Path.Combine(tempRoot.FullName, "empty-source-profile");
+        using var host = new ArcTestHost(960, 720);
+        var shell = new Workbench(new WorkbenchOptions
+        {
+            InitialPath = workspaceDir, ProfileDirectory = profile, DisplayLocaleOverride = "en",
+            DisableExtensionHost = true, DisableConfigurationWatching = true,
+            EnableFirstRunImportPrompt = true, FirstRunImportConfigRootOverrideForTesting = importRoot,
+        });
+        host.Mount(shell);
+        WaitUiCondition(host, () => host.FindAllBySlot("first-run-step-language").Count == 1);
+        Assert.NotEmpty(host.FindAll(e => e is TextElement { Content: "Choose your display language" }));
+        host.Click(Assert.Single(host.FindAllBySlot("first-run-language-zh-CN")));
+        host.Frame();
+        Assert.NotEmpty(host.FindAll(e => e is TextElement { Content: "选择显示语言" }));
+        Assert.False(File.Exists(Path.Combine(profile, "locale.json")));
+        Assert.Equal("en", shell.DisplayLocale.EffectiveLanguage);
+
+        shell.ContinueFirstRunLanguageOnUi();
+        host.Frame();
+        Assert.Single(host.FindAllBySlot("first-run-step-import"));
+        Assert.Empty(shell.VsCodeImportDetectedSourcesState.Peek());
+        Assert.False(shell.VsCodeImportBusyState.Peek());
+        host.Click(Assert.Single(host.FindAllBySlot("first-run-import-back")));
+        WaitUiCondition(host, () => host.FindAllBySlot("first-run-step-language").Count == 1);
+        Assert.Equal("true", Assert.Single(host.FindAllBySlot("first-run-language-zh-CN")).GetAttribute("aria-pressed"));
+        shell.ContinueFirstRunLanguageOnUi();
+        shell.CloseVsCodeImportDialogOnUi();
+        host.Frame();
+        Assert.Single(host.FindAllBySlot("first-run-step-ready"));
+        Assert.False(shell.FirstRunOnboardingStore.IsCompleted());
+        shell.FinishFirstRunWelcomeOnUi();
+        host.Frame();
+        WaitUiCondition(host, () => !shell.IsFirstRunWelcomeOpenOnUi);
+        Assert.Equal("skipped", shell.FirstRunOnboardingStore.TryLoadSnapshot()?.Action);
+        Assert.Equal("zh-CN", AwA.Code.Core.Localization.UiLocalePreferenceStore.Read(profile).Selection);
+        Assert.Equal("zh-CN", AwA.Code.Desktop.Localization.WorkbenchLocalization.Create(profile, null, ["en-US"]).Locale.EffectiveLanguage);
+        Assert.Equal("Configure Display Language", Assert.Single(host.FindAllBySlot("welcome-display-language")).GetAttribute("aria-label"));
+        shell.OpenTopMenuOnUi("help");
+        host.Frame();
+        Assert.Contains(host.FindAllBySlot("top-menu-item"), item => item.GetAttribute("aria-label") == "Configure Display Language…");
     }
 
     [Fact]
@@ -348,6 +418,7 @@ public sealed class FirstRunEditorImportTests : IDisposable
             var disabledByArg = WorkbenchOptions.FromArgs(["--no-first-run-import"]);
             Assert.False(disabledByArg.EnableFirstRunImportPrompt);
 
+            Assert.False(WorkbenchOptions.FromArgs(["--no-first-run"]).EnableFirstRunImportPrompt);
             var disabledByAlias = WorkbenchOptions.FromArgs(["--skip-import-prompt"]);
             Assert.False(disabledByAlias.EnableFirstRunImportPrompt);
         }

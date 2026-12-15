@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.Extensions;
 
@@ -32,10 +33,11 @@ internal sealed record ProfileStateDocument(
     int SchemaVersion,
     long CatalogVersion,
     long NextEnableOrder,
-    IReadOnlyList<PersistedExtensionRecord> Extensions)
+    IReadOnlyList<PersistedExtensionRecord> Extensions,
+    LanguagePackIndexEntry[]? WorkbenchLanguagePacks = null)
 {
     public const int MinSupportedSchemaVersion = 1;
-    public const int CurrentSchemaVersion = 2;
+    public const int CurrentSchemaVersion = 3;
 
     public static ProfileStateDocument Empty => new(CurrentSchemaVersion, 0, 1, []);
 }
@@ -159,7 +161,15 @@ internal static class ProfileStateStore
 
         try
         {
-            var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(state, AwACodeCoreJsonContext.Default.ProfileStateDocument);
+            // Commit pack enablement and the read-only startup index as one state file.
+            var languagePacks = state.Extensions
+                .Where(static e => e.IsEnabled && e.Manifest.LanguagePack is not null &&
+                    e.RelativeMainEntry is null && e.RelativeBrowserEntry is null)
+                .Select(static e => new LanguagePackIndexEntry(e.ExtensionId, e.Version, e.PackageSha256,
+                    e.Manifest.EngineVscodeRange, e.Manifest.LanguagePack!))
+                .ToArray();
+            var persisted = state with { WorkbenchLanguagePacks = languagePacks.Length > 0 ? languagePacks : null };
+            var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(persisted, AwACodeCoreJsonContext.Default.ProfileStateDocument);
             await using (var fs = new FileStream(
                 tempStatePath,
                 FileMode.CreateNew,
@@ -420,6 +430,8 @@ internal static class ProfileStateStore
         ProfileStateDocument legacyState,
         List<string> notices)
     {
+        // v2 retained only a single icon path and omitted container conditions and view kinds.
+        bool viewsOnly = legacyState.SchemaVersion == 2;
         var migrated = new List<PersistedExtensionRecord>(legacyState.Extensions.Count);
         foreach (var ext in legacyState.Extensions)
         {
@@ -428,6 +440,7 @@ internal static class ProfileStateStore
                 ext.RelativeInstallDirectory,
                 ext.ExtensionId,
                 ext.Manifest,
+                viewsOnly,
                 notices);
 
             var hydratedRollback = ext.RollbackTarget is null
@@ -439,6 +452,7 @@ internal static class ProfileStateStore
                         ext.RollbackTarget.RelativeInstallDirectory,
                         ext.ExtensionId,
                         ext.RollbackTarget.Manifest,
+                        viewsOnly,
                         notices),
                 };
 
@@ -461,9 +475,14 @@ internal static class ProfileStateStore
         string relativeInstallDirectory,
         string extensionId,
         ExtensionManifestInfo currentManifest,
+        bool viewsOnly,
         List<string> notices)
     {
-        const int maxManifestBytes = 2 * 1024 * 1024;
+        if (viewsOnly && currentManifest.Views.Count == 0 && currentManifest.ViewContainers.Count == 0 &&
+            !currentManifest.ContributedSections.Contains("views") && !currentManifest.ContributedSections.Contains("viewsContainers"))
+            return currentManifest;
+
+        const int maxManifestBytes = 8 * 1024 * 1024;
         var installFull = ResolveContainedDirectory(profileDirectory, relativeInstallDirectory);
         if (installFull is null)
             return NormalizeManifestCollections(currentManifest);
@@ -486,7 +505,12 @@ internal static class ProfileStateStore
                 return NormalizeManifestCollections(currentManifest);
             }
 
-            return NormalizeManifestCollections(currentManifest) with
+            var hydrated = currentManifest with
+            {
+                ViewContainers = parsed.ViewContainers,
+                Views = parsed.Views,
+            };
+            return viewsOnly ? hydrated : hydrated with
             {
                 Commands = parsed.Commands,
                 Keybindings = parsed.Keybindings,
@@ -516,6 +540,8 @@ internal static class ProfileStateStore
             Keybindings = manifest.Keybindings ?? [],
             Menus = manifest.Menus ?? [],
             Submenus = manifest.Submenus ?? [],
+            ViewContainers = manifest.ViewContainers ?? [],
+            Views = manifest.Views ?? [],
         };
     }
 }

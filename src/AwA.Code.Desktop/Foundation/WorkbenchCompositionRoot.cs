@@ -1,6 +1,8 @@
 using AwA.Code.Core;
 using AwA.Code.Core.Extensions;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Localization;
+using AwA.Code.Desktop.Localization;
 
 namespace AwA.Code.Desktop.Foundation;
 
@@ -68,8 +70,10 @@ public static class WorkbenchCompositionRoot
 {
     public static ApplicationScope CreateApplicationScope(
         IDiagnosticSink? diagnostics = null,
-        AwA.Code.Core.Foundation.ApplicationId? id = null) =>
-        new(diagnostics, id);
+        AwA.Code.Core.Foundation.ApplicationId? id = null,
+        UiLocaleSnapshot? displayLocale = null,
+        UiLocalizer? localizer = null) =>
+        new(diagnostics, id, displayLocale, localizer);
 
     public static WorkbenchComposition ComposeWindow(WorkbenchOptions options)
     {
@@ -78,13 +82,14 @@ public static class WorkbenchCompositionRoot
         var resolvedInitialPath = Path.GetFullPath(options.InitialPath ?? Directory.GetCurrentDirectory());
         var initialWorkspaceRoot = ResolveWorkspaceRoot(resolvedInitialPath);
 
-        var ownsApplicationScope = options.ApplicationScope is null;
-        var applicationScope = options.ApplicationScope ?? CreateApplicationScope(options.Diagnostics);
-        var diagnostics = options.Diagnostics ?? applicationScope.Diagnostics;
-
         var profileDir = !string.IsNullOrWhiteSpace(options.ProfileDirectory)
             ? Path.GetFullPath(options.ProfileDirectory)
             : options.ExtensionManager?.ProfileDirectory ?? WorkbenchOptions.DefaultApplicationProfileDirectory;
+
+        var ownsApplicationScope = options.ApplicationScope is null;
+        var applicationScope = options.ApplicationScope ?? CreateApplicationScope(options.Diagnostics,
+            localizer: WorkbenchLocalization.Create(profileDir, options.DisplayLocaleOverride));
+        var diagnostics = options.Diagnostics ?? applicationScope.Diagnostics;
 
         var profileScope = applicationScope.GetOrCreateProfile(profileDir, options.OwnsEphemeralProfile);
         var windowId = options.WindowId ?? WindowId.CreateNew();

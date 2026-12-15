@@ -55,17 +55,17 @@ internal sealed class TimelineView(Workbench owner) : Component
             Children =
             [
                 chevron,
-                new Text("时间线") { Class = "wb-truncate" },
+                new Text(owner.L("timeline.title")) { Class = "wb-truncate" },
             ],
         };
         headerToggleBtn.Attributes["type"] = "button";
-        headerToggleBtn.Attributes["title"] = isExpanded ? "折叠时间线" : "展开时间线";
-        headerToggleBtn.Attributes["aria-label"] = "时间线";
+        headerToggleBtn.Attributes["title"] = isExpanded ? owner.L("timeline.collapse") : owner.L("timeline.expand");
+        headerToggleBtn.Attributes["aria-label"] = owner.L("timeline.title");
         headerToggleBtn.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
         headerToggleBtn.Attributes["data-slot"] = "timeline-header";
 
         var refreshBtn = Workbench.ActionButton(
-            "刷新时间线",
+            owner.L("timeline.refresh"),
             "wb-tool",
             () => owner.TriggerRefreshTimelineFromUi(),
             Workbench.Glyph(ArcIcons.RefreshCw, 13));
@@ -87,7 +87,7 @@ internal sealed class TimelineView(Workbench owner) : Component
             var bodyRows = new NodeList();
             if (activeTab is null || activeTab.Session.IsDisposed)
             {
-                var empty = new Text("暂无时间线记录") { Class = "wb-hint wb-timeline-empty" };
+                var empty = new Text(owner.L("timeline.empty")) { Class = "wb-hint wb-timeline-empty" };
                 empty.Attributes["data-slot"] = "timeline-empty";
                 bodyRows.Add(empty);
             }
@@ -97,14 +97,14 @@ internal sealed class TimelineView(Workbench owner) : Component
                 {
                     Class = "wb-qp-loading",
                     Style = "padding:6px 14px;font-size:12px;",
-                    Children = [Workbench.Glyph(ArcIcons.LoaderCircle, 13), new Text("正在加载时间线…")],
+                    Children = [Workbench.Glyph(ArcIcons.LoaderCircle, 13), new Text(owner.L("timeline.loading"))],
                 };
                 loading.Attributes["data-slot"] = "timeline-loading";
                 bodyRows.Add(loading);
             }
             else if (entries.Count == 0)
             {
-                var empty = new Text("暂无时间线记录") { Class = "wb-hint wb-timeline-empty" };
+                var empty = new Text(owner.L("timeline.empty")) { Class = "wb-hint wb-timeline-empty" };
                 empty.Attributes["data-slot"] = "timeline-empty";
                 bodyRows.Add(empty);
             }
@@ -126,7 +126,7 @@ internal sealed class TimelineView(Workbench owner) : Component
                         var icon = Workbench.Glyph(ArcIcons.Clock, 12);
                         icon.Style = "width:12px;height:12px;flex-shrink:0;pointer-events:none;color:#75beff;";
 
-                        var badge = new Text("本地历史") { Style = localBadgeStyle };
+                        var badge = new Text(owner.L("timeline.localHistory")) { Style = localBadgeStyle };
                         badge.Attributes["data-slot"] = "timeline-source-badge";
                         badge.Attributes["data-source-kind"] = "local-history";
 
@@ -148,7 +148,7 @@ internal sealed class TimelineView(Workbench owner) : Component
                         row.Attributes["data-slot"] = "timeline-local-history-row";
                         row.Attributes["data-timeline-kind"] = "local-history";
                         row.Attributes["data-local-history-id"] = localEntry.Id;
-                        row.Attributes["title"] = $"{entry.Title} · {entry.Subtitle} · {localEntry.TimestampUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}（点击与当前工作副本比较差异）";
+                        row.Attributes["title"] = owner.L("timeline.compare", entry.Title, entry.Subtitle, localEntry.TimestampUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture));
                         bodyRows.Add(row);
                     }
                     else
@@ -189,7 +189,7 @@ internal sealed class TimelineView(Workbench owner) : Component
                         row.Attributes["data-timeline-kind"] = "git";
                         row.Attributes["data-commit-hash"] = shortOid;
                         row.Attributes["title"] = commit is not null
-                            ? $"{commit.ShortOid} · {commit.AuthorName} · {commit.Subject}（点击查看提交差异）"
+                            ? owner.L("timeline.viewCommit", commit.ShortOid, commit.AuthorName, commit.Subject)
                             : entry.Title;
                         bodyRows.Add(row);
                     }
@@ -215,14 +215,16 @@ internal sealed class TimelineView(Workbench owner) : Component
         return section;
     }
 
-    private static string FormatRelativeCommitAge(DateTimeOffset timestamp)
+    private string FormatRelativeCommitAge(DateTimeOffset timestamp)
     {
-        var delta = DateTimeOffset.UtcNow - timestamp.ToUniversalTime();
-        if (delta.TotalMinutes < 1) return "刚刚";
-        if (delta.TotalHours < 1) return string.Create(CultureInfo.InvariantCulture, $"{(int)delta.TotalMinutes} 分钟前");
-        if (delta.TotalDays < 1) return string.Create(CultureInfo.InvariantCulture, $"{(int)delta.TotalHours} 小时前");
-        if (delta.TotalDays < 30) return string.Create(CultureInfo.InvariantCulture, $"{(int)delta.TotalDays} 天前");
-        return timestamp.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var delta = DateTimeOffset.UtcNow - timestamp;
+        if (delta.TotalMinutes < 1) return owner.L("timeline.justNow");
+        if (delta.TotalHours < 1) return FormatAge((int)delta.TotalMinutes, "timeline.minute", "timeline.minutes");
+        if (delta.TotalDays < 1) return FormatAge((int)delta.TotalHours, "timeline.hour", "timeline.hours");
+        if (delta.TotalDays < 30) return FormatAge((int)delta.TotalDays, "timeline.day", "timeline.days");
+        return timestamp.ToLocalTime().ToString("d", CultureInfo.CurrentCulture);
+
+        string FormatAge(int count, string singular, string plural) => count == 1 ? owner.L(singular) : owner.L(plural, count);
     }
 }
 

@@ -451,6 +451,15 @@ public sealed class ExtensionHostProtocolTests : IDisposable
 
         // Subsequent calls fail immediately after disconnect.
         await Assert.ThrowsAsync<ExtensionHostDisconnectedException>(() => client.ExecuteCommandAsync("dyn.two"));
+        // Reading EOF can signal disconnect just before the OS reaps the bridge. Still require
+        // that the process exits, but do not require both notifications to arrive in the same tick.
+        try
+        {
+            using var bridge = Process.GetProcessById(bridgePid);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await bridge.WaitForExitAsync(deadline.Token);
+        }
+        catch (ArgumentException) { /* The bridge has already exited. */ }
         Assert.False(IsProcessAlive(bridgePid));
     }
 

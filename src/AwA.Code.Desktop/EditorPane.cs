@@ -91,6 +91,9 @@ internal sealed class EditorSession : IDisposable
 
 internal sealed class EditorGroup
 {
+    private static int nextId;
+    public int Id { get; } = Interlocked.Increment(ref nextId);
+    internal long? LockedByExtensionHost { get; set; }
     public readonly State<EditorTab?> Selected = new((EditorTab?)null);
     public readonly Ref<Element> Bounds = new();
 }

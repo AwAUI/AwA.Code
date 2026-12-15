@@ -1,0 +1,30 @@
+{
+  "publisher": "awacode-community-samples",
+  "name": "language-pack-ja",
+  "version": "1.0.0",
+  "displayName": "Japanese Language Pack (Sample)",
+  "description": "Sample Japanese workbench translations for AwA.Code.",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "contributes": {
+    "awacode.languagePacks": [
+      {
+        "locale": "ja",
+        "languageName": "Japanese",
+        "localizedLanguageName": "日本語",
+        "catalogApiVersion": 1,
+        "path": "./translations/ja.json"
+      }
+    ]
+  },
+  "categories": [
+    "Language Packs"
+  ],
+  "keywords": [
+    "awacodelanguagepack",
+    "ja",
+    "Japanese",
+    "日本語"
+  ]
+}

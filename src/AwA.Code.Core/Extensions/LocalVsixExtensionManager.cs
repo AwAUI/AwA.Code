@@ -1,3 +1,5 @@
+using AwA.Code.Core.Localization;
+
 namespace AwA.Code.Core.Extensions;
 
 public sealed class VsixProfileStateException(VsixFailureCode failureCode, string message)
@@ -144,6 +146,14 @@ public sealed class LocalVsixExtensionManager : ILocalExtensionManager, IDisposa
         return await SetEnabledCoreAsync(extensionId, enabled: true, cancellation).ConfigureAwait(false);
     }
 
+    public Task<VsixOperationResult> EnableLanguagePackAsync(string extensionId, string expectedPackageSha256,
+        CancellationToken cancellation = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedPackageSha256);
+        return SetEnabledCoreAsync(extensionId, enabled: true, cancellation, expectedPackageSha256);
+    }
+
     public async Task<VsixOperationResult> DisableAsync(string extensionId, CancellationToken cancellation = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
@@ -196,7 +206,11 @@ public sealed class LocalVsixExtensionManager : ILocalExtensionManager, IDisposa
             }
 
             long nextEnableOrder = state.NextEnableOrder;
-            long enableOrder = rb.WasEnabled
+            bool restoreEnabled = rb.WasEnabled && (rb.Manifest.LanguagePack is not { } rollbackPack ||
+                (CanEnablePackLocale(rollbackPack.Locale, existing.ExtensionId) && HasCapacityForEnabledPack(existing.ExtensionId) &&
+                 WorkbenchLanguagePackFormat.TryReadInstalledFile(ProfileDirectory,
+                     new(existing.ExtensionId, rb.Version, rb.PackageSha256, rb.Manifest.EngineVscodeRange, rollbackPack), out _)));
+            long enableOrder = restoreEnabled
                 ? (existing.EnableOrder > 0 ? existing.EnableOrder : nextEnableOrder++)
                 : 0;
 
@@ -207,7 +221,7 @@ public sealed class LocalVsixExtensionManager : ILocalExtensionManager, IDisposa
                 RelativeInstallDirectory: rb.RelativeInstallDirectory,
                 RelativeMainEntry: rb.RelativeMainEntry,
                 RelativeBrowserEntry: rb.RelativeBrowserEntry,
-                IsEnabled: rb.WasEnabled,
+                IsEnabled: restoreEnabled,
                 EnableOrder: enableOrder,
                 Generation: existing.Generation + 1,
                 InstalledAtUtc: rb.InstalledAtUtc,
@@ -457,6 +471,18 @@ public sealed class LocalVsixExtensionManager : ILocalExtensionManager, IDisposa
                         PreviousVersion: expectedExisting?.Version);
                 }
 
+                if ((opts.ExpectedPackageSha256 is not null &&
+                     !string.Equals(opts.ExpectedPackageSha256, validated.PackageSha256, StringComparison.OrdinalIgnoreCase)) ||
+                    (opts.ExpectedVersion is not null && !string.Equals(opts.ExpectedVersion, manifest.Version, StringComparison.Ordinal)))
+                    return new VsixOperationResult(false, VsixFailureCode.VsixManifestMismatch,
+                        "The VSIX digest or version does not match the selected download.",
+                        GetSnapshot().FindExtension(manifest.ExtensionId), GetSnapshot());
+
+                if (opts.RequireWorkbenchLanguagePack && manifest.LanguagePack is null)
+                    return new VsixOperationResult(false, VsixFailureCode.InvalidLanguagePack,
+                        "The downloaded VSIX is not a data-only AwA.Code workbench language pack.",
+                        GetSnapshot().FindExtension(manifest.ExtensionId), GetSnapshot());
+
                 existing = FindRecord(manifest.ExtensionId);
                 if (requireExisting && existing is null)
                 {
@@ -479,6 +505,11 @@ public sealed class LocalVsixExtensionManager : ILocalExtensionManager, IDisposa
                         WasUpgrade: false,
                         PreviousVersion: existing.Version);
                 }
+
+                if (existing is not null && (existing.Manifest.LanguagePack is null) != (manifest.LanguagePack is null))
+                    return new VsixOperationResult(false, VsixFailureCode.InvalidLanguagePack,
+                        "An update cannot change between a language pack and a regular extension. Uninstall the original package first.",
+                        GetSnapshot().FindExtension(existing.ExtensionId), GetSnapshot());
 
                 if (!validated.IsCompatibleWithHost && !opts.AllowIncompatible)
                 {
@@ -568,9 +599,9 @@ public sealed class LocalVsixExtensionManager : ILocalExtensionManager, IDisposa
 
             var now = DateTimeOffset.UtcNow;
             long nextEnableOrder = state.NextEnableOrder;
-            bool nextEnabled = packageHashChanged
-                ? opts.EnableOnInstall
-                : (existing!.IsEnabled || opts.EnableOnInstall);
+            bool nextEnabled = manifest.LanguagePack is not null
+                ? !packageHashChanged && existing!.IsEnabled
+                : packageHashChanged ? opts.EnableOnInstall : existing!.IsEnabled || opts.EnableOnInstall;
             long enableOrder = nextEnabled
                 ? (existing is not null && existing.EnableOrder > 0 ? existing.EnableOrder : nextEnableOrder++)
                 : 0;
@@ -720,7 +751,16 @@ public sealed class LocalVsixExtensionManager : ILocalExtensionManager, IDisposa
         return result;
     }
 
-    private async Task<VsixOperationResult> SetEnabledCoreAsync(string extensionId, bool enabled, CancellationToken cancellation)
+    private bool CanEnablePackLocale(string locale, string exceptExtensionId) => !state.Extensions.Any(e =>
+        e.IsEnabled && e.Manifest.LanguagePack is { } pack && string.Equals(locale, pack.Locale, StringComparison.OrdinalIgnoreCase) &&
+        !string.Equals(e.ExtensionId, exceptExtensionId, StringComparison.OrdinalIgnoreCase));
+
+    private bool HasCapacityForEnabledPack(string exceptExtensionId) => state.Extensions.Count(e =>
+        e.IsEnabled && e.Manifest.LanguagePack is not null &&
+        !string.Equals(e.ExtensionId, exceptExtensionId, StringComparison.OrdinalIgnoreCase)) < WorkbenchLanguagePackFormat.MaxEnabledPacks;
+
+    private async Task<VsixOperationResult> SetEnabledCoreAsync(string extensionId, bool enabled, CancellationToken cancellation,
+        string? expectedLanguagePackSha256 = null)
     {
         ExtensionCatalogSnapshot? notifySnapshot = null;
         VsixOperationResult result;
@@ -738,6 +778,32 @@ public sealed class LocalVsixExtensionManager : ILocalExtensionManager, IDisposa
                     FailureMessage: $"Extension '{extensionId}' is not installed in this profile.",
                     Extension: null,
                     Snapshot: GetSnapshot());
+            }
+
+            if (expectedLanguagePackSha256 is not null && (existing.Manifest.LanguagePack is null ||
+                !string.Equals(expectedLanguagePackSha256, existing.PackageSha256, StringComparison.OrdinalIgnoreCase)))
+                return new VsixOperationResult(false, VsixFailureCode.VsixManifestMismatch,
+                    "The language pack changed. Confirm the installed version again.", GetSnapshot().FindExtension(extensionId), GetSnapshot());
+
+            if (enabled && existing.Manifest.LanguagePack is { } languagePack)
+            {
+                if (expectedLanguagePackSha256 is null)
+                    return new VsixOperationResult(false, VsixFailureCode.InvalidLanguagePack,
+                        "Enabling a language pack requires confirming its installed digest.",
+                        GetSnapshot().FindExtension(extensionId), GetSnapshot());
+
+                if (!CanEnablePackLocale(languagePack.Locale, existing.ExtensionId))
+                    return new VsixOperationResult(false, VsixFailureCode.LanguagePackConflict,
+                        $"A language pack for '{languagePack.Locale}' is already enabled. Disable that provider first.",
+                        GetSnapshot().FindExtension(extensionId), GetSnapshot());
+
+                if (!HasCapacityForEnabledPack(existing.ExtensionId) ||
+                    existing.RelativeMainEntry is not null || existing.RelativeBrowserEntry is not null ||
+                    !WorkbenchLanguagePackFormat.TryReadInstalledFile(ProfileDirectory,
+                        new(existing.ExtensionId, existing.Version, existing.PackageSha256, existing.Manifest.EngineVscodeRange, languagePack), out _))
+                    return new VsixOperationResult(false, VsixFailureCode.InvalidLanguagePack,
+                        "The installed language pack is invalid, incompatible, or the enabled-pack limit has been reached.",
+                        GetSnapshot().FindExtension(extensionId), GetSnapshot());
             }
 
             if (existing.IsEnabled == enabled)

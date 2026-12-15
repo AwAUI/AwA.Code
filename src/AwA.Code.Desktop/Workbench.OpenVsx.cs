@@ -44,7 +44,7 @@ public sealed partial class Workbench
     private readonly State<OpenVsxSortBy> openVsxSortBy = new(OpenVsxSortBy.DownloadCount);
     private readonly State<IReadOnlyList<OpenVsxExtensionSummary>> openVsxSearchResults =
         new(Array.Empty<OpenVsxExtensionSummary>());
-    private readonly State<int> openVsxTotalSize = new(0);
+    private readonly State<int?> openVsxNextOffset = new((int?)null);
     private readonly State<int> openVsxOffset = new(0);
     private readonly State<bool> openVsxSearching = new(false);
     private readonly State<bool> openVsxHasSearched = new(false);
@@ -62,7 +62,7 @@ public sealed partial class Workbench
     internal State<string> OpenVsxSearchQueryState => openVsxSearchQuery;
     internal State<OpenVsxSortBy> OpenVsxSortByState => openVsxSortBy;
     internal State<IReadOnlyList<OpenVsxExtensionSummary>> OpenVsxSearchResultsState => openVsxSearchResults;
-    internal State<int> OpenVsxTotalSizeState => openVsxTotalSize;
+    internal State<int?> OpenVsxNextOffsetState => openVsxNextOffset;
     internal State<int> OpenVsxOffsetState => openVsxOffset;
     internal State<bool> OpenVsxSearchingState => openVsxSearching;
     internal State<bool> OpenVsxHasSearchedState => openVsxHasSearched;
@@ -78,7 +78,8 @@ public sealed partial class Workbench
     internal State<ExtensionCatalogSnapshot> ExtensionCatalogState => extensionCatalog;
     internal string OpenVsxHostTargetPlatform => extensions.Manager.HostEnvironment.TargetPlatform;
 
-    internal bool IsInstalledExtensionTrusted(InstalledExtensionDescriptor ext) => extensions.IsTrusted(ext);
+    internal bool IsInstalledExtensionReady(InstalledExtensionDescriptor ext) =>
+        ext.IsLanguagePack ? ext.IsEnabled : extensions.IsTrusted(ext);
 
     // ---- Public reflection-free properties ----
 
@@ -162,6 +163,7 @@ public sealed partial class Workbench
         }
 
         string normalizedQuery = query ?? string.Empty;
+        var (mode, terms, _) = ParseExtensionSearchQuery(normalizedQuery);
 
         try
         {
@@ -177,13 +179,9 @@ public sealed partial class Workbench
             }, linkedCts.Token).ConfigureAwait(false);
 
             OpenVsxRegistryClient client = ResolveOpenVsxClient();
-            var result = await client.SearchAsync(
-                normalizedQuery,
-                sortBy,
-                size,
-                clampedOffset,
-                targetPlatform: null,
-                ct: linkedCts.Token).ConfigureAwait(false);
+            var result = mode == ExtensionSidebarFilterMode.LanguagePacks
+                ? await client.SearchWorkbenchLanguagePacksAsync(terms, sortBy, size, clampedOffset, linkedCts.Token).ConfigureAwait(false)
+                : await client.SearchAsync(terms, sortBy, size, clampedOffset, ct: linkedCts.Token).ConfigureAwait(false);
 
             if (linkedCts.IsCancellationRequested ||
                 Volatile.Read(ref openVsxDetached) != 0 ||
@@ -199,7 +197,7 @@ public sealed partial class Workbench
                     return;
 
                 openVsxSearchResults.Value = result.Extensions;
-                openVsxTotalSize.Value = result.TotalSize;
+                openVsxNextOffset.Value = result.NextOffset;
                 openVsxOffset.Value = result.Offset;
                 openVsxSearching.Value = false;
                 openVsxHasSearched.Value = true;
@@ -251,7 +249,8 @@ public sealed partial class Workbench
     public async Task<OpenVsxExtensionDetail?> SelectOpenVsxExtensionAsync(
         string ns,
         string name,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? version = null)
     {
         EnsureOpenVsxLifecycleHooked();
         ct.ThrowIfCancellationRequested();
@@ -295,9 +294,13 @@ public sealed partial class Workbench
             var detail = await client.GetExtensionAsync(
                 trimmedNs,
                 trimmedName,
-                version: null,
+                version: version,
                 targetPlatform: null,
                 ct: linkedCts.Token).ConfigureAwait(false);
+
+            if (detail is not null && (!string.Equals(detail.ExtensionId, targetId, StringComparison.OrdinalIgnoreCase) ||
+                (version is not null && !string.Equals(detail.Version, version, StringComparison.Ordinal))))
+                throw new OpenVsxRegistryException("The registry response did not match the selected extension or version.");
 
             string? readme = null;
             if (detail is not null && !string.IsNullOrWhiteSpace(detail.ReadmeUrl))
@@ -402,7 +405,8 @@ public sealed partial class Workbench
         string ns,
         string name,
         string? version = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool requireWorkbenchLanguagePack = false)
     {
         EnsureOpenVsxLifecycleHooked();
         ct.ThrowIfCancellationRequested();
@@ -450,6 +454,20 @@ public sealed partial class Workbench
                     Snapshot: extensions.Manager.GetSnapshot());
             }
 
+            if (!string.Equals(detail.ExtensionId, extensionId, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrWhiteSpace(version) && !string.Equals(version.Trim(), "latest", StringComparison.OrdinalIgnoreCase) &&
+                 !string.Equals(detail.Version, version.Trim(), StringComparison.Ordinal)))
+            {
+                var message = "The registry response did not match the selected extension or version.";
+                await ReportOpenVsxErrorOnUiAsync(message).ConfigureAwait(false);
+                return new(false, VsixFailureCode.VsixManifestMismatch, message, null, extensions.Manager.GetSnapshot());
+            }
+
+            // A filtered/marked storefront entry must never silently become an ordinary extension.
+            requireWorkbenchLanguagePack |= detail.AdvertisesWorkbenchLanguagePack;
+            if (requireWorkbenchLanguagePack)
+                hostPlatform = ExtensionTargetPlatform.Universal;
+
             var resolution = client.ResolveTargetPlatformDownload(detail, hostPlatform);
             if (!resolution.IsCompatible)
             {
@@ -478,7 +496,9 @@ public sealed partial class Workbench
                         resolution.SelectedPlatform,
                         ct).ConfigureAwait(false);
 
-                    if (platformDetail is not null)
+                    if (platformDetail is not null &&
+                        string.Equals(platformDetail.ExtensionId, extensionId, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(platformDetail.Version, detail.Version, StringComparison.Ordinal))
                     {
                         var platformResolution = client.ResolveTargetPlatformDownload(platformDetail, hostPlatform);
                         if (platformResolution.IsCompatible && !string.IsNullOrWhiteSpace(platformResolution.Sha256Url))
@@ -527,33 +547,30 @@ public sealed partial class Workbench
             downloadedVsixPath = download.LocalVsixPath;
             await SetInstallingStatusOnUiAsync(extensionId, "安装中…", ct).ConfigureAwait(false);
 
-            // Guard against registry/package substitution before installing.
-            var inspected = await extensions.Manager.InspectVsixAsync(downloadedVsixPath, ct).ConfigureAwait(false);
-            if (inspected.Succeeded && inspected.Manifest is not null &&
-                !string.Equals(inspected.Manifest.ExtensionId, detail.ExtensionId, StringComparison.OrdinalIgnoreCase))
-            {
-                var mismatchMsg = $"下载的 VSIX 清单 ID（{inspected.Manifest.ExtensionId}）与请求的 Open VSX 扩展（{detail.ExtensionId}）不匹配。";
-                await ReportOpenVsxErrorOnUiAsync(mismatchMsg).ConfigureAwait(false);
-                return new VsixOperationResult(
-                    Succeeded: false,
-                    FailureCode: VsixFailureCode.ExtensionIdMismatch,
-                    FailureMessage: mismatchMsg,
-                    Extension: extensions.Manager.GetSnapshot().FindExtension(detail.ExtensionId),
-                    Snapshot: extensions.Manager.GetSnapshot());
-            }
-
-            // Ensure profile state is hydrated if an existing profile on disk hasn't been loaded yet.
+            // Pass the download expectations into the manager. They are checked against the
+            // exact isolated archive that is later extracted, not a separate preflight read.
             var currentSnapshot = extensions.Manager.GetSnapshot();
             if (currentSnapshot.CatalogVersion == 0 && File.Exists(Path.Combine(ProfileDirectory, "state.json")))
                 currentSnapshot = await extensions.InitializeAsync(ct).ConfigureAwait(false);
 
-            var existing = currentSnapshot.FindExtension(detail.ExtensionId);
-
-            // Reuse existing Workbench InstallVsixAsync / UpgradeExtensionAsync so default-disabled
-            // explicit-trust security, rollback retention, schema sync, and command sync remain unified.
-            VsixOperationResult opResult = existing is not null
-                ? await UpgradeExtensionAsync(existing.ExtensionId, downloadedVsixPath, ct).ConfigureAwait(false)
-                : await InstallVsixAsync(downloadedVsixPath, ct).ConfigureAwait(false);
+            var existing = currentSnapshot.FindExtension(extensionId);
+            var installOptions = new VsixInstallOptions
+            {
+                ExpectedExtensionId = extensionId,
+                ExpectedVersion = detail.Version,
+                ExpectedPackageSha256 = download.ActualSha256,
+                RequireWorkbenchLanguagePack = requireWorkbenchLanguagePack || detail.AdvertisesWorkbenchLanguagePack || existing?.IsLanguagePack == true,
+            };
+            var opResult = existing is not null
+                ? await extensions.UpgradeAsync(existing.ExtensionId, downloadedVsixPath, ct, installOptions).ConfigureAwait(false)
+                : await extensions.InstallLocalVsixAsync(downloadedVsixPath, ct, installOptions).ConfigureAwait(false);
+            await ApplyOpenVsxUiUpdateAsync(() =>
+            {
+                if (existing is not null)
+                    ApplyUpgradeResultOnUi(opResult);
+                else
+                    ApplyInstallResultOnUi(opResult);
+            }, CancellationToken.None).ConfigureAwait(false);
 
             if (opResult.Succeeded)
             {
@@ -724,37 +741,61 @@ public sealed partial class Workbench
 
     // ---- Internal UI interaction callbacks (called from OpenVsxMarketplaceView) ----
 
+    private static bool IsMarketplaceSearchMode(ExtensionSidebarFilterMode mode) =>
+        mode is ExtensionSidebarFilterMode.MarketplaceSearch or ExtensionSidebarFilterMode.LanguagePacks;
+
+    private void ResetOpenVsxSearchPageOnUi()
+    {
+        CancelPendingOpenVsxSearchOnUi();
+        openVsxSearchResults.Value = [];
+        openVsxNextOffset.Value = null;
+        openVsxOffset.Value = 0;
+        openVsxHasSearched.Value = false;
+        openVsxError.Value = null;
+    }
+
+    // Supersedes any debounced or in-flight search without clearing what is on screen.
+    private void CancelPendingOpenVsxSearchOnUi()
+    {
+        lock (openVsxSync)
+        {
+            Volatile.Write(ref latestOpenVsxSearchSequence, Interlocked.Increment(ref openVsxSearchSequence));
+            CancelAndDisposeOpenVsxCtsLocked(ref openVsxSearchDebounceCts);
+            CancelAndDisposeOpenVsxCtsLocked(ref activeOpenVsxSearchCts);
+        }
+        openVsxSearching.Value = false;
+    }
+
     internal void SetOpenVsxSearchQueryFromUi(string text)
     {
         EnsureOpenVsxLifecycleHooked();
         var next = text ?? string.Empty;
+        var (previousMode, _, _) = ParseExtensionSearchQuery(openVsxSearchQuery.Peek());
         openVsxSearchQuery.Value = next;
 
-        var (mode, cleanQuery, explicitSort) = ParseExtensionSearchQuery(next);
+        var (mode, _, explicitSort) = ParseExtensionSearchQuery(next);
         if (explicitSort is { } s)
             openVsxSortBy.Value = s;
+        else if (mode == ExtensionSidebarFilterMode.LanguagePacks && previousMode != mode)
+            openVsxSortBy.Value = OpenVsxSortBy.Relevance;
 
         extensionOutdatedFilterActive.Value = mode == ExtensionSidebarFilterMode.Outdated;
 
-        CancellationTokenSource debounceCts;
+        // Keep the current page visible while refining a query in the same mode; the debounced search replaces
+        // it. Clearing on every keystroke made the list flash empty and re-render once per key.
+        if (mode != previousMode || !IsMarketplaceSearchMode(mode))
+            ResetOpenVsxSearchPageOnUi();
+        else
+            CancelPendingOpenVsxSearchOnUi();
+        CancellationToken debounceToken;
         lock (openVsxSync)
         {
-            CancelAndDisposeOpenVsxCtsLocked(ref openVsxSearchDebounceCts);
             if (Volatile.Read(ref openVsxDetached) != 0 || !WindowScope.IsActive)
                 return;
-            if (mode != ExtensionSidebarFilterMode.MarketplaceSearch)
-            {
-                if (mode == ExtensionSidebarFilterMode.Default)
-                {
-                    openVsxSearchResults.Value = Array.Empty<OpenVsxExtensionSummary>();
-                    openVsxTotalSize.Value = 0;
-                    openVsxOffset.Value = 0;
-                    openVsxHasSearched.Value = false;
-                    openVsxError.Value = null;
-                }
+            if (!IsMarketplaceSearchMode(mode))
                 return;
-            }
-            debounceCts = CancellationTokenSource.CreateLinkedTokenSource(WindowScope.LifetimeToken);
+            var debounceCts = CancellationTokenSource.CreateLinkedTokenSource(WindowScope.LifetimeToken);
+            debounceToken = debounceCts.Token;
             openVsxSearchDebounceCts = debounceCts;
         }
 
@@ -767,10 +808,10 @@ public sealed partial class Workbench
             {
                 try
                 {
-                    await Task.Delay(OpenVsxSearchDebounceMs, debounceCts.Token).ConfigureAwait(false);
-                    if (debounceCts.IsCancellationRequested || Volatile.Read(ref openVsxDetached) != 0)
+                    await Task.Delay(OpenVsxSearchDebounceMs, debounceToken).ConfigureAwait(false);
+                    if (debounceToken.IsCancellationRequested || Volatile.Read(ref openVsxDetached) != 0)
                         return;
-                    await SearchOpenVsxAsync(cleanQuery, capturedSort, size: 20, offset: 0, ct: WindowScope.LifetimeToken)
+                    await SearchOpenVsxAsync(next, capturedSort, size: 20, offset: 0, ct: WindowScope.LifetimeToken)
                         .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
@@ -784,7 +825,7 @@ public sealed partial class Workbench
     {
         EnsureOpenVsxLifecycleHooked();
         var raw = queryOverride ?? openVsxSearchQuery.Peek();
-        var (mode, cleanQuery, explicitSort) = ParseExtensionSearchQuery(raw);
+        var (mode, _, explicitSort) = ParseExtensionSearchQuery(raw);
         if (mode is ExtensionSidebarFilterMode.Installed or ExtensionSidebarFilterMode.Enabled or ExtensionSidebarFilterMode.Disabled)
             return;
         if (mode == ExtensionSidebarFilterMode.Outdated)
@@ -794,7 +835,7 @@ public sealed partial class Workbench
             return;
         }
 
-        var query = mode == ExtensionSidebarFilterMode.MarketplaceSearch ? cleanQuery : string.Empty;
+        var query = IsMarketplaceSearchMode(mode) ? raw : string.Empty;
         var sort = sortOverride ?? explicitSort ?? openVsxSortBy.Peek();
 
         Tasks.Run(
@@ -850,12 +891,18 @@ public sealed partial class Workbench
         OpenMarketplaceExtensionDetailOnUi(summary);
     }
 
-    internal void TriggerInstallFromOpenVsxUi(string ns, string name, string? version = null)
+    internal void TriggerInstallFromOpenVsxUi(string ns, string name, string? version = null, bool requireWorkbenchLanguagePack = false)
     {
         EnsureOpenVsxLifecycleHooked();
         var extId = $"{ns.Trim()}.{name.Trim()}";
         if (openVsxInstallingStatus.Peek().ContainsKey(extId))
             return;
+
+        var selectedSummary = extensionDetailSummary.Peek();
+        var selectedDetail = openVsxSelectedDetail.Peek();
+        bool requirePack = requireWorkbenchLanguagePack || extensionCatalog.Peek().FindExtension(extId)?.IsLanguagePack == true ||
+            (selectedSummary?.AdvertisesWorkbenchLanguagePack == true && string.Equals(selectedSummary.ExtensionId, extId, StringComparison.OrdinalIgnoreCase)) ||
+            (selectedDetail?.AdvertisesWorkbenchLanguagePack == true && string.Equals(selectedDetail.ExtensionId, extId, StringComparison.OrdinalIgnoreCase));
 
         Tasks.Run(
             DiagnosticCategories.ExtensionHost,
@@ -864,7 +911,7 @@ public sealed partial class Workbench
             {
                 try
                 {
-                    await InstallExtensionFromOpenVsxAsync(ns, name, version, ct).ConfigureAwait(false);
+                    await InstallExtensionFromOpenVsxAsync(ns, name, version, ct, requirePack).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -873,9 +920,17 @@ public sealed partial class Workbench
             epoch: WindowEpoch);
     }
 
-    internal void OpenTrustPromptForInstalledExtensionOnUi(InstalledExtensionDescriptor ext)
+    internal void RequestEnableInstalledExtensionOnUi(InstalledExtensionDescriptor ext)
     {
         ArgumentNullException.ThrowIfNull(ext);
+        if (ext.IsLanguagePack)
+        {
+            // Enabling translations is not a grant of extension execution trust. The exact
+            // installed digest is checked by the manager under its state lock.
+            RunExtensionAction(() => extensions.EnableLanguagePackAsync(ext.ExtensionId, ext.PackageSha256),
+                ApplyEnableResultOnUi);
+            return;
+        }
         trustPrompt.Value = ext;
     }
 

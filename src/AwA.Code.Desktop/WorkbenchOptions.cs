@@ -3,6 +3,7 @@ using AwA.Code.Core;
 using AwA.Code.Core.Configuration;
 using AwA.Code.Core.Extensions;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Localization;
 using AwA.Code.Core.Updates;
 
 namespace AwA.Code.Desktop;
@@ -38,6 +39,8 @@ public sealed record WorkbenchOptions
     /// </summary>
     public bool RestorePreviousWorkspaceOnStartup { get; init; }
     public string? ProfileDirectory { get; init; }
+    public string? DisplayLocaleOverride { get; init; }
+    internal bool InvalidDisplayLocaleArgument { get; init; }
     public string? ExtensionHostDirectory { get; init; }
     public bool DisableExtensionHost { get; init; }
     public string? InitialSidebarView { get; init; }
@@ -61,10 +64,9 @@ public sealed record WorkbenchOptions
     /// </summary>
     public bool EnableWorkspaceTrustStartupPrompt { get; init; }
     /// <summary>
-    /// Enables automatic first-run onboarding modal offering one-click configuration import from
-    /// detected VS Code, Cursor, Windsurf, Trae, Antigravity, Kiro, or other compatible editors.
+    /// Enables full-window first-run setup, including optional configuration import from compatible editors.
     /// Defaults to <see langword="false"/> for headless tests and <see langword="true"/> for desktop CLI
-    /// launches via <see cref="FromArgs"/> unless <c>--no-first-run-import</c> or
+    /// launches via <see cref="FromArgs"/> unless <c>--no-first-run</c>, <c>--no-first-run-import</c>, or
     /// <c>AWACODE_DISABLE_FIRST_RUN_IMPORT=1</c> is set.
     /// </summary>
     public bool EnableFirstRunImportPrompt { get; init; }
@@ -107,6 +109,8 @@ public sealed record WorkbenchOptions
         bool forceNewWindow = false;
         bool gotoMode = false;
         bool endOfOptions = false;
+        string? displayLocale = null;
+        bool invalidDisplayLocale = false;
         string? profileDir = Environment.GetEnvironmentVariable("AWACODE_PROFILE_DIR");
         string? extHostDir = Environment.GetEnvironmentVariable("AWACODE_EXTHOST_DIR");
         string? initialView = Environment.GetEnvironmentVariable("AWACODE_INITIAL_VIEW");
@@ -155,6 +159,15 @@ public sealed record WorkbenchOptions
             {
                 continue;
             }
+            else if (!endOfOptions && (arg == "--locale" || arg.StartsWith("--locale=", StringComparison.Ordinal)))
+            {
+                string? value = arg != "--locale" ? arg["--locale=".Length..] :
+                    i + 1 < args.Length && !args[i + 1].StartsWith('-') ? args[++i] : null;
+                if (UiLocaleResolver.TryNormalizeSelection(value, out var locale))
+                    displayLocale = locale;
+                else
+                    invalidDisplayLocale = true;
+            }
             else if (!endOfOptions && arg is "--profile" or "--user-data-dir" && i + 1 < args.Length)
             {
                 profileDir = args[++i];
@@ -199,7 +212,7 @@ public sealed record WorkbenchOptions
             {
                 disableTrustPrompt = true;
             }
-            else if (!endOfOptions && arg is "--no-first-run-import" or "--skip-import-prompt")
+            else if (!endOfOptions && arg is "--no-first-run" or "--no-first-run-import" or "--skip-import-prompt")
             {
                 disableFirstRunImport = true;
             }
@@ -270,6 +283,8 @@ public sealed record WorkbenchOptions
                 : Path.GetFullPath(profileDir),
             ExtensionHostDirectory = string.IsNullOrWhiteSpace(extHostDir) ? null : Path.GetFullPath(extHostDir),
             DisableExtensionHost = disableExtHost,
+            DisplayLocaleOverride = displayLocale,
+            InvalidDisplayLocaleArgument = invalidDisplayLocale,
             InitialSidebarView = string.IsNullOrWhiteSpace(initialView) ? null : initialView.Trim(),
             NodeExecutable = string.IsNullOrWhiteSpace(nodeExe) ? null : nodeExe.Trim(),
             IsWorkspaceTrusted = isWorkspaceTrusted,
@@ -302,6 +317,9 @@ public sealed record WorkbenchOptions
               -v, --version                  Print version information.
               -h, --help                     Print usage.
               --user-data-dir <dir>          Specify the profile directory.
+              --locale <auto|language-tag>   Override the display language for this launch.
+              --no-first-run                 Skip first-run setup (also accepts --no-first-run-import).
+              --export-language-pack-source  Print the English source catalog for community language packs.
               --view <id>                    Initial view (files, search, changes, debug, testing, extensions, settings-modal).
               --trust-workspace              Mark the opened workspace as trusted.
               --no-ext-host                  Disable the external extension host.

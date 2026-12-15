@@ -547,6 +547,7 @@ public sealed class Wave27TopMenuAndMultiWindowTests : IDisposable
         {
             InitialPath = initialPath,
             ProfileDirectory = profileDir,
+            DisplayLocaleOverride = "zh-CN",
             DisableExtensionHost = true,
             DisableConfigurationWatching = true,
             IsWorkspaceTrusted = true,

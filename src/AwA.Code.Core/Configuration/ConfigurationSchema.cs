@@ -175,7 +175,8 @@ public static class ConfigurationSchemaParser
     public static ParsedExtensionConfiguration ParseExtensionManifest(
         string ownerId,
         JsonElement manifestRoot,
-        long ownerGeneration = 0)
+        long ownerGeneration = 0,
+        Func<string?, string?>? localizeDisplayText = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(ownerId);
         if (manifestRoot.ValueKind != JsonValueKind.Object ||
@@ -187,7 +188,7 @@ public static class ConfigurationSchemaParser
 
         var definitions = new List<SettingDefinition>();
         if (contributes.TryGetProperty("configuration", out var configurationElement))
-            ParseConfigurationElement(ownerId, configurationElement, ownerGeneration, definitions);
+            ParseConfigurationElement(ownerId, configurationElement, ownerGeneration, definitions, localizeDisplayText);
 
         var defaultOverrides = new List<ConfigurationDefaultOverride>();
         if (contributes.TryGetProperty("configurationDefaults", out var defaultsElement))
@@ -246,18 +247,19 @@ public static class ConfigurationSchemaParser
         string ownerId,
         JsonElement element,
         long ownerGeneration,
-        List<SettingDefinition> output)
+        List<SettingDefinition> output,
+        Func<string?, string?>? localizeDisplayText = null)
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            ParseConfigurationSection(ownerId, element, ownerGeneration, output);
+            ParseConfigurationSection(ownerId, element, ownerGeneration, output, localizeDisplayText);
         }
         else if (element.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in element.EnumerateArray())
             {
                 if (item.ValueKind == JsonValueKind.Object)
-                    ParseConfigurationSection(ownerId, item, ownerGeneration, output);
+                    ParseConfigurationSection(ownerId, item, ownerGeneration, output, localizeDisplayText);
             }
         }
     }
@@ -266,7 +268,8 @@ public static class ConfigurationSchemaParser
         string ownerId,
         JsonElement section,
         long ownerGeneration,
-        List<SettingDefinition> output)
+        List<SettingDefinition> output,
+        Func<string?, string?>? localizeDisplayText)
     {
         if (!section.TryGetProperty("properties", out var properties) || properties.ValueKind != JsonValueKind.Object)
             return;
@@ -289,7 +292,11 @@ public static class ConfigurationSchemaParser
                                    restart.ValueKind == JsonValueKind.True;
             string? description = schema.TryGetProperty("description", out var desc) && desc.ValueKind == JsonValueKind.String
                 ? desc.GetString()
-                : null;
+                : schema.TryGetProperty("markdownDescription", out var markdown) && markdown.ValueKind == JsonValueKind.String
+                    ? markdown.GetString()
+                    : null;
+            if (localizeDisplayText is not null)
+                description = localizeDisplayText(description);
 
             double? minimum = schema.TryGetProperty("minimum", out var minEl) && minEl.ValueKind == JsonValueKind.Number && minEl.TryGetDouble(out var minVal)
                 ? minVal

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.Extensions;
 
@@ -54,7 +55,7 @@ internal sealed record StagedVsixExtraction(
     string? ResolvedMainEntryPath,
     string? ResolvedBrowserEntryPath);
 
-internal static class VsixPackageInspector
+internal static partial class VsixPackageInspector
 {
     private const int PosixFileTypeMask = 0xF000;
     private const int PosixRegularFile = 0x8000;
@@ -299,21 +300,9 @@ internal static class VsixPackageInspector
                     CopyBufferSize,
                     FileOptions.Asynchronous);
 
-                long entryBytes = 0;
                 int read;
                 while ((read = await entryStream.ReadAsync(buffer, cancellation).ConfigureAwait(false)) > 0)
                 {
-                    entryBytes += read;
-                    if (entryBytes > limits.MaxEntryUncompressedBytes)
-                    {
-                        await outputStream.DisposeAsync().ConfigureAwait(false);
-                        SafeDeleteDirectory(stagingDir);
-                        return (
-                            null,
-                            VsixFailureCode.EntryTooLarge,
-                            $"Archive entry '{item.NormalizedPath}' exceeds uncompressed size limit ({limits.MaxEntryUncompressedBytes} bytes).");
-                    }
-
                     totalExtracted += read;
                     if (totalExtracted > limits.MaxTotalUncompressedBytes)
                     {
@@ -326,6 +315,15 @@ internal static class VsixPackageInspector
                     }
 
                     await outputStream.WriteAsync(buffer.AsMemory(0, read), cancellation).ConfigureAwait(false);
+                }
+
+                // Native helpers in platform VSIX packages must remain executable. Never copy
+                // privileged mode bits or broaden read/write permissions from a ZIP entry.
+                if (!OperatingSystem.IsWindows() &&
+                    ((item.Entry.ExternalAttributes >> 16) & (int)UnixFileMode.UserExecute) != 0)
+                {
+                    var mode = File.GetUnixFileMode(outputStream.SafeFileHandle);
+                    File.SetUnixFileMode(outputStream.SafeFileHandle, mode | UnixFileMode.UserExecute);
                 }
 
                 var extractedInfo = new FileInfo(destinationPath);
@@ -502,7 +500,6 @@ internal static class VsixPackageInspector
         var allDirPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         int entryCount = 0;
-        long headerTotalBytes = 0;
         long actualTotalBytes = 0;
         var scratchBuffer = verifyDecompressedBytes ? new byte[CopyBufferSize] : null;
 
@@ -614,25 +611,12 @@ internal static class VsixPackageInspector
                     fileEntries);
             }
 
-            if (entry.Length < 0 || entry.Length > limits.MaxEntryUncompressedBytes)
+            if (entry.Length < 0)
             {
                 return new ArchiveScanResult(
                     false,
-                    VsixFailureCode.EntryTooLarge,
-                    $"Archive entry '{normalized}' declared size ({entry.Length} bytes) exceeds limit ({limits.MaxEntryUncompressedBytes} bytes).",
-                    entryCount,
-                    0,
-                    [],
-                    fileEntries);
-            }
-
-            headerTotalBytes += entry.Length;
-            if (headerTotalBytes > limits.MaxTotalUncompressedBytes)
-            {
-                return new ArchiveScanResult(
-                    false,
-                    VsixFailureCode.TotalUncompressedSizeExceeded,
-                    $"Archive total declared uncompressed size ({headerTotalBytes} bytes) exceeds limit ({limits.MaxTotalUncompressedBytes} bytes).",
+                    VsixFailureCode.InvalidArchive,
+                    $"Archive entry '{normalized}' has an invalid declared size ({entry.Length} bytes).",
                     entryCount,
                     0,
                     [],
@@ -642,23 +626,9 @@ internal static class VsixPackageInspector
             if (verifyDecompressedBytes)
             {
                 await using var entryStream = entry.Open();
-                long entryActual = 0;
                 int read;
                 while ((read = await entryStream.ReadAsync(scratchBuffer!, cancellation).ConfigureAwait(false)) > 0)
                 {
-                    entryActual += read;
-                    if (entryActual > limits.MaxEntryUncompressedBytes)
-                    {
-                        return new ArchiveScanResult(
-                            false,
-                            VsixFailureCode.EntryTooLarge,
-                            $"Archive entry '{normalized}' decompressed size exceeds limit ({limits.MaxEntryUncompressedBytes} bytes).",
-                            entryCount,
-                            0,
-                            [],
-                            fileEntries);
-                    }
-
                     actualTotalBytes += read;
                     if (actualTotalBytes > limits.MaxTotalUncompressedBytes)
                     {
@@ -682,7 +652,7 @@ internal static class VsixPackageInspector
             VsixFailureCode.None,
             null,
             entryCount,
-            verifyDecompressedBytes ? actualTotalBytes : headerTotalBytes,
+            actualTotalBytes,
             ordered,
             fileEntries);
     }
@@ -851,7 +821,29 @@ internal static class VsixPackageInspector
                 null);
         }
 
-        return ParsePackageJson(packageJsonBytes, vsixMeta, hasVsixManifest, fileEntries);
+        ManifestParseResult parsed;
+        try
+        {
+            parsed = ParsePackageJson(packageJsonBytes, vsixMeta, hasVsixManifest, fileEntries);
+        }
+        catch (InvalidOperationException)
+        {
+            // JsonDocument defers decoding string escapes until the first value access.
+            return new ManifestParseResult(false, VsixFailureCode.InvalidPackageManifest,
+                "Unable to read string values from extension/package.json.", null, null, null);
+        }
+        if (parsed.Manifest?.LanguagePack is not { } pack)
+            return parsed;
+        if (!string.Equals(packageManifestPath, "extension/package.json", StringComparison.Ordinal))
+            return InvalidLanguagePack("Language packs must use extension/package.json as their manifest.");
+        var entry = fileEntries[$"extension/{pack.Path}"];
+        var bytes = await ReadEntryBoundedAsync(entry, WorkbenchLanguagePackFormat.MaxCatalogBytes, cancellation).ConfigureAwait(false);
+        if (bytes is null || !WorkbenchLanguagePackFormat.TryReadCatalog(bytes, out _))
+            return InvalidLanguagePack("The catalog must be a bounded UTF-8 JSON object with unique message keys and plain text values.");
+        return parsed with { Manifest = parsed.Manifest with { LanguagePack = pack with
+        {
+            CatalogSha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
+        } } };
     }
 
     private static bool TryParseVsixManifestXml(
@@ -1311,6 +1303,9 @@ internal static class VsixPackageInspector
                     if (!TryReadOptionalIcon(containerEl, out var icon, out var iconLight, out var iconDark, out var iconErr))
                         return new ContributesParseResult(false, VsixFailureCode.InvalidPackageManifest, iconErr, null);
 
+                    if (!TryReadOptionalNullableStringStrict(containerEl, "when", out var containerWhen, out var whenError))
+                        return new ContributesParseResult(false, VsixFailureCode.InvalidPackageManifest, whenError, null);
+
                     var iconPath = icon ?? iconDark ?? iconLight;
                     viewContainers.Add(new ExtensionViewContainerContribution(
                         Location: location,
@@ -1318,7 +1313,10 @@ internal static class VsixPackageInspector
                         Title: containerTitle,
                         IconPath: iconPath,
                         ExtensionId: extensionId,
-                        DeclarationOrder: containerOrder++));
+                        DeclarationOrder: containerOrder++,
+                        When: containerWhen,
+                        IconLight: iconLight,
+                        IconDark: iconDark));
                 }
             }
         }
@@ -1362,6 +1360,9 @@ internal static class VsixPackageInspector
                     if (!TryReadOptionalNullableStringStrict(viewEl, "visibility", out var visibility, out var visErr))
                         return new ContributesParseResult(false, VsixFailureCode.InvalidPackageManifest, visErr, null);
 
+                    if (!TryReadOptionalNullableStringStrict(viewEl, "type", out var viewType, out var typeError))
+                        return new ContributesParseResult(false, VsixFailureCode.InvalidPackageManifest, typeError, null);
+
                     views.Add(new ExtensionViewContribution(
                         Location: location,
                         Id: viewId,
@@ -1371,7 +1372,13 @@ internal static class VsixPackageInspector
                         IconPath: icon ?? iconDark ?? iconLight,
                         Visibility: visibility,
                         ExtensionId: extensionId,
-                        DeclarationOrder: viewOrder++));
+                        DeclarationOrder: viewOrder++,
+                        Kind: viewType switch
+                        {
+                            null or "tree" => ExtensionViewKind.Tree,
+                            "webview" => ExtensionViewKind.Webview,
+                            _ => ExtensionViewKind.Unsupported,
+                        }));
                 }
             }
         }
@@ -1766,6 +1773,9 @@ internal static class VsixPackageInspector
             string? displayName = TryReadOptionalString(root, "displayName");
             string? description = TryReadOptionalString(root, "description");
 
+            if (!TryReadLanguagePackDeclaration(root, targetPlatform, fileEntries, out var languagePack, out var languagePackError))
+                return InvalidLanguagePack(languagePackError!);
+
             if (!TryReadOptionalStringStrict(root, "main", out var mainRaw, out var mainTypeError))
                 return new ManifestParseResult(false, VsixFailureCode.InvalidPackageManifest, mainTypeError, null, null, null);
 
@@ -1844,7 +1854,8 @@ internal static class VsixPackageInspector
                 Submenus: parsedContributes.Submenus,
                 ViewContainers: parsedContributes.ViewContainers,
                 Views: parsedContributes.Views,
-                LanguageServers: parsedContributes.LanguageServers);
+                LanguageServers: parsedContributes.LanguageServers,
+                LanguagePack: languagePack);
 
             return new ManifestParseResult(true, VsixFailureCode.None, null, manifest, resolvedRelMain, resolvedRelBrowser);
         }

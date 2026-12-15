@@ -412,6 +412,56 @@ public sealed class VsCodeLatestUiPolishTests : IDisposable
             await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
         });
 
+    [Fact]
+    public Task RoundedFrame_ModalBackdrop_KeepsTransparentWindowCorners() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            // The transparent rounded frame is only used off Windows (Windows relies on DWM rounding).
+            if (OperatingSystem.IsWindows())
+                return;
+
+            var (profileDir, wsDir) = CreateWorkspace("rounded-frame-modal-corners");
+            var vsCodeDir = Path.Combine(tempRoot.FullName, "rounded-frame-modal-corners", "vscode-user");
+            WriteFile(vsCodeDir, "settings.json", "{ \"editor.fontSize\": 15 }\n");
+
+            using var host = new ArcTestHost(1024, 640);
+            var shell = new Workbench(new WorkbenchOptions
+            {
+                InitialPath = wsDir,
+                ProfileDirectory = profileDir,
+                DisableExtensionHost = true,
+                DisableConfigurationWatching = true,
+                IsWorkspaceTrusted = true,
+                UseCustomWindowChrome = true,
+                UseMacWindowControlsOverride = true,
+                ShowResizeGripsOverride = false,
+            });
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+
+            var root = host.FindAll(e => e.Classes.Contains("wb-root")).First();
+            Assert.Contains("wb-frame-rounded", root.Classes);
+
+            shell.OpenVsCodeImportDialogOnUi(vsCodeDir);
+            await ui.WaitUntilAsync(host, () => shell.IsVsCodeImportDialogOpenOnUi && !shell.VsCodeImportBusyState.Peek());
+            await ui.DrainUiAsync(host, shell);
+            Assert.Single(host.FindAllBySlot("vscode-import-backdrop"));
+
+            using var bmp = host.RenderBitmap(Color.Transparent);
+            int w = bmp.Width - 1, h = bmp.Height - 1;
+            Assert.Equal(0f, bmp.GetPixel(0, 0).A);
+            Assert.Equal(0f, bmp.GetPixel(w, 0).A);
+            Assert.Equal(0f, bmp.GetPixel(0, h).A);
+            Assert.Equal(0f, bmp.GetPixel(w, h).A);
+            // The scrim itself still covers the window edges just inside the rounded corners.
+            Assert.True(bmp.GetPixel(bmp.Width / 2, 0).A > 0.99f);
+            Assert.True(bmp.GetPixel(0, bmp.Height / 2).A > 0.99f);
+
+            Assert.Empty(host.Diagnostics);
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
     private static string ReadEmbeddedWorkbenchCss()
     {
         using var stream = typeof(Workbench).Assembly.GetManifestResourceStream("Workbench.css");

@@ -319,6 +319,8 @@ function buildInfoPlist(version) {
 <dict>
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
+  <key>CFBundleLocalizations</key>
+  <array><string>en</string><string>zh-Hans</string></array>
   <key>CFBundleDisplayName</key>
   <string>AwA Code</string>
   <key>CFBundleExecutable</key>

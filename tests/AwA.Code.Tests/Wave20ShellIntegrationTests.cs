@@ -74,6 +74,7 @@ public sealed class Wave20ShellIntegrationTests : IDisposable
 
             // Non-Markdown (.cs) tab does NOT show the Markdown preview toolbar button.
             Assert.Empty(host.FindAllBySlot("tabstrip-markdown-preview"));
+            Assert.Empty(host.FindAllBySlot("tabstrip-markdown-preview-in-place"));
 
             // Open README.md -> TabStrip immediately exposes `tabstrip-markdown-preview` button!
             var mdUri = new Uri(Path.GetFullPath(mdPath));
@@ -121,12 +122,49 @@ public sealed class Wave20ShellIntegrationTests : IDisposable
             Assert.Contains("Updated live paragraph content from editor buffer!", updatedBodyText, StringComparison.Ordinal);
             Assert.DoesNotContain("Original detail body.", updatedBodyText, StringComparison.Ordinal);
 
-            // Executing `markdown.showPreview` switches cleanly to full-stage mode (IsSplitSide == false).
+            // The new toolbar action switches the current tab in place without hiding the tab strip.
+            var mdTab = shell.ActiveTabState.Peek()!;
+            var sourceEditor = mdTab.View;
+            var sourcePane = host.FindAllBySlot("editor-pane").Single(el => el.GetAttribute("data-editor-id") == mdTab.EditorId);
+            host.Click(Assert.Single(host.FindAllBySlot("tabstrip-markdown-preview-in-place")));
+            await ui.WaitUntilAsync(host, () => shell.MarkdownPreviewState.Peek() is { IsSplitSide: false });
+            await ui.DrainUiAsync(host, shell);
+            var inPlaceHost = Assert.Single(host.FindAllBySlot("markdown-preview-host"));
+            Assert.Equal("false", inPlaceHost.GetAttribute("data-split-side"));
+            Assert.Same(sourcePane.Parent, inPlaceHost.Parent);
+            Assert.Contains("wb-hidden", sourcePane.GetAttribute("class") ?? string.Empty);
+            Assert.Empty(host.FindAllBySlot("markdown-preview-header"));
+            Assert.True(Assert.Single(host.FindAllBySlot("editor-tab-strip")).GetBoundingClientRect().Height > 0);
+            Assert.Contains("Live Edited Heading", CollectText(inPlaceHost), StringComparison.Ordinal);
+            Assert.Same(mdTab, shell.ActiveTabState.Peek());
+
+            // Switching files restores the other file's editor; returning to Markdown shows its preview.
+            var csUri = new Uri(Path.GetFullPath(csPath));
+            await ui.PumpWhileWaitingAsync(host, shell.ShowDocumentFromExtensionCoreAsync(csUri, viewColumn: null, preserveFocus: false, selection: null, CancellationToken.None));
+            Assert.Empty(host.FindAllBySlot("markdown-preview-host"));
+            await ui.PumpWhileWaitingAsync(host, shell.ShowDocumentFromExtensionCoreAsync(mdUri, viewColumn: null, preserveFocus: false, selection: null, CancellationToken.None));
+            Assert.Single(host.FindAllBySlot("markdown-preview-host"));
+
+            host.Click(Assert.Single(host.FindAllBySlot("markdown-preview-return-to-source")));
+            await ui.DrainUiAsync(host, shell);
+            Assert.Empty(host.FindAllBySlot("markdown-preview-host"));
+            Assert.Same(mdTab, shell.ActiveTabState.Peek());
+            Assert.Same(sourceEditor, mdTab.View);
+            Assert.Contains("wb-pane", sourcePane.GetAttribute("class") ?? string.Empty);
+
+            // In-place preview replaces only one editor group, even when both show the same buffer.
+            await ui.PumpWhileWaitingAsync(host, shell.ExecuteCommandAsync("workbench.action.splitEditorRight"));
+            var splitTab = shell.ActiveTabState.Peek()!;
+            Assert.NotSame(mdTab, splitTab);
             await ui.PumpWhileWaitingAsync(host, shell.ExecuteCommandAsync("markdown.showPreview"));
             await ui.DrainUiAsync(host, shell);
             Assert.Equal("false", Assert.Single(host.FindAllBySlot("markdown-preview-host")).GetAttribute("data-split-side"));
+            Assert.Equal(2, host.FindAllBySlot("editor-tab-strip").Count(el => el.GetBoundingClientRect().Height > 0));
+            var otherGroupPane = host.FindAllBySlot("editor-pane").Single(el => el.GetAttribute("data-editor-id") == mdTab.EditorId);
+            Assert.True(otherGroupPane.GetBoundingClientRect().Width > 0);
+            Assert.Contains("wb-pane", otherGroupPane.GetAttribute("class") ?? string.Empty);
 
-            // Executing `markdown.showPreviewToSide` restores side-by-side split mode (IsSplitSide == true).
+            // The side-by-side command still switches back to the existing side preview.
             await ui.PumpWhileWaitingAsync(host, shell.ExecuteCommandAsync("markdown.showPreviewToSide"));
             await ui.DrainUiAsync(host, shell);
             Assert.Equal("true", Assert.Single(host.FindAllBySlot("markdown-preview-host")).GetAttribute("data-split-side"));

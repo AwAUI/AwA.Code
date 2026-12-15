@@ -883,6 +883,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             {
                 InitialPath = wsDir,
                 ProfileDirectory = profileDir,
+                DisplayLocaleOverride = "zh-CN",
                 IsWorkspaceTrusted = true,
                 DisableExtensionHost = true,
                 DisableConfigurationWatching = true,
@@ -1151,7 +1152,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             await ui.DrainUiAsync(host, shell);
 
             var timelineEmpty = Assert.Single(host.FindAllBySlot("timeline-empty"));
-            Assert.Contains("暂无时间线记录", CollectText(timelineEmpty));
+            Assert.Contains(shell.L("timeline.empty"), CollectText(timelineEmpty));
 
             Assert.Empty(host.Diagnostics);
             host.Dispose();

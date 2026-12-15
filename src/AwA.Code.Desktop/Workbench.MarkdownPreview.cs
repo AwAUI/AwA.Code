@@ -78,6 +78,26 @@ public sealed partial class Workbench
                ext.Equals(".mkd", StringComparison.OrdinalIgnoreCase);
     }
 
+    private static bool IsMarkdownPreviewSource(EditorTab tab) =>
+        IsMarkdownFilePath(tab.Document.Path) ||
+        string.Equals(tab.Language, "markdown", StringComparison.OrdinalIgnoreCase);
+
+    private MarkdownPreviewSession? GetInPlaceMarkdownPreviewOnUi(EditorTab? tab) =>
+        tab is not null && !wrappedByExternalSettingsHarness && comparison.Value?.Tab != tab &&
+        MarkdownPreviewState.Value is { IsSplitSide: false } session && ReferenceEquals(session.SourceTab, tab)
+            ? session
+            : null;
+
+    private void ReturnFromMarkdownPreviewOnUi(EditorTab tab)
+    {
+        if (markdownPreview.Peek() is not { IsSplitSide: false } session || !ReferenceEquals(session.SourceTab, tab))
+            return;
+
+        CloseMarkdownPreviewOnUi();
+        if (!ReferenceEquals(current.Peek(), tab))
+            Activate(tab);
+    }
+
     /// <summary>
     /// Opens (or rebinds) the Live Markdown Preview for <paramref name="tab"/> (or the active Markdown tab).
     /// Must be invoked on the UI thread.
@@ -92,10 +112,11 @@ public sealed partial class Workbench
             return false;
 
         var filePath = target.Document.Path;
-        bool isMarkdown = IsMarkdownFilePath(filePath) ||
-                          string.Equals(target.Language, "markdown", StringComparison.OrdinalIgnoreCase);
-        if (!isMarkdown)
+        if (!IsMarkdownPreviewSource(target))
             return false;
+
+        if (!toSide && !ReferenceEquals(current.Peek(), target))
+            Activate(target);
 
         EnsureMarkdownPreviewCleanupRegistered();
         AttachMarkdownPreviewBufferListener(target.Session.Buffer);

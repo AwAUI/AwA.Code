@@ -59,9 +59,9 @@ internal static partial class ExtensionDetailEditorView
         var updatesMap = owner.OpenVsxAvailableUpdatesState.Value;
         var updateCandidates = owner.ExtensionUpdateCandidatesState.Value;
 
-        string displayName = detail?.DisplayName
+        string displayName = installed?.DisplayName
+            ?? detail?.DisplayName
             ?? summary?.DisplayName
-            ?? installed?.DisplayName
             ?? installed?.Name
             ?? (string.IsNullOrWhiteSpace(targetId) ? "扩展详情" : targetId);
 
@@ -177,14 +177,14 @@ internal static partial class ExtensionDetailEditorView
         string ns = detail?.Namespace ?? summary?.Namespace ?? installed?.Publisher ?? string.Empty;
         string name = detail?.Name ?? summary?.Name ?? installed?.Name ?? string.Empty;
         string version = installed?.Version ?? detail?.Version ?? summary?.Version ?? string.Empty;
-        string description = detail?.Description ?? summary?.Description ?? installed?.Manifest.Description ?? string.Empty;
+        string description = installed?.Manifest.Description ?? detail?.Description ?? summary?.Description ?? string.Empty;
         bool verified = detail?.Verified ?? summary?.Verified ?? false;
         bool preRelease = detail?.PreRelease ?? summary?.PreRelease ?? false;
         bool deprecated = detail?.Deprecated ?? summary?.Deprecated ?? false;
         long downloadCount = detail?.DownloadCount ?? summary?.DownloadCount ?? 0;
         double? rating = detail?.AverageRating ?? summary?.AverageRating;
         int? reviewCount = detail?.ReviewCount;
-        bool isTrusted = installed is not null && owner.IsInstalledExtensionTrusted(installed);
+        bool isTrusted = installed is not null && owner.IsInstalledExtensionReady(installed);
         installingMap.TryGetValue(targetId, out var installingStatus);
         updatesMap.TryGetValue(targetId, out var openVsxUpdate);
         updateCandidates.TryGetValue(targetId, out var unifiedUpdate);
@@ -207,6 +207,7 @@ internal static partial class ExtensionDetailEditorView
             reviewCount,
             cachedIcon,
             installed,
+            summary,
             isTrusted,
             installingStatus,
             detail,
@@ -268,6 +269,7 @@ internal static partial class ExtensionDetailEditorView
         int? reviewCount,
         CachedExtensionIcon? cachedIcon,
         InstalledExtensionDescriptor? installed,
+        OpenVsxExtensionSummary? summary,
         bool isTrusted,
         string? installingStatus,
         OpenVsxExtensionDetail? detail,
@@ -349,6 +351,10 @@ internal static partial class ExtensionDetailEditorView
         }
 
         // Action buttons bar
+        bool languagePackOffer = installed?.IsLanguagePack == true || summary?.AdvertisesWorkbenchLanguagePack == true ||
+            detail?.AdvertisesWorkbenchLanguagePack == true;
+        bool languagePackConflict = languagePackOffer && installed is { IsLanguagePack: false };
+
         var actionButtons = new NodeList();
         bool isInstalling = !string.IsNullOrWhiteSpace(installingStatus);
 
@@ -363,17 +369,18 @@ internal static partial class ExtensionDetailEditorView
             progressBtn.Attributes["type"] = "button";
             actionButtons.Add(progressBtn);
         }
-        else if (installed is not null)
+        // Never offer execution trust from a listing that the publisher advertises as data-only.
+        else if (installed is not null && !languagePackConflict)
         {
             if (!installed.IsEnabled || !isTrusted)
             {
                 var capturedExt = installed;
                 var trustBtn = Workbench.ActionButton(
-                    $"信任并启用 {installed.ExtensionId}",
+                    installed.IsLanguagePack ? owner.L("languagePack.enableNamed", installed.ExtensionId) : $"信任并启用 {installed.ExtensionId}",
                     "wb-ext-detail-btn wb-ext-detail-btn-primary",
-                    () => owner.OpenTrustPromptForInstalledExtensionOnUi(capturedExt),
-                    new Text(installed.IsEnabled ? "信任并启用" : "启用"));
-                trustBtn.Attributes["data-slot"] = "ext-detail-action-trust";
+                    () => owner.RequestEnableInstalledExtensionOnUi(capturedExt),
+                    new Text(installed.IsLanguagePack ? owner.L("languagePack.enable") : installed.IsEnabled ? "信任并启用" : "启用"));
+                trustBtn.Attributes["data-slot"] = installed.IsLanguagePack ? "enable-language-pack" : "ext-detail-action-trust";
                 actionButtons.Add(trustBtn);
             }
             else
@@ -442,16 +449,17 @@ internal static partial class ExtensionDetailEditorView
                 Workbench.Glyph(ArcIcons.Settings, 14));
             actionButtons.Add(settingsGear);
         }
-        else if (!string.IsNullOrWhiteSpace(ns) && !string.IsNullOrWhiteSpace(name))
+        else if (installed is null && !string.IsNullOrWhiteSpace(ns) && !string.IsNullOrWhiteSpace(name))
         {
             var capturedNs = ns;
             var capturedName = name;
-            var capturedVer = detail?.Version;
+            var capturedVer = languagePackOffer && summary?.AdvertisesWorkbenchLanguagePack == true
+                ? summary.Version : detail?.Version ?? summary?.Version;
             var installBtn = Workbench.ActionButton(
-                $"安装 {targetId}",
+                languagePackOffer ? owner.L("languagePack.marketplaceInstallNamed", targetId) : $"安装 {targetId}",
                 "wb-ext-detail-btn wb-ext-detail-btn-primary",
-                () => owner.TriggerInstallFromOpenVsxUi(capturedNs, capturedName, capturedVer),
-                new Text("安装"));
+                () => owner.TriggerInstallFromOpenVsxUi(capturedNs, capturedName, capturedVer, languagePackOffer),
+                new Text(languagePackOffer ? owner.L("languagePack.marketplaceInstall") : "安装"));
             installBtn.Attributes["data-slot"] = "ext-detail-action-install";
             actionButtons.Add(installBtn);
         }
@@ -465,6 +473,13 @@ internal static partial class ExtensionDetailEditorView
             infoChildren.Add(new Div { Class = "wb-ext-detail-meta-row", Children = metaChildren });
         if (!string.IsNullOrWhiteSpace(description))
             infoChildren.Add(new Text(description) { Class = "wb-ext-detail-desc" });
+        if (languagePackOffer)
+        {
+            var note = new Text(languagePackConflict ? owner.L("languagePack.marketplaceConflict") : installed?.Manifest.LanguagePack is { } pack
+                ? owner.L("languagePack.dataOnly", pack.Locale) : owner.L("languagePack.marketplacePending")) { Class = "wb-ext-detail-desc" };
+            note.Attributes["data-slot"] = "ext-detail-language-pack-note";
+            infoChildren.Add(note);
+        }
         if (actionButtons.Count > 0)
             infoChildren.Add(new Div { Class = "wb-ext-detail-actions", Children = actionButtons });
 

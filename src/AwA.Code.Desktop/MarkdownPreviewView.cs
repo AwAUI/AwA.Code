@@ -247,13 +247,12 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         var sourceText = owner.GetMarkdownPreviewSourceTextOnUi();
         var ast = GetOrParseAst(session.Revision, contentRevision, sourceText);
 
-        var header = BuildHeader(session, ast, activeAnchorSlug, palette);
-        var body = BuildBody(ast, palette, copiedCodeKey, activeAnchorSlug);
+        var body = BuildBody(ast, palette, copiedCodeKey, activeAnchorSlug, session.IsSplitSide);
 
         var root = new Div
         {
-            Style = $"display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;background-color:{palette.SurfaceBg};color:{palette.Text};border-left:1px solid {palette.Border};",
-            Children = [header, body],
+            Style = $"display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;background-color:{palette.SurfaceBg};color:{palette.Text};{(session.IsSplitSide ? $"border-left:1px solid {palette.Border};" : string.Empty)}",
+            Children = session.IsSplitSide ? [BuildHeader(session, ast, activeAnchorSlug, palette), body] : [body],
         };
         root.Attributes["data-slot"] = "markdown-preview";
         root.Attributes["data-markdown-theme"] = themeKind;
@@ -381,7 +380,8 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         MarkdownDocumentAst ast,
         MarkdownPreviewPalette palette,
         string? copiedCodeKey,
-        string? activeAnchorSlug)
+        string? activeAnchorSlug,
+        bool isSplitSide)
     {
         var blockNodes = new NodeList();
         if (ast.Blocks.Count == 0)
@@ -407,7 +407,8 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
 
         var body = new Div
         {
-            Style = $"flex:1;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;padding:20px 24px 28px;display:flex;flex-direction:column;background-color:{palette.SurfaceBg};color:{palette.Text};",
+            Style = $"flex:1;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;padding:{(isSplitSide ? "20px 24px 28px" : "20px 5% 28px")};display:flex;flex-direction:column;background-color:{palette.SurfaceBg};color:{palette.Text};",
+            TabIndex = 0,
             Children = [content],
         };
         body.Attributes["data-slot"] = "markdown-preview-body";

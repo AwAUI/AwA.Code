@@ -1,4 +1,6 @@
 using System.Text.Json;
+using AwA.Code.Core.Extensions;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core;
 
@@ -26,6 +28,9 @@ public static class ExtensionHostCapabilities
     public const string QuickInputSessions = "quickInputSessions";
     public const string StatusBar = "statusBar";
     public const string TreeViews = "treeViews";
+    public const string Webviews = "webviews";
+    public const string ExtensionLocalization = "extensionLocalization";
+    public const string EditorTabs = "editorTabs";
     public const string Messages = "messages";
     public const string Progress = "progress";
     public const string OutputChannels = "outputChannels";
@@ -1089,6 +1094,10 @@ public sealed record ExtensionHostLaunchOptions
     public IReadOnlyList<ExtensionWorkspaceFolderData>? WorkspaceFolders { get; init; }
     public ExtensionConfigurationSnapshot? InitialConfiguration { get; init; }
     public string? DataDirectory { get; init; }
+    /// <summary>Effective workbench locale, independent of OS regional formatting and terminal environment.</summary>
+    public string UiLocale { get; init; } = UiLocaleResolver.English;
+    /// <summary>Optional presentation projections keyed by absolute extension directory, shared with the workbench.</summary>
+    public IReadOnlyDictionary<string, ExtensionManifestLocalization>? ManifestLocalizations { get; init; }
     public string NodeExecutable { get; init; } = "node";
     public string? ExtHostScriptPath { get; init; }
     public TimeSpan StartupTimeout { get; init; } = TimeSpan.FromSeconds(20);

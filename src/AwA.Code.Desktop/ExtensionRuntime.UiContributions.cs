@@ -436,6 +436,10 @@ internal sealed partial class ExtensionRuntime
         PublishAllUiSnapshotsOnUi();
 
         var client = session.Client;
+        client.WebviewChanged += change => DispatchToUi("exthost.ui.webview", () =>
+        {
+            if (IsCurrentUiGeneration(session)) owner.ApplyWebviewChangeOnUi(client, change);
+        });
         client.StatusBarEntryChanged += entry => OnHostStatusBarEntryChanged(session, entry);
         client.StatusBarEntryDisposed += entryId => OnHostStatusBarEntryDisposed(session, entryId);
         client.TreeViewRegistered += reg => OnHostTreeViewRegistered(session, reg);
@@ -462,6 +466,7 @@ internal sealed partial class ExtensionRuntime
                 treeViewRevisionCounter++;
         }
 
+        DispatchToUi("exthost.ui.webview.reset", () => owner.ResetWebviewsOnUi(generation));
         PublishAllUiSnapshotsOnUi();
     }
 

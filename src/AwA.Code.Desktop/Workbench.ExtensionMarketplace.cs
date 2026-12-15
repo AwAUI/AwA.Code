@@ -20,6 +20,7 @@ internal enum ExtensionSidebarFilterMode
     Disabled = 4,
     Outdated = 5,
     Recommended = 6,
+    LanguagePacks = 7,
 }
 
 /// <summary>
@@ -107,7 +108,8 @@ public sealed partial class Workbench
             {
                 try
                 {
-                    await SelectOpenVsxExtensionAsync(summary.Namespace, summary.Name, ct).ConfigureAwait(false);
+                    await SelectOpenVsxExtensionAsync(summary.Namespace, summary.Name, ct,
+                        version: summary.AdvertisesWorkbenchLanguagePack ? summary.Version : null).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -290,6 +292,10 @@ public sealed partial class Workbench
             {
                 mode = ExtensionSidebarFilterMode.Outdated;
             }
+            else if (string.Equals(token, "@languagepacks", StringComparison.OrdinalIgnoreCase))
+            {
+                mode = ExtensionSidebarFilterMode.LanguagePacks;
+            }
             else if (string.Equals(token, "@recommended", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(token, "@popular", StringComparison.OrdinalIgnoreCase))
             {
@@ -326,11 +332,14 @@ public sealed partial class Workbench
     internal void ApplyExtensionSearchPresetFromUi(string presetQuery)
     {
         CloseExtensionsMenusOnUi();
-        var (mode, cleanQuery, explicitSort) = ParseExtensionSearchQuery(presetQuery);
+        var (mode, _, explicitSort) = ParseExtensionSearchQuery(presetQuery);
         openVsxSearchQuery.Value = presetQuery;
+        ResetOpenVsxSearchPageOnUi();
 
         if (explicitSort is { } s)
             openVsxSortBy.Value = s;
+        else if (mode == ExtensionSidebarFilterMode.LanguagePacks)
+            openVsxSortBy.Value = OpenVsxSortBy.Relevance;
 
         if (mode == ExtensionSidebarFilterMode.Outdated)
         {
@@ -351,10 +360,8 @@ public sealed partial class Workbench
             return;
         }
 
-        if (mode == ExtensionSidebarFilterMode.MarketplaceSearch)
-        {
-            TriggerOpenVsxSearchFromUi(offset: 0, queryOverride: cleanQuery, sortOverride: explicitSort);
-        }
+        if (IsMarketplaceSearchMode(mode))
+            TriggerOpenVsxSearchFromUi(offset: 0, sortOverride: explicitSort);
     }
 
     internal void ClearUnifiedExtensionSearchFromUi()
@@ -362,11 +369,7 @@ public sealed partial class Workbench
         CloseExtensionsMenusOnUi();
         openVsxSearchQuery.Value = string.Empty;
         extensionOutdatedFilterActive.Value = false;
-        openVsxError.Value = null;
-        openVsxSearchResults.Value = Array.Empty<OpenVsxExtensionSummary>();
-        openVsxTotalSize.Value = 0;
-        openVsxOffset.Value = 0;
-        openVsxHasSearched.Value = false;
+        ResetOpenVsxSearchPageOnUi();
     }
 
     internal void EnsureRecommendedExtensionsLoadedOnUi()
@@ -444,17 +447,15 @@ public sealed partial class Workbench
             () => extensions.InitializeAsync(),
             snapshot =>
             {
-                extensionCatalog.Value = snapshot;
+                extensionCatalog.Value = extensions.ProjectDisplayCatalog(snapshot);
                 extensionHostStatus.Value = extensions.GetStatusSnapshot();
                 SyncExtensionConfigurationSchemas(snapshot);
                 commandService?.SyncContributions();
             });
 
-        var (mode, cleanQuery, explicitSort) = ParseExtensionSearchQuery(openVsxSearchQuery.Peek());
-        if (mode == ExtensionSidebarFilterMode.MarketplaceSearch)
-        {
-            TriggerOpenVsxSearchFromUi(offset: 0, queryOverride: cleanQuery, sortOverride: explicitSort);
-        }
+        var (mode, _, explicitSort) = ParseExtensionSearchQuery(openVsxSearchQuery.Peek());
+        if (IsMarketplaceSearchMode(mode))
+            TriggerOpenVsxSearchFromUi(offset: 0, sortOverride: explicitSort);
         else if (!options.OwnsEphemeralProfile || testingOpenVsxClient is not null)
         {
             TriggerLoadRecommendedExtensionsFromUi(force: true);

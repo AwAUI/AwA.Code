@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Net;
@@ -32,6 +33,11 @@ public sealed class OpenVsxRegistryClient : IDisposable
     private readonly bool ownsHttpClient;
     private readonly Uri baseUri;
     private bool disposed;
+
+    // Exact-version detail metadata is immutable on the registry. Language pack search re-validates every hit
+    // against its detail page; without this, each refinement of the local filter refetched the same page of details.
+    private const int MaxCachedLanguagePackDetails = 128;
+    private readonly ConcurrentDictionary<string, OpenVsxExtensionDetail> languagePackDetails = new(StringComparer.OrdinalIgnoreCase);
 
     public OpenVsxRegistryClient(OpenVsxRegistryOptions? options = null)
         : this(CreateDefaultHandler(), options, disposeHandler: true)
@@ -74,13 +80,65 @@ public sealed class OpenVsxRegistryClient : IDisposable
     /// Searches the Open VSX Registry via <c>GET {base}/api/-/search</c>.
     /// Empty or whitespace <paramref name="query"/> retrieves popular/top extensions according to <paramref name="sortBy"/>.
     /// </summary>
-    public async Task<OpenVsxSearchResult> SearchAsync(
+    public Task<OpenVsxSearchResult> SearchAsync(
         string? query,
         OpenVsxSortBy sortBy = OpenVsxSortBy.DownloadCount,
         int size = 20,
         int offset = 0,
         string? targetPlatform = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) => SearchCoreAsync(query, sortBy, size, offset, targetPlatform, category: null, ct);
+
+    public async Task<OpenVsxSearchResult> SearchWorkbenchLanguagePacksAsync(string? query, OpenVsxSortBy sortBy,
+        int size = 20, int offset = 0, CancellationToken ct = default)
+    {
+        // Search uses the publisher's opt-in keyword. Search results omit tags/categories on Open VSX,
+        // so confirm both in exact-version detail metadata before showing a candidate.
+        int pageSize = Math.Clamp(size, 1, 20);
+        var page = await SearchCoreAsync(OpenVsxWorkbenchLanguagePack.Tag, sortBy, pageSize, offset,
+            targetPlatform: null, OpenVsxWorkbenchLanguagePack.Category, ct).ConfigureAwait(false);
+        var terms = (query ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var accepted = new OpenVsxExtensionSummary?[Math.Min(pageSize, page.Extensions.Count)];
+        await Parallel.ForEachAsync(Enumerable.Range(0, accepted.Length),
+            new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = 4 }, async (i, token) =>
+            {
+                var hit = page.Extensions[i];
+                string cacheKey = $"{hit.ExtensionId}@{hit.Version}";
+                if (!languagePackDetails.TryGetValue(cacheKey, out var detail))
+                {
+                    detail = await GetExtensionAsync(hit.Namespace, hit.Name, hit.Version, ct: token).ConfigureAwait(false);
+                    // Only pin exact matches; an empty version resolves to "latest", which can change.
+                    if (detail is not null && hit.Version.Length > 0 && string.Equals(detail.Version, hit.Version, StringComparison.Ordinal))
+                    {
+                        if (languagePackDetails.Count >= MaxCachedLanguagePackDetails)
+                            languagePackDetails.Clear();
+                        languagePackDetails[cacheKey] = detail;
+                    }
+                }
+                if (detail is not { AdvertisesWorkbenchLanguagePack: true, TargetPlatform: ExtensionTargetPlatform.Universal } ||
+                    !string.Equals(hit.ExtensionId, detail.ExtensionId, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(hit.Version, detail.Version, StringComparison.Ordinal))
+                    return;
+
+                foreach (var term in terms)
+                {
+                    if (!detail.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                        !detail.ExtensionId.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                        !detail.Description.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                        !(detail.Tags?.Any(tag => tag.Contains(term, StringComparison.OrdinalIgnoreCase)) ?? false))
+                        return;
+                }
+                accepted[i] = detail.ToSummary();
+            }).ConfigureAwait(false);
+
+        return page with
+        {
+            Extensions = accepted.OfType<OpenVsxExtensionSummary>().ToArray(),
+            ScannedCount = Math.Min(pageSize, page.ScannedCount ?? page.Extensions.Count),
+        };
+    }
+
+    private async Task<OpenVsxSearchResult> SearchCoreAsync(string? query, OpenVsxSortBy sortBy, int size,
+        int offset, string? targetPlatform, string? category, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ct.ThrowIfCancellationRequested();
@@ -102,6 +160,12 @@ public sealed class OpenVsxRegistryClient : IDisposable
         {
             sb.Append("&query=");
             sb.Append(Uri.EscapeDataString(query.Trim()));
+        }
+
+        if (category is not null)
+        {
+            sb.Append("&category=");
+            sb.Append(Uri.EscapeDataString(category));
         }
 
         if (!string.IsNullOrWhiteSpace(targetPlatform))
@@ -977,9 +1041,11 @@ public sealed class OpenVsxRegistryClient : IDisposable
 
             int offset = TryGetInt32(root, "offset") ?? defaultOffset;
             var list = new List<OpenVsxExtensionSummary>();
+            int scannedCount = 0;
 
             if (root.TryGetProperty("extensions", out var extensionsElem) && extensionsElem.ValueKind == JsonValueKind.Array)
             {
+                scannedCount = extensionsElem.GetArrayLength();
                 foreach (var item in extensionsElem.EnumerateArray())
                 {
                     if (item.ValueKind != JsonValueKind.Object)
@@ -993,7 +1059,8 @@ public sealed class OpenVsxRegistryClient : IDisposable
             return new OpenVsxSearchResult(
                 Offset: Math.Max(0, offset),
                 TotalSize: Math.Max(list.Count, totalSize),
-                Extensions: list);
+                Extensions: list,
+                ScannedCount: scannedCount);
         }
         catch (JsonException ex)
         {
@@ -1028,6 +1095,7 @@ public sealed class OpenVsxRegistryClient : IDisposable
             }
 
             var categories = ParseStringList(root, "categories");
+            var tags = ParseStringList(root, "tags");
             var dependencies = ParseExtensionIdReferences(root, "dependencies");
             var bundledExtensions = ParseExtensionIdReferences(root, "bundledExtensions");
 
@@ -1080,7 +1148,10 @@ public sealed class OpenVsxRegistryClient : IDisposable
                 ChangelogUrl: changelogUrl,
                 ReviewCount: reviewCount,
                 BugsUrl: bugsUrl,
-                NamespaceDisplayName: namespaceDisplayName);
+                NamespaceDisplayName: namespaceDisplayName,
+                AdvertisesWorkbenchLanguagePack: categories.Contains(OpenVsxWorkbenchLanguagePack.Category, StringComparer.OrdinalIgnoreCase) &&
+                    tags.Contains(OpenVsxWorkbenchLanguagePack.Tag, StringComparer.OrdinalIgnoreCase),
+                Tags: tags);
         }
         catch (JsonException ex)
         {

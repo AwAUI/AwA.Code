@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using AwA.Arc;
@@ -73,6 +74,21 @@ public sealed partial class Workbench
     public IReadOnlyList<CommandExecutionTrace> GetCommandExecutionTraces() =>
         CommandService.GetRecentTraces();
 
+    // The display locale is fixed for the process and built-in command IDs are a closed set, so resolve each
+    // title once. The palette filters on every keystroke and would otherwise allocate two keys per command.
+    private readonly ConcurrentDictionary<string, (string? Title, string? English)> builtinCommandTitles = new(StringComparer.Ordinal);
+
+    private (string? Title, string? English) GetBuiltinCommandTitles(string id) =>
+        builtinCommandTitles.GetOrAdd(id, static (id, localizer) =>
+        {
+            string key = "command." + id;
+            return (localizer.Get(key), localizer.GetEnglish(key));
+        }, Localizer);
+
+    private string GetCommandDisplayTitle(CoreCommandDescriptor command) => command.Owner.Source == CommandSourceKind.Builtin
+        ? GetBuiltinCommandTitles(command.Id).Title ?? command.QualifiedTitle
+        : command.QualifiedTitle;
+
     public IReadOnlyList<CommandDescriptor> GetRegisteredCommands()
     {
         var svc = CommandService;
@@ -98,7 +114,7 @@ public sealed partial class Workbench
             var capturedOwner = desc.Owner;
             list.Add(new CommandDescriptor(
                 Id: capturedId,
-                Label: desc.QualifiedTitle,
+                Label: GetCommandDisplayTitle(desc),
                 Owner: capturedOwner.OwnerId,
                 Run: () => DispatchUiCommand(
                     capturedId,
@@ -173,6 +189,10 @@ public sealed partial class Workbench
     {
         if (string.IsNullOrWhiteSpace(command))
             return (false, false, false, "Empty workbench command.");
+
+        if (command.EndsWith(".focus", StringComparison.Ordinal) &&
+            await InvokeOnUiAsync(() => FocusExtensionViewOnUi(command[..^6]), cancellation).ConfigureAwait(false))
+            return (true, true, false, null);
 
         if (command is "undo" or "default:undo" or "redo" or "default:redo")
         {
@@ -850,6 +870,15 @@ public sealed partial class Workbench
             values[ContextKeyNames.EditorHasMultipleSelections] = false;
         }
 
+        foreach (var (key, entry) in extensionContext)
+            values.TryAdd(key, entry.Value);
+        if (target is not null && GetExtensionDiff(target) is { } diff)
+        {
+            values[ContextKeyNames.ActiveEditorIsDiff] = true;
+            values[ContextKeyNames.ResourceScheme] = diff.Modified.Scheme;
+            values["isInDiffEditor"] = true;
+            values["resource"] = diff.Modified.Uri;
+        }
         return values;
     }
 
@@ -1775,6 +1804,7 @@ public sealed partial class Workbench
             "editor.action.triggerSuggest" or
             "explorer.newFile" or
             "explorer.newFolder" or
+            ConfigureLocaleCommand or
             "workbench.action.closeActiveEditor" or
             "workbench.action.files.openFile" or
             "workbench.action.files.openFolder" or
@@ -1971,10 +2001,12 @@ public sealed partial class Workbench
                 if (!svc.Menus.IsVisibleInCommandPalette(desc.Id, ctx, out _))
                     continue;
 
-                var label = desc.QualifiedTitle;
+                var label = owner.GetCommandDisplayTitle(desc);
                 if (term.Length > 0 &&
                     !label.Contains(term, StringComparison.OrdinalIgnoreCase) &&
-                    !desc.Id.Contains(term, StringComparison.OrdinalIgnoreCase))
+                    !desc.Id.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                    (desc.Owner.Source != CommandSourceKind.Builtin ||
+                     owner.GetBuiltinCommandTitles(desc.Id).English?.Contains(term, StringComparison.OrdinalIgnoreCase) != true))
                 {
                     continue;
                 }
@@ -2005,7 +2037,7 @@ public sealed partial class Workbench
                 {
                     rowChildren.Add(new Div { Class = "wb-fill" });
                     if (isMru)
-                        rowChildren.Add(new Text("最近使用") { Class = "wb-command-id wb-command-mru" });
+                        rowChildren.Add(new Text(owner.L("palette.recentlyUsed")) { Class = "wb-command-id wb-command-mru" });
                     if (!string.IsNullOrWhiteSpace(item.Shortcut))
                         rowChildren.Add(new Text(item.Shortcut!) { Class = "wb-command-id" });
                     if (!item.IsBuiltin)
@@ -2017,7 +2049,7 @@ public sealed partial class Workbench
                 btn.Attributes["data-command-id"] = item.Id;
                 rows.Add(btn);
             }
-            if (commands.Length == 0) rows.Add(new Text("没有匹配的命令") { Class = "wb-hint" });
+            if (commands.Length == 0) rows.Add(new Text(owner.L("palette.noMatch")) { Class = "wb-hint" });
             return new Div
             {
                 Class = "wb-command-shade", OnClick = _ => Close(), OnKeyDownCapture = e => Navigate(e, commands),
@@ -2027,7 +2059,8 @@ public sealed partial class Workbench
                     [
                         new AwA.Arc.Input
                         {
-                            Ref = input, Size = ControlSize.Small, Value = filter.Value, Placeholder = "搜索命令或命令 ID",
+                            Ref = input, Size = ControlSize.Small, Value = filter.Value, Placeholder = owner.L("palette.search"),
+                            Rest = new AttributeDictionary { ["aria-label"] = owner.L("palette.search"), ["data-slot"] = "command-palette-search" },
                             Leading = Glyph(ArcIcons.ChevronRight), ValueChanged = text => { filter.Value = text; selected.Value = 0; },
                         },
                         new Div { Class = "wb-command-list", Children = rows },

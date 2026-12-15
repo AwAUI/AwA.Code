@@ -394,21 +394,22 @@ internal sealed class ManageMenuOverlay(Workbench owner) : Component
 
         var items = new NodeList
         {
-            BuildActionRow("command-palette", "命令面板...", cmdPaletteShortcut, owner.OpenCommandPaletteFromManageMenuOnUi),
-            BuildActionRow("open-recent", "打开最近的文件...", openRecentShortcut, owner.OpenRecentFromManageMenuOnUi),
+            BuildActionRow("command-palette", owner.L("palette.open"), cmdPaletteShortcut, owner.OpenCommandPaletteFromManageMenuOnUi),
+            BuildActionRow("open-recent", owner.L("workbench.recent"), openRecentShortcut, owner.OpenRecentFromManageMenuOnUi),
             BuildDivider(),
-            BuildActionRow("profiles", "配置文件", null, owner.ShowProfileInfoToastFromManageMenuOnUi),
-            BuildActionRow("settings", "设置", settingsShortcut, owner.OpenSettingsOnUi, isPrimaryDefaultHighlight: false),
-            BuildActionRow("extensions", "扩展", extensionsShortcut, owner.OpenExtensionsFromManageMenuOnUi),
+            BuildActionRow("profiles", owner.L("workbench.profiles"), null, owner.ShowProfileInfoToastFromManageMenuOnUi),
+            BuildActionRow("settings", owner.L("settings.title"), settingsShortcut, owner.OpenSettingsOnUi, isPrimaryDefaultHighlight: false),
+            BuildActionRow("display-language", owner.L("locale.title"), null, owner.OpenDisplayLanguagePickerOnUi),
+            BuildActionRow("extensions", owner.L("workbench.extensions"), extensionsShortcut, owner.OpenExtensionsFromManageMenuOnUi),
             BuildActionRow("keybindings", keybindingsLabel, null, owner.OpenKeybindingsFromManageMenuOnUi),
-            BuildActionRow("snippets", "代码片段", null, owner.OpenUserSnippetsFromManageMenuOnUi),
-            BuildActionRow("tasks", "任务", null, owner.RunTasksFromManageMenuOnUi),
-            BuildActionRow("manage-trust", "管理工作区信任", null, owner.ManageWorkspaceTrustFromUi),
-            BuildSubmenuRow("theme", "主题", activeSubmenu == "theme"),
-            BuildSubmenuRow("density", "布局密度", activeSubmenu == "density"),
+            BuildActionRow("snippets", owner.L("workbench.snippets"), null, owner.OpenUserSnippetsFromManageMenuOnUi),
+            BuildActionRow("tasks", owner.L("workbench.tasks"), null, owner.RunTasksFromManageMenuOnUi),
+            BuildActionRow("manage-trust", owner.L("workbench.manageTrust"), null, owner.ManageWorkspaceTrustFromUi),
+            BuildSubmenuRow("theme", owner.L("workbench.theme"), activeSubmenu == "theme"),
+            BuildSubmenuRow("density", owner.L("workbench.density"), activeSubmenu == "density"),
             BuildDivider(),
-            BuildActionRow("backup", "备份和同步设置...", null, owner.TriggerBackupFromManageMenuOnUi),
-            BuildActionRow("import-vscode", "从 VS Code / Cursor 等导入配置...", null, owner.OpenVsCodeImportFromManageMenuOnUi),
+            BuildActionRow("backup", owner.L("workbench.backup"), null, owner.TriggerBackupFromManageMenuOnUi),
+            BuildActionRow("import-vscode", owner.L("workbench.import"), null, owner.OpenVsCodeImportFromManageMenuOnUi),
             BuildDivider(),
             BuildActionRow("check-updates", updateMenuLabel, null, owner.CheckForUpdatesFromManageMenuOnUi),
         };
@@ -424,7 +425,7 @@ internal sealed class ManageMenuOverlay(Workbench owner) : Component
         };
         mainMenu.Attributes["data-slot"] = "manage-menu";
         mainMenu.Attributes["role"] = "menu";
-        mainMenu.Attributes["aria-label"] = "管理菜单";
+        mainMenu.Attributes["aria-label"] = owner.L("workbench.manageMenu");
 
         var overlayChildren = new NodeList { mainMenu };
 

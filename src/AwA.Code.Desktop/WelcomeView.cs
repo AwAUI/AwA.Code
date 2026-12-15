@@ -9,9 +9,7 @@ namespace AwA.Code.Desktop;
 /// <summary>
 /// VS Code 1.150.0 Dark Modern Welcome view rendered inside an empty editor group when no tabs are open.
 /// Provides Start links, persisted Recent Workspaces (<c>recent-workspaces.json</c>) with pin/remove controls
-/// and "更多..." QuickPick, plus interactive Walkthrough cards.
-/// Preserves legacy <c>aria-label</c> ("打开文件" / "打开文件夹") and <c>welcome-card-debug</c> slots
-/// for full backward compatibility.
+/// and a recent-workspace picker, plus interactive walkthrough cards.
 /// </summary>
 internal sealed class WelcomeView(Workbench owner) : Component
 {
@@ -34,57 +32,63 @@ internal sealed class WelcomeView(Workbench owner) : Component
         var sessionRecentFiles = owner.RecentFilePathsState.Value;
         var mergedRecents = Workbench.BuildMergedRecentEntriesForUi(persistedRecents, sessionRecentFiles);
 
-        var settingsLabel = OperatingSystem.IsMacOS() ? "打开设置 (⌘,)" : "打开设置 (Ctrl+,)";
+        var settingsLabel = owner.L("welcome.openSettingsShortcut", OperatingSystem.IsMacOS() ? "⌘," : "Ctrl+,");
 
         var startLinks = new NodeList
         {
-            new Text("启动") { Class = "wb-welcome-section-title" },
+            new Text(owner.L("welcome.start")) { Class = "wb-welcome-section-title" },
             BuildStartLink(
                 slot: "welcome-new-file",
-                ariaLabel: "新建文件",
+                ariaLabel: owner.L("welcome.newFile"),
                 icon: ArcIcons.FilePlus,
-                text: "新建文件...",
+                text: owner.L("welcome.newFileAction"),
                 onClick: () => owner.DispatchWelcomeCommandOnUi("workbench.action.files.newUntitledFile")),
             BuildStartLink(
                 slot: "welcome-open-file",
-                ariaLabel: "打开文件",
+                ariaLabel: owner.L("welcome.openFile"),
                 icon: ArcIcons.File,
-                text: "打开文件...",
+                text: owner.L("welcome.openFileAction"),
                 onClick: () => owner.DispatchWelcomeCommandOnUi("workbench.action.files.openFile")),
             BuildStartLink(
                 slot: "welcome-open-folder",
-                ariaLabel: "打开文件夹",
+                ariaLabel: owner.L("welcome.openFolder"),
                 icon: ArcIcons.FolderOpen,
-                text: "打开文件夹...",
+                text: owner.L("welcome.openFolderAction"),
                 onClick: () => owner.DispatchWelcomeCommandOnUi("workbench.action.files.openFolder")),
             BuildStartLink(
                 slot: "welcome-open-recent",
-                ariaLabel: "打开最近的工作区",
+                ariaLabel: owner.L("welcome.openRecent"),
                 icon: ArcIcons.Clock,
-                text: "打开最近的工作区...",
+                text: owner.L("welcome.openRecentAction"),
                 onClick: owner.OpenRecentQuickPickOnUi),
             BuildStartLink(
                 slot: "welcome-open-settings",
-                ariaLabel: "打开设置",
+                ariaLabel: owner.L("welcome.openSettings"),
                 icon: ArcIcons.Settings,
                 text: settingsLabel,
                 onClick: owner.OpenSettingsOnUi),
             BuildStartLink(
+                slot: "welcome-display-language",
+                ariaLabel: owner.L("locale.title"),
+                icon: ArcIcons.Globe,
+                text: owner.L("locale.title"),
+                onClick: owner.OpenDisplayLanguagePickerOnUi),
+            BuildStartLink(
                 slot: "welcome-import-vscode",
-                ariaLabel: "从 VS Code / Cursor 等导入设置和快捷键",
+                ariaLabel: owner.L("welcome.import"),
                 icon: ArcIcons.Download,
-                text: "从 VS Code / Cursor 等导入配置...",
+                text: owner.L("welcome.importAction"),
                 onClick: () => owner.OpenVsCodeImportDialogOnUi()),
         };
 
         var recentChildren = new NodeList
         {
-            new Text("最近") { Class = "wb-welcome-section-title wb-welcome-recent-title" },
+            new Text(owner.L("welcome.recent")) { Class = "wb-welcome-section-title wb-welcome-recent-title" },
         };
 
         if (mergedRecents.Count == 0)
         {
-            var emptyHint = new Text("暂无最近打开的工作区") { Class = "wb-welcome-muted" };
+            var emptyHint = new Text(owner.L("welcome.recentEmpty")) { Class = "wb-welcome-muted" };
             emptyHint.Attributes["data-slot"] = "welcome-recent-empty";
             recentChildren.Add(emptyHint);
         }
@@ -98,10 +102,10 @@ internal sealed class WelcomeView(Workbench owner) : Component
             }
 
             var moreBtn = Workbench.ActionButton(
-                "更多最近打开的工作区",
+                owner.L("welcome.recentAll"),
                 "wb-welcome-link",
                 owner.OpenRecentQuickPickOnUi,
-                new Text("更多..."));
+                new Text(owner.L("welcome.more")));
             moreBtn.Style = "height:24px;padding:0 6px;margin-top:2px;font-size:12px;align-self:flex-start;";
             moreBtn.Attributes["data-slot"] = "welcome-recent-more";
             recentChildren.Add(moreBtn);
@@ -125,13 +129,13 @@ internal sealed class WelcomeView(Workbench owner) : Component
             Class = "wb-welcome-col wb-welcome-right",
             Children =
             [
-                new Text("演练") { Class = "wb-welcome-section-title" },
+                new Text(owner.L("welcome.walkthroughs")) { Class = "wb-welcome-section-title" },
                 BuildWalkthroughCard(
                     slot: "welcome-card-settings",
                     icon: ArcIcons.Settings,
                     iconColor: "#3794ff",
-                    title: "自定义设置与外观",
-                    subtitle: "配置主题颜色、字体缩放、自动保存与工作台密度",
+                    title: owner.L("welcome.settingsCard"),
+                    subtitle: owner.L("welcome.settingsDetail"),
                     badge: null,
                     progressPercent: 40,
                     onClick: owner.OpenSettingsOnUi),
@@ -139,27 +143,27 @@ internal sealed class WelcomeView(Workbench owner) : Component
                     slot: "welcome-card-keybindings",
                     icon: ArcIcons.Keyboard,
                     iconColor: "#4fc1ff",
-                    title: "查看与自定义键盘快捷方式",
-                    subtitle: "可视化搜索、录制组合键并自动检测快捷键冲突",
-                    badge: "新功能",
+                    title: owner.L("welcome.keybindingsCard"),
+                    subtitle: owner.L("welcome.keybindingsDetail"),
+                    badge: owner.L("welcome.new"),
                     progressPercent: 100,
                     onClick: () => owner.OpenKeybindingsEditorTabOnUi()),
                 BuildWalkthroughCard(
                     slot: "welcome-card-openvsx",
                     icon: ArcIcons.Package,
                     iconColor: "#cca700",
-                    title: "安装与管理扩展（Open VSX / C# Dev Kit）",
-                    subtitle: "在线检索、校验 SHA-256 并安全信任安装扩展",
-                    badge: "已更新",
+                    title: owner.L("welcome.extensionsCard"),
+                    subtitle: owner.L("welcome.extensionsDetail"),
+                    badge: owner.L("welcome.updated"),
                     progressPercent: 55,
                     onClick: owner.ShowExtensionsSidebarFromCommandOnUi),
                 BuildWalkthroughCard(
                     slot: "welcome-card-debug",
                     icon: ArcIcons.Bug,
                     iconColor: "#89d185",
-                    title: "打开集成终端与调试",
-                    subtitle: "行号栏断点、调用栈检查、变量监视与内置 PTY 终端",
-                    badge: "已就绪",
+                    title: owner.L("welcome.debugCard"),
+                    subtitle: owner.L("welcome.debugDetail"),
+                    badge: owner.L("welcome.ready"),
                     progressPercent: 75,
                     onClick: owner.OpenDebugSidebarFromCommandOnUi),
             ],
@@ -185,7 +189,7 @@ internal sealed class WelcomeView(Workbench owner) : Component
             Children =
             [
                 new Text("AwA.Code") { Class = "wb-welcome-title" },
-                new Text("面向 .NET / TypeScript / Python 的原生桌面编辑器") { Class = "wb-welcome-subtitle" },
+                new Text(owner.L("welcome.subtitle")) { Class = "wb-welcome-subtitle" },
             ],
         });
 
@@ -251,7 +255,7 @@ internal sealed class WelcomeView(Workbench owner) : Component
         }
 
         var openBtn = Workbench.ActionButton(
-            $"最近打开 {entry.DisplayName}",
+            owner.L("welcome.openNamed", entry.DisplayName),
             "wb-welcome-recent-row",
             () => owner.OpenRecentEntryOnUi(captured),
             [.. openChildren]);
@@ -262,7 +266,7 @@ internal sealed class WelcomeView(Workbench owner) : Component
             ? "width:12px;height:12px;flex-shrink:0;pointer-events:none;color:#3794ff;"
             : "width:12px;height:12px;flex-shrink:0;pointer-events:none;color:#7a7a7a;";
         var pinBtn = Workbench.ActionButton(
-            entry.IsPinned ? $"取消固定 {entry.DisplayName}" : $"固定 {entry.DisplayName}",
+            entry.IsPinned ? owner.L("welcome.unpinNamed", entry.DisplayName) : owner.L("welcome.pinNamed", entry.DisplayName),
             "wb-tool",
             () => owner.TogglePinRecentWorkspaceOnUi(captured.Path),
             pinGlyph);
@@ -272,7 +276,7 @@ internal sealed class WelcomeView(Workbench owner) : Component
         pinBtn.Attributes["data-pinned"] = entry.IsPinned ? "true" : "false";
 
         var removeBtn = Workbench.ActionButton(
-            $"从最近列表中移除 {entry.DisplayName}",
+            owner.L("welcome.removeNamed", entry.DisplayName),
             "wb-tool",
             () => owner.RemoveRecentWorkspaceOnUi(captured.Path),
             Workbench.Glyph(ArcIcons.X, 12));

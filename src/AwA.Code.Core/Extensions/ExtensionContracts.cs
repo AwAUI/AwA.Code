@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.Extensions;
 
@@ -46,7 +47,7 @@ public enum VsixFailureCode
     InvalidArchive = 2,
     ArchiveTooLarge = 3,
     TooManyEntries = 4,
-    EntryTooLarge = 5,
+    EntryTooLarge = 5, // Reserved for compatibility with the former per-entry limit.
     TotalUncompressedSizeExceeded = 6,
     PathTraversalDetected = 7,
     SymlinkOrSpecialEntryDetected = 8,
@@ -72,6 +73,8 @@ public enum VsixFailureCode
     ProfileStateCorrupted = 28,
     IoError = 29,
     DuplicateSubmenuContribution = 30,
+    InvalidLanguagePack = 31,
+    LanguagePackConflict = 32,
 }
 
 public static class ExtensionTargetPlatform
@@ -130,7 +133,6 @@ public sealed record VsixSecurityLimits
 {
     public long MaxArchiveBytes { get; init; } = 512L * 1024 * 1024;
     public int MaxEntryCount { get; init; } = 50_000;
-    public long MaxEntryUncompressedBytes { get; init; } = 256L * 1024 * 1024;
     public long MaxTotalUncompressedBytes { get; init; } = 2L * 1024 * 1024 * 1024;
     public int MaxManifestBytes { get; init; } = 8 * 1024 * 1024;
     public int MaxPathLength { get; init; } = 512;
@@ -161,6 +163,15 @@ public sealed record VsixInstallOptions
     /// When specified, installation fails with <see cref="VsixFailureCode.ExtensionIdMismatch"/> if the VSIX declares a different ID.
     /// </summary>
     public string? ExpectedExtensionId { get; init; }
+
+    /// <summary>When set, the isolated archive must have the digest of the downloaded VSIX.</summary>
+    public string? ExpectedPackageSha256 { get; init; }
+
+    /// <summary>When set, the isolated archive must declare the selected release version.</summary>
+    public string? ExpectedVersion { get; init; }
+
+    /// <summary>Require the same data-only validation used for locally installed workbench language packs.</summary>
+    public bool RequireWorkbenchLanguagePack { get; init; }
 
     /// <summary>
     /// When false (default), packages incompatible with host engine/platform/API policy are rejected before modifying the profile.
@@ -274,7 +285,12 @@ public sealed record ExtensionViewContainerContribution(
     string Title,
     string? IconPath = null,
     string? ExtensionId = null,
-    int DeclarationOrder = 0);
+    int DeclarationOrder = 0,
+    string? When = null,
+    string? IconLight = null,
+    string? IconDark = null);
+
+public enum ExtensionViewKind { Tree, Webview, Unsupported }
 
 public sealed record ExtensionViewContribution(
     string Location,
@@ -285,7 +301,8 @@ public sealed record ExtensionViewContribution(
     string? IconPath = null,
     string? Visibility = null,
     string? ExtensionId = null,
-    int DeclarationOrder = 0);
+    int DeclarationOrder = 0,
+    ExtensionViewKind Kind = ExtensionViewKind.Tree);
 
 public sealed record ExtensionLanguageServerContribution(
     string Id,
@@ -325,7 +342,8 @@ public sealed record ExtensionManifestInfo(
     IReadOnlyList<ExtensionSubmenuContribution>? Submenus = null,
     IReadOnlyList<ExtensionViewContainerContribution>? ViewContainers = null,
     IReadOnlyList<ExtensionViewContribution>? Views = null,
-    IReadOnlyList<ExtensionLanguageServerContribution>? LanguageServers = null)
+    IReadOnlyList<ExtensionLanguageServerContribution>? LanguageServers = null,
+    WorkbenchLanguagePack? LanguagePack = null)
 {
     public IReadOnlyList<ExtensionKeybindingContribution> Keybindings { get; init; } = Keybindings ?? [];
     public IReadOnlyList<ExtensionMenuContribution> Menus { get; init; } = Menus ?? [];
@@ -390,7 +408,8 @@ public sealed record InstalledExtensionDescriptor(
 
     public bool IsAvailable => Availability == ExtensionAvailabilityStatus.Available;
     public bool HasNodeMainEntry => ResolvedMainEntryPath is not null;
-    public bool CanActivateInNodeHost => IsAvailable && HasNodeMainEntry;
+    public bool IsLanguagePack => Manifest.LanguagePack is not null;
+    public bool CanActivateInNodeHost => IsAvailable && HasNodeMainEntry && !IsLanguagePack;
 }
 
 public sealed record ExtensionCatalogSnapshot(
@@ -555,6 +574,11 @@ public interface ILocalExtensionManager
     /// Explicitly enables an installed extension in this profile and recalculates availability &amp; commands.
     /// </summary>
     Task<VsixOperationResult> EnableAsync(string extensionId, CancellationToken cancellation = default);
+
+    /// <summary>Enables a verified data-only provider without granting execution trust.</summary>
+    Task<VsixOperationResult> EnableLanguagePackAsync(string extensionId, string expectedPackageSha256,
+        CancellationToken cancellation = default) => Task.FromResult(new VsixOperationResult(false,
+        VsixFailureCode.InvalidLanguagePack, "This extension manager does not support data-only language packs.", null, GetSnapshot()));
 
     /// <summary>
     /// Explicitly disables an installed extension in this profile and removes its commands/entry from available snapshots.

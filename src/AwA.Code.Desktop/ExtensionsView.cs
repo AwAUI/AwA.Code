@@ -33,7 +33,7 @@ public sealed partial class Workbench
     {
         try
         {
-            var snapshot = await extensions.InitializeAsync().ConfigureAwait(false);
+            var snapshot = extensions.ProjectDisplayCatalog(await extensions.InitializeAsync().ConfigureAwait(false));
             Post(() =>
             {
                 extensionCatalogLoadedOnMount = true;
@@ -60,7 +60,7 @@ public sealed partial class Workbench
 
     public async Task<ExtensionCatalogSnapshot> ReloadExtensionsAsync(CancellationToken cancellation = default)
     {
-        var snapshot = await extensions.InitializeAsync(cancellation).ConfigureAwait(false);
+        var snapshot = extensions.ProjectDisplayCatalog(await extensions.InitializeAsync(cancellation).ConfigureAwait(false));
         await InvokeOnUiAsync(() =>
         {
             extensionCatalog.Value = snapshot;
@@ -104,7 +104,7 @@ public sealed partial class Workbench
             .ConfigureAwait(false);
         await InvokeOnUiAsync(() =>
         {
-            ApplyTrustAndEnableResultOnUi(result);
+            ApplyEnableResultOnUi(result);
             return true;
         }, cancellation).ConfigureAwait(false);
         return result;
@@ -159,7 +159,7 @@ public sealed partial class Workbench
 
     private void ApplyInstallResultOnUi(VsixOperationResult result)
     {
-        extensionCatalog.Value = result.Snapshot;
+        extensionCatalog.Value = extensions.ProjectDisplayCatalog(result.Snapshot);
         extensionHostStatus.Value = extensions.GetStatusSnapshot();
         SyncExtensionConfigurationSchemas(result.Snapshot);
         commandService?.SyncContributions();
@@ -167,7 +167,8 @@ public sealed partial class Workbench
             ScheduleContributedViewActivationOnUi(result.Snapshot);
         if (result.Succeeded && result.Extension is { } ext)
         {
-            extensionNotice.Value = $"已安装 {ext.ExtensionId} v{ext.Version}（默认禁用，需显式信任后启用）。";
+            extensionNotice.Value = ext.IsLanguagePack ? L("languagePack.installed", ext.ExtensionId) :
+                $"已安装 {ext.ExtensionId} v{ext.Version}（默认禁用，需显式信任后启用）。";
             vsixInputPath.Value = "";
             showLocalVsixInput.Value = false;
             error.Value = null;
@@ -178,9 +179,9 @@ public sealed partial class Workbench
         }
     }
 
-    private void ApplyTrustAndEnableResultOnUi(VsixOperationResult result)
+    private void ApplyEnableResultOnUi(VsixOperationResult result)
     {
-        extensionCatalog.Value = result.Snapshot;
+        extensionCatalog.Value = extensions.ProjectDisplayCatalog(result.Snapshot);
         extensionHostStatus.Value = extensions.GetStatusSnapshot();
         SyncExtensionConfigurationSchemas(result.Snapshot);
         commandService?.SyncContributions();
@@ -188,7 +189,15 @@ public sealed partial class Workbench
             ScheduleContributedViewActivationOnUi(result.Snapshot);
         if (result.Succeeded && result.Extension is { } ext)
         {
-            extensionNotice.Value = $"已信任并启用 {ext.ExtensionId} v{ext.Version}（摘要 {ShortHash(ext.PackageSha256)}）。";
+            if (ext.IsLanguagePack)
+            {
+                string message = L("languagePack.enabled", ext.ExtensionId);
+                extensionNotice.Value = message;
+                ShowNotificationOnUi(NotificationSeverity.Info, message, source: L("languagePack.enable"), actions:
+                    [new WorkbenchNotificationAction(L("locale.title"), IsPrimary: true, OnInvoke: OpenDisplayLanguagePickerOnUi)]);
+            }
+            else
+                extensionNotice.Value = $"已信任并启用 {ext.ExtensionId} v{ext.Version}（摘要 {ShortHash(ext.PackageSha256)}）。";
             error.Value = null;
         }
         else if (!result.Succeeded)
@@ -199,7 +208,7 @@ public sealed partial class Workbench
 
     private void ApplyDisableResultOnUi(string extensionId, VsixOperationResult result)
     {
-        extensionCatalog.Value = result.Snapshot;
+        extensionCatalog.Value = extensions.ProjectDisplayCatalog(result.Snapshot);
         extensionHostStatus.Value = extensions.GetStatusSnapshot();
         SyncExtensionConfigurationSchemas(result.Snapshot);
         commandService?.SyncContributions();
@@ -207,7 +216,7 @@ public sealed partial class Workbench
             ScheduleContributedViewActivationOnUi(result.Snapshot);
         if (result.Succeeded)
         {
-            extensionNotice.Value = $"已禁用 {extensionId}。";
+            extensionNotice.Value = result.Extension?.IsLanguagePack == true ? L("languagePack.disabled", extensionId) : $"已禁用 {extensionId}。";
             error.Value = null;
         }
         else
@@ -218,7 +227,7 @@ public sealed partial class Workbench
 
     private void ApplyUpgradeResultOnUi(VsixOperationResult result)
     {
-        extensionCatalog.Value = result.Snapshot;
+        extensionCatalog.Value = extensions.ProjectDisplayCatalog(result.Snapshot);
         extensionHostStatus.Value = extensions.GetStatusSnapshot();
         SyncExtensionConfigurationSchemas(result.Snapshot);
         commandService?.SyncContributions();
@@ -226,7 +235,8 @@ public sealed partial class Workbench
             ScheduleContributedViewActivationOnUi(result.Snapshot);
         if (result.Succeeded && result.Extension is { } ext)
         {
-            extensionNotice.Value = $"已将 {ext.ExtensionId} 升级至 v{ext.Version}（新包摘要需重新信任）。";
+            extensionNotice.Value = ext.IsLanguagePack ? L(ext.IsEnabled ? "languagePack.enabled" : "languagePack.updated", ext.ExtensionId) :
+                $"已将 {ext.ExtensionId} 升级至 v{ext.Version}（新包摘要需重新信任）。";
             upgradeTargetExtensionId.Value = null;
             vsixInputPath.Value = "";
             showLocalVsixInput.Value = false;
@@ -240,7 +250,7 @@ public sealed partial class Workbench
 
     private void ApplyRollbackResultOnUi(VsixOperationResult result)
     {
-        extensionCatalog.Value = result.Snapshot;
+        extensionCatalog.Value = extensions.ProjectDisplayCatalog(result.Snapshot);
         extensionHostStatus.Value = extensions.GetStatusSnapshot();
         SyncExtensionConfigurationSchemas(result.Snapshot);
         commandService?.SyncContributions();
@@ -259,7 +269,8 @@ public sealed partial class Workbench
 
     private void ApplyUninstallResultOnUi(string extensionId, VsixOperationResult result)
     {
-        extensionCatalog.Value = result.Snapshot;
+        bool wasLanguagePack = extensionCatalog.Peek().FindExtension(extensionId)?.IsLanguagePack == true;
+        extensionCatalog.Value = extensions.ProjectDisplayCatalog(result.Snapshot);
         extensionHostStatus.Value = extensions.GetStatusSnapshot();
         SyncExtensionConfigurationSchemas(result.Snapshot);
         commandService?.SyncContributions();
@@ -267,7 +278,7 @@ public sealed partial class Workbench
             ScheduleContributedViewActivationOnUi(result.Snapshot);
         if (result.Succeeded)
         {
-            extensionNotice.Value = $"已卸载 {extensionId}。";
+            extensionNotice.Value = wasLanguagePack ? L("languagePack.uninstalled", extensionId) : $"已卸载 {extensionId}。";
             error.Value = null;
         }
         else
@@ -543,7 +554,7 @@ public sealed partial class Workbench
                                 trustPrompt.Value = null;
                                 RunExtensionAction(
                                     () => extensions.TrustAndEnableAsync(expectedId, expectedSha, expectedDir),
-                                    ApplyTrustAndEnableResultOnUi);
+                                    ApplyEnableResultOnUi);
                             }, new Text("确认信任并启用")),
                             ActionButton("取消信任", "wb-dialog-button", () => trustPrompt.Value = null, new Text("取消")),
                         ],

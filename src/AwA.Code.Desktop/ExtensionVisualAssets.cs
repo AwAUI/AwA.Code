@@ -35,8 +35,10 @@ internal static class ExtensionVisualAssets
     private const int MaxLocalDocBytes = 192 * 1024;
 
     private static readonly Lock CacheLock = new();
-    private static readonly Dictionary<string, CachedExtensionIcon?> IconCache = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly LinkedList<string> IconLru = new();
+    // True LRU: hits move to the tail, so icons rendered on every frame (activity bar, visible rows) are never the
+    // first evicted when the marketplace scrolls through many others. Each miss is a synchronous disk read + decode.
+    private static readonly Dictionary<string, LinkedListNode<(string Key, CachedExtensionIcon? Icon)>> IconCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly LinkedList<(string Key, CachedExtensionIcon? Icon)> IconLru = new();
     private static readonly Dictionary<string, LocalExtensionPackageMetadata> LocalMetaCache = new(StringComparer.OrdinalIgnoreCase);
 
     // ---- Crisp cached VS Code-matching SVG icons ----
@@ -90,7 +92,20 @@ internal static class ExtensionVisualAssets
         }
 
         lock (CacheLock)
-            return IconCache.TryGetValue(key, out icon);
+        {
+            if (!IconCache.TryGetValue(key, out var node))
+            {
+                icon = null;
+                return false;
+            }
+            if (node != IconLru.Last)
+            {
+                IconLru.Remove(node);
+                IconLru.AddLast(node);
+            }
+            icon = node.Value.Icon;
+            return true;
+        }
     }
 
     public static CachedExtensionIcon? StoreIconBytes(string key, byte[]? bytes)
@@ -101,23 +116,50 @@ internal static class ExtensionVisualAssets
         CachedExtensionIcon? parsed = ParseIconBytes(key, bytes);
         lock (CacheLock)
         {
-            if (IconCache.ContainsKey(key))
+            if (IconCache.TryGetValue(key, out var existing))
             {
-                IconCache[key] = parsed;
+                existing.Value = (key, parsed);
+                IconLru.Remove(existing);
+                IconLru.AddLast(existing);
                 return parsed;
             }
 
             if (IconCache.Count >= MaxCachedIcons && IconLru.First is { } oldest)
             {
                 IconLru.RemoveFirst();
-                IconCache.Remove(oldest.Value);
+                IconCache.Remove(oldest.Value.Key);
             }
 
-            IconCache[key] = parsed;
-            IconLru.AddLast(key);
+            IconCache[key] = IconLru.AddLast((key, parsed));
         }
 
         return parsed;
+    }
+
+    internal static CachedExtensionIcon? GetPackageIcon(string entryDirectory, string relativePath)
+    {
+        var file = ResolveInsideDirectory(entryDirectory, relativePath);
+        if (file is null) return null;
+        // A cached general-purpose file icon has not passed the package boundary checks.
+        var key = "package:" + file;
+        if (TryGetCachedIcon(key, out var cached)) return cached;
+
+        // Installed packages do not contain links. Reject links introduced after installation too.
+        try
+        {
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(entryDirectory));
+            for (string? current = file; current is not null; current = Path.GetDirectoryName(current))
+            {
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    return StoreIconBytes(key, null);
+                if (current == root) break;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return StoreIconBytes(key, null);
+        }
+        return LoadLocalIcon(key, file);
     }
 
     public static CachedExtensionIcon? GetOrLoadLocalIcon(string? iconFilePath)
@@ -126,9 +168,11 @@ internal static class ExtensionVisualAssets
             return null;
 
         var key = "file:" + iconFilePath;
-        if (TryGetCachedIcon(key, out var cached))
-            return cached;
+        return TryGetCachedIcon(key, out var cached) ? cached : LoadLocalIcon(key, iconFilePath);
+    }
 
+    private static CachedExtensionIcon? LoadLocalIcon(string key, string iconFilePath)
+    {
         try
         {
             if (!File.Exists(iconFilePath))
@@ -416,12 +460,14 @@ internal static class ExtensionVisualAssets
     {
         try
         {
+            if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath) || relativePath.Contains(':'))
+                return null;
             var fullRoot = Path.GetFullPath(rootDirectory);
             var prefix = fullRoot.EndsWith(Path.DirectorySeparatorChar)
                 ? fullRoot
                 : fullRoot + Path.DirectorySeparatorChar;
-            var candidate = Path.GetFullPath(Path.Combine(fullRoot, relativePath.Replace('/', Path.DirectorySeparatorChar)));
-            return candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? candidate : null;
+            var candidate = Path.GetFullPath(Path.Combine(fullRoot, relativePath.Replace('\\', '/')));
+            return candidate.StartsWith(prefix, StringComparison.Ordinal) ? candidate : null;
         }
         catch
         {

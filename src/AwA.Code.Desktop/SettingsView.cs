@@ -51,7 +51,7 @@ internal sealed class SettingsModalOverlay(Workbench owner) : Component
         var activeScope = owner.ResolveEffectiveSettingsScope(owner.SettingsScopeState.Value);
 
         var openJsonBtn = BuildTitleBarButton(
-            activeScope == SettingsScope.Workspace ? "打开工作区设置 (JSON)" : "打开用户设置 (JSON)",
+            activeScope == SettingsScope.Workspace ? owner.L("settings.openWorkspaceJson") : owner.L("settings.openUserJson"),
             ArcIcons.FileCode,
             "settings-modal-open-json",
             () =>
@@ -61,19 +61,19 @@ internal sealed class SettingsModalOverlay(Workbench owner) : Component
             });
 
         var popoutBtn = BuildTitleBarButton(
-            "在编辑器中打开",
+            owner.L("settings.openInEditor"),
             ArcIcons.ExternalLink,
             "settings-modal-popout",
             owner.PopOutSettingsToEditorTabOnUi);
 
         var maximizeBtn = BuildTitleBarButton(
-            maximized ? "还原" : "最大化",
+            maximized ? owner.L("settings.restore") : owner.L("settings.maximize"),
             maximized ? ArcIcons.Minimize2 : ArcIcons.Maximize2,
             "settings-modal-maximize",
             owner.ToggleSettingsModalMaximizedOnUi);
 
         var closeBtn = BuildTitleBarButton(
-            "关闭设置",
+            owner.L("settings.close"),
             ArcIcons.X,
             "settings-modal-close",
             owner.CloseSettingsModalOnUi);
@@ -85,7 +85,7 @@ internal sealed class SettingsModalOverlay(Workbench owner) : Component
             Children =
             [
                 Workbench.Glyph(ArcIcons.SlidersHorizontal, 14),
-                new Text("设置") { Style = "font-size:12px;font-weight:500;color:#cccccc;" },
+                new Text(owner.L("settings.title")) { Style = "font-size:12px;font-weight:500;color:#cccccc;" },
                 new Div { Class = "wb-fill" },
                 openJsonBtn,
                 popoutBtn,
@@ -113,7 +113,7 @@ internal sealed class SettingsModalOverlay(Workbench owner) : Component
         modalCard.Attributes["data-slot"] = "settings-modal";
         modalCard.Attributes["role"] = "dialog";
         modalCard.Attributes["aria-modal"] = "true";
-        modalCard.Attributes["aria-label"] = "设置";
+        modalCard.Attributes["aria-label"] = owner.L("settings.title");
         modalCard.Attributes["data-maximized"] = maximized ? "true" : "false";
 
         var backdrop = new Div
@@ -173,19 +173,19 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         bool openWorkspace = activeScope == SettingsScope.Workspace;
 
         heading.Add(BuildHeadingTool(
-            openWorkspace ? "打开工作区设置 (JSON)" : "打开用户设置 (JSON)",
+            openWorkspace ? owner.L("settings.openWorkspaceJson") : owner.L("settings.openUserJson"),
             ArcIcons.FileCode,
             () => owner.OpenSettingsJsonInEditorOnUi(workspaceScope: openWorkspace),
             slot: "settings-heading-open-json"));
 
         heading.Add(BuildHeadingTool(
-            "打开键盘快捷方式 (keybindings.json)",
+            owner.L("settings.openKeybindings"),
             ArcIcons.Keyboard,
             owner.OpenKeybindingsJsonInEditorOnUi,
             slot: "settings-heading-open-keybindings"));
 
         heading.Add(BuildHeadingTool(
-            "重新加载设置",
+            owner.L("settings.reload"),
             ArcIcons.RefreshCw,
             owner.TriggerReloadSettingsFromUi,
             slot: "settings-heading-reload"));
@@ -242,6 +242,8 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
 
         rootChildren.Add(BuildFullSearchRow(searchQuery, filterMenuOpen));
         rootChildren.Add(BuildFullScopeAndBackupBar(activeScope, hasWorkspace));
+        if (activeScope == SettingsScope.User)
+            rootChildren.Add(BuildDisplayLanguageRow(24));
 
         if (feedback is not null)
             rootChildren.Add(BuildFeedbackBanner(feedback, horizontalMargin: 24));
@@ -256,7 +258,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 Children =
                 [
                     Workbench.Glyph(ArcIcons.Shield, 13),
-                    new Text("当前工作区处于受限模式，受信任约束的工作区设置将在显式信任工作区后生效。")
+                    new Text(owner.L("settings.restrictedHint"))
                     {
                         Style = "flex:1;min-width:0;white-space:normal;",
                     },
@@ -307,14 +309,14 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
     private Node BuildEditorTabTopBar(SettingsScope activeScope)
     {
         var openJsonBtn = Workbench.ActionButton(
-            activeScope == SettingsScope.Workspace ? "打开工作区设置 (JSON)" : "打开用户设置 (JSON)",
+            activeScope == SettingsScope.Workspace ? owner.L("settings.openWorkspaceJson") : owner.L("settings.openUserJson"),
             "wb-tool",
             () => owner.OpenSettingsJsonInEditorOnUi(workspaceScope: activeScope == SettingsScope.Workspace),
             Workbench.Glyph(ArcIcons.FileCode, 14));
         openJsonBtn.Attributes["data-slot"] = "settings-tab-open-json";
 
         var openModalBtn = Workbench.ActionButton(
-            "以悬浮弹窗打开设置",
+            owner.L("settings.openModal"),
             "wb-tool",
             () =>
             {
@@ -325,7 +327,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         openModalBtn.Attributes["data-slot"] = "settings-tab-open-modal";
 
         var closeTabBtn = Workbench.ActionButton(
-            "关闭设置编辑器",
+            owner.L("settings.closeEditor"),
             "wb-tool",
             owner.CloseSettingsEditorTabOnUi,
             Workbench.Glyph(ArcIcons.X, 14));
@@ -337,7 +339,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             Children =
             [
                 Workbench.Glyph(ArcIcons.SlidersHorizontal, 14),
-                new Text("设置") { Style = "font-size:13px;font-weight:600;color:#ffffff;" },
+                new Text(owner.L("settings.title")) { Style = "font-size:13px;font-weight:600;color:#ffffff;" },
                 new Div { Class = "wb-fill" },
                 openJsonBtn,
                 openModalBtn,
@@ -356,7 +358,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         if (!string.IsNullOrEmpty(searchQuery))
         {
             var clearBtn = Workbench.ActionButton(
-                "清除设置搜索",
+                owner.L("settings.clearQuery"),
                 "wb-problems-input-clear",
                 () => owner.SetSettingsSearchQuery(""),
                 Workbench.Glyph(ArcIcons.X, 13));
@@ -365,7 +367,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         }
 
         var modifiedToggleBtn = Workbench.ActionButton(
-            hasModifiedFilter ? "取消仅显示已修改设置 (@modified)" : "仅显示已修改设置 (@modified)",
+            hasModifiedFilter ? owner.L("settings.hideModifiedFilter") : owner.L("settings.showModified"),
             "wb-tool",
             () => owner.AppendSettingsSearchFilterTokenOnUi("@modified"),
             Workbench.Glyph(ArcIcons.ListFilter, 14));
@@ -377,7 +379,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         trailingButtons.Add(modifiedToggleBtn);
 
         var filterMenuBtn = Workbench.ActionButton(
-            "筛选设置条件 (@modified / @ext / @id / @feature)",
+            owner.L("settings.filters"),
             "wb-tool",
             owner.ToggleSettingsFilterMenuOnUi,
             Workbench.Glyph(ArcIcons.Filter, 14));
@@ -397,14 +399,14 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         var searchAttrs = new AttributeDictionary
         {
             ["data-slot"] = "settings-search-input",
-            ["aria-label"] = "搜索设置",
+            ["aria-label"] = owner.L("settings.search"),
         };
 
         var searchInput = new AwA.Arc.Input
         {
             Size = ControlSize.Small,
             Value = searchQuery,
-            Placeholder = "搜索设置",
+            Placeholder = owner.L("settings.search"),
             ValueChanged = owner.SetSettingsSearchQuery,
             Trailing = trailingWrap,
             Rest = searchAttrs,
@@ -433,11 +435,11 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
     {
         (string Token, string Label, string Desc)[] presets =
         [
-            ("@modified", "@modified", "仅显示已修改的设置"),
-            ("@ext:", "@ext:", "按扩展 ID 筛选扩展贡献设置"),
-            ("@id:", "@id:", "按精确设置键名筛选"),
-            ("@feature:terminal", "@feature:terminal", "筛选集成终端相关设置"),
-            ("@feature:debug", "@feature:debug", "筛选调试器相关设置"),
+            ("@modified", "@modified", owner.L("settings.filter.modified")),
+            ("@ext:", "@ext:", owner.L("settings.filter.extension")),
+            ("@id:", "@id:", owner.L("settings.filter.key")),
+            ("@feature:terminal", "@feature:terminal", owner.L("settings.filter.terminal")),
+            ("@feature:debug", "@feature:debug", owner.L("settings.filter.debug")),
         ];
 
         var items = new NodeList();
@@ -471,18 +473,18 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         bool wsActive = activeScope == SettingsScope.Workspace;
 
         var userTab = BuildFullScopeTabButton(
-            label: "用户",
-            tooltip: $"用户设置 ({owner.UserSettingsFilePath})",
+            label: owner.L("settings.user"),
+            tooltip: owner.L("settings.userPath", owner.UserSettingsFilePath),
             slot: "settings-scope-user",
             active: userActive,
             disabled: false,
             onClick: () => owner.SetSettingsScope(SettingsScope.User));
 
         var workspaceTab = BuildFullScopeTabButton(
-            label: "工作区",
+            label: owner.L("settings.workspace"),
             tooltip: hasWorkspace
-                ? $"工作区设置 ({owner.WorkspaceSettingsFilePath})"
-                : "当前未打开工作区文件夹，工作区设置已禁用",
+                ? owner.L("settings.workspacePath", owner.WorkspaceSettingsFilePath)
+                : owner.L("settings.noWorkspace"),
             slot: "settings-scope-workspace",
             active: wsActive,
             disabled: !hasWorkspace,
@@ -495,7 +497,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         var tabsChildren = new NodeList { userTab, workspaceTab };
         if (!hasWorkspace)
         {
-            var disabledNote = new Text("（未打开工作区文件夹，工作区设置已禁用）")
+            var disabledNote = new Text(owner.L("settings.noWorkspace"))
             {
                 Style = "font-size:11px;color:#8c8c8c;margin-left:6px;",
             };
@@ -512,10 +514,10 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         scopeTabs.Attributes["role"] = "tablist";
 
         var backupBtn = Workbench.ActionButton(
-            "导出用户 settings.json 与 keybindings.json 备份快照",
+            owner.L("settings.backupHint"),
             "wb-dialog-button wb-primary",
             owner.TriggerExportSettingsBackupFromUi,
-            new Text("备份和同步设置"));
+            new Text(owner.L("settings.backup")));
         backupBtn.Style = "background:#0078d4;color:#ffffff;border-radius:3px;padding:4px 12px;font-size:12px;height:26px;justify-content:center;";
         backupBtn.Attributes["data-slot"] = "settings-backup-btn";
 
@@ -604,7 +606,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             if (hasChildren)
             {
                 var chevronBtn = Workbench.ActionButton(
-                    isExpanded ? $"折叠 {node.Label}" : $"展开 {node.Label}",
+                    isExpanded ? owner.L("settings.collapse", node.Label) : owner.L("settings.expand", node.Label),
                     "wb-tool",
                     () => owner.ToggleSettingsTocExpandOnUi(capturedId),
                     Workbench.Glyph(isExpanded ? ArcIcons.ChevronDown : ArcIcons.ChevronRight, 13));
@@ -669,8 +671,8 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         var contentChildren = new NodeList();
 
         var headingText = isSearching
-            ? $"搜索结果（{items.Count} 项）"
-            : Workbench.ResolveSettingsCategoryDisplayTitle(activeCategory, toc);
+            ? owner.L("settings.results", items.Count)
+            : owner.ResolveSettingsCategoryDisplayTitle(activeCategory, toc);
 
         var headingNode = new Div
         {
@@ -683,10 +685,10 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         if (items.Count == 0 && !showTrustCard)
         {
             var clearBtn = Workbench.ActionButton(
-                "清除搜索条件",
+                owner.L("settings.clearSearchFilter"),
                 "wb-ext-btn",
                 () => owner.SetSettingsSearchQuery(""),
-                new Text("清除搜索"));
+                new Text(owner.L("settings.clearSearch")));
             clearBtn.Attributes["data-slot"] = "settings-empty-clear";
 
             var empty = new Div
@@ -695,8 +697,8 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 Children =
                 [
                     new Text(isSearching
-                        ? $"未找到与“{searchQuery.Trim()}”匹配的设置项。"
-                        : "当前分类暂无可显示的设置项。") { Style = "white-space:normal;" },
+                        ? owner.L("settings.noResults", searchQuery.Trim())
+                        : owner.L("settings.categoryEmpty")) { Style = "white-space:normal;" },
                     isSearching ? clearBtn : null,
                 ],
             };
@@ -754,7 +756,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             var modifiedBadge = new Div
             {
                 Class = "wb-ext-badge wb-ext-badge-ok",
-                Children = [new Text("已修改")],
+                Children = [new Text(owner.L("settings.modified"))],
             };
             modifiedBadge.Attributes["data-slot"] = "settings-item-modified";
             modifiedBadge.Attributes["data-setting-key"] = key;
@@ -765,7 +767,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             var inheritedBadge = new Div
             {
                 Class = "wb-ext-badge wb-ext-badge-muted",
-                Children = [new Text("继承自用户")],
+                Children = [new Text(owner.L("settings.inherited"))],
             };
             inheritedBadge.Attributes["data-slot"] = "settings-item-inherited";
             inheritedBadge.Attributes["data-setting-key"] = key;
@@ -777,7 +779,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             var userOnlyBadge = new Div
             {
                 Class = "wb-ext-badge wb-ext-badge-muted",
-                Children = [new Text("仅用户作用域")],
+                Children = [new Text(owner.L("settings.userOnly"))],
             };
             userOnlyBadge.Attributes["data-slot"] = "settings-item-user-only";
             titleChildren.Add(userOnlyBadge);
@@ -788,7 +790,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         if (vm.HasScopeOverride)
         {
             var resetBtn = Workbench.ActionButton(
-                $"重置 {key} 为默认值",
+                owner.L("settings.reset", key),
                 "wb-tool",
                 () =>
                 {
@@ -804,7 +806,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         }
 
         var editJsonBtn = Workbench.ActionButton(
-            $"在 settings.json 中编辑 {key}",
+            owner.L("settings.editKeyJson", key),
             "wb-tool",
             () =>
             {
@@ -982,7 +984,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                     rawPreview = rawPreview[..77] + "...";
 
                 var openBtn = Workbench.ActionButton(
-                    $"在 settings.json 中编辑 {key}",
+                    owner.L("settings.editKeyJson", key),
                     "wb-ext-btn",
                     () =>
                     {
@@ -991,7 +993,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                         owner.OpenSettingsJsonInEditorOnUi(workspaceScope: activeScope == SettingsScope.Workspace);
                     },
                     Workbench.Glyph(ArcIcons.FileCode, 12),
-                    new Text("在 settings.json 中编辑"));
+                    new Text(owner.L("settings.editJson")));
                 openBtn.Attributes["data-slot"] = "settings-item-json-btn";
                 openBtn.Attributes["data-setting-key"] = key;
 
@@ -1051,14 +1053,14 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         var searchAttrs = new AttributeDictionary
         {
             ["data-slot"] = "settings-search-input",
-            ["aria-label"] = "搜索设置",
+            ["aria-label"] = owner.L("settings.search"),
         };
 
         Node? clearBtn = null;
         if (!string.IsNullOrEmpty(searchQuery))
         {
             var btn = Workbench.ActionButton(
-                "清除搜索条件",
+                owner.L("settings.clearSearchFilter"),
                 "wb-problems-input-clear",
                 () => owner.SetSettingsSearchQuery(""),
                 Workbench.Glyph(ArcIcons.X, 12));
@@ -1070,7 +1072,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         {
             Size = ControlSize.Small,
             Value = searchQuery,
-            Placeholder = "搜索设置（键名/名称/@modified）",
+            Placeholder = owner.L("settings.searchHint"),
             ValueChanged = owner.SetSettingsSearchQuery,
             Leading = Workbench.Glyph(ArcIcons.Search, 13),
             Trailing = clearBtn,
@@ -1078,18 +1080,18 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         };
 
         var userTab = BuildSidebarScopeButton(
-            label: "用户",
-            tooltip: $"用户设置 ({owner.UserSettingsFilePath})",
+            label: owner.L("settings.user"),
+            tooltip: owner.L("settings.userPath", owner.UserSettingsFilePath),
             slot: "settings-scope-user",
             active: activeScope == SettingsScope.User,
             disabled: false,
             onClick: () => owner.SetSettingsScope(SettingsScope.User));
 
         var workspaceTab = BuildSidebarScopeButton(
-            label: "工作区",
+            label: owner.L("settings.workspace"),
             tooltip: hasWorkspace
-                ? $"工作区设置 ({owner.WorkspaceSettingsFilePath})"
-                : "当前未打开工作区文件夹，工作区设置已禁用",
+                ? owner.L("settings.workspacePath", owner.WorkspaceSettingsFilePath)
+                : owner.L("settings.noWorkspace"),
             slot: "settings-scope-workspace",
             active: activeScope == SettingsScope.Workspace,
             disabled: !hasWorkspace,
@@ -1108,15 +1110,15 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         scopeRow.Attributes["role"] = "tablist";
 
         var openUserJsonBtn = Workbench.ActionButton(
-            "打开用户 settings.json",
+            owner.L("settings.userJsonOpen"),
             "wb-ext-btn",
             () => owner.OpenSettingsJsonInEditorOnUi(workspaceScope: false),
             Workbench.Glyph(ArcIcons.FileCode, 12),
-            new Text("用户 JSON"));
+            new Text(owner.L("settings.userJson")));
         openUserJsonBtn.Attributes["data-slot"] = "settings-open-user-json";
 
         var openWsJsonBtn = Workbench.ActionButton(
-            hasWorkspace ? "打开工作区 .vscode/settings.json" : "未打开工作区文件夹，无法打开工作区 settings.json",
+            hasWorkspace ? owner.L("settings.workspaceJsonOpen") : owner.L("settings.workspaceJsonDisabled"),
             "wb-ext-btn",
             () =>
             {
@@ -1124,18 +1126,18 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                     owner.OpenSettingsJsonInEditorOnUi(workspaceScope: true);
             },
             Workbench.Glyph(ArcIcons.FolderOpen, 12),
-            new Text("工作区 JSON"));
+            new Text(owner.L("settings.workspaceJson")));
         openWsJsonBtn.Disabled = !hasWorkspace;
         openWsJsonBtn.Style = hasWorkspace ? "" : "opacity:0.45;";
         openWsJsonBtn.Attributes["data-slot"] = "settings-open-workspace-json";
         openWsJsonBtn.Attributes["data-disabled"] = hasWorkspace ? "false" : "true";
 
         var openKeybindingsBtn = Workbench.ActionButton(
-            "打开 keybindings.json",
+            owner.L("settings.keybindingsJsonOpen"),
             "wb-ext-btn",
             owner.OpenKeybindingsJsonInEditorOnUi,
             Workbench.Glyph(ArcIcons.Keyboard, 12),
-            new Text("快捷键 JSON"));
+            new Text(owner.L("settings.keybindingsJson")));
         openKeybindingsBtn.Attributes["data-slot"] = "settings-open-keybindings-json";
 
         var quickLinksRow = new Div
@@ -1151,6 +1153,8 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             scopeRow,
             quickLinksRow,
         };
+        if (activeScope == SettingsScope.User)
+            headerChildren.Add(BuildDisplayLanguageRow(0));
 
         if (!hasWorkspace)
         {
@@ -1160,7 +1164,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 Children =
                 [
                     Workbench.Glyph(ArcIcons.Info, 12),
-                    new Text("未打开工作区文件夹，工作区设置已禁用") { Style = "flex:1;min-width:0;white-space:normal;" },
+                    new Text(owner.L("settings.noWorkspace")) { Style = "flex:1;min-width:0;white-space:normal;" },
                 ],
             };
             disabledHint.Attributes["data-slot"] = "settings-workspace-disabled-reason";
@@ -1174,7 +1178,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 Children =
                 [
                     Workbench.Glyph(ArcIcons.Shield, 12),
-                    new Text("当前工作区处于受限模式，受信任约束的工作区设置将在信任后生效。") { Style = "flex:1;min-width:0;white-space:normal;" },
+                    new Text(owner.L("settings.restrictedHint")) { Style = "flex:1;min-width:0;white-space:normal;" },
                 ],
             };
             untrustedHint.Attributes["data-slot"] = "settings-workspace-untrusted-hint";
@@ -1185,6 +1189,18 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         {
             Style = "display:flex;flex-direction:column;gap:6px;padding:6px 8px 8px;border-bottom:1px solid #2b2b2b;flex-shrink:0;min-width:0;",
             Children = headerChildren,
+        };
+    }
+
+    private Node BuildDisplayLanguageRow(int horizontalMargin)
+    {
+        var button = Workbench.ActionButton(owner.L("locale.title"), "wb-ext-btn", owner.OpenDisplayLanguagePickerOnUi,
+            new Text(owner.L("locale.title")));
+        button.Attributes["data-slot"] = "settings-display-language";
+        return new Div
+        {
+            Style = FormattableString.Invariant($"display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px;margin:0 {horizontalMargin}px;flex-shrink:0;"),
+            Children = [button, new Text(owner.DisplayLanguageStatus) { Class = "wb-hint" }],
         };
     }
 
@@ -1202,10 +1218,10 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         if (items.Count == 0 && !showTrustCard)
         {
             var clearBtn = Workbench.ActionButton(
-                "清除搜索条件",
+                owner.L("settings.clearSearchFilter"),
                 "wb-ext-btn",
                 () => owner.SetSettingsSearchQuery(""),
-                new Text("清除搜索"));
+                new Text(owner.L("settings.clearSearch")));
             clearBtn.Attributes["data-slot"] = "settings-empty-clear";
 
             var empty = new Div
@@ -1213,7 +1229,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 Style = "display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:12px 10px;color:#9d9d9d;font-size:12px;",
                 Children =
                 [
-                    new Text($"未找到与“{searchQuery.Trim()}”匹配的设置项。") { Style = "white-space:normal;" },
+                    new Text(owner.L("settings.noResults", searchQuery.Trim())) { Style = "white-space:normal;" },
                     clearBtn,
                 ],
             };
@@ -1248,7 +1264,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 {
                     Key = "settings-cat:security",
                     Style = "padding:8px 10px 4px;font-size:11px;font-weight:600;color:#8c8c8c;border-top:1px solid #242424;flex-shrink:0;",
-                    Children = [new Text("安全与工作区信任")],
+                    Children = [new Text(owner.L("settings.trustAndSecurity"))],
                 };
                 securityHeader.Attributes["data-slot"] = "settings-category";
                 listChildren.Add(securityHeader);
@@ -1285,7 +1301,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             var modifiedBadge = new Div
             {
                 Class = "wb-ext-badge wb-ext-badge-ok",
-                Children = [new Text("已修改")],
+                Children = [new Text(owner.L("settings.modified"))],
             };
             modifiedBadge.Attributes["data-slot"] = "settings-item-modified";
             modifiedBadge.Attributes["data-setting-key"] = key;
@@ -1296,7 +1312,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             var inheritedBadge = new Div
             {
                 Class = "wb-ext-badge wb-ext-badge-muted",
-                Children = [new Text("继承自用户")],
+                Children = [new Text(owner.L("settings.inherited"))],
             };
             inheritedBadge.Attributes["data-slot"] = "settings-item-inherited";
             inheritedBadge.Attributes["data-setting-key"] = key;
@@ -1307,7 +1323,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
 
         bool canReset = vm.HasScopeOverride && !isWriting;
         var resetBtn = Workbench.ActionButton(
-            vm.HasScopeOverride ? $"重置 {key} 为默认值" : $"{key} 当前未在当前作用域覆盖",
+            vm.HasScopeOverride ? owner.L("settings.reset", key) : owner.L("settings.noOverride", key),
             "wb-tool",
             () =>
             {
@@ -1396,7 +1412,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                     Children =
                     [
                         toggle,
-                        new Text(currentVal ? "已开启" : "已关闭")
+                        new Text(currentVal ? owner.L("settings.on") : owner.L("settings.off"))
                         {
                             Style = "font-size:11px;color:#cccccc;",
                         },
@@ -1474,11 +1490,11 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             default:
             {
                 var openBtn = Workbench.ActionButton(
-                    $"在 settings.json 中编辑 {key}",
+                    owner.L("settings.editKeyJson", key),
                     "wb-ext-btn",
                     () => owner.OpenSettingsJsonInEditorOnUi(workspaceScope: activeScope == SettingsScope.Workspace),
                     Workbench.Glyph(ArcIcons.FileCode, 12),
-                    new Text("在 JSON 中编辑"));
+                    new Text(owner.L("settings.editJsonShort")));
                 openBtn.Attributes["data-slot"] = "settings-item-json-btn";
                 openBtn.Attributes["data-setting-key"] = key;
                 return openBtn;
@@ -1511,7 +1527,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         }
         if (!foundCurrent && !string.IsNullOrEmpty(currentStr))
         {
-            options.Insert(0, new SelectOption(currentStr, $"{currentStr}（自定义）"));
+            options.Insert(0, new SelectOption(currentStr, owner.L("settings.custom", currentStr)));
         }
 
         var rest = new AttributeDictionary
@@ -1543,7 +1559,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             Workbench.Glyph(feedback.IsError ? ArcIcons.CircleAlert : ArcIcons.Info, 13),
             new Text(feedback.Message) { Class = "wb-qi-validation-text", Style = "white-space:normal;word-break:break-word;" },
             Workbench.ActionButton(
-                "关闭提示",
+                owner.L("settings.dismiss"),
                 "wb-close",
                 owner.DismissSettingsFeedbackOnUi,
                 Workbench.Glyph(ArcIcons.X, 12)),
@@ -1561,7 +1577,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         if (feedback.OpenJsonScope is { } openScope)
         {
             var fixBtn = Workbench.ActionButton(
-                "打开 settings.json 修复",
+                owner.L("settings.fixJson"),
                 "wb-ext-btn",
                 () =>
                 {
@@ -1570,7 +1586,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                     owner.OpenSettingsJsonInEditorOnUi(workspaceScope: openScope == SettingsScope.Workspace);
                 },
                 Workbench.Glyph(ArcIcons.FileCode, 12),
-                new Text("打开 settings.json 修复"));
+                new Text(owner.L("settings.fixJson")));
             fixBtn.Attributes["data-slot"] = "settings-feedback-open-json";
             bannerChildren.Add(fixBtn);
         }
@@ -1618,7 +1634,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             return null;
 
         var openBtn = Workbench.ActionButton(
-            "打开 settings.json 修复",
+            owner.L("settings.fixJson"),
             "wb-ext-btn",
             () =>
             {
@@ -1627,7 +1643,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 owner.OpenSettingsJsonInEditorOnUi(workspaceScope: activeScope == SettingsScope.Workspace);
             },
             Workbench.Glyph(ArcIcons.FileCode, 12),
-            new Text("打开 settings.json"));
+            new Text(owner.L("settings.openJson")));
         openBtn.Attributes["data-slot"] = "settings-diagnostic-open-json";
 
         var banner = new Div
@@ -1642,7 +1658,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                     Children =
                     [
                         Workbench.Glyph(ArcIcons.TriangleAlert, 13),
-                        new Text($"当前作用域的 settings.json 存在语法问题（第 {relevant.Line} 行，第 {relevant.Column} 列），写入前请先修复。")
+                        new Text(owner.L("settings.jsonSyntax", relevant.Line, relevant.Column))
                         {
                             Class = "wb-qi-validation-text",
                             Style = "white-space:normal;word-break:break-word;",
@@ -1680,7 +1696,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         var badge = new Div
         {
             Class = trusted ? "wb-ext-badge wb-ext-badge-ok" : "wb-ext-badge wb-ext-badge-warn",
-            Children = [new Text(trusted ? "已信任" : "受限模式")],
+            Children = [new Text(trusted ? owner.L("settings.trusted") : owner.L("settings.restricted"))],
         };
         badge.Attributes["data-slot"] = "settings-trust-badge";
         badge.Attributes["data-trusted"] = trusted ? "true" : "false";
@@ -1691,24 +1707,24 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             Children =
             [
                 Workbench.Glyph(trusted ? ArcIcons.ShieldCheck : ArcIcons.Shield, 14),
-                new Text("工作区信任") { Style = "font-size:13px;font-weight:600;color:#ececec;" },
+                new Text(owner.L("settings.workspaceTrust")) { Style = "font-size:13px;font-weight:600;color:#ececec;" },
                 new Div { Class = "wb-fill" },
                 badge,
             ],
         };
 
         var folderSummary = hasWorkspace && !string.IsNullOrWhiteSpace(currentFolder)
-            ? $"当前工作区：{Path.GetFileName(currentFolder)}"
-            : "当前未打开工作区文件夹。";
+            ? owner.L("settings.workspaceName", Path.GetFileName(currentFolder))
+            : owner.L("settings.noWorkspaceSentence");
 
         var descText = trusted
-            ? $"{folderSummary} 已显式授权运行受信任的工作区设置、语言服务器与扩展能力。"
-            : $"{folderSummary} 受限模式下将阻止敏感工作区设置与不受信任的外部工具自动执行。";
+            ? owner.L("settings.trustSummary", folderSummary)
+            : owner.L("settings.restrictedSummary", folderSummary);
 
         var toggleBtn = Workbench.ActionButton(
             !hasWorkspace
-                ? "未打开工作区"
-                : trusted ? "撤销工作区信任并切换到受限模式" : "显式信任当前工作区",
+                ? owner.L("settings.noWorkspaceShort")
+                : trusted ? owner.L("settings.revokeTrust") : owner.L("settings.grantTrust"),
             trusted ? "wb-ext-btn" : "wb-ext-btn wb-ext-btn-primary",
             () =>
             {
@@ -1716,7 +1732,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                     owner.TriggerSetWorkspaceTrustedFromUi(!trusted);
             },
             Workbench.Glyph(trusted ? ArcIcons.Lock : ArcIcons.LockOpen, 12),
-            new Text(!hasWorkspace ? "未打开工作区" : trusted ? "切换到受限模式" : "信任此工作区"));
+            new Text(!hasWorkspace ? owner.L("settings.noWorkspaceShort") : trusted ? owner.L("settings.switchToRestricted") : owner.L("settings.trustWorkspace")));
         toggleBtn.Disabled = !hasWorkspace;
         toggleBtn.Style = hasWorkspace ? "" : "opacity:0.45;";
         toggleBtn.Attributes["data-slot"] = "settings-trust-toggle";
@@ -1731,7 +1747,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
 
         if (trustedViaParent)
         {
-            var ancestorNote = new Text($"已通过受信任的父文件夹“{trustingFolder}”继承信任。")
+            var ancestorNote = new Text(owner.L("settings.inheritedTrust", trustingFolder))
             {
                 Style = "font-size:11px;color:#8ee0a4;line-height:1.4;white-space:normal;min-width:0;overflow-wrap:anywhere;",
             };
@@ -1750,7 +1766,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         {
             var listRows = new NodeList(trustedFolders.Count + 1)
             {
-                new Text("已受信任的文件夹")
+                new Text(owner.L("settings.trustedFolders"))
                 {
                     Style = "font-size:11px;font-weight:600;color:#9d9d9d;margin-top:4px;",
                 },
@@ -1761,7 +1777,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 var path = trustedFolders[i];
                 var capturedPath = path;
                 var removeBtn = Workbench.ActionButton(
-                    $"移除受信任文件夹 {path}",
+                    owner.L("settings.removeTrust", path),
                     "wb-tool",
                     () => owner.TriggerRemoveTrustedFolderFromUi(capturedPath),
                     Workbench.Glyph(ArcIcons.X, 12));
@@ -2019,7 +2035,7 @@ internal sealed class ExplorerInlineCreateBar(Workbench owner, ExplorerInlineCre
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "explorer-inline-create-input",
-            ["aria-label"] = isFolder ? "新建文件夹路径" : "新建文件路径",
+            ["aria-label"] = isFolder ? owner.L("explorer.createFolderPath") : owner.L("explorer.createFilePath"),
         };
 
         var input = new AwA.Arc.Input
@@ -2029,14 +2045,14 @@ internal sealed class ExplorerInlineCreateBar(Workbench owner, ExplorerInlineCre
             Value = text,
             Disabled = submitting,
             Invalid = !string.IsNullOrWhiteSpace(err),
-            Placeholder = isFolder ? "相对路径（如 src/utils）" : "相对路径（如 src/app.cs）",
+            Placeholder = isFolder ? owner.L("explorer.createFolderHint") : owner.L("explorer.createFileHint"),
             ValueChanged = owner.SetInlineExplorerCreateText,
             OnSubmit = _ => owner.TriggerCommitInlineExplorerCreateOnUi(),
             Rest = inputAttrs,
         };
 
         var confirmBtn = Workbench.ActionButton(
-            "确认创建",
+            owner.L("explorer.confirmCreate"),
             "wb-tool",
             () =>
             {
@@ -2048,7 +2064,7 @@ internal sealed class ExplorerInlineCreateBar(Workbench owner, ExplorerInlineCre
         confirmBtn.Attributes["data-slot"] = "explorer-inline-create-confirm";
 
         var cancelBtn = Workbench.ActionButton(
-            "取消创建",
+            owner.L("explorer.cancelCreate"),
             "wb-tool",
             owner.CancelInlineExplorerCreateOnUi,
             Workbench.Glyph(ArcIcons.X, 13));
@@ -2062,7 +2078,7 @@ internal sealed class ExplorerInlineCreateBar(Workbench owner, ExplorerInlineCre
                 Children =
                 [
                     Workbench.Glyph(isFolder ? Workbench.FolderPlusIcon : ArcIcons.FilePlus, 13),
-                    new Text(isFolder ? "新建文件夹" : "新建文件")
+                    new Text(isFolder ? owner.L("explorer.createFolder") : owner.L("explorer.createFile"))
                     {
                         Style = "font-size:11px;font-weight:600;color:#cccccc;",
                     },

@@ -5,7 +5,9 @@ using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
+using AwA.Code.Core.Extensions;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core;
 
@@ -249,6 +251,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     public event Action<ExtensionHostDisconnectedEvent>? Disconnected;
     public event Action<ExtensionStatusBarEntry>? StatusBarEntryChanged;
     public event Action<string>? StatusBarEntryDisposed;
+    public event Action<JsonElement>? WebviewChanged;
     public event Action<ExtensionTreeViewRegistration>? TreeViewRegistered;
     public event Action<string>? TreeViewDisposed;
     public event Action<ExtensionTreeViewRefreshEvent>? TreeViewRefreshRequested;
@@ -353,6 +356,17 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             var extensionPaths = options.ExtensionPaths.Select(Path.GetFullPath).ToArray();
             var developmentExtensionPaths = options.DevelopmentExtensionPaths.Select(Path.GetFullPath).ToArray();
             var workspaceFolder = options.WorkspaceFolder is null ? null : Path.GetFullPath(options.WorkspaceFolder);
+            var uiLocale = UiLocaleResolver.TryNormalizeTag(options.UiLocale, out string normalizedLocale)
+                ? normalizedLocale : UiLocaleResolver.English;
+            var manifestLocalizations = new List<(string Directory, ExtensionManifestLocalization Text)>();
+            foreach (var directory in extensionPaths.Concat(developmentExtensionPaths))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var text = options.ManifestLocalizations?.GetValueOrDefault(directory) ??
+                    ExtensionManifestLocalization.Read(directory, uiLocale);
+                if (text.HasTranslations)
+                    manifestLocalizations.Add((directory, text));
+            }
             var dataDir = options.DataDirectory is null ? null : Path.GetFullPath(options.DataDirectory);
             var extHostScript = options.ExtHostScriptPath is null ? null : Path.GetFullPath(options.ExtHostScriptPath);
             int startupTimeoutMs = (int)options.StartupTimeout.TotalMilliseconds;
@@ -368,6 +382,17 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                     WriteStringArrayProperty(writer, "requiredCapabilities", requiredCapabilitiesArr);
                     WriteStringArrayProperty(writer, "extensionPaths", extensionPaths);
                     WriteStringArrayProperty(writer, "developmentExtensionPaths", developmentExtensionPaths);
+                    writer.WriteString("uiLocale", uiLocale.ToLowerInvariant());
+                    if (manifestLocalizations.Count > 0)
+                    {
+                        writer.WriteStartObject("manifestLocalizations");
+                        foreach (var (directory, text) in manifestLocalizations)
+                        {
+                            writer.WritePropertyName(directory);
+                            text.WritePatches(writer);
+                        }
+                        writer.WriteEndObject();
+                    }
                     WriteNullableString(writer, "workspaceFolder", workspaceFolder);
                     if (options.WorkspaceFolders is { Count: > 0 } folders)
                     {
@@ -1063,6 +1088,34 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         {
             // Disconnect-safe: ignore late UI notifications when host already exited.
         }
+    }
+
+    public async Task SyncEditorTabsAsync(Action<Utf8JsonWriter> writeGroups, CancellationToken cancellation = default)
+    {
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.EditorTabs);
+        await CallRawAsync("editorTabs/sync", writer =>
+        {
+            writer.WriteStartArray("groups");
+            writeGroups(writer);
+            writer.WriteEndArray();
+        }, options.RequestTimeout, cancellation).ConfigureAwait(false);
+    }
+
+    public async Task SendWebviewActionAsync(
+        string handle, string action, Action<Utf8JsonWriter>? writeFields = null,
+        CancellationToken cancellation = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(handle);
+        ArgumentException.ThrowIfNullOrWhiteSpace(action);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.Webviews);
+        await CallRawAsync("webview/action", writer =>
+        {
+            writer.WriteString("handle", handle);
+            writer.WriteString("action", action);
+            writeFields?.Invoke(writer);
+        }, options.RequestTimeout, cancellation).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<ExtensionTreeItem>> GetTreeViewChildrenAsync(
@@ -1900,6 +1953,13 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                 var entryId = ReadOptionalString(eventParams, "entryId");
                 if (!string.IsNullOrEmpty(entryId))
                     eventChannel.Writer.TryWrite(() => StatusBarEntryDisposed?.Invoke(entryId));
+                break;
+            }
+            case "ui/webview":
+            {
+                if (eventParams.ValueKind != JsonValueKind.Object) break;
+                var change = eventParams.Clone();
+                eventChannel.Writer.TryWrite(() => WebviewChanged?.Invoke(change));
                 break;
             }
             case "ui/treeViewRegister":

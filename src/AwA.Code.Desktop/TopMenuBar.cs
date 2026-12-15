@@ -403,8 +403,8 @@ public sealed partial class Workbench
                 Children = [with(capacity: 1), icon],
             };
             compactBtn.Attributes["type"] = "button";
-            compactBtn.Attributes["title"] = "应用程序菜单";
-            compactBtn.Attributes["aria-label"] = "应用程序菜单";
+            compactBtn.Attributes["title"] = L("topMenu.appMenu");
+            compactBtn.Attributes["aria-label"] = L("topMenu.appMenu");
             compactBtn.Attributes["aria-haspopup"] = "menu";
             compactBtn.Attributes["aria-expanded"] = isOpen ? "true" : "false";
             compactBtn.Attributes["data-slot"] = "top-menubar-compact-btn";
@@ -420,6 +420,7 @@ public sealed partial class Workbench
             bool isOpen = string.Equals(activeId, category.Id, StringComparison.Ordinal);
 
             var triggerRef = GetOrCreateTopMenuTriggerRef(category.Id);
+            string label = L("topMenu." + category.Id);
             var btn = new Button
             {
                 Key = "top-menu-trigger:" + category.Id,
@@ -435,12 +436,12 @@ public sealed partial class Workbench
                     ToggleTopMenuOnUi(capturedId);
                 },
                 OnPointerEnter = _ => SwitchTopMenuOnHoverOnUi(capturedId),
-                Children = [with(capacity: 1), new Text(category.Label)],
+                Children = [with(capacity: 1), new Text(label)],
             };
             btn.Attributes["type"] = "button";
             btn.Attributes["role"] = "menuitem";
-            btn.Attributes["title"] = category.Label;
-            btn.Attributes["aria-label"] = category.Label;
+            btn.Attributes["title"] = label;
+            btn.Attributes["aria-label"] = label;
             btn.Attributes["aria-haspopup"] = "menu";
             btn.Attributes["aria-expanded"] = isOpen ? "true" : "false";
             btn.Attributes["data-slot"] = "top-menu-trigger";
@@ -908,271 +909,262 @@ public sealed partial class Workbench
 
         var sep = SharedMenuSeparator;
 
+        static string CatalogLabel(string id) => BuiltInMessage("en", "topMenu." + id, []);
+        static TopMenuCategory Category(string id, IReadOnlyList<TopMenuEntry> items) => new(id, CatalogLabel(id), items);
+        static TopMenuActionItem MenuItem(string id, string? shortcut, string? commandId,
+            Action<Workbench>? DirectAction = null, Func<Workbench, bool>? IsEnabled = null, Func<Workbench, bool>? IsChecked = null) =>
+            new(id, CatalogLabel(id), shortcut, commandId, DirectAction, IsEnabled, IsChecked);
+
         return
         [
-            new TopMenuCategory(
-                Id: "file",
-                Label: "文件",
-                Items:
+            Category("file",
+                items:
                 [
-                    new TopMenuActionItem("file.newFile", "新建文件", Mod("⌘N", "Ctrl+N"), "workbench.action.files.newUntitledFile"),
-                    new TopMenuActionItem("file.newWindow", "新建窗口", Mod("⇧⌘N", "Ctrl+Shift+N"), "workbench.action.newWindow",
+                    MenuItem("file.newFile", Mod("⌘N", "Ctrl+N"), "workbench.action.files.newUntitledFile"),
+                    MenuItem("file.newWindow", Mod("⇧⌘N", "Ctrl+Shift+N"), "workbench.action.newWindow",
                         DirectAction: static w => _ = w.OpenNewWindowAsync()),
                     sep,
-                    new TopMenuActionItem("file.openFile", "打开文件...", Mod("⌘O", "Ctrl+O"), "workbench.action.files.openFile"),
-                    new TopMenuActionItem("file.openFolder", "打开文件夹...", Mod("⌘K ⌘O", "Ctrl+K Ctrl+O"), "workbench.action.files.openFolder"),
-                    new TopMenuActionItem("file.openWorkspace", "打开工作区文件 (.code-workspace)...", null, "workbench.action.openWorkspaceFile"),
-                    new TopMenuActionItem("file.openRecent", "打开最近使用的内容...", Mod("⌃R", "Ctrl+R"), "workbench.action.openRecent"),
+                    MenuItem("file.openFile", Mod("⌘O", "Ctrl+O"), "workbench.action.files.openFile"),
+                    MenuItem("file.openFolder", Mod("⌘K ⌘O", "Ctrl+K Ctrl+O"), "workbench.action.files.openFolder"),
+                    MenuItem("file.openWorkspace", null, "workbench.action.openWorkspaceFile"),
+                    MenuItem("file.openRecent", Mod("⌃R", "Ctrl+R"), "workbench.action.openRecent"),
                     sep,
-                    new TopMenuActionItem("file.addFolderToWorkspace", "将文件夹添加到工作区...", null, "workbench.action.addRootFolder",
+                    MenuItem("file.addFolderToWorkspace", null, "workbench.action.addRootFolder",
                         DirectAction: static w => w.TriggerAddFolderToWorkspaceFromTopMenuOnUi()),
-                    new TopMenuActionItem("file.saveWorkspaceAs", "将工作区另存为...", null, "workbench.action.saveWorkspaceAs",
+                    MenuItem("file.saveWorkspaceAs", null, "workbench.action.saveWorkspaceAs",
                         DirectAction: static w => w.TriggerSaveWorkspaceAsFromTopMenuOnUi()),
                     sep,
-                    new TopMenuActionItem("file.save", "保存", Mod("⌘S", "Ctrl+S"), "workbench.action.files.save",
+                    MenuItem("file.save", Mod("⌘S", "Ctrl+S"), "workbench.action.files.save",
                         IsEnabled: HasWritable),
-                    new TopMenuActionItem("file.saveAll", "全部保存", Mod("⌥⌘S", "Ctrl+K S"), "workbench.action.files.saveAll",
+                    MenuItem("file.saveAll", Mod("⌥⌘S", "Ctrl+K S"), "workbench.action.files.saveAll",
                         IsEnabled: HasDirty),
-                    new TopMenuActionItem("file.revert", "还原文件", null, "workbench.action.files.revert",
+                    MenuItem("file.revert", null, "workbench.action.files.revert",
                         IsEnabled: HasActive),
                     sep,
-                    new TopMenuActionItem("file.autoSave", "自动保存", null, "workbench.action.toggleAutoSave",
+                    MenuItem("file.autoSave", null, "workbench.action.toggleAutoSave",
                         DirectAction: static w => w.ToggleAutoSaveFromTopMenuOnUi(),
                         IsChecked: static w => w.IsAutoSaveEnabledOnUi()),
-                    new TopMenuActionItem("file.settings", "首选项: 设置", Mod("⌘,", "Ctrl+,"), "workbench.action.openSettings"),
-                    new TopMenuActionItem("file.keybindings", "键盘快捷方式", Mod("⌘K ⌘S", "Ctrl+K Ctrl+S"), "workbench.action.openGlobalKeybindings"),
-                    new TopMenuActionItem("file.importVsCode", "从 VS Code / Cursor 等导入配置...", null, "workbench.action.importVsCodeConfig",
+                    MenuItem("file.settings", Mod("⌘,", "Ctrl+,"), "workbench.action.openSettings"),
+                    MenuItem("file.keybindings", Mod("⌘K ⌘S", "Ctrl+K Ctrl+S"), "workbench.action.openGlobalKeybindings"),
+                    MenuItem("file.importVsCode", null, "workbench.action.importVsCodeConfig",
                         DirectAction: static w => w.OpenVsCodeImportDialogOnUi()),
                     sep,
-                    new TopMenuActionItem("file.closeEditor", "关闭编辑器", Mod("⌘W", "Ctrl+W"), "workbench.action.closeActiveEditor",
+                    MenuItem("file.closeEditor", Mod("⌘W", "Ctrl+W"), "workbench.action.closeActiveEditor",
                         IsEnabled: HasActive),
-                    new TopMenuActionItem("file.closeAllEditors", "关闭所有编辑器", Mod("⌘K ⌘W", "Ctrl+K Ctrl+W"), "workbench.action.closeAllEditors",
+                    MenuItem("file.closeAllEditors", Mod("⌘K ⌘W", "Ctrl+K Ctrl+W"), "workbench.action.closeAllEditors",
                         DirectAction: static w => w.CloseAllOpenEditorsOnUi(),
                         IsEnabled: static w => w.TabCount > 0),
                 ]),
 
-            new TopMenuCategory(
-                Id: "edit",
-                Label: "编辑",
-                Items:
+            Category("edit",
+                items:
                 [
-                    new TopMenuActionItem("edit.undo", "撤销", Mod("⌘Z", "Ctrl+Z"), "undo", IsEnabled: HasWritable),
-                    new TopMenuActionItem("edit.redo", "重做", Mod("⇧⌘Z", "Ctrl+Y"), "redo", IsEnabled: HasWritable),
+                    MenuItem("edit.undo", Mod("⌘Z", "Ctrl+Z"), "undo", IsEnabled: HasWritable),
+                    MenuItem("edit.redo", Mod("⇧⌘Z", "Ctrl+Y"), "redo", IsEnabled: HasWritable),
                     sep,
-                    new TopMenuActionItem("edit.cut", "剪切", Mod("⌘X", "Ctrl+X"), "editor.action.clipboardCutAction",
+                    MenuItem("edit.cut", Mod("⌘X", "Ctrl+X"), "editor.action.clipboardCutAction",
                         DirectAction: static w => w.RunActiveEditorCommandFromTopMenuOnUi("editor.action.clipboardCutAction", requiresWritable: true),
                         IsEnabled: HasWritable),
-                    new TopMenuActionItem("edit.copy", "复制", Mod("⌘C", "Ctrl+C"), "editor.action.clipboardCopyAction",
+                    MenuItem("edit.copy", Mod("⌘C", "Ctrl+C"), "editor.action.clipboardCopyAction",
                         DirectAction: static w => w.RunActiveEditorCommandFromTopMenuOnUi("editor.action.clipboardCopyAction", requiresWritable: false),
                         IsEnabled: HasActive),
-                    new TopMenuActionItem("edit.paste", "粘贴", Mod("⌘V", "Ctrl+V"), "editor.action.clipboardPasteAction",
+                    MenuItem("edit.paste", Mod("⌘V", "Ctrl+V"), "editor.action.clipboardPasteAction",
                         DirectAction: static w => w.RunActiveEditorCommandFromTopMenuOnUi("editor.action.clipboardPasteAction", requiresWritable: true),
                         IsEnabled: HasWritable),
                     sep,
-                    new TopMenuActionItem("edit.find", "查找", Mod("⌘F", "Ctrl+F"), "actions.find", IsEnabled: HasActive),
-                    new TopMenuActionItem("edit.replace", "替换", Mod("⌥⌘F", "Ctrl+H"), "editor.action.startFindReplaceAction",
+                    MenuItem("edit.find", Mod("⌘F", "Ctrl+F"), "actions.find", IsEnabled: HasActive),
+                    MenuItem("edit.replace", Mod("⌥⌘F", "Ctrl+H"), "editor.action.startFindReplaceAction",
                         DirectAction: static w => w.ShowFindReplaceFromTopMenuOnUi(),
                         IsEnabled: HasWritable),
                     sep,
-                    new TopMenuActionItem("edit.findInFiles", "在文件中查找", Mod("⇧⌘F", "Ctrl+Shift+F"), "workbench.action.findInFiles"),
-                    new TopMenuActionItem("edit.replaceInFiles", "在文件中替换", Mod("⇧⌘H", "Ctrl+Shift+H"), "workbench.action.replaceInFiles"),
+                    MenuItem("edit.findInFiles", Mod("⇧⌘F", "Ctrl+Shift+F"), "workbench.action.findInFiles"),
+                    MenuItem("edit.replaceInFiles", Mod("⇧⌘H", "Ctrl+Shift+H"), "workbench.action.replaceInFiles"),
                     sep,
-                    new TopMenuActionItem("edit.toggleLineComment", "切换行注释", Mod("⌘/", "Ctrl+/"), "editor.action.commentLine",
+                    MenuItem("edit.toggleLineComment", Mod("⌘/", "Ctrl+/"), "editor.action.commentLine",
                         IsEnabled: HasWritable),
-                    new TopMenuActionItem("edit.formatDocument", "格式化文档", Mod("⇧⌥F", "Shift+Alt+F"), "editor.action.formatDocument",
+                    MenuItem("edit.formatDocument", Mod("⇧⌥F", "Shift+Alt+F"), "editor.action.formatDocument",
                         IsEnabled: HasWritable),
-                    new TopMenuActionItem("edit.emmetExpand", "Emmet: 展开缩写", "Tab", "editor.emmet.action.expandAbbreviation",
+                    MenuItem("edit.emmetExpand", "Tab", "editor.emmet.action.expandAbbreviation",
                         IsEnabled: HasWritable),
-                    new TopMenuActionItem("edit.emmetWrap", "Emmet: 使用缩写包裹...", null, "editor.emmet.action.wrapWithAbbreviation",
-                        IsEnabled: HasWritable),
-                    sep,
-                    new TopMenuActionItem("edit.sortLinesAsc", "按升序排列行", null, "editor.action.sortLinesAscending",
-                        IsEnabled: HasWritable),
-                    new TopMenuActionItem("edit.sortLinesDesc", "按降序排列行", null, "editor.action.sortLinesDescending",
-                        IsEnabled: HasWritable),
-                    new TopMenuActionItem("edit.deleteDuplicateLines", "删除重复行", null, "editor.action.deleteDuplicateLines",
-                        IsEnabled: HasWritable),
-                    new TopMenuActionItem("edit.joinLines", "合并行", null, "editor.action.joinLines",
-                        IsEnabled: HasWritable),
-                    new TopMenuActionItem("edit.transformUppercase", "转换为大写", null, "editor.action.transformToUppercase",
-                        IsEnabled: HasWritable),
-                    new TopMenuActionItem("edit.transformLowercase", "转换为小写", null, "editor.action.transformToLowercase",
+                    MenuItem("edit.emmetWrap", null, "editor.emmet.action.wrapWithAbbreviation",
                         IsEnabled: HasWritable),
                     sep,
-                    new TopMenuActionItem("edit.compareWithClipboard", "将活动文件与剪贴板比较", Mod("⌘K C", "Ctrl+K C"), "workbench.files.action.compareWithClipboard",
+                    MenuItem("edit.sortLinesAsc", null, "editor.action.sortLinesAscending",
+                        IsEnabled: HasWritable),
+                    MenuItem("edit.sortLinesDesc", null, "editor.action.sortLinesDescending",
+                        IsEnabled: HasWritable),
+                    MenuItem("edit.deleteDuplicateLines", null, "editor.action.deleteDuplicateLines",
+                        IsEnabled: HasWritable),
+                    MenuItem("edit.joinLines", null, "editor.action.joinLines",
+                        IsEnabled: HasWritable),
+                    MenuItem("edit.transformUppercase", null, "editor.action.transformToUppercase",
+                        IsEnabled: HasWritable),
+                    MenuItem("edit.transformLowercase", null, "editor.action.transformToLowercase",
+                        IsEnabled: HasWritable),
+                    sep,
+                    MenuItem("edit.compareWithClipboard", Mod("⌘K C", "Ctrl+K C"), "workbench.files.action.compareWithClipboard",
                         IsEnabled: HasActive),
                 ]),
 
-            new TopMenuCategory(
-                Id: "selection",
-                Label: "选择",
-                Items:
+            Category("selection",
+                items:
                 [
-                    new TopMenuActionItem("selection.selectAll", "全选", Mod("⌘A", "Ctrl+A"), "editor.action.selectAll",
+                    MenuItem("selection.selectAll", Mod("⌘A", "Ctrl+A"), "editor.action.selectAll",
                         DirectAction: static w => w.RunActiveEditorCommandFromTopMenuOnUi("editor.action.selectAll", requiresWritable: false),
                         IsEnabled: HasActive),
                     sep,
-                    new TopMenuActionItem("selection.copyLineUp", "向上复制行", Mod("⇧⌥↑", "Shift+Alt+Up"), "editor.action.copyLinesUpAction",
+                    MenuItem("selection.copyLineUp", Mod("⇧⌥↑", "Shift+Alt+Up"), "editor.action.copyLinesUpAction",
                         IsEnabled: HasWritable),
-                    new TopMenuActionItem("selection.copyLineDown", "向下复制行", Mod("⇧⌥↓", "Shift+Alt+Down"), "editor.action.copyLinesDownAction",
+                    MenuItem("selection.copyLineDown", Mod("⇧⌥↓", "Shift+Alt+Down"), "editor.action.copyLinesDownAction",
                         IsEnabled: HasWritable),
-                    new TopMenuActionItem("selection.moveLineUp", "向上移动行", Mod("⌥↑", "Alt+Up"), "editor.action.moveLinesUpAction",
+                    MenuItem("selection.moveLineUp", Mod("⌥↑", "Alt+Up"), "editor.action.moveLinesUpAction",
                         IsEnabled: HasWritable),
-                    new TopMenuActionItem("selection.moveLineDown", "向下移动行", Mod("⌥↓", "Alt+Down"), "editor.action.moveLinesDownAction",
+                    MenuItem("selection.moveLineDown", Mod("⌥↓", "Alt+Down"), "editor.action.moveLinesDownAction",
                         IsEnabled: HasWritable),
                     sep,
-                    new TopMenuActionItem("selection.addNextMatch", "将下一个匹配项添加到选择", Mod("⌘D", "Ctrl+D"), "editor.action.addSelectionToNextFindMatch",
+                    MenuItem("selection.addNextMatch", Mod("⌘D", "Ctrl+D"), "editor.action.addSelectionToNextFindMatch",
                         IsEnabled: HasActive),
-                    new TopMenuActionItem("selection.selectAllMatches", "选择所有匹配项", Mod("⇧⌘L", "Ctrl+Shift+L"), "editor.action.selectHighlights",
+                    MenuItem("selection.selectAllMatches", Mod("⇧⌘L", "Ctrl+Shift+L"), "editor.action.selectHighlights",
                         IsEnabled: HasActive),
-                    new TopMenuActionItem("selection.addCursorAbove", "在上面添加光标", Mod("⌥⌘↑", "Ctrl+Alt+Up"), "editor.action.insertCursorAbove",
+                    MenuItem("selection.addCursorAbove", Mod("⌥⌘↑", "Ctrl+Alt+Up"), "editor.action.insertCursorAbove",
                         IsEnabled: HasActive),
-                    new TopMenuActionItem("selection.addCursorBelow", "在下面添加光标", Mod("⌥⌘↓", "Ctrl+Alt+Down"), "editor.action.insertCursorBelow",
+                    MenuItem("selection.addCursorBelow", Mod("⌥⌘↓", "Ctrl+Alt+Down"), "editor.action.insertCursorBelow",
                         IsEnabled: HasActive),
                 ]),
 
-            new TopMenuCategory(
-                Id: "view",
-                Label: "查看",
-                Items:
+            Category("view",
+                items:
                 [
-                    new TopMenuActionItem("view.commandPalette", "命令面板...", Mod("⇧⌘P", "Ctrl+Shift+P"), "workbench.action.showCommands"),
-                    new TopMenuActionItem("view.openView", "打开视图...", null, "workbench.action.openView",
+                    MenuItem("view.commandPalette", Mod("⇧⌘P", "Ctrl+Shift+P"), "workbench.action.showCommands"),
+                    MenuItem("view.openView", null, "workbench.action.openView",
                         DirectAction: static w => w.OpenViewQuickPickFromTopMenuOnUi()),
                     sep,
-                    new TopMenuActionItem("view.togglePrimarySideBar", "外观: 切换主侧栏", Mod("⌘B", "Ctrl+B"), "workbench.action.toggleSidebarVisibility",
+                    MenuItem("view.togglePrimarySideBar", Mod("⌘B", "Ctrl+B"), "workbench.action.toggleSidebarVisibility",
                         IsChecked: static w => w.IsPrimarySideBarOpenForTopMenuOnUi()),
-                    new TopMenuActionItem("view.toggleSecondarySideBar", "切换辅助侧栏", Mod("⌃⌥B", "Ctrl+Alt+B"), "workbench.action.toggleAuxiliaryBar",
+                    MenuItem("view.toggleSecondarySideBar", Mod("⌃⌥B", "Ctrl+Alt+B"), "workbench.action.toggleAuxiliaryBar",
                         DirectAction: static w => w.ToggleSecondarySideBarOnUi(),
                         IsChecked: static w => w.IsSecondarySideBarVisible),
-                    new TopMenuActionItem("view.togglePanel", "切换面板", Mod("⌘J", "Ctrl+J"), "workbench.action.togglePanel",
+                    MenuItem("view.togglePanel", Mod("⌘J", "Ctrl+J"), "workbench.action.togglePanel",
                         IsChecked: static w => w.IsBottomPanelOpen),
-                    new TopMenuActionItem("view.toggleWordWrap", "切换自动换行", Mod("⌥Z", "Alt+Z"), "editor.action.toggleWordWrap",
+                    MenuItem("view.toggleWordWrap", Mod("⌥Z", "Alt+Z"), "editor.action.toggleWordWrap",
                         IsChecked: static w => w.IsWordWrapEnabledForTopMenuOnUi()),
-                    new TopMenuActionItem("view.toggleMinimap", "切换缩略图", null, "editor.action.toggleMinimap",
+                    MenuItem("view.toggleMinimap", null, "editor.action.toggleMinimap",
                         IsChecked: static w => w.IsMinimapEnabledForTopMenuOnUi()),
-                    new TopMenuActionItem("view.toggleBreadcrumbs", "切换痕迹导航", null, "breadcrumbs.toggle",
+                    MenuItem("view.toggleBreadcrumbs", null, "breadcrumbs.toggle",
                         DirectAction: static w => w.ToggleBooleanUserSettingFromTopMenuOnUi("breadcrumbs.enabled", w.CurrentBreadcrumbsEnabled),
                         IsChecked: static w => w.CurrentBreadcrumbsEnabled),
-                    new TopMenuActionItem("view.toggleStatusBar", "切换状态栏", null, "workbench.action.toggleStatusbarVisibility",
+                    MenuItem("view.toggleStatusBar", null, "workbench.action.toggleStatusbarVisibility",
                         DirectAction: static w => w.ToggleBooleanUserSettingFromTopMenuOnUi("workbench.statusBar.visible", w.CurrentStatusBarVisible),
                         IsChecked: static w => w.CurrentStatusBarVisible),
-                    new TopMenuActionItem("view.toggleZenMode", "禅模式", Mod("⌘K Z", "Ctrl+K Z"), "workbench.action.toggleZenMode",
+                    MenuItem("view.toggleZenMode", Mod("⌘K Z", "Ctrl+K Z"), "workbench.action.toggleZenMode",
                         IsChecked: static w => w.IsZenModeActive),
-                    new TopMenuActionItem("view.toggleCenteredLayout", "居中布局", null, "workbench.action.toggleCenteredLayout",
+                    MenuItem("view.toggleCenteredLayout", null, "workbench.action.toggleCenteredLayout",
                         IsChecked: static w => w.IsCenteredEditorLayout),
-                    new TopMenuActionItem("view.selectTheme", "颜色主题...", Mod("⌘K ⌘T", "Ctrl+K Ctrl+T"), "workbench.action.selectTheme"),
+                    MenuItem("view.selectTheme", Mod("⌘K ⌘T", "Ctrl+K Ctrl+T"), "workbench.action.selectTheme"),
                     sep,
-                    new TopMenuActionItem("view.zoomIn", "放大", Mod("⌘=", "Ctrl+="), "workbench.action.zoomIn"),
-                    new TopMenuActionItem("view.zoomOut", "缩小", Mod("⌘-", "Ctrl+-"), "workbench.action.zoomOut"),
-                    new TopMenuActionItem("view.zoomReset", "重置缩放", Mod("⌘0", "Ctrl+0"), "workbench.action.zoomReset"),
+                    MenuItem("view.zoomIn", Mod("⌘=", "Ctrl+="), "workbench.action.zoomIn"),
+                    MenuItem("view.zoomOut", Mod("⌘-", "Ctrl+-"), "workbench.action.zoomOut"),
+                    MenuItem("view.zoomReset", Mod("⌘0", "Ctrl+0"), "workbench.action.zoomReset"),
                     sep,
-                    new TopMenuActionItem("view.explorer", "资源管理器", Mod("⇧⌘E", "Ctrl+Shift+E"), "workbench.view.explorer",
+                    MenuItem("view.explorer", Mod("⇧⌘E", "Ctrl+Shift+E"), "workbench.view.explorer",
                         DirectAction: static w =>
                         {
                             w.ClearCustomActivityContainerOnUi();
                             w.sidebar.Value = View.Files;
                         }),
-                    new TopMenuActionItem("view.search", "搜索", Mod("⇧⌘F", "Ctrl+Shift+F"), "workbench.action.findInFiles"),
-                    new TopMenuActionItem("view.scm", "源代码管理", Mod("⌃⇧G", "Ctrl+Shift+G"), "workbench.view.scm"),
-                    new TopMenuActionItem("view.gitGraph", "Git 提交历史图 (Git Graph)", null, "git.viewGraph"),
-                    new TopMenuActionItem("view.debug", "运行和调试", Mod("⇧⌘D", "Ctrl+Shift+D"), "workbench.view.debug"),
-                    new TopMenuActionItem("view.testing", "测试", null, "workbench.view.testing"),
-                    new TopMenuActionItem("view.extensions", "扩展", Mod("⇧⌘X", "Ctrl+Shift+X"), "workbench.view.extensions"),
-                    new TopMenuActionItem("view.problems", "问题", Mod("⇧⌘M", "Ctrl+Shift+M"), "workbench.actions.view.problems"),
-                    new TopMenuActionItem("view.output", "输出", Mod("⇧⌘U", "Ctrl+Shift+U"), "workbench.action.output.toggleOutput"),
-                    new TopMenuActionItem("view.debugConsole", "调试控制台", Mod("⇧⌘Y", "Ctrl+Shift+Y"), "workbench.debug.action.toggleRepl"),
-                    new TopMenuActionItem("view.terminal", "终端", Mod("⌃`", "Ctrl+`"), "workbench.action.terminal.toggleTerminal"),
+                    MenuItem("view.search", Mod("⇧⌘F", "Ctrl+Shift+F"), "workbench.action.findInFiles"),
+                    MenuItem("view.scm", Mod("⌃⇧G", "Ctrl+Shift+G"), "workbench.view.scm"),
+                    MenuItem("view.gitGraph", null, "git.viewGraph"),
+                    MenuItem("view.debug", Mod("⇧⌘D", "Ctrl+Shift+D"), "workbench.view.debug"),
+                    MenuItem("view.testing", null, "workbench.view.testing"),
+                    MenuItem("view.extensions", Mod("⇧⌘X", "Ctrl+Shift+X"), "workbench.view.extensions"),
+                    MenuItem("view.problems", Mod("⇧⌘M", "Ctrl+Shift+M"), "workbench.actions.view.problems"),
+                    MenuItem("view.output", Mod("⇧⌘U", "Ctrl+Shift+U"), "workbench.action.output.toggleOutput"),
+                    MenuItem("view.debugConsole", Mod("⇧⌘Y", "Ctrl+Shift+Y"), "workbench.debug.action.toggleRepl"),
+                    MenuItem("view.terminal", Mod("⌃`", "Ctrl+`"), "workbench.action.terminal.toggleTerminal"),
                 ]),
 
-            new TopMenuCategory(
-                Id: "go",
-                Label: "转到",
-                Items:
+            Category("go",
+                items:
                 [
-                    new TopMenuActionItem("go.back", "后退", Mod("⌃-", "Alt+Left"), "workbench.action.navigateBack",
+                    MenuItem("go.back", Mod("⌃-", "Alt+Left"), "workbench.action.navigateBack",
                         IsEnabled: static w => w.CanNavigateBack),
-                    new TopMenuActionItem("go.forward", "前进", Mod("⌃⇧-", "Alt+Right"), "workbench.action.navigateForward",
+                    MenuItem("go.forward", Mod("⌃⇧-", "Alt+Right"), "workbench.action.navigateForward",
                         IsEnabled: static w => w.CanNavigateForward),
                     sep,
-                    new TopMenuActionItem("go.file", "转到文件...", Mod("⌘P", "Ctrl+P"), "workbench.action.quickOpen"),
-                    new TopMenuActionItem("go.workspaceSymbol", "转到工作区中的符号...", Mod("⌘T", "Ctrl+T"), "workbench.action.showAllSymbols"),
-                    new TopMenuActionItem("go.editorSymbol", "转到编辑器中的符号...", Mod("⇧⌘O", "Ctrl+Shift+O"), "workbench.action.gotoSymbol"),
-                    new TopMenuActionItem("go.line", "转到行/列...", Mod("⌃G", "Ctrl+G"), "workbench.action.gotoLine"),
+                    MenuItem("go.file", Mod("⌘P", "Ctrl+P"), "workbench.action.quickOpen"),
+                    MenuItem("go.workspaceSymbol", Mod("⌘T", "Ctrl+T"), "workbench.action.showAllSymbols"),
+                    MenuItem("go.editorSymbol", Mod("⇧⌘O", "Ctrl+Shift+O"), "workbench.action.gotoSymbol"),
+                    MenuItem("go.line", Mod("⌃G", "Ctrl+G"), "workbench.action.gotoLine"),
                     sep,
-                    new TopMenuActionItem("go.definition", "转到定义", "F12", "editor.action.revealDefinition", IsEnabled: HasActive),
-                    new TopMenuActionItem("go.typeDefinition", "转到类型定义", null, "editor.action.goToTypeDefinition", IsEnabled: HasActive),
-                    new TopMenuActionItem("go.implementation", "转到实现", Mod("⌘F12", "Ctrl+F12"), "editor.action.goToImplementation", IsEnabled: HasActive),
-                    new TopMenuActionItem("go.references", "查看引用", Mod("⇧F12", "Shift+F12"), "editor.action.referenceSearch.trigger", IsEnabled: HasActive),
-                    new TopMenuActionItem("go.callHierarchy", "查看调用层次结构", Mod("⇧⌥H", "Shift+Alt+H"), "editor.showCallHierarchy", IsEnabled: HasActive),
-                    new TopMenuActionItem("go.typeHierarchy", "查看类型层次结构", null, "editor.showTypeHierarchy", IsEnabled: HasActive),
+                    MenuItem("go.definition", "F12", "editor.action.revealDefinition", IsEnabled: HasActive),
+                    MenuItem("go.typeDefinition", null, "editor.action.goToTypeDefinition", IsEnabled: HasActive),
+                    MenuItem("go.implementation", Mod("⌘F12", "Ctrl+F12"), "editor.action.goToImplementation", IsEnabled: HasActive),
+                    MenuItem("go.references", Mod("⇧F12", "Shift+F12"), "editor.action.referenceSearch.trigger", IsEnabled: HasActive),
+                    MenuItem("go.callHierarchy", Mod("⇧⌥H", "Shift+Alt+H"), "editor.showCallHierarchy", IsEnabled: HasActive),
+                    MenuItem("go.typeHierarchy", null, "editor.showTypeHierarchy", IsEnabled: HasActive),
                     sep,
-                    new TopMenuActionItem("go.nextProblem", "下一个问题", "F8", "editor.action.marker.next"),
-                    new TopMenuActionItem("go.prevProblem", "上一个问题", Mod("⇧F8", "Shift+F8"), "editor.action.marker.prev"),
+                    MenuItem("go.nextProblem", "F8", "editor.action.marker.next"),
+                    MenuItem("go.prevProblem", Mod("⇧F8", "Shift+F8"), "editor.action.marker.prev"),
                 ]),
 
-            new TopMenuCategory(
-                Id: "run",
-                Label: "运行",
-                Items:
+            Category("run",
+                items:
                 [
-                    new TopMenuActionItem("run.startDebugging", "启动调试", "F5", "workbench.action.debug.start"),
-                    new TopMenuActionItem("run.stopDebugging", "停止调试", Mod("⇧F5", "Shift+F5"), "workbench.action.debug.stop",
+                    MenuItem("run.startDebugging", "F5", "workbench.action.debug.start"),
+                    MenuItem("run.stopDebugging", Mod("⇧F5", "Shift+F5"), "workbench.action.debug.stop",
                         IsEnabled: IsDebugActive),
-                    new TopMenuActionItem("run.restartDebugging", "重启调试", Mod("⇧⌘F5", "Ctrl+Shift+F5"), "workbench.action.debug.restart",
+                    MenuItem("run.restartDebugging", Mod("⇧⌘F5", "Ctrl+Shift+F5"), "workbench.action.debug.restart",
                         IsEnabled: IsDebugActive),
                     sep,
-                    new TopMenuActionItem("run.stepOver", "单步跳过", "F10", "workbench.action.debug.stepOver", IsEnabled: IsDebugStopped),
-                    new TopMenuActionItem("run.stepInto", "单步调试", "F11", "workbench.action.debug.stepInto", IsEnabled: IsDebugStopped),
-                    new TopMenuActionItem("run.stepOut", "单步跳出", Mod("⇧F11", "Shift+F11"), "workbench.action.debug.stepOut", IsEnabled: IsDebugStopped),
-                    new TopMenuActionItem("run.continue", "继续", "F5", "workbench.action.debug.start",
+                    MenuItem("run.stepOver", "F10", "workbench.action.debug.stepOver", IsEnabled: IsDebugStopped),
+                    MenuItem("run.stepInto", "F11", "workbench.action.debug.stepInto", IsEnabled: IsDebugStopped),
+                    MenuItem("run.stepOut", Mod("⇧F11", "Shift+F11"), "workbench.action.debug.stepOut", IsEnabled: IsDebugStopped),
+                    MenuItem("run.continue", "F5", "workbench.action.debug.start",
                         DirectAction: static w => w.TriggerContinueDebugFromUi(),
                         IsEnabled: IsDebugStopped),
                     sep,
-                    new TopMenuActionItem("run.toggleBreakpoint", "切换断点", "F9", "editor.debug.action.toggleBreakpoint", IsEnabled: HasActive),
-                    new TopMenuActionItem("run.conditionalBreakpoint", "添加/编辑条件断点...", null, "editor.debug.action.conditionalBreakpoint", IsEnabled: HasActive),
-                    new TopMenuActionItem("run.addLogPoint", "添加日志点 (Logpoint)...", null, "editor.debug.action.addLogPoint", IsEnabled: HasActive),
-                    new TopMenuActionItem("run.openLaunchJson", "打开 launch.json", null, "workbench.action.debug.configure"),
-                    new TopMenuActionItem("run.buildTask", "运行默认生成任务", Mod("⇧⌘B", "Ctrl+Shift+B"), "workbench.action.tasks.build"),
-                    new TopMenuActionItem("run.runTask", "运行任务...", null, "workbench.action.tasks.runTask"),
+                    MenuItem("run.toggleBreakpoint", "F9", "editor.debug.action.toggleBreakpoint", IsEnabled: HasActive),
+                    MenuItem("run.conditionalBreakpoint", null, "editor.debug.action.conditionalBreakpoint", IsEnabled: HasActive),
+                    MenuItem("run.addLogPoint", null, "editor.debug.action.addLogPoint", IsEnabled: HasActive),
+                    MenuItem("run.openLaunchJson", null, "workbench.action.debug.configure"),
+                    MenuItem("run.buildTask", Mod("⇧⌘B", "Ctrl+Shift+B"), "workbench.action.tasks.build"),
+                    MenuItem("run.runTask", null, "workbench.action.tasks.runTask"),
                 ]),
 
-            new TopMenuCategory(
-                Id: "terminal",
-                Label: "终端",
-                Items:
+            Category("terminal",
+                items:
                 [
-                    new TopMenuActionItem("terminal.new", "新建终端", Mod("⌃⇧`", "Ctrl+Shift+`"), "workbench.action.terminal.new"),
-                    new TopMenuActionItem("terminal.split", "拆分终端", Mod("⌃⇧5", "Ctrl+Shift+5"), "workbench.action.terminal.split",
+                    MenuItem("terminal.new", Mod("⌃⇧`", "Ctrl+Shift+`"), "workbench.action.terminal.new"),
+                    MenuItem("terminal.split", Mod("⌃⇧5", "Ctrl+Shift+5"), "workbench.action.terminal.split",
                         DirectAction: static w => w.NewTerminalFromCommandOnUi()),
                     sep,
-                    new TopMenuActionItem("terminal.runTask", "运行任务...", null, "workbench.action.tasks.runTask"),
-                    new TopMenuActionItem("terminal.buildTask", "运行默认生成任务", Mod("⇧⌘B", "Ctrl+Shift+B"), "workbench.action.tasks.build"),
+                    MenuItem("terminal.runTask", null, "workbench.action.tasks.runTask"),
+                    MenuItem("terminal.buildTask", Mod("⇧⌘B", "Ctrl+Shift+B"), "workbench.action.tasks.build"),
                     sep,
-                    new TopMenuActionItem("terminal.clear", "清空终端", null, "workbench.action.terminal.clear",
+                    MenuItem("terminal.clear", null, "workbench.action.terminal.clear",
                         DirectAction: static w => w.ClearActiveTerminal()),
                 ]),
 
-            new TopMenuCategory(
-                Id: "help",
-                Label: "帮助",
-                Items:
+            Category("help",
+                items:
                 [
-                    new TopMenuActionItem("help.welcome", "欢迎使用", null, "workbench.action.showWelcomePage",
+                    MenuItem("help.welcome", null, "workbench.action.showWelcomePage",
                         DirectAction: static w => w.ShowWelcomeFromTopMenuOnUi()),
-                    new TopMenuActionItem("help.keybindingsRef", "快捷键参考", Mod("⌘K ⌘S", "Ctrl+K Ctrl+S"), "workbench.action.openGlobalKeybindings"),
-                    new TopMenuActionItem("help.openSettings", "打开设置", Mod("⌘,", "Ctrl+,"), "workbench.action.openSettings"),
+                    MenuItem("help.keybindingsRef", Mod("⌘K ⌘S", "Ctrl+K Ctrl+S"), "workbench.action.openGlobalKeybindings"),
+                    MenuItem("help.openSettings", Mod("⌘,", "Ctrl+,"), "workbench.action.openSettings"),
+                    MenuItem("help.displayLanguage", null, ConfigureLocaleCommand),
                     sep,
-                    new TopMenuActionItem("help.memoryStatus", "开发者: 内存使用情况", null, "workbench.action.developer.showMemoryStatus"),
-                    new TopMenuActionItem("help.trimMemory", "开发者: 回收内存缓存", null, "workbench.action.developer.trimMemory"),
-                    new TopMenuActionItem("help.manageTrust", "管理工作区信任", null, "workbench.action.manageTrust"),
-                    new TopMenuActionItem("help.checkExtUpdates", "检查扩展更新...", null, "workbench.extensions.action.checkForUpdates"),
+                    MenuItem("help.memoryStatus", null, "workbench.action.developer.showMemoryStatus"),
+                    MenuItem("help.trimMemory", null, "workbench.action.developer.trimMemory"),
+                    MenuItem("help.manageTrust", null, "workbench.action.manageTrust"),
+                    MenuItem("help.checkExtUpdates", null, "workbench.extensions.action.checkForUpdates"),
                     sep,
-                    new TopMenuActionItem("help.checkForUpdates", "检查更新...", null, "update.checkForUpdates",
+                    MenuItem("help.checkForUpdates", null, "update.checkForUpdates",
                         DirectAction: static w => w.TriggerPrimaryUpdateActionFromUi()),
-                    new TopMenuActionItem("help.releaseNotes", "发行说明", null, "update.showCurrentReleaseNotes",
+                    MenuItem("help.releaseNotes", null, "update.showCurrentReleaseNotes",
                         DirectAction: static w => w.ShowReleaseNotesOnUi()),
-                    new TopMenuActionItem("help.about", "关于 AwA Code", null, "workbench.action.showAboutDialog",
+                    MenuItem("help.about", null, "workbench.action.showAboutDialog",
                         DirectAction: static w => w.OpenAboutDialogOnUi()),
                 ]),
         ];
@@ -1313,7 +1305,7 @@ internal sealed class TopMenuDropdownOverlay(Workbench owner) : Component
                 Children =
                 [
                     with(capacity: 2),
-                    new Text(cat.Label) { Class = "wb-menu-label wb-truncate" },
+                    new Text(owner.L("topMenu." + cat.Id)) { Class = "wb-menu-label wb-truncate" },
                     chevron,
                 ],
             };
@@ -1321,7 +1313,7 @@ internal sealed class TopMenuDropdownOverlay(Workbench owner) : Component
             rowBtn.Attributes["role"] = "menuitem";
             rowBtn.Attributes["aria-haspopup"] = "menu";
             rowBtn.Attributes["aria-expanded"] = isOpen ? "true" : "false";
-            rowBtn.Attributes["aria-label"] = cat.Label;
+            rowBtn.Attributes["aria-label"] = owner.L("topMenu." + cat.Id);
             rowBtn.Attributes["data-slot"] = "top-menu-compact-item";
             rowBtn.Attributes["data-menu-id"] = cat.Id;
             rowBtn.Attributes["data-focused"] = isFocused ? "true" : "false";
@@ -1344,7 +1336,7 @@ internal sealed class TopMenuDropdownOverlay(Workbench owner) : Component
         };
         card.Attributes["data-slot"] = "top-menu-compact-list";
         card.Attributes["role"] = "menu";
-        card.Attributes["aria-label"] = "应用程序菜单";
+        card.Attributes["aria-label"] = owner.L("topMenu.appMenu");
         return card;
     }
 
@@ -1390,7 +1382,7 @@ internal sealed class TopMenuDropdownOverlay(Workbench owner) : Component
         dropdown.Attributes["data-slot"] = "top-menu-dropdown";
         dropdown.Attributes["data-menu-id"] = category.Id;
         dropdown.Attributes["role"] = "menu";
-        dropdown.Attributes["aria-label"] = category.Label;
+        dropdown.Attributes["aria-label"] = owner.L("topMenu." + category.Id);
         return dropdown;
     }
 
@@ -1404,7 +1396,8 @@ internal sealed class TopMenuDropdownOverlay(Workbench owner) : Component
             : new Div { Style = "width:12px;height:12px;flex-shrink:0;" };
 
         bool hasShortcut = !string.IsNullOrEmpty(action.Shortcut);
-        NodeList rowChildren = [with(capacity: hasShortcut ? 3 : 2), checkSlot, new Text(action.Label) { Class = "wb-menu-label wb-truncate", Style = "flex:1;min-width:0;text-align:left;" }];
+        string label = owner.L("topMenu." + action.Id);
+        NodeList rowChildren = [with(capacity: hasShortcut ? 3 : 2), checkSlot, new Text(label) { Class = "wb-menu-label wb-truncate", Style = "flex:1;min-width:0;text-align:left;" }];
         if (hasShortcut)
         {
             var shortcutNode = new Text(action.Shortcut!)
@@ -1447,7 +1440,7 @@ internal sealed class TopMenuDropdownOverlay(Workbench owner) : Component
         };
         btn.Attributes["type"] = "button";
         btn.Attributes["role"] = "menuitem";
-        btn.Attributes["aria-label"] = action.Label;
+        btn.Attributes["aria-label"] = label;
         btn.Attributes["data-slot"] = "top-menu-item";
         btn.Attributes["data-menu-id"] = menuId;
         btn.Attributes["data-item-id"] = action.Id;

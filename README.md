@@ -59,10 +59,14 @@ AwA.Code is an attempt to recreate the practical VS Code workbench—editing, na
 - Open VSX Registry browsing, search, details/README inspection, target-platform selection, size-bounded download with SHA-256 verification when the registry exposes checksum metadata, install/upgrade, and update checks. The Microsoft Visual Studio Marketplace is not used.
 - VSIX archives are validated for traversal, links/special entries, duplicate paths, size/count/depth limits, manifest consistency, engine range, target platform, and entry-point boundaries.
 - Extensions install disabled by default. Executing extension code requires explicit trust bound to the extension ID, package SHA-256, and resolved entry directory.
-- The extension host builder bundles unmodified MIT Code OSS 1.150.0 sources at locked commit `c1c08d4bc39acf595a956a93846b9cd257d466af`, verifies upstream file hashes, and connects them to AwA.Code through a TypeScript RPC compatibility bridge using protocol v2.
+- The extension host builder bundles MIT Code OSS 1.150.0 sources at locked commit `c1c08d4bc39acf595a956a93846b9cd257d466af`, verifies upstream file hashes, adapts desktop webview resource URLs at bundle time, and connects them to AwA.Code through a TypeScript RPC compatibility bridge using protocol v2.
 - Negotiated bridge capabilities currently include command lifecycle events, document/editor deltas, reverse workspace/editor edits, `showTextDocument`, cancellation, QuickPick/InputBox/quick-input sessions, layered configuration, status bar entries, tree views, messages, progress, and output channels.
 
 ## Current compatibility status
+
+Local Node extensions in trusted workspaces can use experimental WebviewPanel and WebviewView support. Editor tabs and sidebars use the system webview with scoped local resources, two-way messaging, page state and basic theme variables.
+
+On macOS arm64, the unmodified Claude Code extension (`anthropic.claude-code@2.1.347`) was tested with an existing sign-in. The test opened Sessions, exchanged a live chat message, reviewed proposed edits in the native diff editor and invoked the extension's reject and accept commands. Rejection left the file unchanged; acceptance wrote the edit to disk. First-time sign-in and other platforms have not been verified.
 
 The extension system is real but deliberately narrow. It is **not** correct to infer broad VS Code ecosystem compatibility from the presence of a host or an Extensions view.
 
@@ -70,7 +74,7 @@ Scope-limited local verification evidence covers same-VSIX comparisons for selec
 
 Currently unimplemented, incomplete, or not broadly verified areas include:
 
-- Browser/worker-only extension entry points, remote extension hosts, webviews, notebooks, authentication, chat/language-model APIs, and proposed APIs.
+- Browser/worker-only extension entry points, remote extension hosts, webview restoration across restarts and port mapping, notebooks, authentication, chat/language-model APIs, and proposed APIs.
 - Native Node-API/ABI extension modules across all platform triples.
 - The full `vscode` API surface, all built-in extension exports, and all command/menu/configuration contribution types.
 - Pixel-perfect visual parity with VS Code across operating systems, DPIs, input methods, and window managers.
@@ -122,7 +126,9 @@ dotnet run --project src/AwA.Code.Desktop -- --software "$PWD"
 
 ### Shell CLI (`awacode`)
 
-Like VS Code's `code` CLI, AwA.Code provides the **`awacode`** command (installed automatically by the Windows/Linux installers, or via Command Palette → `Shell Command: Install 'awacode' command in PATH` on macOS/Linux/Windows):
+The Windows and Linux installers register **`awacode`** automatically. On macOS, move the app to Applications and open it once to register the command in `~/.local/bin`. This needs no administrator privileges and does not replace existing commands or edit shell configuration. If that directory is not already on your `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell configuration (for example, `~/.zshrc`) and open a new terminal.
+
+For portable builds or to register it again, use Command Palette → `Shell Command: Install 'awacode' command in PATH`.
 
 ```sh
 awacode .                         # Open current directory

@@ -241,6 +241,30 @@ function ensureDistNodeModulesLink() {
 	}
 }
 
+// The desktop engine has a private URL handler per controller, not VS Code's
+// renderer service worker. Change URL generation, never rewrite extension HTML.
+function desktopWebviewUrls() {
+	return {
+		name: 'awacode-webview-urls',
+		setup(build) {
+			build.onLoad({ filter: /[\\/]api[\\/]common[\\/]extHostWebview\.ts$/ }, ({ path }) => {
+				const input = readFileSync(path, 'utf8');
+				const uri = 'return asWebviewUri(resource, this.#remoteInfo);';
+				const csp = 'return webviewGenericCspSource;';
+				if (!input.includes(uri) || !input.includes(csp)) {
+					throw new Error('Code OSS Webview URL API changed; check the desktop resource adapter.');
+				}
+				const contents = input.replace(uri, [
+					"if (resource.scheme === 'file' && !resource.authority) {",
+					"  return resource.with({ scheme: 'awaview', authority: 'wv-' + this.#handle.toLowerCase(), path: '/file' + resource.path });",
+					"}", uri,
+				].join('\n')).replace(csp, "return \"'self' awaview://wv-\" + this.#handle.toLowerCase();");
+				return { contents, loader: 'ts' };
+			});
+		},
+	};
+}
+
 async function bundle() {
 	ensureUpstreamSource();
 	const verifiedHashes = verifySourceHashes();
@@ -268,7 +292,7 @@ async function bundle() {
 	};
 
 	const productBanner = [
-		`// Built from unmodified MIT Code OSS (microsoft/vscode@${baseline.commit}).`,
+		`// Built from MIT Code OSS with AwA.Code webview resource adaptation (microsoft/vscode@${baseline.commit}).`,
 		`globalThis._VSCODE_PRODUCT_JSON = ${JSON.stringify(ossProduct)};`,
 		`globalThis._VSCODE_PACKAGE_JSON = ${JSON.stringify(ossPackage)};`,
 	].join('\n');
@@ -286,7 +310,7 @@ async function bundle() {
 		outfile: extHostOut,
 		metafile: true,
 		banner: { js: productBanner },
-		plugins: [createCodeOssResolverPlugin(srcRoot, externals)],
+		plugins: [desktopWebviewUrls(), createCodeOssResolverPlugin(srcRoot, externals)],
 	});
 
 	const bridgeOut = join(distDir, 'bridge.mjs');

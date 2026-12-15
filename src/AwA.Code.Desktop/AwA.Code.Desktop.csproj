@@ -8,6 +8,7 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationIcon>../../assets/app-icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ServerGarbageCollection>false</ServerGarbageCollection>
@@ -23,6 +24,8 @@
   <ItemGroup>
     <ProjectReference Include="../AwA.Code.Core/AwA.Code.Core.csproj" />
     <ProjectReference Include="$(AwAUIRoot)src/AwAUI.Desktop/AwAUI.Desktop.csproj"
+                      AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
+    <ProjectReference Include="$(AwAUIRoot)src/WebView/AwAUI.WebView.Desktop/AwAUI.WebView.Desktop.csproj"
                       AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
     <PackageReference Include="AwAUI.Arc.Primitives" Version="0.1.6" />
     <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.1.6" />

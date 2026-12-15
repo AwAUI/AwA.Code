@@ -537,7 +537,7 @@ public sealed partial class Workbench
                     UpdateOnUiOrInline(() =>
                     {
                         error.Value = result.ErrorMessage;
-                        ShowNotificationOnUi(NotificationSeverity.Warning, result.ErrorMessage!, source: "资源管理器");
+                        ShowNotificationOnUi(NotificationSeverity.Warning, result.ErrorMessage!, source: L("explorer.title"));
                     });
                 }
             },
@@ -574,7 +574,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 sourceFull,
-                $"源路径“{Path.GetFileName(sourceFull!)}”不存在。",
+                L("explorer.moveSourceMissing", Path.GetFileName(sourceFull!)),
                 "not_found",
                 previousPath: sourceFull);
         }
@@ -591,7 +591,7 @@ public sealed partial class Workbench
                 {
                     return WorkspaceFileOperationResult.Failed(
                         targetFolderPath,
-                        "目标路径必须是文件夹。",
+                        L("explorer.moveRequiresFolder"),
                         "invalid_target",
                         previousPath: sourceFull,
                         isDirectory: sourceIsDir);
@@ -624,7 +624,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 targetDirFull,
-                "不能将项目移动到其自身。",
+                L("explorer.moveIntoSelf"),
                 "invalid_target",
                 previousPath: sourceFull,
                 isDirectory: sourceIsDir);
@@ -634,7 +634,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 targetDirFull,
-                "不能将文件夹移动到其自身或其子目录中。",
+                L("explorer.moveIntoDescendant"),
                 "invalid_target",
                 previousPath: sourceFull,
                 isDirectory: true);
@@ -644,7 +644,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 sourceFull,
-                "项目已位于目标文件夹中。",
+                L("explorer.moveAlreadyThere"),
                 "same_parent",
                 previousPath: sourceFull,
                 isDirectory: sourceIsDir);
@@ -663,7 +663,7 @@ public sealed partial class Workbench
             {
                 return WorkspaceFileOperationResult.Failed(
                     destFull,
-                    "目标路径超出当前工作区边界，已拒绝移动。",
+                    L("explorer.moveOutsideWorkspace"),
                     "outside_workspace",
                     previousPath: sourceFull,
                     isDirectory: sourceIsDir);
@@ -673,7 +673,7 @@ public sealed partial class Workbench
             {
                 return WorkspaceFileOperationResult.Failed(
                     destFull,
-                    $"目标文件夹中已存在“{sourceName}”，已拒绝覆盖。",
+                    L("explorer.moveCollision", sourceName),
                     "already_exists",
                     previousPath: sourceFull,
                     isDirectory: sourceIsDir);
@@ -720,7 +720,7 @@ public sealed partial class Workbench
                 await RestoreTabsAfterRenameAsync(reopenPlans, useNewPath: false, ct).ConfigureAwait(false);
                 return WorkspaceFileOperationResult.Failed(
                     destFull,
-                    $"移动失败：{ex.Message}",
+                    L("explorer.moveFailed", ex.Message),
                     "io_error",
                     previousPath: sourceFull,
                     isDirectory: sourceIsDir);
@@ -1166,7 +1166,7 @@ public sealed partial class Workbench
             };
             warnBadge.Attributes["data-slot"] = "explorer-file-badge";
             warnBadge.Attributes["data-severity"] = "warning";
-            warnBadge.Attributes["title"] = string.Create(CultureInfo.InvariantCulture, $"{visual.WarningCount} 个警告");
+            warnBadge.Attributes["title"] = L("explorer.warningCount", visual.WarningCount);
             rowChildren.Add(warnBadge);
         }
         else if (!string.IsNullOrEmpty(visual.GitStatusLetter))
@@ -1305,7 +1305,7 @@ public sealed partial class Workbench
             else
             {
                 var newFileBtn = ActionButton(
-                    "新建文件",
+                    L("explorer.createFile"),
                     "wb-tool",
                     () => StartInlineExplorerCreateOnUi(isFolder: false, targetDirectory: capturedRootPath),
                     Glyph(ArcIcons.FilePlus, 14));
@@ -1313,7 +1313,7 @@ public sealed partial class Workbench
                 rootActions.Add(newFileBtn);
 
                 var newFolderBtn = ActionButton(
-                    "新建文件夹",
+                    L("explorer.createFolder"),
                     "wb-tool",
                     () => StartInlineExplorerCreateOnUi(isFolder: true, targetDirectory: capturedRootPath),
                     Glyph(ArcIcons.Folder, 14));
@@ -1328,29 +1328,29 @@ public sealed partial class Workbench
             }
 
             var refreshBtn = ActionButton(
-                "刷新",
+                L("explorer.refresh"),
                 "wb-tool",
                 TriggerRefreshAllWorkspaceRootsOnUi,
                 Glyph(ArcIcons.RefreshCw, 14));
             refreshBtn.Attributes["data-slot"] = "explorer-refresh";
             rootActions.Add(new Tooltip
             {
-                Key = "刷新资源管理器:" + path,
-                Content = "刷新资源管理器",
+                Key = "explorer-refresh:" + path,
+                Content = L("explorer.refreshExplorer"),
                 Side = AwAUI.Controls.Primitives.Side.Bottom,
                 Children = [refreshBtn],
             });
 
             var collapseAllBtn = ActionButton(
-                "全部折叠",
+                L("explorer.collapseAll"),
                 "wb-tool",
                 CollapseAllExplorerDirectoriesOnUi,
                 Glyph(ArcIcons.ChevronsDownUp, 14));
             collapseAllBtn.Attributes["data-slot"] = "explorer-collapse-all";
             rootActions.Add(new Tooltip
             {
-                Key = "在资源管理器中折叠文件夹:" + path,
-                Content = "在资源管理器中折叠文件夹",
+                Key = "explorer-collapse:" + path,
+                Content = L("explorer.collapseFolders"),
                 Side = AwAUI.Controls.Primitives.Side.Bottom,
                 Children = [collapseAllBtn],
             });
@@ -1358,7 +1358,7 @@ public sealed partial class Workbench
             if (isMultiRoot)
             {
                 var removeRootBtn = ActionButton(
-                    "从工作区移除文件夹",
+                    L("explorer.removeFolder"),
                     "wb-tool",
                     () => RemoveFolderFromWorkspaceOnUi(capturedRootPath),
                     Glyph(ArcIcons.X, 13));
@@ -1366,8 +1366,8 @@ public sealed partial class Workbench
                 removeRootBtn.Attributes["data-path"] = capturedRootPath;
                 rootActions.Add(new Tooltip
                 {
-                    Key = "从工作区移除:" + path,
-                    Content = "从工作区移除文件夹",
+                    Key = "explorer-remove-root:" + path,
+                    Content = L("explorer.removeFolder"),
                     Side = AwAUI.Controls.Primitives.Side.Bottom,
                     Children = [removeRootBtn],
                 });
@@ -1465,9 +1465,9 @@ public sealed partial class Workbench
             {
                 var (dotClass, statusName, dotTitle) = folderGitStatus switch
                 {
-                    FolderGitStatus.Conflict => ("wb-explorer-folder-git-dot wb-explorer-folder-git-dot-conflict", "conflict", "包含合并冲突"),
-                    FolderGitStatus.Modified => ("wb-explorer-folder-git-dot wb-explorer-folder-git-dot-modified", "modified", "包含已修改的文件"),
-                    _ => ("wb-explorer-folder-git-dot wb-explorer-folder-git-dot-untracked", "untracked", "包含未跟踪的文件"),
+                    FolderGitStatus.Conflict => ("wb-explorer-folder-git-dot wb-explorer-folder-git-dot-conflict", "conflict", L("explorer.gitConflict")),
+                    FolderGitStatus.Modified => ("wb-explorer-folder-git-dot wb-explorer-folder-git-dot-modified", "modified", L("explorer.gitModified")),
+                    _ => ("wb-explorer-folder-git-dot wb-explorer-folder-git-dot-untracked", "untracked", L("explorer.gitUntracked")),
                 };
                 gitStatusAttr = statusName;
                 var dot = new Div { Class = dotClass };
@@ -1615,20 +1615,20 @@ public sealed partial class Workbench
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "explorer-filter-input",
-            ["aria-label"] = "筛选资源管理器文件",
+            ["aria-label"] = L("explorer.filter"),
         };
         var input = new AwA.Arc.Input
         {
             Ref = explorerFilterInputRef,
             Size = ControlSize.Small,
             Value = rawFilterText,
-            Placeholder = "筛选文件与文件夹...",
+            Placeholder = L("explorer.filterPlaceholder"),
             ValueChanged = SetExplorerFilterTextOnUi,
             Rest = inputAttrs,
         };
 
         var clearBtn = ActionButton(
-            "清除筛选 (Esc)",
+            L("explorer.clearFilter"),
             "wb-tool",
             ClearExplorerFilterOnUi,
             Glyph(ArcIcons.X, 12));
@@ -1767,10 +1767,10 @@ public sealed partial class Workbench
                 {
                     var pick = await ShowQuickPickAsync(
                         new ExtensionQuickPickOptions(
-                            Title: $"永久删除 {Path.GetFileName(entry.Path)}？",
-                            PlaceHolder: "此操作不可撤销"),
+                            Title: L("explorer.deletePermanentTitle", Path.GetFileName(entry.Path)),
+                            PlaceHolder: L("explorer.deleteWarning")),
                         Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(
-                            [new(0, "取消"), new(1, "永久删除", Detail: entry.Path)]),
+                            [new(0, L("explorer.cancel")), new(1, L("explorer.deletePermanent"), Detail: entry.Path)]),
                         ct).ConfigureAwait(false);
                     if (pick.Accepted && pick.SelectedHandle == 1)
                         await InvokeOnUiAsync(() =>
@@ -1834,15 +1834,15 @@ public sealed partial class Workbench
         if (sidebar.Value is not { } view) return new Div { Class = "wb-hidden" };
         var label = view switch
         {
-            View.Files => "资源管理器",
-            View.Changes => "源代码管理",
-            View.Search => "搜索",
-            View.Debug => "运行和调试",
-            View.Testing => "测试",
+            View.Files => L("explorer.title"),
+            View.Changes => L("workbench.scm"),
+            View.Search => L("workbench.search"),
+            View.Debug => L("workbench.debug"),
+            View.Testing => L("workbench.testing"),
             View.Extensions => ParseExtensionSearchQuery(OpenVsxSearchQueryState.Value).Mode == ExtensionSidebarFilterMode.MarketplaceSearch
-                ? "扩展: 商店"
-                : "扩展",
-            _ => "设置",
+                ? L("workbench.extensionStore")
+                : L("workbench.extensions"),
+            _ => L("settings.title"),
         };
         var body = new NodeList();
         var heading = new NodeList { new Text(label), new Div { Class = "wb-fill" } };
@@ -1861,7 +1861,7 @@ public sealed partial class Workbench
                 if (hasOpenWorkspace)
                 {
                     var filterToggleBtn = ActionButton(
-                        filterOpen ? "关闭文件树筛选" : "筛选文件树",
+                        filterOpen ? L("explorer.closeFilter") : L("explorer.toggleFilter"),
                         "wb-tool",
                         ToggleExplorerFilterOnUi,
                         Glyph(hasActiveFilter ? ArcIcons.FilterX : ArcIcons.Filter, 14));
@@ -1872,7 +1872,7 @@ public sealed partial class Workbench
                     heading.Add(new Tooltip
                     {
                         Key = "explorer-filter-toggle-tip",
-                        Content = filterOpen ? "关闭文件树筛选" : "筛选文件树",
+                        Content = filterOpen ? L("explorer.closeFilter") : L("explorer.toggleFilter"),
                         Side = AwAUI.Controls.Primitives.Side.Bottom,
                         Children = [filterToggleBtn],
                     });
@@ -1932,14 +1932,14 @@ public sealed partial class Workbench
                 }
                 else
                 {
-                    heading.Add(Tool("打开文件", ArcIcons.File, () => Pick(false)));
-                    heading.Add(Tool("打开文件夹", ArcIcons.FolderOpen, () => Pick(true)));
-                    body.Add(new Text("尚未打开文件夹。") { Class = "wb-hint" });
+                    heading.Add(Tool(L("explorer.openFile"), ArcIcons.File, () => Pick(false)));
+                    heading.Add(Tool(L("explorer.openFolder"), ArcIcons.FolderOpen, () => Pick(true)));
+                    body.Add(new Text(L("explorer.noFolder")) { Class = "wb-hint" });
                 }
 
                 if (hasActiveFilter && hasOpenWorkspace && filterMatchCount == 0)
                 {
-                    var emptyFilterHint = new Text("没有匹配的文件或文件夹")
+                    var emptyFilterHint = new Text(L("explorer.noMatch"))
                     {
                         Class = "wb-hint",
                     };
@@ -2098,18 +2098,18 @@ public sealed partial class Workbench
             Children =
             [
                 chevron,
-                new Text("打开的编辑器") { Class = "wb-truncate" },
+                new Text(L("explorer.openEditors")) { Class = "wb-truncate" },
                 countBadge,
             ],
         };
         headerToggleBtn.Attributes["type"] = "button";
-        headerToggleBtn.Attributes["title"] = isExpanded ? "折叠打开的编辑器" : "展开打开的编辑器";
-        headerToggleBtn.Attributes["aria-label"] = "打开的编辑器";
+        headerToggleBtn.Attributes["title"] = isExpanded ? L("explorer.collapseOpenEditors") : L("explorer.expandOpenEditors");
+        headerToggleBtn.Attributes["aria-label"] = L("explorer.openEditors");
         headerToggleBtn.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
         headerToggleBtn.Attributes["data-slot"] = "explorer-open-editors-header";
 
         var saveAllBtn = ActionButton(
-            "全部保存",
+            L("explorer.saveAll"),
             "wb-tool",
             SaveAllDirtyFromCommandOnUi,
             Glyph(ArcIcons.Download, 13));
@@ -2117,7 +2117,7 @@ public sealed partial class Workbench
         saveAllBtn.Attributes["data-slot"] = "explorer-open-editors-save-all";
 
         var closeAllBtn = ActionButton(
-            "全部关闭",
+            L("explorer.closeAll"),
             "wb-tool",
             CloseAllOpenEditorsOnUi,
             Glyph(ArcIcons.X, 13));
@@ -2131,8 +2131,8 @@ public sealed partial class Workbench
             Children =
             [
                 headerToggleBtn,
-                new Tooltip { Key = "open-editors-save-all", Content = "全部保存", Side = AwAUI.Controls.Primitives.Side.Bottom, Children = [saveAllBtn] },
-                new Tooltip { Key = "open-editors-close-all", Content = "全部关闭", Side = AwAUI.Controls.Primitives.Side.Bottom, Children = [closeAllBtn] },
+                new Tooltip { Key = "open-editors-save-all", Content = L("explorer.saveAll"), Side = AwAUI.Controls.Primitives.Side.Bottom, Children = [saveAllBtn] },
+                new Tooltip { Key = "open-editors-close-all", Content = L("explorer.closeAll"), Side = AwAUI.Controls.Primitives.Side.Bottom, Children = [closeAllBtn] },
             ],
         };
 
@@ -2143,7 +2143,7 @@ public sealed partial class Workbench
             var listChildren = new NodeList();
             if (orderedTabs.Count == 0)
             {
-                listChildren.Add(new Text("没有打开的编辑器")
+                listChildren.Add(new Text(L("explorer.noOpenEditors"))
                 {
                     Style = "padding:4px 16px 6px;font-size:11px;color:#8c8c8c;",
                 });
@@ -2200,7 +2200,7 @@ public sealed partial class Workbench
                             Style = "font-size:9px;color:#e2c08d;flex-shrink:0;margin-right:2px;",
                         };
                         dirtyDot.Attributes["data-slot"] = "explorer-open-editor-dirty";
-                        dirtyDot.Attributes["title"] = "未保存的更改";
+                        dirtyDot.Attributes["title"] = L("explorer.unsavedChanges");
                         contentNodes.Add(dirtyDot);
                     }
 
@@ -2216,8 +2216,8 @@ public sealed partial class Workbench
                         Children = [Glyph(ArcIcons.X, 12)],
                     };
                     closeBtn.Attributes["type"] = "button";
-                    closeBtn.Attributes["title"] = $"关闭 {fileName}";
-                    closeBtn.Attributes["aria-label"] = $"从打开的编辑器中关闭 {fileName}";
+                    closeBtn.Attributes["title"] = L("explorer.closeEditor", fileName);
+                    closeBtn.Attributes["aria-label"] = L("explorer.removeOpenEditor", fileName);
                     closeBtn.Attributes["data-slot"] = "explorer-open-editor-close";
                     closeBtn.Attributes["data-path"] = path;
                     closeBtn.Attributes["data-editor-id"] = tab.EditorId;

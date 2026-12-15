@@ -491,7 +491,7 @@ public sealed partial class Workbench
         var activeWs = currentCodeWorkspace.Value;
         var commandCenterLabel = activeWs is { FilePath.Length: > 0 } && workspaceRoots.Value.Count > 1
             ? Path.GetFileNameWithoutExtension(activeWs.FilePath) + " (工作区)"
-            : (FolderName is { Length: > 0 } workspaceTitle ? workspaceTitle : "搜索");
+            : (FolderName is { Length: > 0 } workspaceTitle ? workspaceTitle : L("workbench.search"));
         var searchShortcutLabel = OperatingSystem.IsMacOS() ? "⌘P" : "Ctrl+P";
         var searchGlyph = Glyph(ArcIcons.Search, 13);
         searchGlyph.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;color:var(--wb-muted);";
@@ -566,7 +566,7 @@ public sealed partial class Workbench
                 }),
                 new Tooltip { Key = "切换辅助侧栏", Content = "切换辅助侧栏", Side = Side.Bottom, Children = [secondarySideBarBtn] },
                 Tool("切换缩略图", ArcIcons.Columns2, () => DispatchUiCommand("editor.action.toggleMinimap", CommandOrigin.Toolbar)),
-                Tool("命令面板", ArcIcons.Command, () => DispatchUiCommand("workbench.action.showCommands", CommandOrigin.Toolbar)),
+                Tool(L("palette.title"), ArcIcons.Command, () => DispatchUiCommand("workbench.action.showCommands", CommandOrigin.Toolbar)),
             ],
         };
 
@@ -703,7 +703,7 @@ public sealed partial class Workbench
         }
 
         var manageBtn = ActionButton(
-            "管理",
+            L("workbench.manage"),
             "wb-activity wb-activity-utility" + (manageMenuOpen.Value ? " wb-activity-manage-open" : ""),
             ToggleManageMenuOnUi,
             [.. manageChildren]);
@@ -712,7 +712,7 @@ public sealed partial class Workbench
         manageBtn.Attributes["aria-expanded"] = manageMenuOpen.Value ? "true" : "false";
         var manageTooltip = new Tooltip
         {
-            Content = "管理",
+            Content = L("workbench.manage"),
             Side = Side.Right,
             Children = [manageBtn],
         };
@@ -723,14 +723,14 @@ public sealed partial class Workbench
 
         var railChildren = new NodeList
         {
-            Activity(View.Files, ArcIcons.Copy, "资源管理器"),
-            Activity(View.Search, ArcIcons.Search, "搜索"),
-            Activity(View.Changes, ArcIcons.GitCompareArrows, "源代码管理", badgeCount: scmBadgeCount, badgeSlot: "activity-scm-badge", onActivated: TriggerRefreshGitStatus),
-            Activity(View.Debug, ArcIcons.Play, "运行和调试", badgeCount: debugBadgeCount, badgeSlot: "activity-debug-badge", badgeDot: debugSessionActive),
+            Activity(View.Files, ArcIcons.Copy, L("explorer.title")),
+            Activity(View.Search, ArcIcons.Search, L("workbench.search")),
+            Activity(View.Changes, ArcIcons.GitCompareArrows, L("workbench.scm"), badgeCount: scmBadgeCount, badgeSlot: "activity-scm-badge", onActivated: TriggerRefreshGitStatus),
+            Activity(View.Debug, ArcIcons.Play, L("workbench.debug"), badgeCount: debugBadgeCount, badgeSlot: "activity-debug-badge", badgeDot: debugSessionActive),
             Activity(
                 View.Testing,
                 ExtensionIconResolver.BeakerIcon,
-                "测试",
+                L("workbench.testing"),
                 badgeCount: testingBadgeCount,
                 badgeSlot: "activity-testing-badge",
                 onActivated: () =>
@@ -741,7 +741,7 @@ public sealed partial class Workbench
             Activity(
                 View.Extensions,
                 ArcIcons.Package,
-                "扩展",
+                L("workbench.extensions"),
                 badgeCount: GetExtensionsUpdateBadgeCountOnUi(),
                 badgeSlot: "activity-extensions-badge"),
         };
@@ -830,7 +830,8 @@ public sealed partial class Workbench
         _ = FileLifecycleRevisionState.Value;
         var reorderTarget = TabReorderDropState.Value;
 
-        var name = tab.Document.Name;
+        var webview = TryGetNonTextTabPayloadOnUi(tab, out var payload) ? payload.Value as ExtensionWebview : null;
+        var name = webview?.Title.Value ?? GetExtensionDiff(tab)?.Label ?? tab.Document.Name;
         var allTabs = tabs.Value;
         bool hasDuplicateName = false;
         for (int i = 0; i < allTabs.Length; i++)
@@ -843,7 +844,7 @@ public sealed partial class Workbench
                 break;
             }
         }
-        var title = hasDuplicateName && !tab.Document.IsUntitled && !string.IsNullOrWhiteSpace(folder.Value)
+        var title = webview is null && GetExtensionDiff(tab) is null && hasDuplicateName && !tab.Document.IsUntitled && !string.IsNullOrWhiteSpace(folder.Value)
             ? Path.GetRelativePath(folder.Value, tab.Document.Path)
             : name;
         var visual = tab.Document.IsUntitled
@@ -867,7 +868,7 @@ public sealed partial class Workbench
 
         var tabLabelChildren = new NodeList(4)
         {
-            FileIcon(name),
+            GetInPlaceMarkdownPreviewOnUi(tab) is not null ? Glyph(ArcIcons.BookOpen, 14) : FileIcon(name),
             new Text(title) { Class = titleClass },
         };
 
@@ -971,7 +972,7 @@ public sealed partial class Workbench
         return tabDiv;
     }
 
-    private Node TabStrip(EditorGroup group, EditorTab? tab, string showTabsMode)
+    private Node TabStrip(EditorGroup group, EditorTab? tab, string showTabsMode, bool showMarkdownPreview)
     {
         var actions = new NodeList(6);
         if (tab is not null)
@@ -981,25 +982,21 @@ public sealed partial class Workbench
             {
                 if (!isNonText)
                 {
-                    actions.Add(Tool("保存", ArcIcons.Download, () => DispatchUiCommand("workbench.action.files.save", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
-                    actions.Add(Tool("查找", ArcIcons.Search, () => DispatchUiCommand("actions.find", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
-                    if (!tab.Document.IsUntitled)
-                        actions.Add(Tool("与已保存版本比较", ArcIcons.GitCompareArrows, () => DispatchUiCommand("workbench.action.compareSaved", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
-                    if (IsMarkdownFilePath(tab.Document.Path))
+                    if (!showMarkdownPreview)
                     {
-                        var previewBtn = ActionButton(
-                            "打开侧边预览",
-                            "wb-tool",
-                            () => DispatchUiCommand("markdown.showPreviewToSide", CommandOrigin.Toolbar, CaptureTabTarget(tab)),
-                            Glyph(ArcIcons.BookOpen, 14));
-                        previewBtn.Attributes["data-slot"] = "tabstrip-markdown-preview";
-                        actions.Add(new Tooltip
-                        {
-                            Key = "打开侧边预览",
-                            Content = "打开侧边预览",
-                            Side = Side.Bottom,
-                            Children = [previewBtn],
-                        });
+                        actions.Add(Tool("保存", ArcIcons.Download, () => DispatchUiCommand("workbench.action.files.save", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+                        actions.Add(Tool("查找", ArcIcons.Search, () => DispatchUiCommand("actions.find", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+                        if (!tab.Document.IsUntitled)
+                            actions.Add(Tool("与已保存版本比较", ArcIcons.GitCompareArrows, () => DispatchUiCommand("workbench.action.compareSaved", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+                    }
+                    if (IsMarkdownPreviewSource(tab))
+                    {
+                        actions.Add(MarkdownPreviewTool("打开侧边预览", "tabstrip-markdown-preview", ArcIcons.BookOpen,
+                            () => DispatchUiCommand("markdown.showPreviewToSide", CommandOrigin.Toolbar, CaptureTabTarget(tab))));
+                        actions.Add(showMarkdownPreview
+                            ? MarkdownPreviewReturnTool(tab)
+                            : MarkdownPreviewTool("打开预览", "tabstrip-markdown-preview-in-place", ArcIcons.FileText,
+                                () => DispatchUiCommand("markdown.showPreview", CommandOrigin.Toolbar, CaptureTabTarget(tab))));
                     }
                 }
                 if (groups.Value.Length < 8)
@@ -1037,7 +1034,43 @@ public sealed partial class Workbench
         return strip;
     }
 
-    private Node Editors(EditorGroup group, EditorTab? active)
+    private static Node MarkdownPreviewTool(string label, string slot, SvgDocument icon, Action onClick)
+    {
+        var button = ActionButton(label, "wb-tool", onClick, Glyph(icon, 14));
+        button.Attributes["data-slot"] = slot;
+        return new Tooltip { Key = slot, Content = label, Side = Side.Bottom, Children = [button] };
+    }
+
+    private Node MarkdownPreviewReturnTool(EditorTab tab) =>
+        MarkdownPreviewTool("返回源文件", "markdown-preview-return-to-source", ArcIcons.FileCode,
+            () => ReturnFromMarkdownPreviewOnUi(tab));
+
+    private Div BuildMarkdownPreviewHost(MarkdownPreviewSession session)
+    {
+        var host = new Div
+        {
+            Key = "markdown-preview-host",
+            Class = "wb-markdown-preview-host",
+            Style = session.IsSplitSide ? "flex:0 0 46%;min-width:260px;" : null,
+            Children = [new MarkdownPreviewView(this) { Key = session.SourceTab }],
+        };
+        host.Attributes["data-slot"] = "markdown-preview-host";
+        host.Attributes["data-split-side"] = session.IsSplitSide ? "true" : "false";
+        return host;
+    }
+
+    private Node MarkdownPreviewFileBar(EditorTab tab, bool showBreadcrumbs, bool showReturn)
+    {
+        var items = new NodeList(3);
+        if (showBreadcrumbs || showReturn)
+            items.Add(new Text(tab.Document.Name) { Class = "wb-truncate" });
+        items.Add(new Text("Markdown Preview") { Class = "wb-crumb-caption" });
+        if (showReturn)
+            items.Add(MarkdownPreviewReturnTool(tab));
+        return new Div { Class = "wb-crumbs", Children = items };
+    }
+
+    private Node Editors(EditorGroup group, EditorTab? active, MarkdownPreviewSession? inPlacePreview)
     {
         var groupIndex = Array.IndexOf(groups.Value, group);
         var panes = new NodeList();
@@ -1051,6 +1084,8 @@ public sealed partial class Workbench
             {
                 paneContent = nonTextPayload switch
                 {
+                    ExtensionDiff proposal => BuildExtensionDiffOnUi(tab, proposal),
+                    ExtensionWebview webview => WebviewEditorOnUi(webview, tab, active, groupIndex),
                     ImagePreviewDescriptor img => new ImagePreviewView(
                         img,
                         isDarkTheme,
@@ -1083,7 +1118,7 @@ public sealed partial class Workbench
             var container = new Div
             {
                 Key = tab,
-                Class = tab == active && comparison.Value?.Tab != tab ? "wb-pane" : "wb-hidden",
+                Class = tab == active && inPlacePreview is null && comparison.Value?.Tab != tab ? "wb-pane" : "wb-hidden",
                 Children = [paneContent],
             };
             container.Attributes["data-slot"] = "editor-pane";
@@ -1134,7 +1169,9 @@ public sealed partial class Workbench
                 panes.Add(new WelcomeView(this) { Key = "welcome-view" });
             }
         }
-        return new Div { Class = "wb-editors", Children = panes };
+        if (inPlacePreview is not null)
+            panes.Add(BuildMarkdownPreviewHost(inPlacePreview));
+        return new Div { Key = "group-editor-panes", Class = "wb-editors", Children = panes };
     }
 
     private Node Group(EditorGroup group)
@@ -1145,8 +1182,10 @@ public sealed partial class Workbench
         var caption = comparison.Value is { } diff && diff.Tab == tab ? (diff.Conflict ? "磁盘 ↔ 当前" : "已保存 ↔ 当前") : "";
         bool showBreadcrumbs = CurrentBreadcrumbsEnabled;
         var showTabs = CurrentShowTabs;
+        var inPlacePreview = GetInPlaceMarkdownPreviewOnUi(tab);
+        bool hideTabStrip = string.Equals(showTabs, "none", StringComparison.OrdinalIgnoreCase);
         Node tabStripNode;
-        if (string.Equals(showTabs, "none", StringComparison.OrdinalIgnoreCase))
+        if (hideTabStrip)
         {
             var hiddenStrip = new Div { Class = "wb-hidden" };
             hiddenStrip.Attributes["data-slot"] = "tab-strip-hidden";
@@ -1154,13 +1193,14 @@ public sealed partial class Workbench
         }
         else
         {
-            tabStripNode = TabStrip(group, tab, showTabs);
+            tabStripNode = TabStrip(group, tab, showTabs, inPlacePreview is not null);
         }
         return new Div { Class = "wb-group", Children =
         [
             tabStripNode,
-            tab == null || !showBreadcrumbs ? new Div { Class = "wb-hidden" } : new BreadcrumbsBar(this, tab, caption) { Key = tab },
-            Editors(group, tab),
+            inPlacePreview is not null ? MarkdownPreviewFileBar(inPlacePreview.SourceTab, showBreadcrumbs, hideTabStrip)
+                : tab == null || !showBreadcrumbs ? new Div { Class = "wb-hidden" } : new BreadcrumbsBar(this, tab, caption) { Key = tab },
+            Editors(group, tab, inPlacePreview),
         ] };
     }
 
@@ -1232,7 +1272,7 @@ public sealed partial class Workbench
         if (dirtyCount > 0)
         {
             var unsavedBtn = ActionButton(
-                "未保存的更改",
+                L("explorer.unsavedChanges"),
                 "wb-changes wb-status-item",
                 OpenSourceControlSidebarFromCommandOnUi,
                 Glyph(ArcIcons.GitCompareArrows, 13),
@@ -1401,11 +1441,11 @@ public sealed partial class Workbench
         }
 
         var settingsTabLabel = ActionButton(
-            "设置",
+            L("settings.title"),
             "wb-tab-name",
             () => { },
             Glyph(ArcIcons.Settings, 14),
-            new Text("设置") { Class = "wb-truncate" });
+            new Text(L("settings.title")) { Class = "wb-truncate" });
         var settingsTabClose = ActionButton(
             "关闭设置标签页",
             "wb-close",
@@ -1462,7 +1502,7 @@ public sealed partial class Workbench
                 [
                     ActionButton("保存更改", "wb-dialog-button wb-primary", () => Resolve(close, false), new Text("保存")),
                     ActionButton("不保存", "wb-dialog-button", () => Resolve(close, true), new Text("不保存")),
-                    ActionButton("取消", "wb-dialog-button", () => prompt.Value = null, new Text("取消")),
+                    ActionButton(L("explorer.cancel"), "wb-dialog-button", () => prompt.Value = null, new Text(L("explorer.cancel"))),
                 ] },
             ] }],
         };
@@ -1490,6 +1530,7 @@ public sealed partial class Workbench
                 GetFocusedExplorerEntryOnUi() is null &&
                 !IsExplorerFilterOpen &&
                 !IsVsCodeImportDialogOpenOnUi &&
+                !IsFirstRunWelcomeOpenOnUi &&
                 !IsGitGutterPeekOpen &&
                 !IsGutterBreakpointEditorOpen &&
                 prompt.Peek() is null &&
@@ -1498,10 +1539,13 @@ public sealed partial class Workbench
                 quickPick.Peek() is null &&
                 contextMenu.Peek() is null)
             {
-                ActiveEditor?.FocusEditor();
+                if (GetInPlaceMarkdownPreviewOnUi(current.Peek()) is not null)
+                    FocusMountedSlotElementOnUi("markdown-preview-body");
+                else
+                    ActiveEditor?.FocusEditor();
             }
             return null;
-        }, current.Value, comparison.Value, prompt.Value, trustPrompt.Value, workspaceTrustPrompt.Value, quickPick.Value, contextMenu.Value, KeybindingsEditorTabOpenState.Value, GitGraphOpenState.Value);
+        }, current.Value, GetInPlaceMarkdownPreviewOnUi(current.Value) is not null, comparison.Value, prompt.Value, trustPrompt.Value, workspaceTrustPrompt.Value, quickPick.Value, contextMenu.Value, KeybindingsEditorTabOpenState.Value, GitGraphOpenState.Value);
 
         UseEffect(() =>
         {
@@ -1537,6 +1581,22 @@ public sealed partial class Workbench
             return null;
         }, folder.Value);
 
+        var welcomeStep = firstRunStep.Value;
+        UseEffect(() =>
+        {
+            if (welcomeStep.HasValue)
+                FocusMountedSlotElementOnUi("first-run-heading");
+            return null;
+        }, welcomeStep);
+        if (welcomeStep is { } step)
+        {
+            var welcomeChildren = new NodeList();
+            if (IsCustomWindowChromeEnabled)
+                welcomeChildren.Add(BuildFirstRunWindowChrome());
+            welcomeChildren.Add(BuildFirstRunWelcome(step));
+            return BuildWorkbenchRoot(welcomeChildren, [], isZenMode: false, isCenteredLayout: false, onboarding: true);
+        }
+
         var gitDiffView = BuildGitDiffViewOnUi();
         bool showGitGraphTab = !wrappedByExternalSettingsHarness &&
             gitDiffView is null &&
@@ -1569,24 +1629,12 @@ public sealed partial class Workbench
             new Div
             {
                 Key = "editor-grid-host",
-                Class = !showEditorStage || mdPreview is { IsSplitSide: false } ? "wb-hidden" : "wb-editor-stage",
+                Class = showEditorStage ? "wb-editor-stage" : "wb-hidden",
                 Children = [Grid()],
             },
         };
-        if (mdPreview is not null)
-        {
-            var previewHost = new Div
-            {
-                Key = "markdown-preview-host",
-                Style = mdPreview.IsSplitSide
-                    ? "flex: 0 0 46%; min-width: 260px; height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--wb-border);"
-                    : "flex: 1; min-width: 0; height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden;",
-                Children = [new MarkdownPreviewView(this) { Key = "markdown-preview-view" }],
-            };
-            previewHost.Attributes["data-slot"] = "markdown-preview-host";
-            previewHost.Attributes["data-split-side"] = mdPreview.IsSplitSide ? "true" : "false";
-            editorStageChildren.Add(previewHost);
-        }
+        if (mdPreview is { IsSplitSide: true })
+            editorStageChildren.Add(BuildMarkdownPreviewHost(mdPreview));
 
         centerChildren.Add(new Div
         {
@@ -1638,7 +1686,13 @@ public sealed partial class Workbench
             children.Add(Status(current.Value));
         if (BuildZenModeExitBadgeOnUi() is { } zenBadge)
             children.Add(zenBadge);
-        if (palette.Value) children.Add(new CommandPalette(this));
+        // Native child windows sit above ordinary z-index layers. An AwAUI portal lets
+        // UIHost detect overlap, show a snapshot and restore the same WebView on dismissal.
+        // Overlays always live in that one keyed portal: choosing the parent by webview count
+        // re-parented, and so remounted, every open overlay (losing quick input text, focus and
+        // selection) whenever the first webview opened or the last one closed.
+        var overlays = new NodeList();
+        if (palette.Value) overlays.Add(new CommandPalette(this));
         if (quickPick.Value is { } activeQuickInput)
         {
             Node quickInputNode = activeQuickInput switch
@@ -1647,26 +1701,31 @@ public sealed partial class Workbench
                 InputBoxOverlayState ib => new InputBoxOverlay(ib.Controller) { Key = ib.Controller },
                 ImperativeQuickPickOverlayState imp => new ImperativeQuickPickOverlay(imp.Controller) { Key = imp.Controller },
             };
-            children.Add(quickInputNode);
+            overlays.Add(quickInputNode);
         }
-        if (contextMenu.Value is { } ctxMenu) children.Add(new EditorContextMenuOverlay(this, ctxMenu) { Key = ctxMenu });
-        AppendCodeActionAndRenameOverlays(children);
-        AppendQuickOpenOverlayOnUi(children);
-        if (RenderFloatingDebugToolbarOnUi() is { } floatingDebugToolbar) children.Add(floatingDebugToolbar);
-        if (BuildTopMenuDropdownOverlayOnUi() is { } topMenuOverlay) children.Add(topMenuOverlay);
-        if (RenderManageMenuOverlayOnUi() is { } manageMenuOverlay) children.Add(manageMenuOverlay);
+        if (contextMenu.Value is { } ctxMenu) overlays.Add(new EditorContextMenuOverlay(this, ctxMenu) { Key = ctxMenu });
+        AppendCodeActionAndRenameOverlays(overlays);
+        AppendQuickOpenOverlayOnUi(overlays);
+        if (RenderFloatingDebugToolbarOnUi() is { } floatingDebugToolbar) overlays.Add(floatingDebugToolbar);
+        if (BuildTopMenuDropdownOverlayOnUi() is { } topMenuOverlay) overlays.Add(topMenuOverlay);
+        if (RenderManageMenuOverlayOnUi() is { } manageMenuOverlay) overlays.Add(manageMenuOverlay);
         if (RenderExplorerAndTabContextMenuOverlayForWorkbenchRootOnUi() is { } explorerOrTabContextOverlay)
-            children.Add(explorerOrTabContextOverlay);
+            overlays.Add(explorerOrTabContextOverlay);
         if (!wrappedByExternalSettingsHarness && RenderSettingsModalOverlayOnUi() is { } settingsModalOverlay)
-            children.Add(settingsModalOverlay);
-        if (prompt.Value is { } question) children.Add(CloseDialog(question));
-        if (trustPrompt.Value is { } trust) children.Add(TrustDialog(trust));
-        if (RenderWorkspaceTrustDialogOnUi() is { } wsTrustDialog) children.Add(wsTrustDialog);
-        if (RenderVsCodeImportDialogOnUi() is { } vsCodeImportDialog) children.Add(vsCodeImportDialog);
-        if (RenderAboutDialogOverlayOnUi() is { } aboutDialog) children.Add(aboutDialog);
-        children.Add(BuildChordGuideOverlayOnUi());
-        if (RenderNotificationCenterOverlayOnUi() is { } notifOverlay) children.Add(notifOverlay);
-        if (RenderExternalFileDropOverlayOnUi() is { } externalDropOverlay) children.Add(externalDropOverlay);
+            overlays.Add(settingsModalOverlay);
+        if (prompt.Value is { } question) overlays.Add(CloseDialog(question));
+        if (trustPrompt.Value is { } trust) overlays.Add(TrustDialog(trust));
+        if (RenderWorkspaceTrustDialogOnUi() is { } wsTrustDialog) overlays.Add(wsTrustDialog);
+        if (RenderVsCodeImportDialogOnUi() is { } vsCodeImportDialog) overlays.Add(vsCodeImportDialog);
+        if (RenderAboutDialogOverlayOnUi() is { } aboutDialog) overlays.Add(aboutDialog);
+        overlays.Add(BuildChordGuideOverlayOnUi());
+        if (RenderNotificationCenterOverlayOnUi() is { } notifOverlay) overlays.Add(notifOverlay);
+        if (RenderExternalFileDropOverlayOnUi() is { } externalDropOverlay) overlays.Add(externalDropOverlay);
+        return BuildWorkbenchRoot(children, overlays, isZenMode, isCenteredLayout);
+    }
+
+    private Node BuildWorkbenchRoot(NodeList children, NodeList overlays, bool isZenMode, bool isCenteredLayout, bool onboarding = false)
+    {
         AppendWindowResizeGripsOnUi(children);
 
         var effectiveTheme = EffectivePreviewOrConfiguredThemeIdOnUi;
@@ -1690,16 +1749,37 @@ public sealed partial class Workbench
         var rootStyle = string.Create(
             CultureInfo.InvariantCulture,
             $"--wb-zoom:{zoomScale:0.###};font-size:{rootFontPx:0.##}px;");
+        // Portal content is outside the physical workbench subtree, so events do not bubble to
+        // the root below. Mirror its theme, key and external-drop handling without adding a
+        // full-window hit-test surface (the drop overlay itself lives in this portal).
+        if (!onboarding)
+        {
+            children.Add(new Portal
+            {
+                Key = "workbench-overlays",
+                Children = [new Div
+                {
+                    Class = rootClass,
+                    Style = rootStyle + "display:contents;",
+                    OnKeyDownCapture = KeyDown,
+                    OnDragEnter = HandleWorkbenchDragEnterOnUi,
+                    OnDragOver = HandleWorkbenchDragOverOnUi,
+                    OnDragLeave = HandleWorkbenchDragLeaveOnUi,
+                    OnDrop = HandleWorkbenchDropOnUi,
+                    Children = overlays,
+                }],
+            });
+        }
         var rootDiv = new Div
         {
             Ref = workbenchRootRef,
             Class = rootClass,
             Style = rootStyle,
-            OnKeyDownCapture = KeyDown,
-            OnDragEnter = HandleWorkbenchDragEnterOnUi,
-            OnDragOver = HandleWorkbenchDragOverOnUi,
-            OnDragLeave = HandleWorkbenchDragLeaveOnUi,
-            OnDrop = HandleWorkbenchDropOnUi,
+            OnKeyDownCapture = onboarding ? null : KeyDown,
+            OnDragEnter = onboarding ? null : HandleWorkbenchDragEnterOnUi,
+            OnDragOver = onboarding ? null : HandleWorkbenchDragOverOnUi,
+            OnDragLeave = onboarding ? null : HandleWorkbenchDragLeaveOnUi,
+            OnDrop = onboarding ? null : HandleWorkbenchDropOnUi,
             Children = children,
         };
         rootDiv.Attributes["data-theme"] = effectiveTheme;

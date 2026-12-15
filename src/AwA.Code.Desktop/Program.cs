@@ -3,13 +3,16 @@ using System.Globalization;
 using AwA.Arc;
 using AwA.Arc.Themes.Corners;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Localization;
 using AwA.Code.Core.Updates;
 using AwA.Code.Desktop.Foundation;
+using AwA.Code.Desktop.Localization;
 using AwAUI;
 using AwAUI.Desktop;
 using AwAUI.Graphics;
 using AwAUI.Platform;
 using AwAUI.UI;
+using AwAUI.WebView.Desktop;
 
 namespace AwA.Code.Desktop;
 
@@ -21,6 +24,8 @@ public sealed class CodeApplication : Application
     private Workbench? mainWorkbench;
     private Bitmap? windowIcon;
     private string? runtimeDiagLogPath;
+    private string? startupTerminalPath;
+    private UiLocalizer? startupLocalizer;
 
     public ApplicationScope? ApplicationScope => applicationScope;
     internal MultiWindowCoordinator? MultiWindowCoordinator => multiWindowCoordinator;
@@ -28,6 +33,13 @@ public sealed class CodeApplication : Application
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--export-language-pack-source"])
+        {
+            CommunityWorkbenchCatalog.WriteSourceCatalog(Console.OpenStandardOutput());
+            Console.WriteLine();
+            return 0;
+        }
+
         var opts = WorkbenchOptions.FromArgs(args);
         if (opts.ShowVersion)
         {
@@ -40,15 +52,30 @@ public sealed class CodeApplication : Application
             return 0;
         }
 
+        if (opts.InvalidDisplayLocaleArgument)
+        {
+            Console.Error.WriteLine("Invalid --locale argument. Use 'auto' or a language tag such as 'en' or 'zh-CN'.");
+            return 2;
+        }
+
+        string profile = opts.ProfileDirectory ?? WorkbenchOptions.DefaultApplicationProfileDirectory;
+        int ignoredMessages = 0;
+        var localizer = WorkbenchLocalization.Create(profile, opts.DisplayLocaleOverride,
+            reportIgnoredMessages: count => ignoredMessages = count);
         opts = opts.ResolveStartupWorkspaceRestore();
-        ShellEnvironmentBootstrap.EnsureDesktopEnvironmentLoaded();
-        var app = new CodeApplication { options = opts };
+        var terminalPath = ShellEnvironmentBootstrap.EnsureDesktopEnvironmentLoaded();
+        var app = new CodeApplication { options = opts, startupTerminalPath = terminalPath, startupLocalizer = localizer };
         app.InitializeRuntimeDiagnostics();
+        if (ignoredMessages > 0)
+            app.AppendRuntimeDiag($"localization.ignored_community_messages count={ignoredMessages}");
+        if (localizer.Locale.InvalidProfilePreference)
+            app.AppendRuntimeDiag("localization.invalid_profile_preference");
         try
         {
             return AwAppBuilder.Create()
                 .UsePlatformDetect()
                 .UseGpuRenderer(!args.Contains("--software"))
+                .UseWebView(web => web.RegisterCustomScheme("awaview"))
                 .UseDefaultTextEngine()
                 .RunApplication(app, args);
         }
@@ -114,7 +141,7 @@ public sealed class CodeApplication : Application
     {
         if (Lifetime is not DesktopApplicationLifetime desktop) return;
 
-        applicationScope ??= WorkbenchCompositionRoot.CreateApplicationScope(options.Diagnostics);
+        applicationScope ??= options.ApplicationScope ?? WorkbenchCompositionRoot.CreateApplicationScope(options.Diagnostics, localizer: startupLocalizer);
         var effectiveProfileDir = string.IsNullOrWhiteSpace(options.ProfileDirectory)
             ? WorkbenchOptions.DefaultApplicationProfileDirectory
             : options.ProfileDirectory;
@@ -157,6 +184,16 @@ public sealed class CodeApplication : Application
 
         mainWindow.Opened += ConfigureOpenedWindow;
         multiWindowCoordinator.RegisterWindow(mainWorkbench, mainWindow);
+
+        if (OperatingSystem.IsMacOS() &&
+            string.Equals(effectiveProfileDir, WorkbenchOptions.DefaultApplicationProfileDirectory, StringComparison.Ordinal) &&
+            MacShellCommandFirstRun.TryInstall(effectiveProfileDir, startupTerminalPath) is { } cliResult &&
+            (!cliResult.Success || cliResult.RequiresShellRestart))
+        {
+            mainWorkbench.ShowNotificationOnUi(
+                cliResult.Success ? NotificationSeverity.Info : NotificationSeverity.Warning,
+                cliResult.Message, source: "Shell 命令");
+        }
 
         desktop.MainWindow = mainWindow;
     }

@@ -1,0 +1,20 @@
+{
+  "command.workbench.action.openSettings": "基本設定: 設定を開く",
+  "command.workbench.action.showCommands": "表示: すべてのコマンドを表示",
+  "explorer.title": "エクスプローラー",
+  "explorer.refreshExplorer": "エクスプローラーを更新",
+  "explorer.collapseAll": "すべて折りたたむ",
+  "explorer.openEditors": "開いているエディター",
+  "explorer.filterPlaceholder": "ファイルとフォルダーを絞り込む...",
+  "outline.title": "アウトライン",
+  "palette.title": "コマンド パレット",
+  "palette.open": "コマンド パレット...",
+  "palette.search": "コマンド名または ID で検索",
+  "palette.noMatch": "一致するコマンドがありません",
+  "settings.title": "設定",
+  "settings.search": "設定を検索",
+  "settings.results": "検索結果 ({0})",
+  "settings.noResults": "「{0}」に一致する設定はありません。",
+  "settings.description.editor.lineNumbers": "エディターの行番号の表示方法を設定します。",
+  "workbench.search": "検索"
+}

@@ -11,6 +11,7 @@ using AwA.Code.Core.Editing;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.Git;
 using AwA.Code.Core.LanguageServices;
+using AwA.Code.Core.Localization;
 using AwA.Code.Core.Terminal;
 using AwAUI;
 using AwAUI.Svg;
@@ -502,9 +503,9 @@ public sealed partial class Workbench
             await WriteUtf8NoBomAtomicallyAsync(backupPath, serialized, ct).ConfigureAwait(false);
 
             var fileName = Path.GetFileName(backupPath);
-            var okMessage = $"已导出设置备份：{fileName}";
+            var okMessage = L("settings.backupExported", fileName);
             SetSettingsFeedbackSafe(okMessage, isError: false);
-            NotifySettingsEventSafe("设置备份完成", $"已将用户设置与快捷键备份至 {backupPath}", isError: false);
+            NotifySettingsEventSafe(L("settings.backupComplete"), L("settings.backupLocation", backupPath), isError: false);
             return SettingsWriteResult.Ok(SettingsScope.User, backupPath, "settings.backup");
         }
         catch (OperationCanceledException)
@@ -513,9 +514,9 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            var err = $"导出设置备份失败：{ex.Message}";
+            var err = L("settings.backupExportError", ex.Message);
             SetSettingsFeedbackSafe(err, isError: true);
-            NotifySettingsEventSafe("设置备份失败", err, isError: true);
+            NotifySettingsEventSafe(L("settings.backupFailed"), err, isError: true);
             return SettingsWriteResult.Failed(SettingsScope.User, backupPath, "settings.backup", err, filePreserved: true);
         }
     }
@@ -578,29 +579,29 @@ public sealed partial class Workbench
         if (hasWorkspace)
         {
             var newFileBtn = ActionButton(
-                "新建文件",
+                L("explorer.createFile"),
                 "wb-tool",
                 () => StartInlineExplorerCreateOnUi(isFolder: false),
                 Glyph(ArcIcons.FilePlus, 15));
             newFileBtn.Attributes["data-slot"] = "explorer-new-file";
             heading.Add(new Tooltip
             {
-                Key = "新建文件",
-                Content = "新建文件",
+                Key = "explorer-new-file-tooltip",
+                Content = L("explorer.createFile"),
                 Side = AwAUI.Controls.Primitives.Side.Bottom,
                 Children = [newFileBtn],
             });
 
             var newFolderBtn = ActionButton(
-                "新建文件夹",
+                L("explorer.createFolder"),
                 "wb-tool",
                 () => StartInlineExplorerCreateOnUi(isFolder: true),
                 Glyph(FolderPlusIcon, 15));
             newFolderBtn.Attributes["data-slot"] = "explorer-new-folder";
             heading.Add(new Tooltip
             {
-                Key = "新建文件夹",
-                Content = "新建文件夹",
+                Key = "explorer-new-folder-tooltip",
+                Content = L("explorer.createFolder"),
                 Side = AwAUI.Controls.Primitives.Side.Bottom,
                 Children = [newFolderBtn],
             });
@@ -661,7 +662,7 @@ public sealed partial class Workbench
         var wsRoot = TryResolveActiveWorkspaceRoot();
         if (wsRoot is null)
         {
-            error.Value = "请先打开工作区文件夹后再新建文件或文件夹。";
+            error.Value = L("explorer.openFolderToCreate");
             return;
         }
 
@@ -772,7 +773,7 @@ public sealed partial class Workbench
         EnsureSettingsAndExplorerLifecycleHooked();
         if (scope == SettingsScope.Workspace && !HasWorkspaceSettingsScope)
         {
-            SetSettingsFeedbackSafe("当前未打开工作区文件夹，无法切换到工作区设置。", isError: true);
+            SetSettingsFeedbackSafe(L("settings.cannotSwitchWorkspace"), isError: true);
             return;
         }
 
@@ -898,40 +899,40 @@ public sealed partial class Workbench
 
         return
         [
-            new SettingsTocNode("commonlyUsed", "常用设置", []),
-            new SettingsTocNode("editor", "文本编辑器",
+            new SettingsTocNode("commonlyUsed", L("settings.category.commonlyUsed"), []),
+            new SettingsTocNode("editor", L("settings.category.editor"),
             [
-                new SettingsTocNode("editor.cursor", "光标", []),
-                new SettingsTocNode("editor.find", "查找", []),
-                new SettingsTocNode("editor.font", "字体", []),
-                new SettingsTocNode("editor.formatting", "格式化", []),
-                new SettingsTocNode("editor.diffEditor", "差异编辑器", []),
-                new SettingsTocNode("editor.minimap", "缩略图", []),
-                new SettingsTocNode("editor.suggest", "建议", []),
-                new SettingsTocNode("editor.files", "文件", []),
+                new SettingsTocNode("editor.cursor", L("settings.category.editor.cursor"), []),
+                new SettingsTocNode("editor.find", L("settings.category.editor.find"), []),
+                new SettingsTocNode("editor.font", L("settings.category.editor.font"), []),
+                new SettingsTocNode("editor.formatting", L("settings.category.editor.formatting"), []),
+                new SettingsTocNode("editor.diffEditor", L("settings.category.editor.diffEditor"), []),
+                new SettingsTocNode("editor.minimap", L("settings.category.editor.minimap"), []),
+                new SettingsTocNode("editor.suggest", L("settings.category.editor.suggest"), []),
+                new SettingsTocNode("editor.files", L("settings.category.editor.files"), []),
             ]),
-            new SettingsTocNode("workbench", "工作台",
+            new SettingsTocNode("workbench", L("settings.category.workbench"),
             [
-                new SettingsTocNode("workbench.appearance", "外观", []),
-                new SettingsTocNode("workbench.breadcrumbs", "导航痕迹", []),
-                new SettingsTocNode("workbench.settings", "设置编辑器", []),
+                new SettingsTocNode("workbench.appearance", L("settings.category.workbench.appearance"), []),
+                new SettingsTocNode("workbench.breadcrumbs", L("settings.category.workbench.breadcrumbs"), []),
+                new SettingsTocNode("workbench.settings", L("settings.category.workbench.settings"), []),
             ]),
-            new SettingsTocNode("window", "窗口", []),
-            new SettingsTocNode("features", "功能",
+            new SettingsTocNode("window", L("settings.category.window"), []),
+            new SettingsTocNode("features", L("settings.category.features"),
             [
-                new SettingsTocNode("features.terminal", "终端", []),
-                new SettingsTocNode("features.debug", "调试", []),
-                new SettingsTocNode("features.search", "搜索", []),
-                new SettingsTocNode("features.git", "源代码管理", []),
-                new SettingsTocNode("features.problems", "问题", []),
+                new SettingsTocNode("features.terminal", L("settings.category.features.terminal"), []),
+                new SettingsTocNode("features.debug", L("settings.category.features.debug"), []),
+                new SettingsTocNode("features.search", L("settings.category.features.search"), []),
+                new SettingsTocNode("features.git", L("settings.category.features.git"), []),
+                new SettingsTocNode("features.problems", L("settings.category.features.problems"), []),
             ]),
-            new SettingsTocNode("application", "应用程序", []),
-            new SettingsTocNode("security", "安全性", []),
-            new SettingsTocNode("extensions", "扩展", extChildren),
+            new SettingsTocNode("application", L("settings.category.application"), []),
+            new SettingsTocNode("security", L("settings.category.security"), []),
+            new SettingsTocNode("extensions", L("settings.category.extensions"), extChildren),
         ];
     }
 
-    internal static string ResolveSettingsCategoryDisplayTitle(string categoryId, IReadOnlyList<SettingsTocNode> toc)
+    internal string ResolveSettingsCategoryDisplayTitle(string categoryId, IReadOnlyList<SettingsTocNode> toc)
     {
         for (int i = 0; i < toc.Count; i++)
         {
@@ -946,7 +947,7 @@ public sealed partial class Workbench
                     return $"{node.Label} › {child.Label}";
             }
         }
-        return "设置";
+        return L("settings.title");
     }
 
     internal IReadOnlyList<SettingsItemViewModel> BuildSettingsItemViewModels(
@@ -998,12 +999,13 @@ public sealed partial class Workbench
         }
 
         bool hasSearchQuery = trimmed.Length > 0;
-        var allDescriptors = BuildCombinedSettingsDescriptors(snapshot);
-        var list = new List<SettingsItemViewModel>(allDescriptors.Count);
+        var allDescriptors = GetSettingsDescriptorEntries(snapshot.Schema, snapshot);
+        var list = new List<SettingsItemViewModel>(allDescriptors.Length);
 
-        for (int i = 0; i < allDescriptors.Count; i++)
+        for (int i = 0; i < allDescriptors.Length; i++)
         {
-            var desc = allDescriptors[i];
+            var entry = allDescriptors[i];
+            var desc = entry.Descriptor;
 
             if (!hasSearchQuery && !string.IsNullOrWhiteSpace(categoryFilterId) &&
                 !MatchesCategoryFilter(desc, categoryFilterId!))
@@ -1020,7 +1022,7 @@ public sealed partial class Workbench
             if (featureFilter is not null && !MatchesFeatureFilter(desc, featureFilter))
                 continue;
 
-            if (plainTokens.Count > 0 && !MatchesSearchTokens(desc, plainTokens))
+            if (plainTokens.Count > 0 && !MatchesSearchTokens(desc, plainTokens, entry.EnglishDescription))
                 continue;
 
             var inspection = snapshot.Inspect(desc.Key, resourceUri, languageId: null);
@@ -1053,7 +1055,7 @@ public sealed partial class Workbench
             bool disabledInCurrentScope = scope == SettingsScope.Workspace && !allowsWorkspace;
 
             list.Add(new SettingsItemViewModel(
-                Descriptor: desc,
+                Descriptor: entry.Localized,
                 EffectiveValue: displayedValue,
                 ScopeValue: scopeValue,
                 DefaultValue: defaultValue,
@@ -1155,7 +1157,7 @@ public sealed partial class Workbench
                 await SetWorkspaceTrustedAsync(trusted, ct).ConfigureAwait(false);
                 BumpSettingsUiRevision();
                 SetSettingsFeedbackSafe(
-                    trusted ? "已信任当前工作区。" : "已将当前工作区切换为受限模式。",
+                    trusted ? L("settings.workspaceTrusted") : L("settings.workspaceRestricted"),
                     isError: false);
             },
             epoch: WindowEpoch);
@@ -1179,7 +1181,7 @@ public sealed partial class Workbench
 
         if (!IsValidSettingKeyFormat(key))
         {
-            var err = $"无效的设置键名：“{key}”。";
+            var err = L("settings.invalidKey", key);
             SetSettingsFeedbackSafe(err, isError: true);
             return SettingsWriteResult.Failed(scope, null, key, err, filePreserved: true);
         }
@@ -1194,7 +1196,7 @@ public sealed partial class Workbench
         {
             if (value is not { } val)
             {
-                const string err = "设置值不能为空。";
+                var err = L("settings.emptyValue");
                 SetSettingsFeedbackSafe(err, isError: true);
                 return SettingsWriteResult.Failed(scope, filePath, key, err, filePreserved: true);
             }
@@ -1203,14 +1205,14 @@ public sealed partial class Workbench
             {
                 if (scope == SettingsScope.Workspace && !def.AllowsWorkspaceOverride)
                 {
-                    var err = $"设置“{key}”为应用程序/用户级设置，仅可在“用户”作用域中修改。";
+                    var err = L("settings.userScopeRequired", key);
                     SetSettingsFeedbackSafe(err, isError: true);
                     return SettingsWriteResult.Failed(scope, filePath, key, err, filePreserved: true);
                 }
 
                 if (!def.TryValidate(val, out var failCode))
                 {
-                    var err = $"设置“{key}”的值未通过校验（{failCode}）。";
+                    var err = L("settings.invalidValue", key, failCode);
                     SetSettingsFeedbackSafe(err, isError: true);
                     return SettingsWriteResult.Failed(scope, filePath, key, err, filePreserved: true);
                 }
@@ -1245,7 +1247,7 @@ public sealed partial class Workbench
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    var err = $"读取设置文件失败：{ex.Message}";
+                    var err = L("settings.cannotRead", ex.Message);
                     SetSettingsFeedbackSafe(err, isError: true, openJsonScope: scope);
                     return SettingsWriteResult.Failed(scope, filePath, key, err, filePreserved: true);
                 }
@@ -1254,9 +1256,9 @@ public sealed partial class Workbench
                 if (!parsed.Succeeded)
                 {
                     var locationHint = parsed.Diagnostics.Count > 0
-                        ? $"第 {parsed.Diagnostics[0].Line} 行，第 {parsed.Diagnostics[0].Column} 列，{parsed.Diagnostics[0].Code}"
-                        : "JSON 语法无效";
-                    var err = $"无法保存设置：现有 settings.json 存在语法错误（{locationHint}）。已拒绝覆盖并保留原文件，请先打开 settings.json 修复。";
+                        ? L("settings.syntaxLocation", parsed.Diagnostics[0].Line, parsed.Diagnostics[0].Column, parsed.Diagnostics[0].Code)
+                        : L("settings.invalidJson");
+                    var err = L("settings.cannotSaveInvalidJson", locationHint);
                     SetSettingsFeedbackSafe(err, isError: true, openJsonScope: scope);
                     return SettingsWriteResult.Failed(scope, filePath, key, err, filePreserved: true);
                 }
@@ -1275,7 +1277,7 @@ public sealed partial class Workbench
                 }
                 else if (parsed.RootElement is not { ValueKind: JsonValueKind.Object } rootEl)
                 {
-                    const string err = "无法保存设置：settings.json 根节点必须是 JSON 对象（{ ... }）。已拒绝覆盖并保留原文件。";
+                    var err = L("settings.invalidJsonRoot");
                     SetSettingsFeedbackSafe(err, isError: true, openJsonScope: scope);
                     return SettingsWriteResult.Failed(scope, filePath, key, err, filePreserved: true);
                 }
@@ -1305,7 +1307,7 @@ public sealed partial class Workbench
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    var err = $"写入设置文件失败：{ex.Message}";
+                    var err = L("settings.cannotWrite", ex.Message);
                     SetSettingsFeedbackSafe(err, isError: true, openJsonScope: scope);
                     return SettingsWriteResult.Failed(scope, filePath, key, err, filePreserved: true);
                 }
@@ -1450,7 +1452,7 @@ public sealed partial class Workbench
             {
                 return WorkspaceFileOperationResult.Failed(
                     targetFull,
-                    $"目标路径“{Path.GetFileName(targetFull!)}”已存在，拒绝覆盖。",
+                    L("explorer.pathAlreadyExists", Path.GetFileName(targetFull!)),
                     "already_exists",
                     isDirectory: false);
             }
@@ -1482,7 +1484,7 @@ public sealed partial class Workbench
             {
                 return WorkspaceFileOperationResult.Failed(
                     targetFull,
-                    $"目标路径“{Path.GetFileName(targetFull!)}”已存在，拒绝覆盖。",
+                    L("explorer.pathAlreadyExists", Path.GetFileName(targetFull!)),
                     "already_exists",
                     isDirectory: false);
             }
@@ -1490,7 +1492,7 @@ public sealed partial class Workbench
             {
                 return WorkspaceFileOperationResult.Failed(
                     targetFull,
-                    $"创建文件失败：{ex.Message}",
+                    L("explorer.createFileFailed", ex.Message),
                     "io_error",
                     isDirectory: false);
             }
@@ -1542,7 +1544,7 @@ public sealed partial class Workbench
             {
                 return WorkspaceFileOperationResult.Failed(
                     targetFull,
-                    $"目标文件夹“{Path.GetFileName(targetFull!)}”已存在，拒绝覆盖。",
+                    L("explorer.folderAlreadyExists", Path.GetFileName(targetFull!)),
                     "already_exists",
                     isDirectory: true);
             }
@@ -1571,7 +1573,7 @@ public sealed partial class Workbench
             {
                 return WorkspaceFileOperationResult.Failed(
                     targetFull,
-                    $"创建文件夹失败：{ex.Message}",
+                    L("explorer.createFolderFailed", ex.Message),
                     "io_error",
                     isDirectory: true);
             }
@@ -1614,7 +1616,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 sourceFull,
-                $"源路径“{Path.GetFileName(sourceFull!)}”不存在。",
+                L("explorer.renameSourceMissing", Path.GetFileName(sourceFull!)),
                 "not_found",
                 previousPath: sourceFull);
         }
@@ -1624,7 +1626,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 sourceFull,
-                "新名称不能为空。",
+                L("explorer.renameEmpty"),
                 "invalid_name",
                 previousPath: sourceFull,
                 isDirectory: isDirectory);
@@ -1634,7 +1636,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 sourceFull,
-                "新名称无效。",
+                L("explorer.renameInvalid"),
                 "invalid_name",
                 previousPath: sourceFull,
                 isDirectory: isDirectory);
@@ -1665,7 +1667,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 destFull,
-                "目标名称与原名称相同。",
+                L("explorer.renameUnchanged"),
                 "same_path",
                 previousPath: sourceFull,
                 isDirectory: isDirectory);
@@ -1681,7 +1683,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 destFull,
-                "不能将文件夹移动到其自身子目录中。",
+                L("explorer.renameIntoDescendant"),
                 "invalid_target",
                 previousPath: sourceFull,
                 isDirectory: true);
@@ -1694,7 +1696,7 @@ public sealed partial class Workbench
             {
                 return WorkspaceFileOperationResult.Failed(
                     destFull,
-                    $"目标路径“{Path.GetFileName(destFull!)}”已存在，拒绝覆盖。",
+                    L("explorer.renameCollision", Path.GetFileName(destFull!)),
                     "already_exists",
                     previousPath: sourceFull,
                     isDirectory: isDirectory);
@@ -1764,7 +1766,7 @@ public sealed partial class Workbench
                 await RestoreTabsAfterRenameAsync(reopenPlans, useNewPath: false, ct).ConfigureAwait(false);
                 return WorkspaceFileOperationResult.Failed(
                     destFull,
-                    $"重命名失败：{ex.Message}",
+                    L("explorer.renameFailedWithReason", ex.Message),
                     "io_error",
                     previousPath: sourceFull,
                     isDirectory: isDirectory);
@@ -1814,7 +1816,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 targetFull,
-                "禁止删除工作区根目录。",
+                L("explorer.rootDeleteForbidden"),
                 "workspace_root_protected",
                 isDirectory: true);
         }
@@ -1825,7 +1827,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 targetFull,
-                $"目标路径“{Path.GetFileName(targetFull!)}”不存在。",
+                L("explorer.deleteMissing", Path.GetFileName(targetFull!)),
                 "not_found");
         }
 
@@ -1841,7 +1843,7 @@ public sealed partial class Workbench
                 {
                     return WorkspaceFileOperationResult.Failed(
                         targetFull,
-                        $"文件夹“{Path.GetFileName(targetFull!)}”非空，需启用递归删除。",
+                        L("explorer.deleteNonEmpty", Path.GetFileName(targetFull!)),
                         "directory_not_empty",
                         isDirectory: true);
                 }
@@ -1880,7 +1882,7 @@ public sealed partial class Workbench
             {
                 return WorkspaceFileOperationResult.Failed(
                     targetFull,
-                    $"删除失败：{ex.Message}",
+                    L("explorer.deleteFailed", ex.Message),
                     "io_error",
                     isDirectory: isDirectory);
             }
@@ -1950,8 +1952,8 @@ public sealed partial class Workbench
             if (string.IsNullOrWhiteSpace(candidate))
             {
                 currentSession.InlineError.Value = currentSession.IsFolder
-                    ? "请输入文件夹名称或相对路径。"
-                    : "请输入文件名称或相对路径。";
+                    ? L("explorer.folderNameRequired")
+                    : L("explorer.fileNameRequired");
                 return false;
             }
 
@@ -1966,7 +1968,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 null,
-                "未处于内联新建状态或路径为空。",
+                L("explorer.noInlineCreate"),
                 "invalid_state");
         }
 
@@ -1989,7 +1991,7 @@ public sealed partial class Workbench
                 else
                 {
                     session.IsSubmitting.Value = false;
-                    session.InlineError.Value = result.ErrorMessage ?? "创建失败。";
+                    session.InlineError.Value = result.ErrorMessage ?? L("explorer.createFailed");
                 }
                 return true;
             }, CancellationToken.None).ConfigureAwait(false);
@@ -2022,7 +2024,7 @@ public sealed partial class Workbench
         bool isDirectory = !isFile && Directory.Exists(targetFull!);
         if (!isFile && !isDirectory)
         {
-            UpdateOnUiOrInline(() => error.Value = $"目标路径“{Path.GetFileName(targetFull!)}”不存在。");
+            UpdateOnUiOrInline(() => error.Value = L("explorer.deleteMissing", Path.GetFileName(targetFull!)));
             return;
         }
 
@@ -2092,7 +2094,7 @@ public sealed partial class Workbench
             var candidate = currentSession.Text.Peek().Trim();
             if (string.IsNullOrWhiteSpace(candidate))
             {
-                currentSession.InlineError.Value = "新名称不能为空。";
+                currentSession.InlineError.Value = L("explorer.renameEmpty");
                 return false;
             }
 
@@ -2123,7 +2125,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 explorerInlineRename.Peek()?.TargetPath,
-                explorerInlineRename.Peek()?.InlineError.Peek() ?? "未处于内联重命名状态或名称无效。",
+                explorerInlineRename.Peek()?.InlineError.Peek() ?? L("explorer.noInlineRename"),
                 "invalid_state");
         }
 
@@ -2152,7 +2154,7 @@ public sealed partial class Workbench
                 else
                 {
                     session.IsSubmitting.Value = false;
-                    session.InlineError.Value = result.ErrorMessage ?? "重命名失败。";
+                    session.InlineError.Value = result.ErrorMessage ?? L("explorer.renameFailed");
                 }
                 return true;
             }, CancellationToken.None).ConfigureAwait(false);
@@ -2165,10 +2167,10 @@ public sealed partial class Workbench
     {
         var trimmed = rawInput.Trim();
         if (string.IsNullOrWhiteSpace(trimmed))
-            return "新名称不能为空。";
+            return L("explorer.renameEmpty");
 
         if (trimmed is "." or "..")
-            return "新名称无效。";
+            return L("explorer.renameInvalid");
 
         if (string.Equals(trimmed, session.OriginalName, StringComparison.Ordinal))
             return null;
@@ -2192,7 +2194,7 @@ public sealed partial class Workbench
             string.Equals(session.TargetPath, destFull!, StringComparison.OrdinalIgnoreCase);
 
         if (!isCaseOnly && (File.Exists(destFull!) || Directory.Exists(destFull!)))
-            return $"目标名称“{Path.GetFileName(destFull!)}”已存在。";
+            return L("explorer.nameTaken", Path.GetFileName(destFull!));
 
         return null;
     }
@@ -2219,7 +2221,7 @@ public sealed partial class Workbench
 
         if (!File.Exists(fullPath!) && !Directory.Exists(fullPath!))
         {
-            UpdateOnUiOrInline(() => error.Value = $"路径“{Path.GetFileName(fullPath!)}”不存在。");
+            UpdateOnUiOrInline(() => error.Value = L("explorer.sourceMissing", Path.GetFileName(fullPath!)));
             return;
         }
 
@@ -2249,7 +2251,7 @@ public sealed partial class Workbench
                     UpdateOnUiOrInline(() =>
                     {
                         error.Value = result.ErrorMessage;
-                        ShowNotificationOnUi(NotificationSeverity.Warning, result.ErrorMessage!, source: "资源管理器");
+                        ShowNotificationOnUi(NotificationSeverity.Warning, result.ErrorMessage!, source: L("explorer.title"));
                     });
                 }
             },
@@ -2270,7 +2272,7 @@ public sealed partial class Workbench
                     UpdateOnUiOrInline(() =>
                     {
                         error.Value = result.ErrorMessage;
-                        ShowNotificationOnUi(NotificationSeverity.Warning, result.ErrorMessage!, source: "资源管理器");
+                        ShowNotificationOnUi(NotificationSeverity.Warning, result.ErrorMessage!, source: L("explorer.title"));
                     });
                 }
             },
@@ -2288,7 +2290,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 targetDirectory,
-                "剪贴板中没有可粘贴的文件或文件夹。",
+                L("explorer.emptyClipboard"),
                 "clipboard_empty");
         }
 
@@ -2297,7 +2299,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 targetDirectory,
-                "当前未打开工作区文件夹，无法执行粘贴操作。",
+                L("explorer.noWorkspacePaste"),
                 "no_workspace");
         }
 
@@ -2321,7 +2323,7 @@ public sealed partial class Workbench
             ClearExplorerFileClipboardOnUi();
             return WorkspaceFileOperationResult.Failed(
                 sourceFull,
-                $"源路径“{Path.GetFileName(sourceFull!)}”已不存在。",
+                L("explorer.clipboardSourceMissing", Path.GetFileName(sourceFull!)),
                 "not_found",
                 previousPath: sourceFull);
         }
@@ -2347,7 +2349,7 @@ public sealed partial class Workbench
         {
             return WorkspaceFileOperationResult.Failed(
                 targetDirFull,
-                "不能将文件夹复制或移动到其自身或其子目录中。",
+                L("explorer.pasteIntoDescendant"),
                 "invalid_target",
                 previousPath: sourceFull,
                 isDirectory: true);
@@ -2372,7 +2374,7 @@ public sealed partial class Workbench
             {
                 return WorkspaceFileOperationResult.Failed(
                     destFull,
-                    "目标路径超出当前工作区边界，已拒绝粘贴。",
+                    L("explorer.pasteOutsideWorkspace"),
                     "outside_workspace",
                     previousPath: sourceFull,
                     isDirectory: sourceIsDir);
@@ -2421,7 +2423,7 @@ public sealed partial class Workbench
                     await RestoreTabsAfterRenameAsync(reopenPlans, useNewPath: false, ct).ConfigureAwait(false);
                     return WorkspaceFileOperationResult.Failed(
                         destFull,
-                        $"移动失败：{ex.Message}",
+                        L("explorer.pasteMoveFailed", ex.Message),
                         "io_error",
                         previousPath: sourceFull,
                         isDirectory: sourceIsDir);
@@ -2466,7 +2468,7 @@ public sealed partial class Workbench
                 {
                     return WorkspaceFileOperationResult.Failed(
                         destFull,
-                        $"复制失败：{ex.Message}",
+                        L("explorer.copyFailed", ex.Message),
                         "io_error",
                         previousPath: sourceFull,
                         isDirectory: sourceIsDir);
@@ -2584,7 +2586,7 @@ public sealed partial class Workbench
 
         if (!File.Exists(fullPath!))
         {
-            UpdateOnUiOrInline(() => error.Value = $"文件“{Path.GetFileName(fullPath!)}”不存在。");
+            UpdateOnUiOrInline(() => error.Value = L("explorer.compareSourceMissing", Path.GetFileName(fullPath!)));
             return;
         }
 
@@ -2594,8 +2596,8 @@ public sealed partial class Workbench
             selectedFileForComparePath.Value = rebased;
             ShowNotificationOnUi(
                 NotificationSeverity.Info,
-                $"已选择“{Path.GetFileName(rebased)}”用于比较。",
-                source: "资源管理器");
+                L("explorer.selectedForCompare", Path.GetFileName(rebased)),
+                source: L("explorer.title"));
         });
     }
 
@@ -2606,7 +2608,7 @@ public sealed partial class Workbench
         var selectedPath = selectedFileForComparePath.Peek();
         if (string.IsNullOrWhiteSpace(selectedPath))
         {
-            UpdateOnUiOrInline(() => error.Value = "尚未选择用于比较的文件。");
+            UpdateOnUiOrInline(() => error.Value = L("explorer.selectCompareFirst"));
             return;
         }
 
@@ -2640,7 +2642,7 @@ public sealed partial class Workbench
 
         if (!File.Exists(leftFull!) || !File.Exists(rightFull!))
         {
-            UpdateOnUiOrInline(() => error.Value = "无法比较：其中一个目标文件不存在。");
+            UpdateOnUiOrInline(() => error.Value = L("explorer.compareFileMissing"));
             return;
         }
 
@@ -2702,7 +2704,7 @@ public sealed partial class Workbench
             if (info.Length > MaxWorkingTreeDiffBytes)
             {
                 isBinary = true;
-                errorMessage = $"文件“{info.Name}”超过比较大小限制（16 MB）。";
+                errorMessage = L("explorer.compareTooLarge", info.Name);
                 return string.Empty;
             }
 
@@ -2721,7 +2723,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            errorMessage = $"读取文件失败：{ex.Message}";
+            errorMessage = L("explorer.readFailed", ex.Message);
             return string.Empty;
         }
     }
@@ -2769,8 +2771,8 @@ public sealed partial class Workbench
 
         ShowNotificationOnUi(
             NotificationSeverity.Info,
-            relative ? $"已复制相对路径：{textToCopy}" : $"已复制路径：{textToCopy}",
-            source: "资源管理器");
+            relative ? L("explorer.copiedRelative", textToCopy) : L("explorer.copiedPath", textToCopy),
+            source: L("explorer.title"));
     }
 
     public void RevealInOsFileManagerOnUi(string path)
@@ -2782,13 +2784,13 @@ public sealed partial class Workbench
         try { fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)); }
         catch (Exception ex)
         {
-            ShowNotificationOnUi(NotificationSeverity.Error, $"路径无效：{ex.Message}", source: "资源管理器");
+            ShowNotificationOnUi(NotificationSeverity.Error, L("explorer.invalidPathWithReason", ex.Message), source: L("explorer.title"));
             return;
         }
 
         if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
         {
-            ShowNotificationOnUi(NotificationSeverity.Warning, $"路径不存在：{fullPath}", source: "资源管理器");
+            ShowNotificationOnUi(NotificationSeverity.Warning, L("explorer.pathMissing", fullPath), source: L("explorer.title"));
             return;
         }
 
@@ -2823,7 +2825,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            ShowNotificationOnUi(NotificationSeverity.Error, $"无法在系统文件管理器中显示：{ex.Message}", source: "资源管理器");
+            ShowNotificationOnUi(NotificationSeverity.Error, L("explorer.revealFailed", ex.Message), source: L("explorer.title"));
         }
     }
 
@@ -2832,7 +2834,7 @@ public sealed partial class Workbench
         var wsRoot = TryResolveActiveWorkspaceRoot();
         if (wsRoot is null)
         {
-            UpdateOnUiOrInline(() => error.Value = "当前未打开工作区文件夹。");
+            UpdateOnUiOrInline(() => error.Value = L("explorer.noWorkspace"));
             return;
         }
 
@@ -2875,7 +2877,7 @@ public sealed partial class Workbench
                 ex,
                 scopeId: WindowId.Value,
                 epoch: WorkspaceEpoch);
-            UpdateOnUiOrInline(() => error.Value = $"无法在目录中打开终端：{ex.Message}");
+            UpdateOnUiOrInline(() => error.Value = L("explorer.openTerminalFailed", ex.Message));
         }
     }
 
@@ -2884,7 +2886,7 @@ public sealed partial class Workbench
         var wsRoot = TryResolveActiveWorkspaceRoot();
         if (wsRoot is null)
         {
-            UpdateOnUiOrInline(() => error.Value = "当前未打开工作区文件夹。");
+            UpdateOnUiOrInline(() => error.Value = L("explorer.noWorkspace"));
             return;
         }
 
@@ -3143,7 +3145,7 @@ public sealed partial class Workbench
         var trimmed = rawPath.Trim();
         if (trimmed.IndexOfAny(['\0', '\r', '\n']) >= 0)
         {
-            failureReason = "目标目录路径包含非法字符。";
+            failureReason = L("explorer.invalidDirectoryChars");
             failureCode = "invalid_path";
             return false;
         }
@@ -3157,7 +3159,7 @@ public sealed partial class Workbench
         }
         catch
         {
-            failureReason = "目标目录路径格式无效。";
+            failureReason = L("explorer.invalidDirectoryPath");
             failureCode = "invalid_path";
             return false;
         }
@@ -3174,14 +3176,14 @@ public sealed partial class Workbench
 
         if (!LanguageServerConfigParser.IsPathEqualOrUnderDirectory(realCandidate, realRoot))
         {
-            failureReason = "目标目录超出当前工作区边界，已拒绝操作。";
+            failureReason = L("explorer.directoryOutsideWorkspace");
             failureCode = "outside_workspace";
             return false;
         }
 
         if (!Directory.Exists(candidate))
         {
-            failureReason = $"目标目录“{Path.GetFileName(candidate)}”不存在。";
+            failureReason = L("explorer.targetDirectoryMissing", Path.GetFileName(candidate));
             failureCode = "not_found";
             return false;
         }
@@ -3352,10 +3354,10 @@ public sealed partial class Workbench
 
                 if (session.Document.Dirty || session.HasPendingSaves)
                 {
-                    var actionLabel = destinationRootForRename is not null ? "重命名" : "删除";
+                    var actionLabel = destinationRootForRename is not null ? L("explorer.rename") : L("explorer.delete");
                     var msg = session.HasPendingSaves
-                        ? $"文件“{session.Document.Name}”正在保存中，已拒绝{actionLabel}。"
-                        : $"文件“{session.Document.Name}”包含未保存的更改，已拒绝{actionLabel}以防数据丢失。请先保存或关闭文件。";
+                        ? L("explorer.saveBusy", session.Document.Name, actionLabel)
+                        : L("explorer.saveFirst", session.Document.Name, actionLabel);
                     return new OpenSessionMutationCheck(false, msg, "dirty_document");
                 }
 
@@ -3373,7 +3375,7 @@ public sealed partial class Workbench
             {
                 return new OpenSessionMutationCheck(
                     false,
-                    "工作台正忙，请稍后重试文件操作。",
+                    L("explorer.workbenchBusy"),
                     "workbench_busy");
             }
 
@@ -3405,7 +3407,7 @@ public sealed partial class Workbench
                 {
                     return new OpenSessionMutationCheck(
                         false,
-                        $"文件“{tabsToClose[i].Document.Name}”状态已变化，操作已取消。",
+                        L("explorer.operationCancelled", tabsToClose[i].Document.Name),
                         "dirty_document");
                 }
             }
@@ -3612,14 +3614,14 @@ public sealed partial class Workbench
 
         if (workspaceRoot is null)
         {
-            failureReason = "当前未打开工作区文件夹，无法执行工作区文件操作。";
+            failureReason = L("explorer.noWorkspaceOperation");
             failureCode = "no_workspace";
             return false;
         }
 
         if (string.IsNullOrWhiteSpace(rawInput))
         {
-            failureReason = rejectRootAsProtected ? "目标路径不能为空，且禁止删除工作区根目录。" : "路径不能为空。";
+            failureReason = rejectRootAsProtected ? L("explorer.noRootDeletion") : L("explorer.pathRequired");
             failureCode = rejectRootAsProtected ? "workspace_root_protected" : "invalid_path";
             return false;
         }
@@ -3627,7 +3629,7 @@ public sealed partial class Workbench
         var trimmed = rawInput.Trim();
         if (trimmed.IndexOfAny(['\0', '\r', '\n']) >= 0)
         {
-            failureReason = "路径包含非法控制字符。";
+            failureReason = L("explorer.pathControlChars");
             failureCode = "invalid_path";
             return false;
         }
@@ -3635,7 +3637,7 @@ public sealed partial class Workbench
         if (!allowTrailingDirectorySeparator &&
             (trimmed.EndsWith('/') || trimmed.EndsWith('\\')))
         {
-            failureReason = "文件路径不能以目录分隔符结尾。";
+            failureReason = L("explorer.invalidTrailingSeparator");
             failureCode = "invalid_path";
             return false;
         }
@@ -3653,7 +3655,7 @@ public sealed partial class Workbench
         }
         catch (Exception)
         {
-            failureReason = "路径格式无效。";
+            failureReason = L("explorer.invalidPath");
             failureCode = "invalid_path";
             return false;
         }
@@ -3667,15 +3669,15 @@ public sealed partial class Workbench
         if (string.Equals(realCandidate, realRoot, SettingsPathComparison))
         {
             failureReason = rejectRootAsProtected
-                ? "禁止删除工作区根目录。"
-                : "不能直接对工作区根目录本身执行此操作。";
+                ? L("explorer.rootDeleteForbidden")
+                : L("explorer.cannotOperateOnRoot");
             failureCode = rejectRootAsProtected ? "workspace_root_protected" : "invalid_path";
             return false;
         }
 
         if (!LanguageServerConfigParser.IsPathEqualOrUnderDirectory(realCandidate, realRoot))
         {
-            failureReason = "目标路径超出当前工作区边界，已拒绝操作。";
+            failureReason = L("explorer.targetOutsideWorkspace");
             failureCode = "outside_workspace";
             return false;
         }
@@ -3684,7 +3686,7 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(leafName) || leafName is "." or ".." ||
             leafName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
         {
-            failureReason = $"名称“{leafName}”包含非法字符。";
+            failureReason = L("explorer.invalidName", leafName);
             failureCode = "invalid_name";
             return false;
         }
@@ -3797,7 +3799,7 @@ public sealed partial class Workbench
         if (wsRoot is null)
         {
             filePath = null;
-            errorMessage = "当前未打开工作区文件夹，无法读写工作区 settings.json。";
+            errorMessage = L("settings.noWorkspaceJson");
             return false;
         }
 
@@ -4001,7 +4003,31 @@ public sealed partial class Workbench
         return sorted;
     }
 
-    private static List<SettingItemDescriptor> BuildCombinedSettingsDescriptors(ConfigurationSnapshot snapshot)
+    private sealed record SettingsDescriptorEntry(SettingItemDescriptor Descriptor, SettingItemDescriptor Localized, string? EnglishDescription);
+    private sealed record SettingsDescriptorCache(ConfigurationSchemaSnapshot Schema, SettingsDescriptorEntry[] Entries);
+    private SettingsDescriptorCache? settingsDescriptorCache;
+
+    // Descriptors depend only on the immutable schema snapshot and the process-wide display locale. Settings
+    // re-renders on every search keystroke and value write; without this each render re-projected every
+    // extension setting (two formatted lookups each) and re-localized every curated setting.
+    private SettingsDescriptorEntry[] GetSettingsDescriptorEntries(ConfigurationSchemaSnapshot schema, ConfigurationSnapshot snapshot)
+    {
+        if (Volatile.Read(ref settingsDescriptorCache) is { } cached && ReferenceEquals(cached.Schema, schema))
+            return cached.Entries;
+
+        var descriptors = BuildCombinedSettingsDescriptors(snapshot);
+        var entries = new SettingsDescriptorEntry[descriptors.Count];
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var desc = descriptors[i];
+            entries[i] = new(desc, LocalizeSettingsDescriptor(desc),
+                CuratedSettingKeys.Contains(desc.Key) ? Localizer.GetEnglish($"settings.description.{desc.Key}") : null);
+        }
+        Volatile.Write(ref settingsDescriptorCache, new SettingsDescriptorCache(schema, entries));
+        return entries;
+    }
+
+    private List<SettingItemDescriptor> BuildCombinedSettingsDescriptors(ConfigurationSnapshot snapshot)
     {
         var combined = new List<SettingItemDescriptor>(CuratedSettingsCatalog.Count + 16);
         combined.AddRange(CuratedSettingsCatalog);
@@ -4028,19 +4054,19 @@ public sealed partial class Workbench
         return combined;
     }
 
-    private static SettingItemDescriptor ProjectExtensionSettingDefinition(SettingDefinition def)
+    private SettingItemDescriptor ProjectExtensionSettingDefinition(SettingDefinition def)
     {
         var controlKind = InferControlKind(def, out var options, out bool isInteger);
         var title = FormatDynamicSettingTitle(def.Key);
         var description = !string.IsNullOrWhiteSpace(def.Description)
             ? def.Description!
-            : $"由扩展 {def.OwnerId} 提供的设置项。";
+            : L("settings.contributed", def.OwnerId);
 
         return new SettingItemDescriptor(
             Key: def.Key,
             Title: title,
             Description: description,
-            Category: $"扩展 › {def.OwnerId}",
+            Category: L("settings.extensionCategory", def.OwnerId),
             ControlKind: controlKind,
             Options: options,
             Minimum: def.Minimum,
@@ -4229,7 +4255,40 @@ public sealed partial class Workbench
         };
     }
 
-    private static bool MatchesSearchTokens(SettingItemDescriptor desc, List<string> tokens)
+    private SettingItemDescriptor LocalizeSettingsDescriptor(SettingItemDescriptor desc)
+    {
+        if (!CuratedSettingKeys.Contains(desc.Key) || DisplayLocale.EffectiveLanguage == UiLocaleResolver.SimplifiedChinese)
+            return desc;
+
+        var category = desc.Category;
+        if (desc.CategoryId is { } id)
+        {
+            int dot = id.IndexOf('.');
+            category = dot < 0 ? L($"settings.category.{id}") :
+                $"{L($"settings.category.{id[..dot]}")} › {L($"settings.category.{id}")}";
+        }
+        IReadOnlyList<SettingOptionDescriptor>? options = desc.Options;
+        if (options is not null)
+        {
+            var copy = new SettingOptionDescriptor[options.Count];
+            for (int i = 0; i < options.Count; i++)
+            {
+                var option = options[i];
+                var label = Localizer.Get($"settings.option.{desc.Key}.{option.Value}");
+                copy[i] = label is null ? option : option with { Label = label };
+            }
+            options = copy;
+        }
+        return desc with
+        {
+            Title = desc.EnglishTitle ?? desc.Title,
+            Description = Localizer.Get($"settings.description.{desc.Key}") ?? desc.Description,
+            Category = category,
+            Options = options,
+        };
+    }
+
+    private static bool MatchesSearchTokens(SettingItemDescriptor desc, List<string> tokens, string? englishDescription)
     {
         for (int i = 0; i < tokens.Count; i++)
         {
@@ -4242,6 +4301,7 @@ public sealed partial class Workbench
                 (desc.CategoryId is not null && desc.CategoryId.Contains(token, StringComparison.OrdinalIgnoreCase)) ||
                 (desc.OwnerId is not null && desc.OwnerId.Contains(token, StringComparison.OrdinalIgnoreCase)) ||
                 desc.Description.Contains(token, StringComparison.OrdinalIgnoreCase) ||
+                (englishDescription?.Contains(token, StringComparison.OrdinalIgnoreCase) ?? false) ||
                 desc.Category.Contains(token, StringComparison.OrdinalIgnoreCase);
 
             if (!hit)

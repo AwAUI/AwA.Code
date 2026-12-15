@@ -20,7 +20,7 @@ using Text = AwAUI.UI.Text;
 namespace AwA.Code.Desktop;
 
 /// <summary>
-/// Non-boxing C# 15 union holding non-text tab payload descriptors (Image/SVG preview or Binary placeholder).
+/// Non-boxing C# 15 union holding non-text tab payload descriptors (image, binary or extension webview).
 /// </summary>
 [Union]
 internal readonly struct NonTextTabPayload : IUnion
@@ -33,6 +33,14 @@ internal readonly struct NonTextTabPayload : IUnion
     public NonTextTabPayload(BinaryPlaceholderDescriptor value) =>
         this.value = value ?? throw new ArgumentNullException(nameof(value));
 
+    public NonTextTabPayload(ExtensionDiff value) =>
+        this.value = value ?? throw new ArgumentNullException(nameof(value));
+
+    public static implicit operator NonTextTabPayload(ExtensionDiff value) => new(value);
+    public NonTextTabPayload(ExtensionWebview value) =>
+        this.value = value ?? throw new ArgumentNullException(nameof(value));
+
+    public static implicit operator NonTextTabPayload(ExtensionWebview value) => new(value);
     public object? Value => value;
     public bool HasValue => value is not null;
 
@@ -743,7 +751,8 @@ public sealed partial class Workbench
     internal void DisposeStandaloneLifecycleSessionOnUi(EditorSession session)
     {
         standaloneLifecycleSessions.Remove(session);
-        nonTextPayloadsBySession.Remove(session.SessionId);
+        if (nonTextPayloadsBySession.Remove(session.SessionId, out var payload) && payload.Value is ExtensionWebview webview)
+            ReleaseWebviewOnUi(webview);
         largeFileNoticesBySession.Remove(session.SessionId);
         externalFileConflictsBySession.Remove(session.SessionId);
         dismissedConflictFingerprints.Remove(session.SessionId);
@@ -949,7 +958,7 @@ public sealed partial class Workbench
         if (registry.IsShuttingDown || string.IsNullOrWhiteSpace(path))
             return;
 
-        var group = explicitGroup ?? current.Peek()?.Group ?? groups.Peek()[0];
+        var group = explicitGroup ?? ResolveTargetGroup(null);
         var fullPath = Path.GetFullPath(path);
         var uri = WorkspaceEditTransactionCoordinator.CanonicalizeUri(new Uri(fullPath));
 
@@ -1355,14 +1364,19 @@ public sealed partial class Workbench
         string fullPath,
         NonTextTabPayload payload,
         EditorGroup group,
-        bool openAsPreview)
+        bool openAsPreview,
+        bool preserveFocus = false)
     {
-        string initialText = payload.TryGetValue(out ImagePreviewDescriptor img) && img.IsSvg && img.SvgSourceText is not null
-            ? img.SvgSourceText
-            : string.Empty;
+        string initialText = payload.Value switch
+        {
+            ExtensionDiff diff => diff.Modified.Text,
+            ImagePreviewDescriptor { IsSvg: true, SvgSourceText: { } source } => source,
+            _ => string.Empty,
+        };
         var placeholderFile = new TextFile(initialText, TextFileEncodings.Utf8, "\n", string.Empty);
         var doc = WorkingCopy.CreateReadOnlyLarge(fullPath, placeholderFile, localFileInspector);
-        var session = CreateStandaloneSession(doc, languageIdOverride: "plaintext");
+        var language = payload.Value is ExtensionDiff proposal ? EditorTab.LanguageFor(proposal.Modified.Uri) : "plaintext";
+        var session = CreateStandaloneSession(doc, languageIdOverride: language);
         session.Buffer.IsReadOnly = true;
         nonTextPayloadsBySession[session.SessionId] = payload;
 
@@ -1374,7 +1388,7 @@ public sealed partial class Workbench
         if (openAsPreview)
             MarkTabAsPreviewAndReplacePriorOnUi(tab, group);
 
-        FocusOrSelectTab(tab, group, preserveFocus: false);
+        FocusOrSelectTab(tab, group, preserveFocus);
         BumpFileLifecycleRevisionOnUi();
         return tab;
     }

@@ -230,7 +230,7 @@ public sealed class VsixInspectionAndSecurityTests : IDisposable
     }
 
     [Fact]
-    public async Task SecurityEnforcesEntryCountEntrySizeTotalSizeAndArchiveSizeLimits()
+    public async Task SecurityEnforcesEntryCountActualTotalSizeAndArchiveSizeLimits()
     {
         var manyEntriesVsix = workspace.CreateRawZip("many.vsix", zip =>
         {
@@ -239,14 +239,7 @@ public sealed class VsixInspectionAndSecurityTests : IDisposable
                 VsixTestWorkspace.WriteTextEntry(zip, $"extension/f{i}.txt", "ok");
         });
 
-        // Highly compressible payload (zip bomb style) exceeding MaxEntryUncompressedBytes.
-        var bigEntryVsix = workspace.CreateRawZip("big-entry.vsix", zip =>
-        {
-            VsixTestWorkspace.WriteTextEntry(zip, "extension/package.json", ValidPackageJson("acme", "big"));
-            VsixTestWorkspace.WriteBinaryEntry(zip, "extension/zeros.bin", new byte[16 * 1024]);
-        });
-
-        // Multiple smaller entries whose sum exceeds MaxTotalUncompressedBytes.
+        // Multiple highly compressible entries whose sum exceeds the extraction budget.
         var bigTotalVsix = workspace.CreateRawZip("big-total.vsix", zip =>
         {
             VsixTestWorkspace.WriteTextEntry(zip, "extension/package.json", ValidPackageJson("acme", "total"));
@@ -260,15 +253,11 @@ public sealed class VsixInspectionAndSecurityTests : IDisposable
         Assert.False(countRes.Succeeded);
         Assert.Equal(VsixFailureCode.TooManyEntries, countRes.FailureCode);
 
-        using var entrySizeLimited = CreateManager(limits: new VsixSecurityLimits { MaxEntryUncompressedBytes = 4096 });
-        var entryRes = await entrySizeLimited.InstallAsync(bigEntryVsix);
-        Assert.False(entryRes.Succeeded);
-        Assert.Equal(VsixFailureCode.EntryTooLarge, entryRes.FailureCode);
-
-        using var totalSizeLimited = CreateManager(limits: new VsixSecurityLimits { MaxEntryUncompressedBytes = 4096, MaxTotalUncompressedBytes = 7000 });
+        using var totalSizeLimited = CreateManager(limits: new VsixSecurityLimits { MaxTotalUncompressedBytes = 7000 });
         var totalRes = await totalSizeLimited.InstallAsync(bigTotalVsix);
         Assert.False(totalRes.Succeeded);
         Assert.Equal(VsixFailureCode.TotalUncompressedSizeExceeded, totalRes.FailureCode);
+        Assert.Contains("total decompressed size", totalRes.FailureMessage);
 
         using var archiveSizeLimited = CreateManager(limits: new VsixSecurityLimits { MaxArchiveBytes = 100 });
         var archiveRes = await archiveSizeLimited.InstallAsync(bigTotalVsix);
@@ -282,6 +271,7 @@ public sealed class VsixInspectionAndSecurityTests : IDisposable
         var defaults = new VsixSecurityLimits();
         Assert.Equal(OpenVsxRegistryOptions.DefaultMaxPackageBytes, defaults.MaxArchiveBytes);
         Assert.True(defaults.MaxEntryCount >= 50_000);
+        Assert.Equal(2L * 1024 * 1024 * 1024, defaults.MaxTotalUncompressedBytes);
 
         var realWorldSizedVsix = workspace.CreateRawZip("many-icons.vsix", zip =>
         {
@@ -294,6 +284,80 @@ public sealed class VsixInspectionAndSecurityTests : IDisposable
         var inspection = await manager.InspectVsixAsync(realWorldSizedVsix);
         Assert.True(inspection.Succeeded, inspection.FailureMessage);
         Assert.Equal(6_501, inspection.Metrics!.EntryCount);
+    }
+
+    [Fact]
+    public async Task DefaultLimitsInstallVsixWithFileLargerThanFormerEntryLimit()
+    {
+        const int nativeBinarySize = 513 * 1024 * 1024;
+        var vsixPath = workspace.CreateRawZip("native-tool.vsix", zip =>
+        {
+            VsixTestWorkspace.WriteTextEntry(zip, "extension/package.json", ValidPackageJson("acme", "native-tool"));
+            using var stream = zip.CreateEntry("extension/resources/native-binary/tool").Open();
+            var buffer = new byte[64 * 1024];
+            int remaining = nativeBinarySize;
+            while (remaining > 0)
+            {
+                int count = Math.Min(remaining, buffer.Length);
+                stream.Write(buffer.AsSpan(0, count));
+                remaining -= count;
+            }
+        });
+
+        using var manager = CreateManager();
+        var result = await manager.InstallAsync(vsixPath);
+        Assert.True(result.Succeeded, result.FailureMessage);
+        var installedTool = new FileInfo(Path.Combine(result.Extension!.EntryDirectory, "resources", "native-binary", "tool"));
+        Assert.Equal(nativeBinarySize, installedTool.Length);
+    }
+
+    [Fact]
+    public async Task ExtractionEnforcesActualByteBudgetAndCleansUpPartialFiles()
+    {
+        const int payloadSize = 2 * 1024 * 1024;
+        const int budget = 1024 * 1024;
+        var vsixPath = workspace.CreateRawZip("staging-budget.vsix", zip =>
+        {
+            VsixTestWorkspace.WriteTextEntry(zip, "extension/package.json", ValidPackageJson("acme", "staging-budget"));
+            VsixTestWorkspace.WriteBinaryEntry(zip, "extension/zeros.bin", new byte[payloadSize]);
+        });
+
+        var limits = new VsixSecurityLimits();
+        var captured = await VsixPackageInspector.CaptureSnapshotAsync(vsixPath, workspace.Root.FullName, limits, default);
+        Assert.NotNull(captured.Snapshot);
+        await using var snapshot = captured.Snapshot;
+        var inspected = await VsixPackageInspector.InspectSnapshotAsync(snapshot, new VsixHostEnvironment(), limits, default);
+        Assert.NotNull(inspected.Package);
+
+        var stagingRoot = workspace.PathInRoot("staging");
+        var extracted = await VsixPackageInspector.ExtractSnapshotToStagingAsync(
+            snapshot, inspected.Package, stagingRoot, limits with { MaxTotalUncompressedBytes = budget }, default);
+        Assert.Null(extracted.Extraction);
+        Assert.Equal(VsixFailureCode.TotalUncompressedSizeExceeded, extracted.FailureCode);
+        Assert.Contains("Total extracted VSIX size", extracted.FailureMessage);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(stagingRoot));
+    }
+
+    [Theory]
+    [InlineData("extension/package.json", VsixFailureCode.InvalidPackageManifest)]
+    [InlineData("extension.vsixmanifest", VsixFailureCode.InvalidVsixManifest)]
+    public async Task ManifestSizeLimitStillApplies(string manifestPath, VsixFailureCode expected)
+    {
+        const int manifestLimit = 1024;
+        var vsixPath = workspace.CreateRawZip("large-manifest.vsix", zip =>
+        {
+            var packageJson = ValidPackageJson("acme", "large-manifest");
+            VsixTestWorkspace.WriteTextEntry(zip, "extension/package.json",
+                manifestPath == "extension/package.json" ? packageJson.PadRight(manifestLimit + 1) : packageJson);
+            if (manifestPath == "extension.vsixmanifest")
+                VsixTestWorkspace.WriteTextEntry(zip, manifestPath, new string(' ', manifestLimit + 1));
+        });
+
+        using var manager = CreateManager(limits: new VsixSecurityLimits { MaxManifestBytes = manifestLimit });
+        var result = await manager.InstallAsync(vsixPath);
+        Assert.False(result.Succeeded);
+        Assert.Equal(expected, result.FailureCode);
+        Assert.Contains("exceeds maximum manifest size", result.FailureMessage);
     }
 
     [Fact]

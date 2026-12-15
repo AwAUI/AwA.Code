@@ -25,6 +25,37 @@ public sealed class AutoUpdateTests : IDisposable
     private readonly DirectoryInfo tempRoot = Directory.CreateTempSubdirectory("awacode-updates-");
 
     [Fact]
+    public Task CheckingForUpdates_RotatesStatusBarGlyphUntilCheckEnds() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            using var host = new ArcTestHost(1360, 840);
+            var shell = new Workbench(new WorkbenchOptions
+            {
+                StartEmptyWindow = true,
+                ProfileDirectory = tempRoot.CreateSubdirectory("spinner-profile").FullName,
+                DisableExtensionHost = true,
+            });
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+
+            shell.AppUpdateStateState.Value = new UpdateState.Checking(IsManual: true);
+            host.Frame();
+            var indicator = Assert.Single(host.FindAllBySlot("status-update"));
+            var glyph = Assert.Single(indicator.Children, child => child.Classes.Contains("wb-spin"));
+            host.AdvanceClock(125);
+            var firstTransform = glyph.ComputedStyle!.Transform;
+            host.AdvanceClock(250);
+            Assert.NotEqual(firstTransform, glyph.ComputedStyle!.Transform);
+
+            shell.AppUpdateStateState.Value = new UpdateState.UpToDate(new SemVer(0, 1, 2), DateTimeOffset.UtcNow, IsManual: true);
+            host.Frame();
+            Assert.Empty(host.FindAllBySlot("status-update"));
+
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
+    [Fact]
     public void AppVersionInfo_ParsesTags_ResolvesRids_AndFormatsAboutSummary()
     {
         Assert.True(AppVersionInfo.TryParseVersionTag("v1.2.3", out var stable));

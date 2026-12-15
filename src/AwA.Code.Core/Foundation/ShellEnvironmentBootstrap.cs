@@ -53,17 +53,20 @@ public static class ShellEnvironmentBootstrap
     ];
 
     private static int bootstrapped;
+    private static string? terminalSearchPath;
 
     /// <summary>
     /// Idempotently enriches the current process <c>PATH</c> and key developer runtime
     /// environment variables from the user's login shell (on Unix) and well-known
-    /// platform installation directories. Safe to call once early in <c>Main</c>.
+    /// platform installation directories. Returns the terminal's PATH before adding app-only
+    /// fallback directories. Safe to call once early in <c>Main</c>.
     /// </summary>
-    public static void EnsureDesktopEnvironmentLoaded()
+    public static string? EnsureDesktopEnvironmentLoaded()
     {
         if (Interlocked.Exchange(ref bootstrapped, 1) != 0)
-            return;
+            return terminalSearchPath;
 
+        terminalSearchPath = Environment.GetEnvironmentVariable("PATH");
         try
         {
             var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -91,6 +94,8 @@ public static class ShellEnvironmentBootstrap
             var currentPath = Environment.GetEnvironmentVariable("PATH");
             string? shellPath = null;
             shellEnv?.TryGetValue("PATH", out shellPath);
+            if (!string.IsNullOrWhiteSpace(shellPath))
+                terminalSearchPath = shellPath;
 
             var fallbackDirs = EnumerateWellKnownToolDirectories(
                 home,
@@ -116,6 +121,8 @@ public static class ShellEnvironmentBootstrap
         {
             // Environment bootstrap is strictly best-effort and must never crash startup.
         }
+
+        return terminalSearchPath;
     }
 
     /// <summary>

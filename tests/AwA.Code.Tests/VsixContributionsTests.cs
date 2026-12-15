@@ -552,6 +552,47 @@ public sealed class VsixContributionsTests : IDisposable
     }
 
     [Fact]
+    public async Task V2InstalledViewsRecoverThemeIconsConditionsAndWebviewsOnce()
+    {
+        var profile = workspace.CreateProfileDirectory("legacy-v2-profile");
+        var vsix = workspace.CreateRawZip("sessions.vsix", zip =>
+            VsixTestWorkspace.WriteTextEntry(zip, "extension/package.json", """
+                {"publisher":"sample","name":"sessions","version":"1.0.0","engines":{"vscode":"^1.150.0"},
+                 "contributes":{
+                   "viewsContainers":{"activitybar":[{"id":"chat","title":"Chat","when":"!secondary",
+                     "icon":{"light":"day.svg","dark":"night.svg"}}]},
+                   "views":{"chat":[{"id":"chat.list","name":"Sessions","type":"webview"}]}}}
+                """));
+        using (var manager = CreateManager(profile))
+            Assert.True((await manager.InstallAsync(vsix)).Succeeded);
+
+        var state = (await ProfileStateStore.LoadAndRecoverAsync(profile, default)).State;
+        var installed = Assert.Single(state.Extensions);
+        var manifest = installed.Manifest;
+        var oldManifest = manifest with
+        {
+            ViewContainers = [Assert.Single(manifest.ViewContainers) with { When = null, IconLight = null, IconDark = null }],
+            Views = [Assert.Single(manifest.Views) with { Kind = ExtensionViewKind.Tree }],
+        };
+        await ProfileStateStore.SaveAtomicAsync(profile, state with
+        {
+            SchemaVersion = 2,
+            Extensions = [installed with { Manifest = oldManifest }],
+        }, default);
+
+        for (int startup = 0; startup < 2; startup++)
+        {
+            using var manager = CreateManager(profile);
+            var snapshot = await manager.LoadAsync();
+            var restored = Assert.Single(snapshot.Extensions);
+            Assert.Equal(installed.Generation, restored.Generation);
+            Assert.Equal(Assert.Single(manifest.ViewContainers), Assert.Single(restored.Manifest.ViewContainers));
+            Assert.Equal(ExtensionViewKind.Webview, Assert.Single(restored.Manifest.Views).Kind);
+            Assert.Equal(startup == 0, snapshot.RecoveryNotices.Any(n => n.Contains("v2 to v3", StringComparison.Ordinal)));
+        }
+    }
+
+    [Fact]
     public async Task LegacyV1ProfileStateWithoutNewContributionFieldsLoadsHydratesAndMigratesCleanly()
     {
         var profileDir = workspace.CreateProfileDirectory("legacy-v1-profile");
@@ -680,7 +721,7 @@ public sealed class VsixContributionsTests : IDisposable
         using (var manager = CreateManager(profileDir))
         {
             var snap = await manager.LoadAsync();
-            Assert.Contains(snap.RecoveryNotices, n => n.Contains("v1 to v2", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(snap.RecoveryNotices, n => n.Contains($"v1 to v{ProfileStateDocument.CurrentSchemaVersion}", StringComparison.OrdinalIgnoreCase));
 
             var legacy = snap.FindExtension("acme.legacy")!;
             Assert.Equal(ExtensionAvailabilityStatus.Available, legacy.Availability);
@@ -706,10 +747,10 @@ public sealed class VsixContributionsTests : IDisposable
             Assert.Empty(missing.Submenus);
         }
 
-        // Verify state.json was migrated cleanly to schemaVersion 2 and reloads cleanly without re-migration notice.
+        // The migrated version must be persisted so subsequent loads skip migration.
         var migratedJson = await File.ReadAllTextAsync(Path.Combine(profileDir, "state.json"));
         using (var doc = JsonDocument.Parse(migratedJson))
-            Assert.Equal(2, doc.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(ProfileStateDocument.CurrentSchemaVersion, doc.RootElement.GetProperty("schemaVersion").GetInt32());
 
         using (var reloaded = CreateManager(profileDir))
         {

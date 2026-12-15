@@ -1,3 +1,5 @@
+using AwA.Code.Core.Localization;
+
 namespace AwA.Code.Core.Foundation;
 
 public enum WindowClosePhase
@@ -44,16 +46,20 @@ public sealed class ApplicationScope : LifetimeScope
     private readonly Dictionary<string, WorkspaceScope> workspaces = new(StringComparer.Ordinal);
     private readonly Dictionary<WindowId, WindowScope> windows = [];
 
-    public ApplicationScope(IDiagnosticSink? diagnostics = null, ApplicationId? id = null)
+    public ApplicationScope(IDiagnosticSink? diagnostics = null, ApplicationId? id = null, UiLocaleSnapshot? displayLocale = null, UiLocalizer? localizer = null)
         : base((id ?? ApplicationId.CreateNew()).Value, "application", parent: null, diagnostics ?? new InMemoryDiagnosticSink())
     {
         Id = new ApplicationId(ScopeId);
+        Localizer = localizer;
+        DisplayLocale = localizer?.Locale ?? displayLocale ?? new(UiLocaleResolver.Auto, null, UiLocaleResolver.English, UiLocaleSource.System, UiLocaleFallback.None);
         Activation = new ActivationCoordinator(Diagnostics);
         RegisterAsyncDisposable(Activation, "activation_coordinator");
     }
 
     public ApplicationId Id { get; }
     public ActivationCoordinator Activation { get; }
+    public UiLocaleSnapshot DisplayLocale { get; }
+    public UiLocalizer? Localizer { get; }
 
     public int ActiveWindowCount
     {

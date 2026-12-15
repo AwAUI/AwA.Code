@@ -51,17 +51,17 @@ internal sealed class OutlineView(Workbench owner) : Component
             Children =
             [
                 headerChevron,
-                new Text("大纲") { Class = "wb-truncate" },
+                new Text(owner.L("outline.title")) { Class = "wb-truncate" },
             ],
         };
         headerToggleBtn.Attributes["type"] = "button";
-        headerToggleBtn.Attributes["title"] = isExpanded ? "折叠大纲" : "展开大纲";
-        headerToggleBtn.Attributes["aria-label"] = "大纲";
+        headerToggleBtn.Attributes["title"] = isExpanded ? owner.L("outline.collapse") : owner.L("outline.expand");
+        headerToggleBtn.Attributes["aria-label"] = owner.L("outline.title");
         headerToggleBtn.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
         headerToggleBtn.Attributes["data-slot"] = "outline-header";
 
         var refreshBtn = Workbench.ActionButton(
-            "刷新大纲",
+            owner.L("outline.refresh"),
             "wb-tool",
             owner.TriggerRefreshOutlineFromUi,
             Workbench.Glyph(ArcIcons.RefreshCw, 13));
@@ -69,7 +69,7 @@ internal sealed class OutlineView(Workbench owner) : Component
         refreshBtn.Attributes["data-slot"] = "outline-refresh";
 
         var collapseBtn = Workbench.ActionButton(
-            "折叠全部符号",
+            owner.L("outline.collapseAll"),
             "wb-tool",
             owner.CollapseAllOutlineSymbols,
             Workbench.Glyph(ArcIcons.ChevronsDownUp, 13));
@@ -93,7 +93,7 @@ internal sealed class OutlineView(Workbench owner) : Component
             var bodyRows = new NodeList();
             if (activeTab is null || activeTab.Session.IsDisposed)
             {
-                var empty = new Text("未打开活动编辑器") { Class = "wb-hint", Style = "padding:6px 14px;font-size:12px;" };
+                var empty = new Text(owner.L("outline.noEditor")) { Class = "wb-hint", Style = "padding:6px 14px;font-size:12px;" };
                 empty.Attributes["data-slot"] = "outline-empty";
                 bodyRows.Add(empty);
             }
@@ -103,14 +103,14 @@ internal sealed class OutlineView(Workbench owner) : Component
                 {
                     Class = "wb-qp-loading",
                     Style = "padding:6px 14px;font-size:12px;",
-                    Children = [Workbench.Glyph(ArcIcons.LoaderCircle, 13), new Text("正在加载符号…")],
+                    Children = [Workbench.Glyph(ArcIcons.LoaderCircle, 13), new Text(owner.L("outline.loading"))],
                 };
                 loading.Attributes["data-slot"] = "outline-loading";
                 bodyRows.Add(loading);
             }
             else if (symbols.Count == 0)
             {
-                var empty = new Text("当前文档没有可用符号") { Class = "wb-hint", Style = "padding:6px 14px;font-size:12px;" };
+                var empty = new Text(owner.L("outline.empty")) { Class = "wb-hint", Style = "padding:6px 14px;font-size:12px;" };
                 empty.Attributes["data-slot"] = "outline-empty";
                 bodyRows.Add(empty);
             }
@@ -181,7 +181,7 @@ internal sealed class OutlineView(Workbench owner) : Component
                     Children = [twistieChevron],
                 };
                 twistie.Attributes["type"] = "button";
-                twistie.Attributes["title"] = isCollapsed ? "展开子符号" : "折叠子符号";
+                twistie.Attributes["title"] = isCollapsed ? owner.L("outline.expandSymbol") : owner.L("outline.collapseSymbol");
                 twistie.Attributes["aria-expanded"] = isCollapsed ? "false" : "true";
                 twistie.Attributes["data-slot"] = "outline-node-toggle";
                 rowChildren.Add(twistie);
@@ -235,8 +235,8 @@ internal sealed class OutlineView(Workbench owner) : Component
             };
             row.Attributes["type"] = "button";
             row.Attributes["role"] = "treeitem";
-            row.Attributes["title"] = $"{groupTitle}: {symbol.Name} (行 {targetLine}, 列 {targetCol})";
-            row.Attributes["aria-label"] = $"{groupTitle} {symbol.Name} 第 {targetLine} 行";
+            row.Attributes["title"] = owner.L("outline.location", groupTitle, symbol.Name, targetLine, targetCol);
+            row.Attributes["aria-label"] = owner.L("outline.line", groupTitle, symbol.Name, targetLine);
             row.Attributes["data-slot"] = "outline-item";
             row.Attributes["data-symbol-name"] = symbol.Name;
             row.Attributes["data-line"] = targetLine.ToString(CultureInfo.InvariantCulture);

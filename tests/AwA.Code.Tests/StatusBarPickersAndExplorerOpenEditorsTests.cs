@@ -17,6 +17,46 @@ public sealed class StatusBarPickersAndExplorerOpenEditorsTests : IDisposable
     private readonly DirectoryInfo tempRoot = Directory.CreateTempSubdirectory("awacode-p17c-status-");
 
     [Fact]
+    public Task LanguageModePickerAndQuickOpenTrackThemeWhileOpen() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (profileDir, wsDir) = CreateWorkspace("picker-theme");
+            using var host = new ArcTestHost(1360, 840);
+            var shell = CreateWorkbench(profileDir, initialPath: WriteFile(wsDir, "notes.txt", "hello"));
+            host.Mount(shell);
+            await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null);
+            await ui.DrainUiAsync(host, shell);
+
+            shell.OpenLanguageModePickerOnUi();
+            await ui.WaitUntilAsync(host, () => host.FindAllBySlot("quickpick-item").Count > 1);
+            shell.SetTransientPreviewColorThemeOnUi("Default Light Modern");
+            await ui.DrainUiAsync(host, shell);
+            host.AdvanceClock(200); // Finish the row's 140 ms color transition.
+
+            Assert.Equal(Color.Parse("#f8f8f8"), host.FindBySlot("quickpick")!.ComputedStyle!.BackgroundColor.Value);
+            Assert.Equal(Color.Parse("#1f1f1f"), host.FindBySlot("quickpick-title")!.ComputedStyle!.Color.Value);
+            var selected = Assert.Single(host.FindAllBySlot("quickpick-item"), row => row.GetAttribute("data-active") == "true");
+            Assert.Equal(Color.Parse("#d6ebff"), selected.ComputedStyle!.BackgroundColor.Value);
+            Assert.Equal(Color.Parse("#3b3b3b"), host.FindAll(e => e.Classes.Contains("wb-qp-label"))[1].ComputedStyle!.Color.Value);
+            Assert.Equal(Color.Parse("#616161"), host.FindAll(e => e.Classes.Contains("wb-qp-detail"))[1].ComputedStyle!.Color.Value);
+
+            host.KeyDown(host.FindBySlot("quickpick-input")!, PhysicalKey.Escape, "Escape");
+            await ui.WaitUntilAsync(host, () => !shell.IsQuickPickOpen);
+            shell.OpenQuickOpen(":");
+            await ui.DrainUiAsync(host, shell);
+            Assert.Equal(Color.Parse("#f8f8f8"), host.FindBySlot("quickopen-panel")!.ComputedStyle!.BackgroundColor.Value);
+            shell.SetTransientPreviewColorThemeOnUi("One Dark Pro");
+            await ui.DrainUiAsync(host, shell);
+            Assert.Equal(Color.Parse("#282c34"), host.FindBySlot("quickopen-panel")!.ComputedStyle!.BackgroundColor.Value);
+            shell.CloseQuickOpen();
+            shell.ClearTransientPreviewColorThemeOnUi();
+            await ui.DrainUiAsync(host, shell);
+            Assert.Empty(host.Diagnostics);
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
+    [Fact]
     public Task StatusBar_CursorAndLanguageModePickers_OpenQuickOpenAndSwitchLanguageCleanly() =>
         RunOnSingleUiThreadAsync(async ui =>
         {

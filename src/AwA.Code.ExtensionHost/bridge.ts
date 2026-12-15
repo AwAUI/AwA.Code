@@ -3,13 +3,15 @@
 // and a versioned bidirectional NDJSON protocol (Protocol v2) over stdin/stdout to AwA.Code (.NET).
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
+import { watch, statSync, type FSWatcher } from 'node:fs';
+import { TabInputKind, TabModelOperationKind, type IEditorTabDto, type IEditorTabGroupDto } from '@code-oss/vs/workbench/api/common/extHost.protocol.js';
 import { VSBuffer } from '@code-oss/vs/base/common/buffer.js';
 import { CancellationToken } from '@code-oss/vs/base/common/cancellation.js';
 import type { IMarkdownString } from '@code-oss/vs/base/common/htmlContent.js';
@@ -98,6 +100,9 @@ const BRIDGE_CAPABILITIES = [
 	'quickInputSessions',
 	'statusBar',
 	'treeViews',
+	'webviews',
+	'extensionLocalization',
+	'editorTabs',
 	'messages',
 	'progress',
 	'outputChannels',
@@ -250,7 +255,15 @@ interface WireConfigurationChange {
 	overrides?: WireConfigurationLanguageChange[];
 }
 
+interface ManifestTextPatch {
+	path: readonly string[];
+	original: string;
+	translation: string;
+}
+
 interface InitializeParams {
+	uiLocale?: string;
+	manifestLocalizations?: Record<string, readonly ManifestTextPatch[]>;
 	extensionPaths?: string[];
 	developmentExtensionPaths?: string[];
 	workspaceFolder?: string;
@@ -1611,9 +1624,84 @@ function mapUpstreamEol(eol: number | undefined): 'lf' | 'crlf' | null {
 	return null;
 }
 
+// The desktop computes the display-only patch list; the bridge does not re-resolve package.nls files.
+function applyManifestTextPatches(manifest: Record<string, unknown>, patches: readonly ManifestTextPatch[] | undefined): void {
+	if (!Array.isArray(patches)) return;
+	for (const patch of patches) {
+		if (!patch || !Array.isArray(patch.path) || patch.path.length === 0 || patch.path.length > 8 ||
+			typeof patch.original !== 'string' || typeof patch.translation !== 'string' ||
+			patch.path.some((part: unknown) => typeof part !== 'string' || part === '__proto__' || part === 'constructor' || part === 'prototype')) continue;
+		let parent: unknown = manifest;
+		for (const segment of patch.path.slice(0, -1)) {
+			parent = parent && typeof parent === 'object' && Object.hasOwn(parent, segment)
+				? (parent as Record<string, unknown>)[segment] : undefined;
+		}
+		const last = patch.path[patch.path.length - 1];
+		if (parent && typeof parent === 'object' && Object.hasOwn(parent, last)) {
+			const record = parent as Record<string, unknown>;
+			if (record[last] === patch.original) record[last] = patch.translation;
+		}
+	}
+}
+
+const MAX_LOCALIZATION_BUNDLE_BYTES = 2 * 1024 * 1024;
+type RegisteredLocalizationBundle = { root: string; segments: readonly string[] };
+
+function registerLocalizationBundle(
+	extension: IExtensionDescription, language: string, bundles: Map<string, RegisteredLocalizationBundle>
+): void {
+	const directory = extension.l10n;
+	if (language === 'en' || typeof directory !== 'string' || !directory || directory.length > 512 ||
+		directory.startsWith('/') || /[\\:\x00-\x1f]/.test(directory)) return;
+	const segments = directory.split('/').filter(part => part && part !== '.');
+	if (segments.some(part => part === '..')) return;
+	segments.push(`bundle.l10n.${language}.json`);
+	const uri = URI.joinPath(extension.extensionLocation, ...segments);
+	bundles.set(uri.path, { root: extension.extensionLocation.fsPath, segments });
+}
+
+function readRegisteredLocalizationBundle(bundle: RegisteredLocalizationBundle): string {
+	// Never read the path supplied by a caller. Walk the registered recipe under its own extension root.
+	if (lstatSync(bundle.root).isSymbolicLink()) throw new Error('Invalid extension root.');
+	const root = realpathSync(bundle.root);
+	let path = root;
+	for (let i = 0; i < bundle.segments.length; i++) {
+		path = join(path, bundle.segments[i]);
+		const info = lstatSync(path);
+		if (info.isSymbolicLink() || !(i + 1 === bundle.segments.length ? info.isFile() : info.isDirectory()))
+			throw new Error('Invalid localization bundle path.');
+	}
+	const contained = relative(root, realpathSync(path));
+	if (!contained || contained === '..' || contained.startsWith(`..${sep}`) || isAbsolute(contained))
+		throw new Error('Localization bundle is outside the extension.');
+
+	const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+	try {
+		const stat = fstatSync(fd);
+		if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_LOCALIZATION_BUNDLE_BYTES)
+			throw new Error('Invalid localization bundle size.');
+		const bytes = Buffer.alloc(stat.size + 1);
+		let read = 0;
+		while (read < bytes.length) {
+			const count = readSync(fd, bytes, read, bytes.length - read, read);
+			if (count === 0) break;
+			read += count;
+		}
+		if (read !== stat.size) throw new Error('Localization bundle changed while reading.');
+		const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, read)));
+		if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a localization object.');
+		const strings: Record<string, string> = Object.create(null);
+		for (const [key, message] of Object.entries(value)) {
+			if (typeof message === 'string' && message.trim().length > 0) strings[key] = message;
+		}
+		return JSON.stringify(strings);
+	} finally { closeSync(fd); }
+}
+
 function loadExtensionDescription(
 	extDir: string,
-	isUnderDevelopment: boolean
+	isUnderDevelopment: boolean,
+	patches?: readonly ManifestTextPatch[]
 ): {
 	description: IExtensionDescription;
 	implicitActivationEvents: string[];
@@ -1625,6 +1713,7 @@ function loadExtensionDescription(
 		throw new Error(`Invalid extension manifest at ${manifestPath}: missing publisher, name, or version`);
 	}
 
+	applyManifestTextPatches(raw, patches);
 	const id = `${raw.publisher}.${raw.name}`;
 	const identifier = new ExtensionIdentifier(id);
 
@@ -1671,7 +1760,208 @@ function loadExtensionDescription(
 	return { description, implicitActivationEvents: activationEvents };
 }
 
+interface WireEditorTab {
+	id: string; label: string; active: boolean; pinned: boolean; preview: boolean; dirty: boolean;
+	uri?: string; viewType?: string; original?: string; modified?: string;
+}
+interface WireEditorGroup { id: number; active: boolean; tabs: WireEditorTab[] }
+
+type WebviewOptions = { enableScripts?: boolean; localResourceRoots?: readonly UriComponents[] };
+type WebviewOwner = { id: { value: string }; location: UriComponents };
+type WebviewProvider = { extension: WebviewOwner; options: { retainContextWhenHidden?: boolean; serializeBuffersForPostMessage?: boolean } };
+type WebviewAction = {
+	handle: string; action: string; viewType?: string; title?: string; state?: unknown;
+	active?: boolean; visible?: boolean; position?: number; message?: string; buffers?: string[];
+	sequence?: number; delivered?: boolean;
+};
+
 class CodeOssHostSession {
+	// `inflight` counts posts awaiting a desktop receipt. The limit is per webview: one slow or hidden view must not
+	// make postMessage fail for every other view. The desktop queues up to the same number per view until ready.
+	private readonly webviews = new Map<string, { viewType: string; sidebar: boolean; inflight: number }>();
+	private readonly watchers = new Map<number, FSWatcher>();
+	private tabGroups: IEditorTabGroupDto[] = [];
+	// Keep workbench transport keys separate from virtual provider URIs, which may
+	// contain schemes System.Uri cannot represent. The modified side is the editor.
+	private readonly modifiedUris = new Map<string, URI>();
+
+	// Apply granular operations for tab events. The full model only emits group changes.
+	syncEditorTabs(groups: WireEditorGroup[]): void {
+		const api = this.ensureConnectedRpc().getProxy(ExtHostContext.ExtHostEditorTabs);
+		if (!groups.some(g => g.active)) return;
+		const next: IEditorTabGroupDto[] = groups.map((group, viewColumn) => ({
+			groupId: group.id, viewColumn, isActive: group.active,
+			tabs: group.tabs.map((tab): IEditorTabDto => ({
+				id: tab.id, label: tab.label, isActive: tab.active, isPinned: tab.pinned, isPreview: tab.preview, isDirty: tab.dirty,
+				input: tab.original && tab.modified ? { kind: TabInputKind.TextDiffInput, original: URI.parse(tab.original), modified: URI.parse(tab.modified) }
+					: tab.viewType ? { kind: TabInputKind.WebviewEditorInput, viewType: tab.viewType }
+					: tab.uri ? { kind: TabInputKind.TextInput, uri: URI.parse(tab.uri) } : { kind: TabInputKind.UnknownInput },
+			})),
+		}));
+		if (JSON.stringify(this.tabGroups) === JSON.stringify(next)) return;
+		this.modifiedUris.clear();
+		for (const group of groups) {
+			for (const tab of group.tabs) {
+				if (!tab.uri || !tab.modified) continue;
+				const resource = URI.parse(tab.modified);
+				if (resource.scheme !== 'file') this.modifiedUris.set(URI.parse(tab.uri).toString(), resource);
+			}
+		}
+		for (const old of this.tabGroups) {
+			const target = next.find(g => g.groupId === old.groupId);
+			for (let i = old.tabs.length - 1; i >= 0; --i) {
+				if (!target?.tabs.some(t => t.id === old.tabs[i].id)) {
+					api.$acceptTabOperation({ kind: TabModelOperationKind.TAB_CLOSE, groupId: old.groupId, index: i, tabDto: old.tabs[i] });
+				}
+			}
+		}
+		const previousIds = new Set(this.tabGroups.flatMap(g => g.tabs.map(t => t.id)));
+		// Publish the active group before letting extensions observe newly opened tabs.
+		api.$acceptEditorTabModel(next.map(group => ({ ...group, tabs: group.tabs.filter(t => previousIds.has(t.id)) })));
+		for (const group of next) {
+			group.tabs.forEach((tabDto, index) => {
+				const old = this.tabGroups.find(g => g.groupId === group.groupId)?.tabs.find(t => t.id === tabDto.id);
+				if (old && JSON.stringify(old) === JSON.stringify(tabDto)) return;
+				api.$acceptTabOperation({ kind: previousIds.has(tabDto.id) ? TabModelOperationKind.TAB_UPDATE : TabModelOperationKind.TAB_OPEN,
+					groupId: group.groupId, index, tabDto });
+			});
+		}
+		this.tabGroups = next;
+	}
+
+	private async diffResource(resource: UriComponents) {
+		const uri = URI.revive(resource);
+		if (uri.scheme === 'file') return { uri: uri.toString(), scheme: uri.scheme };
+		const text = await this.readVirtualText(uri);
+		return { uri: uri.toString(), scheme: uri.scheme, text };
+	}
+
+	private async readVirtualText(uri: URI): Promise<string> {
+		const rpc = this.ensureConnectedRpc();
+		const provider = this.textProviders.get(uri.scheme);
+		if (provider !== undefined) {
+			const value = await rpc.getProxy(ExtHostContext.ExtHostDocumentContentProviders).$provideTextDocumentContent(provider, uri);
+			if (typeof value === 'string') return value;
+		}
+		if (!this.fileProviders.has(uri.scheme)) {
+			await rpc.getProxy(ExtHostContext.ExtHostExtensionService).$activateByEvent('onFileSystem:' + uri.scheme, ActivationKind.Normal);
+		}
+		const handle = this.fileProviders.get(uri.scheme);
+		if (handle === undefined) throw new Error('No text or filesystem provider: ' + uri.scheme);
+		const bytes = await rpc.getProxy(ExtHostContext.ExtHostFileSystem).$readFile(handle, uri);
+		return bytes.toString();
+	}
+
+	private readonly textProviders = new Map<string, number>();
+	private readonly fileProviders = new Map<string, number>();
+	private readonly uriHandlers = new Map<number, string>();
+	private readonly webviewProviders = new Map<string, WebviewProvider>();
+	private readonly panelSerializers = new Set<string>();
+	private readonly webviewReceipts = new Map<number, { handle: string; finish: (ok: boolean) => void }>();
+	private webviewSequence = 0;
+
+	private webviewEvent(handle: string, action: string, data: Record<string, unknown> = {}) {
+		if (this.webviews.has(handle)) this.emitEvent('ui/webview', { handle, action, ...data });
+	}
+
+	private webviewOptions(options: WebviewOptions) {
+		const roots = (options.localResourceRoots ?? []).filter(uri => uri.scheme === 'file' && !uri.authority);
+		return { scripts: !!options.enableScripts, roots: roots.map(uri => URI.revive(uri).fsPath) };
+	}
+
+	private static readonly maxInflightPostsPerWebview = 128;
+
+	private postToWebview(handle: string, message: string, buffers: VSBuffer[]): Promise<boolean> {
+		const view = this.webviews.get(handle);
+		if (!view || view.inflight >= CodeOssHostSession.maxInflightPostsPerWebview) return Promise.resolve(false);
+		const sequence = ++this.webviewSequence;
+		view.inflight++;
+		return new Promise(resolve => {
+			const finish = (ok: boolean) => {
+				clearTimeout(timeout);
+				// Idempotent: a receipt, timeout, dispose and shutdown can all race to finish the same post.
+				if (!this.webviewReceipts.delete(sequence)) return;
+				view.inflight--;
+				resolve(ok);
+			};
+			const timeout = setTimeout(() => finish(false), 10000);
+			timeout.unref();
+			this.webviewReceipts.set(sequence, { handle, finish });
+			this.webviewEvent(handle, 'post', { sequence, message, buffers: buffers.map(b => Buffer.from(b.buffer.buffer, b.buffer.byteOffset, b.buffer.byteLength).toString('base64')) });
+		});
+	}
+
+	/** Drops bridge state for a handle and settles its pending posts as undelivered. */
+	private forgetWebview(handle: string) {
+		this.webviews.delete(handle);
+		for (const [, receipt] of [...this.webviewReceipts]) if (receipt.handle === handle) receipt.finish(false);
+	}
+
+	/**
+	 * Disposal started by the extension. Settle it here instead of waiting for the desktop to echo `dispose`:
+	 * a dropped echo (e.g. a stale host generation) would otherwise leak the entry and leave posts pending until timeout.
+	 */
+	private disposeWebviewFromExtension(handle: string) {
+		const current = this.webviews.get(handle);
+		if (!current) return;
+		this.webviewEvent(handle, 'dispose');
+		this.forgetWebview(handle);
+		const rpc = this.rpc;
+		if (!rpc) return;
+		// The ext host only forgets the panel/view (its handle maps) when the main thread reports the disposal.
+		if (current.sidebar) rpc.getProxy(ExtHostContext.ExtHostWebviewViews).$disposeWebviewView(handle);
+		else void rpc.getProxy(ExtHostContext.ExtHostWebviewPanels).$onDidDisposeWebviewPanel(handle).catch(() => undefined);
+	}
+
+	async webviewAction(p: WebviewAction): Promise<void> {
+		const rpc = this.ensureConnectedRpc();
+		const { handle, action } = p;
+		if (action === 'receipt') {
+			const pending = this.webviewReceipts.get(p.sequence!);
+			if (pending?.handle === handle) pending.finish(!!p.delivered);
+			return;
+		}
+		if (action === 'resolve' && p.viewType) {
+			const viewType = p.viewType;
+			if (!this.webviewProviders.has(viewType)) {
+				await rpc.getProxy(ExtHostContext.ExtHostExtensionService).$activateByEvent('onView:' + viewType, ActivationKind.Normal);
+			}
+			const provider = this.webviewProviders.get(viewType);
+			if (!provider || this.webviews.has(handle)) throw new Error('No available WebviewView provider for ' + viewType);
+			this.webviews.set(handle, { viewType, sidebar: true, inflight: 0 });
+			this.webviewEvent(handle, 'view', { viewType, title: p.title, extensionId: provider.extension.id.value, ...provider.options });
+			try {
+				await rpc.getProxy(ExtHostContext.ExtHostWebviewViews).$resolveWebviewView(handle, viewType, p.title, p.state, CancellationToken.None);
+			} catch (error) {
+				this.webviewEvent(handle, 'dispose');
+				this.webviews.delete(handle);
+				throw error;
+			}
+			return;
+		}
+		const current = this.webviews.get(handle);
+		if (!current) return;
+		switch (action) {
+			case 'message': {
+				const buffers = (p.buffers ?? []).map(b => VSBuffer.wrap(Buffer.from(b, 'base64')));
+				rpc.getProxy(ExtHostContext.ExtHostWebviews).$onMessage(handle, p.message!, new SerializableObjectWithBuffers(buffers));
+				break;
+			}
+			case 'visibility':
+				if (current.sidebar) rpc.getProxy(ExtHostContext.ExtHostWebviewViews).$onDidChangeWebviewViewVisibility(handle, !!p.visible);
+				else rpc.getProxy(ExtHostContext.ExtHostWebviewPanels).$onDidChangeWebviewPanelViewStates({
+					[handle]: { active: !!p.active, visible: !!p.visible, position: p.position ?? 0 },
+				});
+				break;
+			case 'dispose':
+				this.forgetWebview(handle);
+				if (current.sidebar) rpc.getProxy(ExtHostContext.ExtHostWebviewViews).$disposeWebviewView(handle);
+				else await rpc.getProxy(ExtHostContext.ExtHostWebviewPanels).$onDidDisposeWebviewPanel(handle);
+				break;
+			default: throw new Error('Unknown Webview action: ' + action);
+		}
+	}
+
 	private server: net.Server | null = null;
 	private child: ChildProcess | null = null;
 	private persistentProtocol: PersistentProtocol | null = null;
@@ -1731,6 +2021,7 @@ class CodeOssHostSession {
 	private readonly syncedEditors = new Map<string, SyncedEditorRecord>();
 	private activeEditorId: string | null = null;
 	private readonly extensionDescriptions = new Map<string, IExtensionDescription>();
+	private readonly localizationBundles = new Map<string, RegisteredLocalizationBundle>();
 	private extensionDefaultConfig: ExtensionDefaultConfigurationParts = {
 		propertyDefaults: createConfigModelAccumulator(),
 		configurationDefaults: createConfigModelAccumulator(),
@@ -1995,6 +2286,13 @@ class CodeOssHostSession {
 					return (await extHostCommands.$executeContributedCommand(id, ...args)) as T;
 				}
 				try {
+					if (id === '_workbench.diff' || id === 'vscode.diff') {
+						const [original, modified] = await Promise.all([
+							this.diffResource(args[0] as UriComponents), this.diffResource(args[1] as UriComponents),
+						]);
+						args = [original, modified, args[2], args[3]];
+						id = 'vscode.diff';
+					}
 					const res = await this.invokeHostCallback<{ handled?: boolean; result?: T; rejectionReason?: string }>(
 						'executeWorkbenchCommand',
 						{ command: id, args: args ?? [] }
@@ -2035,6 +2333,39 @@ class CodeOssHostSession {
 			$registerExtensionStorageKeysToSync: () => {
 				this.recordCall('MainThreadStorage', '$registerExtensionStorageKeysToSync');
 			},
+		}) as never);
+
+		rpc.set(MainContext.MainThreadEditorTabs, this.createPartialActor('MainThreadEditorTabs', {
+			$closeTab: async (ids: string[], preserveFocus: boolean) => {
+				const result = await this.invokeHostCallback<{ handled: boolean }>('executeWorkbenchCommand', {
+					command: 'awacode.closeExtensionTabs', args: [ids, !!preserveFocus],
+				});
+				return result.handled;
+			},
+		}) as never);
+		rpc.set(MainContext.MainThreadFileSystemEventService, this.createPartialActor('MainThreadFileSystemEventService', {
+			$watch: (_id: string, session: number, resource: UriComponents, opts: { recursive?: boolean }) => {
+				const uri = URI.revive(resource);
+				if (uri.scheme !== 'file' || uri.authority) return;
+				this.watchers.get(session)?.close();
+				const close = () => { this.watchers.get(session)?.close(); this.watchers.delete(session); };
+				try {
+					const directory = statSync(uri.fsPath).isDirectory();
+					const watcher = watch(uri.fsPath, { recursive: directory && !!opts.recursive, persistent: false }, (event, name) => {
+						if (this.watchers.get(session) !== watcher) return;
+						const changed = directory && name ? URI.file(join(uri.fsPath, name)) : uri;
+						const kind = event === 'change' ? 'changed' : existsSync(changed.fsPath) ? 'created' : 'deleted';
+						rpc.getProxy(ExtHostContext.ExtHostFileSystemEventService).$onFileEvent({ session,
+							created: kind === 'created' ? [changed] : [], changed: kind === 'changed' ? [changed] : [], deleted: kind === 'deleted' ? [changed] : [] });
+					});
+					this.watchers.set(session, watcher);
+					watcher.on('error', close);
+				} catch (error) {
+					close();
+					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+				}
+			},
+			$unwatch: (session: number) => { this.watchers.get(session)?.close(); this.watchers.delete(session); },
 		}) as never);
 
 		// --- MainThreadWindow ---
@@ -2534,17 +2865,33 @@ class CodeOssHostSession {
 			},
 		}) as never);
 
-		// --- MainThreadFileSystem (startup provider registration only; file ops trap as unsupported) ---
+		rpc.set(MainContext.MainThreadDocumentContentProviders, this.createPartialActor('MainThreadDocumentContentProviders', {
+			$registerTextContentProvider: (handle: number, scheme: string) => { this.textProviders.set(scheme, handle); },
+			$unregisterTextContentProvider: (handle: number) => {
+				for (const [scheme, id] of this.textProviders) if (id === handle) this.textProviders.delete(scheme);
+			},
+			// No desktop consumer yet: emitting would serialize the full document over stdio on every refresh.
+			$onVirtualDocumentChange: async (_uri: UriComponents, _text: string) => { },
+		}) as never);
+		rpc.set(MainContext.MainThreadUrls, this.createPartialActor('MainThreadUrls', {
+			$registerUriHandler: async (handle: number, id: { value: string }) => { this.uriHandlers.set(handle, id.value); },
+			$unregisterUriHandler: async (handle: number) => { this.uriHandlers.delete(handle); },
+			$createAppUri: async (uri: UriComponents) => URI.revive(uri).with({ scheme: 'awacode' }),
+		}) as never);
+
+		// --- MainThreadFileSystem ---
 		rpc.set(MainContext.MainThreadFileSystem, this.createPartialActor('MainThreadFileSystem', {
 			$registerFileSystemProvider: async (handle: number, scheme: string) => {
 				this.recordCall('MainThreadFileSystem', '$registerFileSystemProvider');
+				this.fileProviders.set(scheme, handle);
 				this.startupRegistrations.push({
 					actor: 'MainThreadFileSystem',
 					method: '$registerFileSystemProvider',
 					detail: { handle, scheme },
 				});
 			},
-			$unregisterProvider: () => {
+			$unregisterProvider: (handle: number) => {
+				for (const [scheme, id] of this.fileProviders) if (id === handle) this.fileProviders.delete(scheme);
 				this.recordCall('MainThreadFileSystem', '$unregisterProvider');
 			},
 			$onFileSystemChange: () => {
@@ -2571,6 +2918,19 @@ class CodeOssHostSession {
 			$fetchBuiltInBundleUri: async () => {
 				this.recordCall('MainThreadLocalization', '$fetchBuiltInBundleUri');
 				return undefined;
+			},
+			$fetchBundleContents: async (uri: UriComponents) => {
+				const bundle = uri?.scheme === 'file' && !uri.authority && !uri.query && !uri.fragment && typeof uri.path === 'string'
+					? this.localizationBundles.get(uri.path) : undefined;
+				if (bundle) {
+					try {
+						const contents = readRegisteredLocalizationBundle(bundle);
+						this.recordCall('MainThreadLocalization', '$fetchBundleContents');
+						return contents;
+					}
+					catch { /* Code OSS falls back to the source message. Do not send local paths in errors. */ }
+				}
+				throw new Error('Localization bundle unavailable.');
 			},
 		}) as never);
 
@@ -3404,6 +3764,43 @@ class CodeOssHostSession {
 				this.statusBarEntries.delete(entryId);
 				this.emitEvent('ui/statusBarDispose', { entryId });
 			},
+		}) as never);
+
+		rpc.set(MainContext.MainThreadWebviews, this.createPartialActor('MainThreadWebviews', {
+			$setHtml: (handle: string, html: string) => this.webviewEvent(handle, 'html', { html }),
+			$setOptions: (handle: string, options: WebviewOptions) => this.webviewEvent(handle, 'options', this.webviewOptions(options)),
+			$postMessage: (handle: string, message: string, ...buffers: VSBuffer[]) => this.postToWebview(handle, message, buffers),
+		}) as never);
+		rpc.set(MainContext.MainThreadWebviewPanels, this.createPartialActor('MainThreadWebviewPanels', {
+			$createWebviewPanel: (extension: WebviewOwner, handle: string, viewType: string,
+				init: { title: string; webviewOptions: WebviewOptions; panelOptions: { retainContextWhenHidden?: boolean }; serializeBuffersForPostMessage: boolean },
+				show: { viewColumn?: number; preserveFocus?: boolean }) => {
+				this.webviews.set(handle, { viewType, sidebar: false, inflight: 0 });
+				this.webviewEvent(handle, 'create', {
+					extensionId: extension.id.value, viewType, title: init.title, ...show,
+					retainContextWhenHidden: !!init.panelOptions.retainContextWhenHidden,
+					serializeBuffersForPostMessage: init.serializeBuffersForPostMessage, ...this.webviewOptions(init.webviewOptions),
+				});
+			},
+			$disposeWebview: (handle: string) => this.disposeWebviewFromExtension(handle),
+			$reveal: (handle: string, show: { viewColumn?: number; preserveFocus?: boolean }) => this.webviewEvent(handle, 'reveal', { ...show }),
+			$setTitle: (handle: string, title: string) => this.webviewEvent(handle, 'title', { title }),
+			$setIconPath: (handle: string, icon: unknown) => this.webviewEvent(handle, 'icon', { icon }),
+			$registerSerializer: (viewType: string) => { this.panelSerializers.add(viewType); },
+			$unregisterSerializer: (viewType: string) => { this.panelSerializers.delete(viewType); },
+		}) as never);
+		rpc.set(MainContext.MainThreadWebviewViews, this.createPartialActor('MainThreadWebviewViews', {
+			$registerWebviewViewProvider: (extension: WebviewOwner, viewType: string, options: WebviewProvider['options']) => {
+				this.webviewProviders.set(viewType, { extension, options });
+			},
+			$unregisterWebviewViewProvider: (viewType: string) => {
+				this.webviewProviders.delete(viewType);
+				for (const [handle, view] of [...this.webviews]) if (view.sidebar && view.viewType === viewType) this.disposeWebviewFromExtension(handle);
+			},
+			$setWebviewViewTitle: (handle: string, title: string) => this.webviewEvent(handle, 'title', { title }),
+			$setWebviewViewDescription: (handle: string, description: string) => this.webviewEvent(handle, 'description', { description }),
+			$setWebviewViewBadge: (handle: string, badge: unknown) => this.webviewEvent(handle, 'badge', { badge }),
+			$show: (handle: string, preserveFocus: boolean) => this.webviewEvent(handle, 'reveal', { preserveFocus }),
 		}) as never);
 
 		// --- MainThreadTreeViews ---
@@ -4526,8 +4923,12 @@ class CodeOssHostSession {
 		const prodPaths = Array.isArray(params.extensionPaths) ? params.extensionPaths : [];
 		const devPaths = Array.isArray(params.developmentExtensionPaths) ? params.developmentExtensionPaths : [];
 
-		const loadedProduction = prodPaths.map(p => loadExtensionDescription(p, false));
-		const loadedDevelopment = devPaths.map(p => loadExtensionDescription(p, true));
+		const locale = typeof params.uiLocale === 'string' && params.uiLocale.length <= 85 && /^[a-z]{2,8}(-[a-z0-9]{1,8})*$/i.test(params.uiLocale)
+			? params.uiLocale.toLowerCase() : 'en';
+		const manifestText = params.manifestLocalizations;
+		const patchesFor = (path: string) => manifestText && Object.hasOwn(manifestText, path) ? manifestText[path] : undefined;
+		const loadedProduction = prodPaths.map(p => loadExtensionDescription(p, false, patchesFor(p)));
+		const loadedDevelopment = devPaths.map(p => loadExtensionDescription(p, true, patchesFor(p)));
 		const loadedExtensions = [...loadedProduction, ...loadedDevelopment];
 
 		const activationEventsMap: Record<string, string[]> = Object.create(null);
@@ -4540,6 +4941,7 @@ class CodeOssHostSession {
 				);
 			}
 			this.extensionDescriptions.set(key, item.description);
+			registerLocalizationBundle(item.description, locale, this.localizationBundles);
 			if (item.implicitActivationEvents.length > 0) {
 				activationEventsMap[key] = item.implicitActivationEvents;
 			}
@@ -4577,7 +4979,7 @@ class CodeOssHostSession {
 				appName: 'AwA.Code (Code OSS Host)',
 				appHost: 'desktop',
 				appRoot: URI.file(dirname(extHostScript)),
-				appLanguage: 'en',
+				appLanguage: locale,
 				isExtensionTelemetryLoggingOnly: true,
 				appUriScheme: 'awacode',
 				extensionDevelopmentLocationURI: developmentLocationUris,
@@ -4679,6 +5081,9 @@ class CodeOssHostSession {
 						void (async () => {
 							try {
 								extHostConfig.$initializeConfiguration(configInitData);
+								rpc.getProxy(ExtHostContext.ExtHostEditorTabs).$acceptEditorTabModel([
+									{ groupId: 1, viewColumn: 0, isActive: true, tabs: [] },
+								]);
 								extHostWorkspace.$initializeWorkspace(
 									hasWorkspace
 										? {
@@ -4719,6 +5124,9 @@ class CodeOssHostSession {
 					PATH: process.env.PATH,
 					HOME: baseDir,
 					TMPDIR: baseDir,
+					// Let an explicitly configured Claude CLI find its own profile. Never forward
+					// the parent environment wholesale or put authentication data on the wire.
+					...(process.env.CLAUDE_CONFIG_DIR ? { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR } : {}),
 					LANG: process.env.LANG || 'en_US.UTF-8',
 					[IPCExtHostConnection.ENV_KEY]: socketPath,
 				};
@@ -4953,8 +5361,8 @@ class CodeOssHostSession {
 						);
 					}
 				}
+				removedUris.push(nextDocs.get(key)?.uri ?? uri);
 				nextDocs.delete(key);
-				removedUris.push(uri);
 			}
 			delta.removedDocuments = removedUris;
 		}
@@ -4962,8 +5370,9 @@ class CodeOssHostSession {
 		if (params.addedDocuments && params.addedDocuments.length > 0) {
 			const addedModels: IModelAddedData[] = [];
 			for (const item of params.addedDocuments) {
-				const uri = URI.parse(item.uri);
-				const key = uri.toString();
+				const internalUri = URI.parse(item.uri);
+				const key = internalUri.toString();
+				const uri = this.modifiedUris.get(key) ?? internalUri;
 				if (nextDocs.has(key)) {
 					throw new BridgeCodedError(
 						'DOCUMENT_ALREADY_OPEN',
@@ -5019,7 +5428,7 @@ class CodeOssHostSession {
 						: [{ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }];
 				addedEditorDtos.push({
 					id: item.id,
-					documentUri: docUri,
+					documentUri: nextDocs.get(docKey)!.uri,
 					options: resolveEditorOptions(item.options),
 					selections,
 					visibleRanges,
@@ -5966,6 +6375,9 @@ class CodeOssHostSession {
 	}
 
 	async shutdown(): Promise<Record<string, unknown>> {
+		for (const watcher of this.watchers.values()) watcher.close();
+		this.watchers.clear();
+		for (const [, receipt] of [...this.webviewReceipts]) receipt.finish(false);
 		if (this.isShuttingDown) {
 			return { alreadyShuttingDown: true };
 		}
@@ -6105,6 +6517,14 @@ async function handleRequest(req: InboundRequestMessage): Promise<boolean> {
 				break;
 			case 'quickInputDidHide':
 				result = await session.quickInputDidHide((req.params ?? {}) as unknown as { sessionId: number });
+				break;
+			case 'editorTabs/sync':
+				session.syncEditorTabs((req.params as unknown as { groups: WireEditorGroup[] }).groups);
+				result = {};
+				break;
+			case 'webview/action':
+				await session.webviewAction(req.params as unknown as WebviewAction);
+				result = {};
 				break;
 			case 'treeView/getChildren':
 				result = await session.treeViewGetChildren(

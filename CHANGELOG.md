@@ -5,6 +5,17 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added / 新增
+
+- **macOS 终端命令**：从「应用程序」首次启动时，自动为当前用户在 `~/.local/bin` 注册 `awacode`，无需管理员权限。保留已有命令；如果目录未加入 `PATH`，应用会提示，不会改写 shell 配置。
+
+### Fixed / 修复
+
+- **应用更新**：检查更新时，底部状态栏的加载图标现在会旋转。
+- **扩展安装**：普通 VSIX 文件不再受单文件解压大小限制；检查和安装都按实际解压字节执行 2 GiB 的包总量限制，清单大小限制保持不变。
+
 ## [v0.1.2] - 2026-12-15
 
 ### Fixed / 修复

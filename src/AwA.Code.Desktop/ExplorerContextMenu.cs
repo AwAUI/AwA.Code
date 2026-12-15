@@ -187,7 +187,7 @@ public sealed partial class Workbench
         string targetPath)
     {
         bool isMac = OperatingSystem.IsMacOS();
-        var revealOsLabel = isMac ? "在访达中显示" : "在文件资源管理器中显示";
+        var revealOsLabel = isMac ? L("explorer.revealFinder") : L("explorer.revealSystem");
         var findInFolderShortcut = isMac ? "⇧⌥F" : "Ctrl+Shift+F";
         var cutShortcut = isMac ? "⌘X" : "Ctrl+X";
         var copyShortcut = isMac ? "⌘C" : "Ctrl+C";
@@ -207,24 +207,24 @@ public sealed partial class Workbench
                 var rootDir = TryResolveActiveWorkspaceRoot() ?? targetPath;
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.newFile",
-                    "新建文件...",
+                    L("explorer.createFileMenu"),
                     IsDisabled: !hasWorkspace,
                     Invoke: () => StartInlineExplorerCreateOnUi(isFolder: false, targetDirectory: null)));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.newFolder",
-                    "新建文件夹...",
+                    L("explorer.createFolderMenu"),
                     IsDisabled: !hasWorkspace,
                     Invoke: () => StartInlineExplorerCreateOnUi(isFolder: true, targetDirectory: null)));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.paste",
-                    "粘贴",
+                    L("explorer.paste"),
                     IsDisabled: !hasWorkspace || !hasClipboard,
                     ShortcutText: pasteShortcut,
                     Invoke: () => TriggerPasteExplorerFileClipboardOnUi(rootDir)));
                 items.Add(ExplorerContextMenuItem.Separator("sep.empty.1"));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.refresh",
-                    "刷新资源管理器",
+                    L("explorer.refreshExplorer"),
                     IsDisabled: !hasWorkspace,
                     Invoke: () =>
                     {
@@ -234,7 +234,7 @@ public sealed partial class Workbench
                     }));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.collapseAll",
-                    "全部折叠",
+                    L("explorer.collapseAll"),
                     IsDisabled: !hasWorkspace,
                     Invoke: CollapseAllExplorerDirectoriesOnUi));
                 break;
@@ -248,23 +248,23 @@ public sealed partial class Workbench
 
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.newFile",
-                    "新建文件...",
+                    L("explorer.createFileMenu"),
                     IsDisabled: !hasWorkspace,
                     Invoke: () => StartInlineExplorerCreateOnUi(isFolder: false, targetDirectory: createTargetDir)));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.newFolder",
-                    "新建文件夹...",
+                    L("explorer.createFolderMenu"),
                     IsDisabled: !hasWorkspace,
                     Invoke: () => StartInlineExplorerCreateOnUi(isFolder: true, targetDirectory: createTargetDir)));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.findInFolder",
-                    "在文件夹中查找...",
+                    L("explorer.findInFolder"),
                     IsDisabled: !hasWorkspace,
                     ShortcutText: findInFolderShortcut,
                     Invoke: () => FindInFolderOnUi(targetPath)));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.openInTerminal",
-                    "在集成终端中打开",
+                    L("explorer.openTerminal"),
                     IsDisabled: !hasWorkspace,
                     Invoke: () => OpenDirectoryInIntegratedTerminalOnUi(targetPath)));
                 items.Add(ExplorerContextMenuItem.Separator("sep.folder.1"));
@@ -273,31 +273,31 @@ public sealed partial class Workbench
                 {
                     items.Add(new ExplorerContextMenuItem(
                         "explorer.cut",
-                        "剪切",
+                        L("explorer.cut"),
                         ShortcutText: cutShortcut,
                         Invoke: () => SetExplorerFileClipboardOnUi(targetPath, isCut: true)));
                     items.Add(new ExplorerContextMenuItem(
                         "explorer.copy",
-                        "复制",
+                        L("explorer.copy"),
                         ShortcutText: copyShortcut,
                         Invoke: () => SetExplorerFileClipboardOnUi(targetPath, isCut: false)));
                 }
 
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.paste",
-                    "粘贴",
+                    L("explorer.paste"),
                     IsDisabled: !hasClipboard,
                     ShortcutText: pasteShortcut,
                     Invoke: () => TriggerPasteExplorerFileClipboardOnUi(targetPath)));
                 items.Add(ExplorerContextMenuItem.Separator("sep.folder.2"));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.copyPath",
-                    "复制路径",
+                    L("explorer.copyPath"),
                     ShortcutText: copyPathShortcut,
                     Invoke: () => CopyPathToClipboardOnUi(targetPath, relative: false)));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.copyRelativePath",
-                    "复制相对路径",
+                    L("explorer.copyRelativePath"),
                     ShortcutText: copyRelPathShortcut,
                     Invoke: () => CopyPathToClipboardOnUi(targetPath, relative: true)));
                 items.Add(new ExplorerContextMenuItem(
@@ -310,12 +310,12 @@ public sealed partial class Workbench
                     items.Add(ExplorerContextMenuItem.Separator("sep.folder.3"));
                     items.Add(new ExplorerContextMenuItem(
                         "explorer.rename",
-                        "重命名",
+                        L("explorer.rename"),
                         ShortcutText: "F2",
                         Invoke: () => StartInlineExplorerRenameOnUi(targetPath)));
                     items.Add(new ExplorerContextMenuItem(
                         "explorer.delete",
-                        "删除",
+                        L("explorer.delete"),
                         ShortcutText: deleteShortcut,
                         Invoke: () => TriggerDeleteWorkspaceEntryOnUi(targetPath, isDirectory: true)));
                 }
@@ -332,56 +332,56 @@ public sealed partial class Workbench
 
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.open",
-                    "打开",
+                    L("explorer.open"),
                     Invoke: () => OpenFileFromExplorerMenuOnUi(targetPath)));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.openToSide",
-                    "在侧边打开",
+                    L("explorer.openToSide"),
                     Invoke: () => OpenFileToSideOnUi(targetPath)));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.selectForCompare",
-                    "选择以进行比较",
+                    L("explorer.selectCompare"),
                     Invoke: () => SelectFileForCompareOnUi(targetPath)));
 
                 if (canCompareWithSelected)
                 {
                     items.Add(new ExplorerContextMenuItem(
                         "explorer.compareWithSelected",
-                        "与已选项目进行比较",
+                        L("explorer.compareSelected"),
                         Invoke: () => CompareFileWithSelectedOnUi(targetPath)));
                 }
 
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.openInTerminal",
-                    "在集成终端中打开",
+                    L("explorer.openTerminal"),
                     IsDisabled: !hasWorkspace,
                     Invoke: () => OpenDirectoryInIntegratedTerminalOnUi(parentDir)));
                 items.Add(ExplorerContextMenuItem.Separator("sep.file.1"));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.cut",
-                    "剪切",
+                    L("explorer.cut"),
                     ShortcutText: cutShortcut,
                     Invoke: () => SetExplorerFileClipboardOnUi(targetPath, isCut: true)));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.copy",
-                    "复制",
+                    L("explorer.copy"),
                     ShortcutText: copyShortcut,
                     Invoke: () => SetExplorerFileClipboardOnUi(targetPath, isCut: false)));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.paste",
-                    "粘贴",
+                    L("explorer.paste"),
                     IsDisabled: !hasClipboard,
                     ShortcutText: pasteShortcut,
                     Invoke: () => TriggerPasteExplorerFileClipboardOnUi(parentDir)));
                 items.Add(ExplorerContextMenuItem.Separator("sep.file.2"));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.copyPath",
-                    "复制路径",
+                    L("explorer.copyPath"),
                     ShortcutText: copyPathShortcut,
                     Invoke: () => CopyPathToClipboardOnUi(targetPath, relative: false)));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.copyRelativePath",
-                    "复制相对路径",
+                    L("explorer.copyRelativePath"),
                     ShortcutText: copyRelPathShortcut,
                     Invoke: () => CopyPathToClipboardOnUi(targetPath, relative: true)));
                 items.Add(new ExplorerContextMenuItem(
@@ -391,12 +391,12 @@ public sealed partial class Workbench
                 items.Add(ExplorerContextMenuItem.Separator("sep.file.3"));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.rename",
-                    "重命名",
+                    L("explorer.rename"),
                     ShortcutText: "F2",
                     Invoke: () => StartInlineExplorerRenameOnUi(targetPath)));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.delete",
-                    "删除",
+                    L("explorer.delete"),
                     ShortcutText: deleteShortcut,
                     Invoke: () => TriggerDeleteWorkspaceEntryOnUi(targetPath, isDirectory: false)));
                 break;
@@ -412,7 +412,7 @@ public sealed partial class Workbench
         var closeShortcut = isMac ? "⌘W" : "Ctrl+W";
         var copyPathShortcut = isMac ? "⌥⌘C" : "Shift+Alt+C";
         var copyRelPathShortcut = isMac ? "⇧⌥⌘C" : "Ctrl+K Ctrl+Shift+C";
-        var revealOsLabel = isMac ? "在访达中显示" : "在文件资源管理器中显示";
+        var revealOsLabel = isMac ? L("explorer.revealFinder") : L("explorer.revealSystem");
 
         var group = tab.Group;
         var groupTabs = tabs.Peek().Where(t => t.Group == group).ToArray();
@@ -432,54 +432,54 @@ public sealed partial class Workbench
         [
             new ExplorerContextMenuItem(
                 "tab.close",
-                "关闭",
+                L("explorer.close"),
                 ShortcutText: closeShortcut,
                 Invoke: () => _ = CloseTabCore(tab, discard: false)),
             new ExplorerContextMenuItem(
                 "tab.closeOthers",
-                "关闭其他",
+                L("explorer.closeOthers"),
                 IsDisabled: !hasOthers,
                 Invoke: () => CloseOtherTabsOnUi(tab)),
             new ExplorerContextMenuItem(
                 "tab.closeToRight",
-                "关闭右侧",
+                L("explorer.closeRight"),
                 IsDisabled: !hasToRight,
                 Invoke: () => CloseTabsToRightOnUi(tab)),
             new ExplorerContextMenuItem(
                 "tab.closeSaved",
-                "关闭已保存",
+                L("explorer.closeSaved"),
                 IsDisabled: !hasSaved,
                 Invoke: () => CloseSavedTabsInGroupOnUi(group)),
             new ExplorerContextMenuItem(
                 "tab.closeAll",
-                "全部关闭",
+                L("explorer.closeAll"),
                 Invoke: () => CloseAllTabsInGroupOnUi(group)),
             ExplorerContextMenuItem.Separator("sep.tab.pin"),
             new ExplorerContextMenuItem(
                 isPinned ? "tab.unpin" : "tab.pin",
-                isPinned ? "取消固定" : "固定标签页",
+                isPinned ? L("explorer.unpin") : L("explorer.pin"),
                 Invoke: () => TogglePinTabOnUi(tab)),
             new ExplorerContextMenuItem(
                 "tab.saveAs",
-                "另存为...",
+                L("explorer.saveAs"),
                 IsDisabled: isNonText,
                 ShortcutText: saveAsShortcut,
                 Invoke: () => _ = SaveActiveTabAsAsync(tab)),
             new ExplorerContextMenuItem(
                 "tab.revert",
-                "恢复文件",
+                L("explorer.revert"),
                 IsDisabled: isUntitled || isNonText,
                 Invoke: () => _ = RevertActiveTabFromDiskAsync(tab)),
             ExplorerContextMenuItem.Separator("sep.tab.1"),
             new ExplorerContextMenuItem(
                 "tab.copyPath",
-                "复制路径",
+                L("explorer.copyPath"),
                 IsDisabled: isUntitled,
                 ShortcutText: copyPathShortcut,
                 Invoke: () => CopyPathToClipboardOnUi(filePath, relative: false)),
             new ExplorerContextMenuItem(
                 "tab.copyRelativePath",
-                "复制相对路径",
+                L("explorer.copyRelativePath"),
                 IsDisabled: isUntitled,
                 ShortcutText: copyRelPathShortcut,
                 Invoke: () => CopyPathToClipboardOnUi(filePath, relative: true)),
@@ -490,18 +490,18 @@ public sealed partial class Workbench
                 Invoke: () => RevealInOsFileManagerOnUi(filePath)),
             new ExplorerContextMenuItem(
                 "tab.revealInExplorer",
-                "在资源管理器中显示",
+                L("explorer.revealInExplorer"),
                 IsDisabled: !canRevealInExplorer,
                 Invoke: () => RevealFileInExplorerOnUi(filePath)),
             ExplorerContextMenuItem.Separator("sep.tab.2"),
             new ExplorerContextMenuItem(
                 "tab.splitRight",
-                "向右拆分",
+                L("explorer.splitRight"),
                 IsDisabled: !canSplit,
                 Invoke: () => SplitTabRightOnUi(tab)),
             new ExplorerContextMenuItem(
                 "tab.splitDown",
-                "向下拆分",
+                L("explorer.splitDown"),
                 IsDisabled: !canSplit,
                 Invoke: () => SplitTabDownOnUi(tab)),
         ];
@@ -825,7 +825,7 @@ internal sealed class ExplorerInlineRenameBar(
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "explorer-inline-rename-input",
-            ["aria-label"] = isDir ? "重命名文件夹" : "重命名文件",
+            ["aria-label"] = isDir ? owner.L("explorer.renameFolder") : owner.L("explorer.renameFile"),
         };
 
         var input = new AwA.Arc.Input
@@ -835,14 +835,14 @@ internal sealed class ExplorerInlineRenameBar(
             Value = text,
             Disabled = submitting,
             Invalid = !string.IsNullOrWhiteSpace(err),
-            Placeholder = "输入新名称",
+            Placeholder = owner.L("explorer.enterNewName"),
             ValueChanged = owner.SetInlineExplorerRenameText,
             OnSubmit = _ => owner.TriggerCommitInlineExplorerRenameOnUi(),
             Rest = inputAttrs,
         };
 
         var confirmBtn = Workbench.ActionButton(
-            "确认重命名",
+            owner.L("explorer.confirmRename"),
             "wb-tool",
             () =>
             {
@@ -854,7 +854,7 @@ internal sealed class ExplorerInlineRenameBar(
         confirmBtn.Attributes["data-slot"] = "explorer-inline-rename-confirm";
 
         var cancelBtn = Workbench.ActionButton(
-            "取消重命名",
+            owner.L("explorer.cancelRename"),
             "wb-tool",
             owner.CancelInlineExplorerRenameOnUi,
             Workbench.Glyph(ArcIcons.X, 13));

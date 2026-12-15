@@ -38,6 +38,14 @@ public enum OpenVsxSortBy
     Timestamp = 3,
 }
 
+/// <summary>Opt-in discovery metadata; not proof of package contents or execution trust.</summary>
+public static class OpenVsxWorkbenchLanguagePack
+{
+    public const string Category = "Language Packs";
+    // An unbroken token avoids the registry's broad matches for individual words such as “language”.
+    public const string Tag = "awacodelanguagepack";
+}
+
 /// <summary>
 /// Compact metadata for an extension returned by Open VSX search results.
 /// </summary>
@@ -58,7 +66,8 @@ public sealed record OpenVsxExtensionSummary(
     string? Sha256Url,
     string? IconUrl,
     string? DetailUrl,
-    string TargetPlatform = ExtensionTargetPlatform.Universal);
+    string TargetPlatform = ExtensionTargetPlatform.Universal,
+    bool AdvertisesWorkbenchLanguagePack = false);
 
 /// <summary>
 /// Detailed metadata for a specific Open VSX extension version, including per-platform downloads,
@@ -96,7 +105,9 @@ public sealed record OpenVsxExtensionDetail(
     string? ChangelogUrl = null,
     int? ReviewCount = null,
     string? BugsUrl = null,
-    string? NamespaceDisplayName = null)
+    string? NamespaceDisplayName = null,
+    bool AdvertisesWorkbenchLanguagePack = false,
+    IReadOnlyList<string>? Tags = null)
 {
     public OpenVsxExtensionSummary ToSummary() => new(
         Namespace: Namespace,
@@ -115,7 +126,8 @@ public sealed record OpenVsxExtensionDetail(
         Sha256Url: Sha256Url,
         IconUrl: IconUrl,
         DetailUrl: DetailUrl,
-        TargetPlatform: TargetPlatform);
+        TargetPlatform: TargetPlatform,
+        AdvertisesWorkbenchLanguagePack: AdvertisesWorkbenchLanguagePack);
 }
 
 /// <summary>
@@ -124,7 +136,13 @@ public sealed record OpenVsxExtensionDetail(
 public sealed record OpenVsxSearchResult(
     int Offset,
     int TotalSize,
-    IReadOnlyList<OpenVsxExtensionSummary> Extensions);
+    IReadOnlyList<OpenVsxExtensionSummary> Extensions,
+    int? ScannedCount = null)
+{
+    // Filtered pages may contain fewer (or zero) visible results. Advance by the registry page, not the visible rows.
+    public int? NextOffset => (long)Offset + (ScannedCount ?? Extensions.Count) is var next && next > Offset && next < TotalSize
+        ? (int)next : null;
+}
 
 /// <summary>
 /// Target-platform download resolution result computed from an <see cref="OpenVsxExtensionDetail"/>

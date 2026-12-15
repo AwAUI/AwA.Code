@@ -28,6 +28,8 @@ internal sealed record WorkspaceTrustPromptRequest(
 public sealed partial class Workbench
 {
     private WorkspaceTrustStore workspaceTrustStore = null!;
+    private string TrustText(string key, params ReadOnlySpan<object?> args) => BuiltInMessage(DisplayLocale.EffectiveLanguage, key, args);
+
     private readonly State<WorkspaceTrustPromptRequest?> workspaceTrustPrompt = new((WorkspaceTrustPromptRequest?)null);
     private readonly State<bool> workspaceTrustParentChecked = new(false);
     private readonly State<bool> restrictedBannerDismissed = new(false);
@@ -375,7 +377,7 @@ public sealed partial class Workbench
 
     internal void OpenWorkspaceTrustSettingsFromBannerOnUi()
     {
-        OpenSettingsModalOnUi(initialQuery: "信任");
+        OpenSettingsModalOnUi(initialQuery: "security.workspace.trust");
     }
 
     internal void TriggerRemoveTrustedFolderFromUi(string folderPath)
@@ -510,11 +512,11 @@ public sealed partial class Workbench
         icon.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;color:#cca700;";
 
         var btn = ActionButton(
-            "当前工作区处于受限模式，点击管理工作区信任",
+            TrustText("trust.status"),
             "wb-status-restricted",
             () => OpenWorkspaceTrustPromptOnUi(),
             icon,
-            new Text("受限模式"));
+            new Text(TrustText("trust.restricted")));
         btn.Attributes["data-slot"] = "status-workspace-trust";
         btn.Attributes["data-trusted"] = "false";
         return btn;
@@ -543,21 +545,21 @@ public sealed partial class Workbench
         shieldIcon.Style = "width:14px;height:14px;flex-shrink:0;pointer-events:none;color:#cca700;";
 
         var trustBtn = ActionButton(
-            "信任此工作区",
+            TrustText("trust.thisWorkspace"),
             "wb-restricted-banner-btn wb-restricted-banner-primary",
             () => OpenWorkspaceTrustPromptOnUi(),
-            new Text("信任此工作区"));
+            new Text(TrustText("trust.thisWorkspace")));
         trustBtn.Attributes["data-slot"] = "restricted-banner-trust";
 
         var manageBtn = ActionButton(
-            "打开工作区信任设置",
+            TrustText("trust.manageLabel"),
             "wb-restricted-banner-btn",
             OpenWorkspaceTrustSettingsFromBannerOnUi,
-            new Text("管理"));
+            new Text(TrustText("trust.manage")));
         manageBtn.Attributes["data-slot"] = "restricted-banner-manage";
 
         var dismissBtn = ActionButton(
-            "关闭受限模式横幅",
+            TrustText("trust.bannerDismiss"),
             "wb-tool wb-restricted-banner-close",
             DismissRestrictedModeBannerOnUi,
             Glyph(ArcIcons.X, 13));
@@ -570,7 +572,7 @@ public sealed partial class Workbench
             Children =
             [
                 shieldIcon,
-                new Text("受限模式旨在用于安全浏览。") { Class = "wb-restricted-banner-text wb-truncate" },
+                new Text(TrustText("trust.banner")) { Class = "wb-restricted-banner-text wb-truncate" },
                 trustBtn,
                 manageBtn,
                 new Div { Class = "wb-fill" },
@@ -579,7 +581,7 @@ public sealed partial class Workbench
         };
         banner.Attributes["data-slot"] = "restricted-mode-banner";
         banner.Attributes["role"] = "region";
-        banner.Attributes["aria-label"] = "受限模式横幅";
+        banner.Attributes["aria-label"] = TrustText("trust.bannerLabel");
         return banner;
     }
 
@@ -598,12 +600,12 @@ public sealed partial class Workbench
             : "width:22px;height:22px;flex-shrink:0;pointer-events:none;color:#3794ff;";
 
         var titleText = isActionTriggered
-            ? "要继续此操作，需要信任当前工作区"
-            : "您是否信任此文件夹中文件的作者？";
+            ? TrustText("trust.actionTitle")
+            : TrustText("trust.startupTitle");
 
         var descriptionText = isActionTriggered
             ? req.ActionReason!
-            : "AwA.Code 提供的功能可能会自动执行此文件夹中的文件。如果您不信任此文件夹中文件的作者，建议在受限模式下继续浏览。";
+            : TrustText("trust.description");
 
         var pathBox = new Div
         {
@@ -623,7 +625,7 @@ public sealed partial class Workbench
             Children =
             [
                 Glyph(ArcIcons.Info, 13),
-                new Text("受限模式下将禁用调试器、工作区任务、LSP 语言服务器自动启动及敏感工作区设置。")
+                new Text(TrustText("trust.restrictions"))
                 {
                     Class = "wb-ws-trust-note-text",
                 },
@@ -675,7 +677,7 @@ public sealed partial class Workbench
                         Class = "wb-ws-trust-parent-copy",
                         Children =
                         [
-                            new Text($"信任父文件夹 “{parentName}” 中所有文件的作者") { Class = "wb-ws-trust-parent-label" },
+                            new Text(TrustText("trust.parent", parentName)) { Class = "wb-ws-trust-parent-label" },
                             new Text(parentPath) { Class = "wb-ws-trust-parent-path wb-truncate" },
                         ],
                     },
@@ -689,8 +691,8 @@ public sealed partial class Workbench
             bodyChildren.Add(parentCheckboxBtn);
         }
 
-        var confirmLabel = isActionTriggered ? "信任工作区并继续" : "是，我信任此作者";
-        var denyLabel = isActionTriggered ? "保持受限模式" : "否，我不信任此作者";
+        var confirmLabel = isActionTriggered ? TrustText("trust.confirmAction") : TrustText("trust.confirm");
+        var denyLabel = isActionTriggered ? TrustText("trust.denyAction") : TrustText("trust.deny");
 
         var confirmBtn = ActionButton(
             confirmLabel,

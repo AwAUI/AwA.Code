@@ -521,6 +521,7 @@ public sealed class CompleteSettingsAndNavigationE2ETests : IDisposable
         {
             InitialPath = initialPath ?? workspaceDir,
             ProfileDirectory = profileDir,
+            DisplayLocaleOverride = "zh-CN",
             IsWorkspaceTrusted = isTrusted,
             DisableConfigurationWatching = true,
             DisableExtensionHost = true,

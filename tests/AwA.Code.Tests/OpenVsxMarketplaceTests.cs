@@ -7,7 +7,9 @@ using System.Text.Json;
 using AwA.Arc;
 using AwA.Arc.Tests;
 using AwA.Code.Core.Extensions;
+using AwA.Code.Core.Localization;
 using AwA.Code.Desktop;
+using AwA.Code.Desktop.Localization;
 using AwAUI;
 using AwAUI.Platform;
 using AwAUI.Threading;
@@ -384,6 +386,166 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
             host.Dispose();
             await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
         });
+
+    [Fact]
+    public async Task LanguagePackSearchChecksExactReleaseMetadataAndKeepsRegistryPagination()
+    {
+        using var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            var uri = req.RequestUri!;
+            if (uri.AbsolutePath == "/api/-/search")
+            {
+                Assert.Contains("category=Language%20Packs", uri.Query, StringComparison.Ordinal);
+                Assert.Contains("query=awacodelanguagepack", uri.Query, StringComparison.Ordinal);
+                var secondPage = uri.Query.Contains("offset=1&", StringComparison.Ordinal);
+                string name = secondPage ? "japanese" : "vscode-only";
+                string json = $$"""{"offset":{{(secondPage ? 1 : 0)}},"totalSize":2,"extensions":[{"namespace":"community","name":"{{name}}","version":"1.0.0"}]}""";
+                return Task.FromResult(JsonResponse(json));
+            }
+            if (uri.AbsolutePath == "/api/community/vscode-only/1.0.0")
+                return Task.FromResult(JsonResponse(BuildDetailJson("community", "vscode-only", "1.0.0", "Japanese for VS Code",
+                    categories: ["Language Packs"], tags: ["lp-ja", "awacodelanguagepack-lookalike"])));
+            Assert.Equal("/api/community/japanese/1.0.0", uri.AbsolutePath);
+            return Task.FromResult(JsonResponse(BuildDetailJson("community", "japanese", "1.0.0", "Japanese for AwA.Code",
+                categories: ["Language Packs"], tags: ["awacodelanguagepack", "日本語", "ja"])));
+        });
+        using var client = new OpenVsxRegistryClient(handler);
+        var first = await client.SearchWorkbenchLanguagePacksAsync("日本語", OpenVsxSortBy.Relevance, size: 1);
+        Assert.Empty(first.Extensions);
+        Assert.Equal(1, first.NextOffset);
+        var second = await client.SearchWorkbenchLanguagePacksAsync("日本語", OpenVsxSortBy.Relevance, size: 1, offset: first.NextOffset!.Value);
+        Assert.True(Assert.Single(second.Extensions).AdvertisesWorkbenchLanguagePack);
+        Assert.Null(second.NextOffset);
+        Assert.Empty((await client.SearchWorkbenchLanguagePacksAsync("Spanish", OpenVsxSortBy.Relevance, size: 1, offset: 1)).Extensions);
+    }
+
+    [Fact]
+    public Task LanguagePackFilterDetailsDownloadAndExplicitEnableUseTheDataOnlyPath() => RunOnSingleUiThreadAsync(async ui =>
+    {
+        const string id = WorkbenchLanguagePackTests.ExtensionId;
+        var profile = workspace.CreateProfileDirectory("profile-language-pack-marketplace");
+        var ws = Directory.CreateDirectory(workspace.PathInRoot("ws-language-pack-marketplace"));
+        var vsix = WorkbenchLanguagePackTests.WriteVsix(ws.FullName);
+        var bytes = await File.ReadAllBytesAsync(vsix);
+        var digest = VsixTestWorkspace.ComputeFileSha256(vsix);
+        var calls = new ConcurrentQueue<string>();
+        using var handler = new StubHttpMessageHandler((request, _) =>
+        {
+            var uri = request.RequestUri!;
+            calls.Enqueue(uri.PathAndQuery);
+            return Task.FromResult(uri.AbsolutePath switch
+            {
+                "/api/-/search" when uri.Query.Contains("category=Language%20Packs", StringComparison.Ordinal) =>
+                    JsonResponse(BuildSingleSearchJson("community", "japanese", "1.0.0", "Japanese for AwA.Code")),
+                "/api/community/japanese/1.0.0" => JsonResponse(BuildDetailJson("community", "japanese", "1.0.0", "Japanese for AwA.Code",
+                    categories: ["Language Packs"], tags: ["awacodelanguagepack", "ja"])),
+                var path when path.EndsWith(".vsix", StringComparison.Ordinal) => BinaryResponse(bytes),
+                var path when path.EndsWith(".sha256", StringComparison.Ordinal) => TextResponse(digest),
+                _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+            });
+        });
+        using var client = new OpenVsxRegistryClient(handler);
+        using var host = new ArcTestHost(1360, 840);
+        var shell = new Workbench(new WorkbenchOptions { InitialPath = ws.FullName, ProfileDirectory = profile,
+            InitialSidebarView = "extensions", DisplayLocaleOverride = "en", OwnsEphemeralProfile = false });
+        shell.SetOpenVsxClientForTesting(client);
+        host.Mount(shell);
+        await ui.DrainUiAsync(host, shell);
+
+        try
+        {
+            host.Click(Assert.Single(host.FindAllBySlot("extensions-filter-btn")));
+            host.Frame();
+            host.Click(Assert.Single(host.FindAllBySlot("openvsx-filter-language-packs")));
+            await ui.WaitUntilAsync(host, () => !shell.IsOpenVsxSearching && host.FindAllBySlot("openvsx-item").Count == 1);
+            Assert.Equal("Install Language Pack community.japanese", Assert.Single(host.FindAllBySlot("openvsx-action-install")).GetAttribute("aria-label"));
+            Assert.Equal("@languagepacks", shell.OpenVsxSearchQueryState.Peek());
+
+            host.Click(Assert.Single(host.FindAllBySlot("openvsx-item-toggle")));
+            await ui.WaitUntilAsync(host, () => shell.SelectedOpenVsxExtension is { AdvertisesWorkbenchLanguagePack: true });
+            Assert.Contains("only data", CollectText(Assert.Single(host.FindAllBySlot("ext-detail-language-pack-note"))), StringComparison.Ordinal);
+            host.Click(Assert.Single(host.FindAllBySlot("ext-detail-action-install")));
+            await ui.WaitUntilAsync(host, () => shell.ExtensionCatalog.FindExtension(id) is not null);
+            var installed = Assert.IsType<InstalledExtensionDescriptor>(shell.ExtensionCatalog.FindExtension(id));
+            Assert.True(installed.IsLanguagePack);
+            Assert.Equal(digest, installed.PackageSha256);
+            Assert.False(installed.IsEnabled);
+            Assert.Empty(WorkbenchLanguagePackStore.ReadEnabled(profile));
+            Assert.Contains(calls, path => path.EndsWith(".vsix", StringComparison.Ordinal));
+            Assert.Contains(calls, path => path.EndsWith(".sha256", StringComparison.Ordinal));
+
+            shell.CloseExtensionDetailTabOnUi();
+            shell.ApplyExtensionSearchPresetFromUi("@installed");
+            host.Frame();
+            host.Click(Assert.Single(host.FindAllBySlot("enable-language-pack")));
+            await ui.WaitUntilAsync(host, () => shell.ExtensionCatalog.FindExtension(id)?.IsEnabled == true);
+            Assert.False(shell.IsExtensionTrusted(id));
+            Assert.False(shell.IsExtensionHostRunning);
+            Assert.False(File.Exists(Path.Combine(profile, "extension-trust.json")));
+            Assert.Empty(Directory.GetFiles(Path.Combine(profile, ".openvsx-cache")));
+            Assert.Equal("en", shell.DisplayLocale.EffectiveLanguage);
+            var restarted = WorkbenchLocalization.Create(profile, null, ["ja-JP", "en-US"]);
+            Assert.Equal("ja", restarted.Locale.EffectiveLanguage);
+            Assert.Equal("設定", restarted.Get("settings.title"));
+            Assert.Equal("Timeline", restarted.Get("timeline.title"));
+            Assert.Equal(restarted.GetEnglish("settings.restrictedHint"), restarted.Get("settings.restrictedHint"));
+        }
+        finally
+        {
+            shell.DetachOpenVsxOnTeardown();
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    });
+
+    [Theory]
+    [InlineData("ordinary", VsixFailureCode.InvalidLanguagePack)]
+    [InlineData("mixed", VsixFailureCode.InvalidLanguagePack)]
+    [InlineData("en", VsixFailureCode.InvalidLanguagePack)]
+    [InlineData("wrong-version", VsixFailureCode.VsixManifestMismatch)]
+    public Task LanguagePackMarketplaceDownloadChecksTheActualArchive(string variant, VsixFailureCode expected) => RunOnSingleUiThreadAsync(async ui =>
+    {
+        var profile = workspace.CreateProfileDirectory("profile-fake-pack");
+        var ws = Directory.CreateDirectory(workspace.PathInRoot("ws-fake-pack"));
+        var vsix = variant == "ordinary"
+            ? workspace.CreateStandardVsix("fake.vsix", publisher: "community", name: "japanese", version: "1.0.0", main: "./extension.cjs")
+            : WorkbenchLanguagePackTests.WriteVsix(ws.FullName, locale: variant == "en" ? "en" : "ja",
+                version: variant == "wrong-version" ? "2.0.0" : "1.0.0", executableFile: variant == "mixed");
+        var bytes = await File.ReadAllBytesAsync(vsix);
+        var digest = VsixTestWorkspace.ComputeFileSha256(vsix);
+        using var handler = new StubHttpMessageHandler((req, _) => Task.FromResult(req.RequestUri!.AbsolutePath switch
+        {
+            // Also cover a tag disappearing after a user selected a language pack in the filtered list.
+            "/api/community/japanese/1.0.0" => JsonResponse(BuildDetailJson("community", "japanese", "1.0.0", "Japanese for AwA.Code",
+                categories: ["Language Packs"], tags: variant == "ordinary" ? ["awacodelanguagepack"] : [])),
+            var path when path.EndsWith(".vsix", StringComparison.Ordinal) => BinaryResponse(bytes),
+            var path when path.EndsWith(".sha256", StringComparison.Ordinal) => TextResponse(digest),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+        }));
+        using var client = new OpenVsxRegistryClient(handler);
+        using var host = new ArcTestHost(1200, 800);
+        var shell = CreateTestWorkbench(ws.FullName, profile);
+        shell.SetOpenVsxClientForTesting(client);
+        host.Mount(shell);
+        await ui.DrainUiAsync(host, shell);
+        try
+        {
+            var result = await ui.PumpWhileWaitingAsync(host,
+                shell.InstallExtensionFromOpenVsxAsync("community", "japanese", "1.0.0", requireWorkbenchLanguagePack: variant != "ordinary"));
+            Assert.False(result.Succeeded);
+            Assert.Equal(expected, result.FailureCode);
+            Assert.Empty(shell.ExtensionCatalog.Extensions);
+            Assert.Empty(WorkbenchLanguagePackStore.ReadEnabled(profile));
+            Assert.False(shell.IsExtensionHostRunning);
+            Assert.Empty(Directory.GetFiles(Path.Combine(profile, ".openvsx-cache")));
+        }
+        finally
+        {
+            shell.DetachOpenVsxOnTeardown();
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    });
 
     // =========================================================================
     // 3. Download, SHA-256 Verification, Size Limits, Protocol Security & Install Contract
@@ -1084,7 +1246,9 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
         string enginesVscode = "^1.150.0",
         string license = "MIT",
         string[]? dependencies = null,
-        string? readmeUrl = null)
+        string? readmeUrl = null,
+        string[]? categories = null,
+        string[]? tags = null)
     {
         var dlUrl = $"https://open-vsx.org/api/{ns}/{name}/{version}/file/{ns}.{name}-{version}.vsix";
         var shaUrl = $"https://open-vsx.org/api/{ns}/{name}/{version}/file/{ns}.{name}-{version}.sha256";
@@ -1111,7 +1275,8 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
             targetPlatform = "universal",
             license,
             repository = $"https://github.com/{ns}/{name}",
-            categories = new[] { "Programming Languages" },
+            categories = categories ?? ["Programming Languages"],
+            tags = tags ?? [],
             engines = new { vscode = enginesVscode },
             dependencies = deps,
             bundledExtensions = Array.Empty<object>(),

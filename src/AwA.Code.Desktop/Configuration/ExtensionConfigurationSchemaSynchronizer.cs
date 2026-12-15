@@ -24,6 +24,7 @@ internal sealed class ExtensionConfigurationSchemaSynchronizer : IDisposable
     private readonly IConfigurationService configurationService;
     private readonly IDiagnosticSink diagnostics;
     private readonly string scopeId;
+    private readonly Func<InstalledExtensionDescriptor, ExtensionManifestLocalization>? getLocalization;
     private readonly Lock gate = new();
     private readonly Dictionary<string, ActiveRegistration> activeByExtensionId = new(StringComparer.OrdinalIgnoreCase);
     private long nextGeneration;
@@ -32,11 +33,13 @@ internal sealed class ExtensionConfigurationSchemaSynchronizer : IDisposable
     public ExtensionConfigurationSchemaSynchronizer(
         IConfigurationService configurationService,
         IDiagnosticSink diagnostics,
-        string scopeId)
+        string scopeId,
+        Func<InstalledExtensionDescriptor, ExtensionManifestLocalization>? getLocalization = null)
     {
         this.configurationService = configurationService ?? throw new ArgumentNullException(nameof(configurationService));
         this.diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         this.scopeId = scopeId;
+        this.getLocalization = getLocalization;
     }
 
     public bool Sync(ExtensionCatalogSnapshot snapshot, Func<InstalledExtensionDescriptor, bool> isTrusted)
@@ -47,7 +50,7 @@ internal sealed class ExtensionConfigurationSchemaSynchronizer : IDisposable
         var desired = new Dictionary<string, InstalledExtensionDescriptor>(StringComparer.OrdinalIgnoreCase);
         foreach (var ext in snapshot.Extensions)
         {
-            if (ext.IsEnabled && isTrusted(ext))
+            if (ext.IsEnabled && !ext.IsLanguagePack && isTrusted(ext))
                 desired[ext.ExtensionId] = ext;
         }
 
@@ -142,7 +145,9 @@ internal sealed class ExtensionConfigurationSchemaSynchronizer : IDisposable
                 MaxDepth = 64,
             });
 
-            return ConfigurationSchemaParser.ParseExtensionManifest(ext.ExtensionId, doc.RootElement, generation);
+            var localization = getLocalization?.Invoke(ext);
+            return ConfigurationSchemaParser.ParseExtensionManifest(ext.ExtensionId, doc.RootElement, generation,
+                localization is { HasTranslations: true } ? localization.Translate : null);
         }
         catch (Exception ex)
         {

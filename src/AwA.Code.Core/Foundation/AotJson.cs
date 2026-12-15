@@ -326,6 +326,7 @@ public static class AotJson
     JsonSerializerDefaults.Web,
     WriteIndented = true)]
 [JsonSerializable(typeof(ProfileStateDocument))]
+[JsonSerializable(typeof(AwA.Code.Core.Localization.LanguagePackIndexEntry[]))]
 [JsonSerializable(typeof(PersistedExtensionRecord))]
 [JsonSerializable(typeof(PersistedRollbackRecord))]
 [JsonSerializable(typeof(ExtensionManifestInfo))]

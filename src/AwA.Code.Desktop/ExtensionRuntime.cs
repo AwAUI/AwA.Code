@@ -268,11 +268,12 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         return snapshot;
     }
 
-    public bool IsTrusted(InstalledExtensionDescriptor ext) => trustStore.IsTrusted(ext);
+    public bool IsTrusted(InstalledExtensionDescriptor ext) => !ext.IsLanguagePack && trustStore.IsTrusted(ext);
 
     public IReadOnlyList<InstalledExtensionDescriptor> GetTrustedActivatableNodeExtensions(ExtensionCatalogSnapshot snapshot) =>
         snapshot.ActivatableNodeExtensions
-            .Where(ext => ext.IsEnabled && trustStore.IsTrusted(ext))
+            .Where(ext => ext.IsEnabled && IsTrusted(ext) &&
+                (owner.IsWorkspaceTrusted || !ext.Manifest.Views.Any(v => v.Kind == ExtensionViewKind.Webview)))
             .ToArray();
 
     public IReadOnlyList<ExtensionCommandContribution> GetTrustedAvailableCommands(ExtensionCatalogSnapshot snapshot)
@@ -462,23 +463,27 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
     private HashSet<string> GetTrustedAvailableExtensionIds(ExtensionCatalogSnapshot snapshot) =>
         new(
             snapshot.AvailableExtensions
-                .Where(ext => ext.IsEnabled && trustStore.IsTrusted(ext))
+                .Where(ext => ext.IsEnabled && IsTrusted(ext))
                 .Select(static ext => ext.ExtensionId),
             StringComparer.OrdinalIgnoreCase);
 
-    public async Task<VsixOperationResult> InstallLocalVsixAsync(string vsixPath, CancellationToken cancellation = default)
+    public async Task<VsixOperationResult> InstallLocalVsixAsync(string vsixPath, CancellationToken cancellation = default,
+        VsixInstallOptions? options = null)
     {
         // Always install disabled by default; activation requires explicit trust and enablement.
         var result = await manager.InstallAsync(
             vsixPath,
-            new VsixInstallOptions { EnableOnInstall = false, AllowUpgrade = true },
+            (options ?? new VsixInstallOptions()) with { EnableOnInstall = false },
             cancellation).ConfigureAwait(false);
 
-        if (result.Succeeded)
+        if (result.Succeeded && result.Extension?.IsLanguagePack != true)
             await ReconcileHostWithCatalogAsync(result.Snapshot, cancellation).ConfigureAwait(false);
 
         return result;
     }
+
+    public Task<VsixOperationResult> EnableLanguagePackAsync(string extensionId, string expectedPackageSha256,
+        CancellationToken cancellation = default) => manager.EnableLanguagePackAsync(extensionId, expectedPackageSha256, cancellation);
 
     public async Task<VsixOperationResult> TrustAndEnableAsync(
         string extensionId,
@@ -520,6 +525,10 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
                 Snapshot: snapshot);
         }
 
+        if (ext.IsLanguagePack)
+            return new VsixOperationResult(false, VsixFailureCode.InvalidLanguagePack,
+                "Use Enable Language Pack to load translations without granting execution trust.", ext, snapshot);
+
         await trustStore.TrustAsync(ext, cancellation).ConfigureAwait(false);
         Interlocked.Increment(ref trustRevision);
         var result = ext.IsEnabled
@@ -543,17 +552,18 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         return result;
     }
 
-    public async Task<VsixOperationResult> UpgradeAsync(string extensionId, string vsixPath, CancellationToken cancellation = default)
+    public async Task<VsixOperationResult> UpgradeAsync(string extensionId, string vsixPath, CancellationToken cancellation = default,
+        VsixInstallOptions? options = null)
     {
         // Upgrading changes package SHA-256 and entry directory, so the new version will NOT be trusted
         // until the user explicitly confirms trust for the new digest.
         var result = await manager.UpgradeAsync(
             extensionId,
             vsixPath,
-            new VsixInstallOptions { EnableOnInstall = false, AllowUpgrade = true },
+            (options ?? new VsixInstallOptions()) with { EnableOnInstall = false },
             cancellation).ConfigureAwait(false);
 
-        if (result.Succeeded)
+        if (result.Succeeded && result.Extension?.IsLanguagePack != true)
             await ReconcileHostWithCatalogAsync(result.Snapshot, cancellation).ConfigureAwait(false);
 
         return result;
@@ -801,6 +811,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     private async Task ReconcileHostWithCatalogAsync(ExtensionCatalogSnapshot snapshot, CancellationToken cancellation)
     {
+        // Prime presentation metadata while reconciling, before posting the catalog to the UI.
+        _ = ProjectDisplayCatalog(snapshot);
         await lifecycleGate.WaitAsync(cancellation).ConfigureAwait(false);
         try
         {
@@ -896,6 +908,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
                 BridgeScriptPath = bundle.BridgeScriptPath,
                 ExtHostScriptPath = bundle.ExtHostScriptPath,
                 ExtensionPaths = extensionPaths,
+                UiLocale = owner.DisplayLocale.EffectiveLanguage,
+                ManifestLocalizations = trustedNode.ToDictionary(static ext => Path.GetFullPath(ext.EntryDirectory), GetManifestLocalization, StringComparer.Ordinal),
                 WorkspaceFolder = owner.WorkspaceFolderPath,
                 InitialConfiguration = initialConfig,
                 DataDirectory = hostDataDir,
@@ -1177,6 +1191,11 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             return;
 
         var desired = await owner.InvokeOnUiAsync(() => CaptureDesiredWorkbenchSnapshot(), cancellation).ConfigureAwait(false);
+        if (host.Client.Info?.SupportsCapability(ExtensionHostCapabilities.EditorTabs) == true)
+        {
+            var groups = await owner.InvokeOnUiAsync(owner.CaptureExtensionTabs, cancellation).ConfigureAwait(false);
+            await host.Client.SyncEditorTabsAsync(writer => Workbench.WriteExtensionTabs(writer, groups), cancellation).ConfigureAwait(false);
+        }
 
         List<string> removedEditors = [];
         List<(MirroredDocumentState State, bool ReplacedByNewSession)> removedDocs = [];
@@ -1751,6 +1770,22 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
     {
         if (!IsCurrentHost(host, request.Generation))
             return ExtensionWorkbenchCommandResult.Unhandled("Stale extension host generation.");
+
+        if (request.Command is "vscode.diff" or "awacode.closeExtensionTabs" or
+            "workbench.action.lockEditorGroup" or "workbench.action.unlockEditorGroup")
+        {
+            var result = await owner.ExecuteExtensionTabCommandAsync(request, () => IsCurrentHost(host, request.Generation), cancellation).ConfigureAwait(false);
+            if (result.Handled && IsCurrentHost(host, request.Generation))
+                await SyncWorkbenchStateAsync(host!, cancellation).ConfigureAwait(false);
+            return result;
+        }
+
+        if (request.Command is "_setContext" or "setContext")
+        {
+            bool applied = await owner.InvokeOnUiAsync(() => IsCurrentHost(host, request.Generation) &&
+                owner.SetExtensionContextOnUi(request.Generation, request.Arguments), cancellation).ConfigureAwait(false);
+            return applied ? ExtensionWorkbenchCommandResult.Ok() : ExtensionWorkbenchCommandResult.Unhandled("Invalid extension context");
+        }
 
         if (string.Equals(request.Command, "workbench.action.files.save", StringComparison.Ordinal))
         {

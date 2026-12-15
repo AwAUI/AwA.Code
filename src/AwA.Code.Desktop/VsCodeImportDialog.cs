@@ -1,6 +1,8 @@
 using AwA.Arc;
 using AwA.Code.Core.Configuration;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Localization;
+using AwA.Code.Desktop.Localization;
 using AwA.Code.Core.Workspace;
 using AwAUI;
 using AwAUI.Platform;
@@ -41,7 +43,7 @@ public sealed partial class Workbench
 
     internal FirstRunOnboardingStore FirstRunOnboardingStore => GetFirstRunOnboardingStore();
     internal bool IsVsCodeImportDialogOpenOnUi => vsCodeImportDialogOpen.Peek();
-    internal bool IsFirstRunImportOnboardingActiveOnUi => vsCodeImportDialogOpen.Peek() && vsCodeImportIsFirstRun.Peek();
+    internal bool IsFirstRunImportOnboardingActiveOnUi => firstRunStep.Peek() == FirstRunStep.Import && vsCodeImportIsFirstRun.Peek();
     internal State<bool> VsCodeImportDialogOpenState => vsCodeImportDialogOpen;
     internal State<bool> VsCodeImportIsFirstRunState => vsCodeImportIsFirstRun;
     internal State<IReadOnlyList<DetectedEditorProfile>> VsCodeImportDetectedSourcesState => vsCodeImportDetectedSources;
@@ -64,10 +66,8 @@ public sealed partial class Workbench
     }
 
     /// <summary>
-    /// Evaluates first-run onboarding on initial workbench mount. When <see cref="WorkbenchOptions.EnableFirstRunImportPrompt"/>
-    /// is enabled, <c>onboarding.json</c> has not yet been completed, and at least one compatible editor profile
-    /// (VS Code, Cursor, Windsurf, Trae, Antigravity, Kiro, etc.) is detected locally, schedules the first-run
-    /// import wizard and defers the Workspace Trust startup modal until the user completes or skips onboarding.
+    /// Schedules first-run setup for a profile without a completion marker. Workspace Trust
+    /// remains deferred until the user leaves setup; configuration import is optional.
     /// </summary>
     internal async Task<bool> TryScheduleFirstRunImportOnboardingAsync(
         ConfigurationSnapshot snapshot,
@@ -85,15 +85,17 @@ public sealed partial class Workbench
             return false;
         }
 
-        if (GetFirstRunOnboardingStore().IsCompleted())
+        // An explicit file open (including Explorer/Finder associations) should show the file,
+        // not take over the window. Setup stays pending until an ordinary launch.
+        if ((File.Exists(initialPath) && !IsCodeWorkspaceFile(initialPath)) || GetFirstRunOnboardingStore().IsCompleted())
             return false;
 
         var detected = VsCodeProfileImporter.DetectInstalledEditorProfiles(
             customDirectory: null,
             platformConfigRootOverride: options.FirstRunImportConfigRootOverrideForTesting);
-        if (detected.Count == 0)
-            return false;
-
+        string languageSelection = UiLocalePreferenceStore.Read(ProfileDirectory).Selection ?? UiLocaleResolver.Auto;
+        string systemLanguage = UiLocaleResolver.Resolve(null, default, SystemUiLanguages.GetPreferred(),
+            WorkbenchCatalog.Instance.Languages).EffectiveLanguage;
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var ctReg = ct.Register(static state => ((TaskCompletionSource<bool>)state!).TrySetResult(false), tcs);
         using var lifeReg = WindowScope.LifetimeToken.Register(static state => ((TaskCompletionSource<bool>)state!).TrySetResult(false), tcs);
@@ -106,6 +108,7 @@ public sealed partial class Workbench
                     || IsTeardownStarted
                     || WorkspaceEpoch != expectedWorkspaceEpoch
                     || IsWorkspaceTrustPromptOpenOnUi
+                    || IsFirstRunWelcomeOpenOnUi
                     || vsCodeImportDialogOpen.Peek()
                     || GetFirstRunOnboardingStore().IsCompleted())
                 {
@@ -118,7 +121,7 @@ public sealed partial class Workbench
                     ref pendingPostOnboardingTrustEvaluation,
                     () => TriggerDeferredWorkspaceTrustAfterOnboarding(snapshot, expectedWorkspaceEpoch, expectedUiEpoch));
 
-                OpenImportWizardOnUi(explicitSourceDir: null, isFirstRun: true, preDetectedSources: detected);
+                OpenFirstRunWelcomeOnUi(detected, languageSelection, systemLanguage);
                 tcs.TrySetResult(true);
             },
             DiagnosticCategories.Workspace,
@@ -175,6 +178,9 @@ public sealed partial class Workbench
             return;
         }
 
+        if (!isFirstRun && IsFirstRunWelcomeOpenOnUi)
+            return;
+
         CloseManageMenuOnUi();
         CloseEditorContextMenu(restoreFocus: false);
         CloseExplorerOrTabContextMenuOnUi();
@@ -210,7 +216,7 @@ public sealed partial class Workbench
                 customDirectory: null,
                 platformConfigRootOverride: options.FirstRunImportConfigRootOverrideForTesting);
             initialSelected = sources.Count > 0 ? sources[0] : null;
-            initialDir = initialSelected?.UserDirectory ?? VsCodeProfileImporter.TryDetectVsCodeUserDirectory();
+            initialDir = initialSelected?.UserDirectory ?? (preDetectedSources is null ? VsCodeProfileImporter.TryDetectVsCodeUserDirectory() : null);
         }
 
         vsCodeImportIsFirstRun.Value = isFirstRun;
@@ -228,8 +234,7 @@ public sealed partial class Workbench
             vsCodeImportSnippetsChecked.Value = false;
             vsCodeImportBusy.Value = false;
             vsCodeImportStatus.Value = string.IsNullOrWhiteSpace(explicitSourceDir)
-                ? "未自动检测到本地 VS Code / Cursor / Windsurf 等编辑器配置目录，可点击「选择其他目录...」手动指定。"
-                : $"指定的配置目录不存在：{explicitSourceDir}";
+                ? null : ImportText("import.preview.error", explicitSourceDir);
             return;
         }
 
@@ -275,7 +280,7 @@ public sealed partial class Workbench
 
         if (Root?.StorageProvider is not { } storage)
         {
-            vsCodeImportStatus.Value = "当前平台没有可用的目录选择器。";
+            vsCodeImportStatus.Value = ImportText("import.pickerUnavailable");
             return;
         }
 
@@ -284,7 +289,7 @@ public sealed partial class Workbench
             {
                 var pickerOptions = new FilePickerOptions
                 {
-                    Title = "选择编辑器用户配置目录（例如 Code/User 或 Cursor/User）",
+                    Title = ImportText("import.pickerTitle"),
                 };
                 return (await storage.OpenFolderAsync(pickerOptions))?.Path;
             },
@@ -296,7 +301,7 @@ public sealed partial class Workbench
                 var resolved = VsCodeProfileImporter.TryDetectVsCodeUserDirectory(pickedPath);
                 if (string.IsNullOrWhiteSpace(resolved))
                 {
-                    vsCodeImportStatus.Value = $"所选目录不可用：{pickedPath}";
+                    vsCodeImportStatus.Value = ImportText("import.preview.error", pickedPath);
                     return;
                 }
 
@@ -353,7 +358,7 @@ public sealed partial class Workbench
         vsCodeImportKeybindingsChecked.Value = true;
         vsCodeImportSnippetsChecked.Value = true;
         vsCodeImportBusy.Value = true;
-        vsCodeImportStatus.Value = $"正在扫描 {displayName} 配置文件...";
+        vsCodeImportStatus.Value = ImportText("import.preview.loading", displayName);
 
         var inspectSeq = Interlocked.Increment(ref vsCodeImportInspectSequence);
         var capturedUiEpoch = uiDispatcher.CurrentEpoch;
@@ -377,7 +382,7 @@ public sealed partial class Workbench
                 }
                 catch (Exception ex)
                 {
-                    errorMsg = $"扫描 {displayName} 配置失败：{ex.Message}";
+                    errorMsg = ImportText("import.preview.error", ex.Message);
                 }
 
                 PostForEpoch(
@@ -395,7 +400,7 @@ public sealed partial class Workbench
                         if (errorMsg is not null || preview is null)
                         {
                             vsCodeImportPreview.Value = null;
-                            vsCodeImportStatus.Value = errorMsg ?? $"扫描 {displayName} 配置失败。";
+                            vsCodeImportStatus.Value = errorMsg ?? ImportText("import.error.source", displayName);
                             return;
                         }
 
@@ -436,11 +441,8 @@ public sealed partial class Workbench
             return;
         }
 
-        if (wasFirstRun)
-        {
-            GetFirstRunOnboardingStore().MarkCompleted(action: "skipped");
-            FlushPendingPostOnboardingTrustEvaluation();
-        }
+        if (wasFirstRun && firstRunStep.Peek() == FirstRunStep.Import)
+            firstRunStep.Value = FirstRunStep.Ready;
     }
 
     internal void ToggleVsCodeImportSettingsOnUi()
@@ -498,6 +500,7 @@ public sealed partial class Workbench
     /// </summary>
     internal async Task<VsCodeImportResult> ExecuteVsCodeImportAsync(CancellationToken ct = default)
     {
+        bool fromFirstRun = IsFirstRunImportOnboardingActiveOnUi;
         var sourceDir = vsCodeImportSourceDirectory ?? vsCodeImportPreview.Peek()?.SourceDirectory;
         var selectedSource = vsCodeImportSelectedSource.Peek();
         var displayName = selectedSource is { Kind: not EditorImportSourceKind.Custom }
@@ -509,14 +512,14 @@ public sealed partial class Workbench
 
         if (string.IsNullOrWhiteSpace(sourceDir))
         {
-            var missingResult = new VsCodeImportResult(false, 0, 0, 0, 0, "未找到可导入的编辑器用户配置目录。");
+            var missingResult = new VsCodeImportResult(false, 0, 0, 0, 0, ImportText("import.error.folder"));
             ApplyVsCodeImportUiState(busy: false, status: missingResult.ErrorMessage, closeDialog: false);
             return missingResult;
         }
 
         if (vsCodeImportBusy.Peek())
         {
-            return new VsCodeImportResult(false, 0, 0, 0, 0, "正在导入中，请稍候。");
+            return new VsCodeImportResult(false, 0, 0, 0, 0, ImportText("import.busy"));
         }
 
         var importOptions = new VsCodeImportOptions(
@@ -527,12 +530,12 @@ public sealed partial class Workbench
 
         if (!importOptions.ImportSettings && !importOptions.ImportKeybindings && !importOptions.ImportSnippets)
         {
-            var nothingResult = new VsCodeImportResult(false, 0, 0, 0, 0, "请至少选择一项要导入的配置（设置、快捷键或代码片段）。");
+            var nothingResult = new VsCodeImportResult(false, 0, 0, 0, 0, ImportText("import.error.selection"));
             ApplyVsCodeImportUiState(busy: false, status: nothingResult.ErrorMessage, closeDialog: false);
             return nothingResult;
         }
 
-        ApplyVsCodeImportUiState(busy: true, status: $"正在从 {displayName} 导入配置...", closeDialog: false);
+        ApplyVsCodeImportUiState(busy: true, status: ImportText("import.sourceProgress", displayName), closeDialog: false);
 
         VsCodeImportResult result;
         try
@@ -542,23 +545,23 @@ public sealed partial class Workbench
         }
         catch (OperationCanceledException)
         {
-            ApplyVsCodeImportUiState(busy: false, status: "已取消导入。", closeDialog: false);
+            ApplyVsCodeImportUiState(busy: false, status: ImportText("import.cancelled"), closeDialog: false);
             throw;
         }
         catch (Exception ex)
         {
-            result = new VsCodeImportResult(false, 0, 0, 0, 0, $"导入失败：{ex.Message}");
+            result = new VsCodeImportResult(false, 0, 0, 0, 0, ImportText("import.error.detail", ex.Message));
         }
 
         if (!result.Succeeded)
         {
-            var errMsg = result.ErrorMessage ?? $"从 {displayName} 导入配置失败。";
+            var errMsg = result.ErrorMessage ?? ImportText("import.error.source", displayName);
             ApplyVsCodeImportUiState(busy: false, status: errMsg, closeDialog: false);
             ShowNotificationOnUi(
                 NotificationSeverity.Error,
                 errMsg,
                 source: notificationSource,
-                title: "配置导入失败");
+                title: ImportText("import.error.title"));
             return result;
         }
 
@@ -592,6 +595,18 @@ public sealed partial class Workbench
             {
                 // Best-effort snippet catalog refresh.
             }
+        }
+
+        if (fromFirstRun)
+        {
+            ApplyVsCodeImportUiState(busy: false, status: null, closeDialog: true, afterApply: () =>
+            {
+                if (firstRunStep.Peek() != FirstRunStep.Import || !WindowScope.IsActive || IsTeardownStarted)
+                    return;
+                firstRunImport = (selectedSource?.Id ?? "vscode", displayName, sourceDir);
+                firstRunStep.Value = FirstRunStep.Ready;
+            });
+            return result;
         }
 
         GetFirstRunOnboardingStore().MarkCompleted(
@@ -633,7 +648,7 @@ public sealed partial class Workbench
             epoch: capturedEpoch);
     }
 
-    private void ApplyVsCodeImportUiState(bool busy, string? status, bool closeDialog)
+    private void ApplyVsCodeImportUiState(bool busy, string? status, bool closeDialog, Action? afterApply = null)
     {
         void Apply()
         {
@@ -644,6 +659,7 @@ public sealed partial class Workbench
                 vsCodeImportDialogOpen.Value = false;
                 vsCodeImportIsFirstRun.Value = false;
             }
+            afterApply?.Invoke();
         }
 
         if (uiDispatcher.CheckAccess() || !IsMounted)
@@ -656,9 +672,9 @@ public sealed partial class Workbench
     /// Renders the centered First-Run &amp; Multi-IDE Configuration Importer modal dialog when open.
     /// Theme-aware across Dark Modern, Light Modern, and High Contrast Dark themes.
     /// </summary>
-    internal Node? RenderVsCodeImportDialogOnUi()
+    internal Node? RenderVsCodeImportDialogOnUi(bool embedded = false)
     {
-        if (!vsCodeImportDialogOpen.Value)
+        if (!vsCodeImportDialogOpen.Value || embedded != vsCodeImportIsFirstRun.Value)
             return null;
 
         bool isFirstRun = vsCodeImportIsFirstRun.Value;
@@ -679,69 +695,25 @@ public sealed partial class Workbench
             ? selectedSource.DisplayName
             : (preview?.SourceDisplayName ?? "VS Code");
 
-        Node headerLeadingIcon;
-        if (isFirstRun && AppBranding.LogoImageSource is { } brandLogo)
+        string headerTitle = ImportText("import.title");
+        var bodyChildren = new NodeList();
+        if (!embedded)
         {
-            headerLeadingIcon = new Image
+            bodyChildren.Add(new Div
             {
-                Source = brandLogo,
-                Alt = "AwA.Code",
-                Width = 26,
-                Height = 26,
-                Style = "width:26px;height:26px;flex-shrink:0;",
-            };
+                Class = "wb-ws-trust-header",
+                Children = [Glyph(ArcIcons.Download, 18), new Text(headerTitle) { Class = "wb-ws-trust-title" }],
+            });
+            bodyChildren.Add(new Text(ImportText("import.description")) { Class = "wb-ws-trust-desc wb-vscode-import-desc" });
         }
-        else
-        {
-            var iconNode = Glyph(ArcIcons.Download, 20);
-            iconNode.Style = isHighContrast
-                ? "width:20px;height:20px;flex-shrink:0;pointer-events:none;color:#6fc3df;"
-                : "width:20px;height:20px;flex-shrink:0;pointer-events:none;color:#3794ff;";
-            headerLeadingIcon = iconNode;
-        }
-
-        var headerTitle = isFirstRun ? "欢迎使用 AwA.Code" : "从 VS Code / Cursor 等导入配置";
-        var headerChildren = new NodeList
-        {
-            headerLeadingIcon,
-            new Text(headerTitle) { Class = "wb-ws-trust-title wb-vscode-import-title" },
-        };
-        if (isFirstRun)
-        {
-            var firstRunBadge = new Div
-            {
-                Class = "wb-import-first-run-pill",
-                Style = isHighContrast ? "background:#000000;border:1px solid #6fc3df;color:#6fc3df;" : null,
-                Children = [new Text("首次启动向导")],
-            };
-            firstRunBadge.Attributes["data-slot"] = "vscode-import-first-run-badge";
-            headerChildren.Add(firstRunBadge);
-        }
-
-        var subtitleText = isFirstRun
-            ? "检测到本机已安装兼容编辑器，您可以一键迁移用户设置（settings.json）、快捷键（keybindings.json）和代码片段（snippets），无缝开启开发。"
-            : "选择本机已安装的 VS Code、Cursor、Windsurf、Trae、Antigravity、Kiro 或自定义目录，将设置、快捷键和代码片段安全合并到当前 AwA.Code。";
-
-        var bodyChildren = new NodeList
-        {
-            new Div
-            {
-                Class = "wb-ws-trust-header wb-vscode-import-header",
-                Children = headerChildren,
-            },
-            new Text(subtitleText)
-            {
-                Class = "wb-ws-trust-desc wb-vscode-import-desc",
-            },
-        };
 
         // ---- Multi-IDE Source Selector Grid ----
         var browseBtn = ActionButton(
-            "选择其他目录...",
+            ImportText("import.browse"),
             "wb-button wb-import-browse-btn",
             BrowseCustomImportDirectoryOnUi,
             Glyph(ArcIcons.FolderOpen, 12),
-            new Text("选择其他目录..."));
+            new Text(ImportText("import.browse")));
         browseBtn.Attributes["data-slot"] = "vscode-import-browse-custom";
         if (isBusy)
         {
@@ -749,9 +721,7 @@ public sealed partial class Workbench
             browseBtn.Style = "opacity:0.5;pointer-events:none;";
         }
 
-        var sourceHeaderLabel = detectedSources.Count > 0
-            ? $"选择迁移来源（检测到 {detectedSources.Count} 个编辑器）"
-            : "选择迁移来源";
+        var sourceHeaderLabel = ImportText("import.sources");
         bodyChildren.Add(new Div
         {
             Class = "wb-import-section-row",
@@ -786,7 +756,10 @@ public sealed partial class Workbench
             bodyChildren.Add(sourceGrid);
         }
 
-        var sourceDisplay = preview?.SourceDirectory ?? vsCodeImportSourceDirectory ?? "未检测到目录";
+        if (embedded && detectedSources.Count == 0 && preview is null)
+            bodyChildren.Add(new Text(FirstRunText("onboarding.sources.none")) { Class = "wb-first-run-choice-detail" });
+
+        var sourceDisplay = preview?.SourceDirectory ?? vsCodeImportSourceDirectory ?? ImportText("import.noDirectory");
         var pathBox = new Div
         {
             Class = "wb-ws-trust-path-box wb-vscode-import-path-box",
@@ -806,12 +779,12 @@ public sealed partial class Workbench
             // Settings toggle row
             int newSettingsCount = Math.Max(0, preview.ImportableSettingsCount - preview.ConflictingSettingsCount);
             var settingsDetail = preview.HasSettingsFile
-                ? $"检测到 {preview.ImportableSettingsCount} 项设置（{newSettingsCount} 项新增，{preview.ConflictingSettingsCount} 项已存在）"
-                : "未找到 settings.json";
+                ? ImportText("import.settings.count", preview.ImportableSettingsCount, newSettingsCount, preview.ConflictingSettingsCount)
+                : ImportText("import.settings.none");
 
             bodyChildren.Add(BuildImportOptionCheckboxRow(
                 slot: "vscode-import-settings-checkbox",
-                label: "导入用户设置（settings.json）",
+                label: ImportText("import.settings"),
                 detail: settingsDetail,
                 isChecked: settingsChecked,
                 disabled: isBusy || !preview.HasSettingsFile || preview.ImportableSettingsCount == 0,
@@ -822,7 +795,7 @@ public sealed partial class Workbench
             {
                 var keysPreview = string.Join(", ", preview.PreviewSettingKeys.Take(6));
                 if (preview.ImportableSettingsCount > 6)
-                    keysPreview += $" 等共 {preview.ImportableSettingsCount} 项";
+                    keysPreview += ImportText("import.settings.total", preview.ImportableSettingsCount);
 
                 var previewNote = new Div
                 {
@@ -831,7 +804,7 @@ public sealed partial class Workbench
                     Children =
                     [
                         Glyph(ArcIcons.SlidersHorizontal, 12),
-                        new Text($"预览键：{keysPreview}") { Class = "wb-ws-trust-note-text wb-truncate" },
+                        new Text(ImportText("import.settings.keys", keysPreview)) { Class = "wb-ws-trust-note-text wb-truncate" },
                     ],
                 };
                 previewNote.Attributes["data-slot"] = "vscode-import-preview-keys";
@@ -840,12 +813,12 @@ public sealed partial class Workbench
 
             // Keybindings toggle row
             var kbDetail = preview.HasKeybindingsFile
-                ? $"检测到 {preview.ImportableKeybindingsCount} 条新快捷键（{preview.DuplicateKeybindingsCount} 条重复项将自动跳过）"
-                : "未找到 keybindings.json";
+                ? ImportText("import.keys.count", preview.ImportableKeybindingsCount, preview.DuplicateKeybindingsCount)
+                : ImportText("import.keys.none");
 
             bodyChildren.Add(BuildImportOptionCheckboxRow(
                 slot: "vscode-import-keybindings-checkbox",
-                label: "导入键盘快捷键（keybindings.json）",
+                label: ImportText("import.keys"),
                 detail: kbDetail,
                 isChecked: keybindingsChecked,
                 disabled: isBusy || !preview.HasKeybindingsFile || preview.ImportableKeybindingsCount == 0,
@@ -855,15 +828,15 @@ public sealed partial class Workbench
             // User snippets toggle row
             int newSnippetsCount = Math.Max(0, preview.ImportableSnippetFilesCount - preview.ExistingSnippetFilesCount);
             var snippetNames = preview.PreviewSnippetFiles is { Count: > 0 }
-                ? $"：{string.Join(", ", preview.PreviewSnippetFiles.Take(4))}{(preview.ImportableSnippetFilesCount > 4 ? " 等" : string.Empty)}"
+                ? $": {string.Join(", ", preview.PreviewSnippetFiles.Take(4))}{(preview.ImportableSnippetFilesCount > 4 ? ImportText("import.snippets.more") : string.Empty)}"
                 : string.Empty;
             var snippetsDetail = preview.ImportableSnippetFilesCount > 0
-                ? $"检测到 {preview.ImportableSnippetFilesCount} 个片段文件（{newSnippetsCount} 个新增，{preview.ExistingSnippetFilesCount} 个已存在）{snippetNames}"
-                : "未找到用户代码片段（snippets/）";
+                ? ImportText("import.snippets.count", preview.ImportableSnippetFilesCount, newSnippetsCount, preview.ExistingSnippetFilesCount, snippetNames)
+                : ImportText("import.snippets.none");
 
             bodyChildren.Add(BuildImportOptionCheckboxRow(
                 slot: "vscode-import-snippets-checkbox",
-                label: "导入用户代码片段（snippets/）",
+                label: ImportText("import.snippets"),
                 detail: snippetsDetail,
                 isChecked: snippetsChecked,
                 disabled: isBusy || preview.ImportableSnippetFilesCount == 0,
@@ -876,10 +849,10 @@ public sealed partial class Workbench
             {
                 bodyChildren.Add(BuildImportOptionCheckboxRow(
                     slot: "vscode-import-overwrite-checkbox",
-                    label: "覆盖当前 AwA.Code 中已存在的同名配置",
+                    label: ImportText("import.overwrite"),
                     detail: overwriteChecked
-                        ? $"将使用 {activeDisplayName} 的内容覆盖已存在的冲突设置/代码片段"
-                        : $"默认保留当前 AwA.Code 已有的 {totalConflicts} 项配置",
+                        ? ImportText("import.overwrite.enabled", activeDisplayName)
+                        : ImportText("import.overwrite.disabled", totalConflicts),
                     isChecked: overwriteChecked,
                     disabled: isBusy || (!settingsChecked && !snippetsChecked),
                     isHighContrast: isHighContrast,
@@ -909,19 +882,18 @@ public sealed partial class Workbench
                 || (keybindingsChecked && preview.HasKeybindingsFile && preview.ImportableKeybindingsCount > 0)
                 || (snippetsChecked && preview.ImportableSnippetFilesCount > 0));
 
-        var cancelLabel = isFirstRun ? "跳过，从零开始" : "取消";
+        var cancelLabel = ImportText(isFirstRun ? "onboarding.skipImport" : "import.cancel");
         var cancelBtn = ActionButton(
             cancelLabel,
             "wb-dialog-button wb-vscode-import-cancel",
             CloseVsCodeImportDialogOnUi,
             new Text(cancelLabel));
         cancelBtn.Attributes["data-slot"] = "vscode-import-cancel";
+        cancelBtn.Disabled = isBusy;
         if (isFirstRun)
             cancelBtn.Attributes["data-first-run-skip"] = "true";
 
-        var confirmLabel = isBusy
-            ? "导入中..."
-            : (isFirstRun ? $"从 {activeDisplayName} 一键导入" : $"从 {activeDisplayName} 导入");
+        var confirmLabel = isBusy ? ImportText("import.inProgress") : ImportText("import.confirm", activeDisplayName);
         var confirmBtn = ActionButton(
             confirmLabel,
             canConfirm ? "wb-dialog-button wb-primary wb-vscode-import-confirm" : "wb-dialog-button wb-vscode-import-confirm",
@@ -932,6 +904,7 @@ public sealed partial class Workbench
             },
             new Text(confirmLabel));
         confirmBtn.Attributes["data-slot"] = "vscode-import-confirm";
+        confirmBtn.Disabled = !canConfirm;
         if (!canConfirm)
         {
             confirmBtn.Attributes["aria-disabled"] = "true";
@@ -944,23 +917,24 @@ public sealed partial class Workbench
             Children = [cancelBtn, confirmBtn],
         };
 
-        var footerChildren = new NodeList();
-        if (isFirstRun)
+        if (embedded)
         {
-            footerChildren.Add(new Text("稍后也可在「文件」菜单或设置齿轮中随时导入")
+            bodyChildren.Add(new Div
             {
-                Class = "wb-import-footer-hint",
+                Class = "wb-first-run-footer wb-first-run-footer-split",
+                Children =
+                [
+                    FirstRunAction("onboarding.back", "first-run-import-back", BackFromFirstRunImportOnUi, primary: false, disabled: isBusy),
+                    footerActions,
+                ],
             });
+            var inline = new Div { Class = "wb-first-run-content wb-first-run-import", Children = bodyChildren };
+            inline.Attributes["data-slot"] = "vscode-import-dialog";
+            inline.Attributes["data-first-run"] = "true";
+            return inline;
         }
-        footerChildren.Add(footerActions);
 
-        bodyChildren.Add(new Div
-        {
-            Class = isFirstRun
-                ? "wb-ws-trust-footer wb-vscode-import-footer wb-import-footer-split"
-                : "wb-ws-trust-footer wb-vscode-import-footer",
-            Children = footerChildren,
-        });
+        bodyChildren.Add(new Div { Class = "wb-ws-trust-footer wb-vscode-import-footer", Children = [footerActions] });
 
         var card = new Div
         {
@@ -1008,10 +982,10 @@ public sealed partial class Workbench
         bool isHighContrast)
     {
         var tags = new List<string>(3);
-        if (source.HasSettingsFile) tags.Add("设置");
-        if (source.HasKeybindingsFile) tags.Add("快捷键");
-        if (source.SnippetFileCount > 0) tags.Add($"片段 {source.SnippetFileCount}");
-        var tagSummary = tags.Count > 0 ? string.Join(" · ", tags) : "配置目录";
+        if (source.HasSettingsFile) tags.Add(ImportText("import.tag.settings"));
+        if (source.HasKeybindingsFile) tags.Add(ImportText("import.tag.shortcuts"));
+        if (source.SnippetFileCount > 0) tags.Add(ImportText("import.tag.snippets", source.SnippetFileCount));
+        var tagSummary = tags.Count > 0 ? string.Join(" · ", tags) : ImportText("import.tag.folder");
 
         Node logoNode;
         if (AppBranding.TryGetEditorLogoImageSource(source.Kind) is { } rasterLogo)

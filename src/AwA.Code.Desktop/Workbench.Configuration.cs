@@ -211,7 +211,8 @@ public sealed partial class Workbench
         extensionConfigSchemaSync = new ExtensionConfigurationSchemaSynchronizer(
             configuration,
             Diagnostics,
-            WindowId.Value);
+            WindowId.Value,
+            extensions.GetManifestLocalization);
 
         keybindingsWatcher = new ProfileKeybindingsWatcher(
             ProfileDirectory,

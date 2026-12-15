@@ -69,7 +69,26 @@ internal static class ExtensionIconResolver
         };
     }
 
-    internal static SvgDocument ResolveActivityContainerIcon(ExtensionViewContainerContribution container)
+    internal static Node BuildActivityContainerIcon(ExtensionViewContainerContribution container, string? entryDirectory, bool isLight)
+    {
+        const int size = 22;
+        var icon = (isLight ? container.IconLight : container.IconDark) ?? container.IconPath;
+        if (!string.IsNullOrEmpty(icon))
+        {
+            if (icon.StartsWith("$(", StringComparison.Ordinal) && icon.EndsWith(')'))
+                return BuildThemeIconGlyph(icon, size, inheritColor: true);
+
+            if (entryDirectory is not null && ExtensionVisualAssets.GetPackageIcon(entryDirectory, icon) is { } asset)
+            {
+                if (asset.SvgDoc is { } svg)
+                    return Workbench.Glyph(svg, size);
+                return ExtensionVisualAssets.BuildIconNode(asset, size);
+            }
+        }
+        return Workbench.Glyph(ResolveActivityContainerIcon(container), size);
+    }
+
+    private static SvgDocument ResolveActivityContainerIcon(ExtensionViewContainerContribution container)
     {
         var id = container.Id ?? string.Empty;
         var title = container.Title ?? string.Empty;
@@ -785,7 +804,8 @@ internal sealed record ResolvedExtensionViewDescriptor(
     string Location,
     string Title,
     string? ExtensionId,
-    ExtensionTreeViewRegistration? LiveRegistration);
+    ExtensionTreeViewRegistration? LiveRegistration,
+    ExtensionViewKind Kind = ExtensionViewKind.Tree);
 
 /// <summary>
 /// Collapsible VS Code Explorer accordion section hosting an extension-contributed <see cref="ExtensionTreeView"/>
@@ -882,17 +902,26 @@ internal sealed class ExplorerExtensionViewAccordion(
         var sectionChildren = new NodeList { header };
         if (isExpanded)
         {
-            var treeWrap = new Div
+            var viewBody = new Div
             {
-                Class = "wb-outline-tree wb-ext-view-body",
-                Children = [new ExtensionTreeView(owner, descriptor.ViewId) { Key = "tree:" + descriptor.ViewId }],
+                Class = descriptor.Kind == ExtensionViewKind.Webview
+                    ? "wb-ext-webview-body"
+                    : "wb-outline-tree wb-ext-view-body",
+                Children = [descriptor.Kind switch
+                {
+                    ExtensionViewKind.Webview => new Workbench.SidebarWebview(owner, descriptor) { Key = "webview:" + descriptor.ViewId },
+                    ExtensionViewKind.Tree => new ExtensionTreeView(owner, descriptor.ViewId) { Key = "tree:" + descriptor.ViewId },
+                    _ => new Text("暂不支持此视图类型"),
+                }],
             };
-            sectionChildren.Add(treeWrap);
+            sectionChildren.Add(viewBody);
         }
 
         var section = new Div
         {
-            Class = "wb-outline-section wb-ext-view-section",
+            Class = isExpanded && descriptor.Kind == ExtensionViewKind.Webview
+                ? "wb-outline-section wb-ext-view-section wb-ext-webview-expanded"
+                : "wb-outline-section wb-ext-view-section",
             Children = sectionChildren,
         };
         section.Attributes["data-slot"] = "explorer-ext-view-section";

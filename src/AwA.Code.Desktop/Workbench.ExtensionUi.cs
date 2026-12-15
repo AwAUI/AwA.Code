@@ -374,7 +374,7 @@ public sealed partial class Workbench
             for (int j = 0; j < views.Count; j++)
             {
                 var view = views[j];
-                if (!string.Equals(view.Location, "explorer", StringComparison.OrdinalIgnoreCase) ||
+                if (view.Kind != ExtensionViewKind.Tree || !string.Equals(view.Location, "explorer", StringComparison.OrdinalIgnoreCase) ||
                     string.IsNullOrWhiteSpace(view.Id))
                     continue;
 
@@ -530,10 +530,14 @@ public sealed partial class Workbench
 
     // ---- Explorer Extension Accordions & Custom Activity Bar Containers ----
 
-    internal IReadOnlyList<ExtensionViewContainerContribution> GetContributedActivityBarContainersOnUi()
+    internal IReadOnlyList<ExtensionViewContainerContribution> GetContributedActivityBarContainersOnUi() =>
+        GetContributedContainersOnUi("activitybar");
+
+    private IReadOnlyList<ExtensionViewContainerContribution> GetContributedContainersOnUi(string location)
     {
         var catalog = extensionCatalog.Value;
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        ContextKeySnapshot? whenContext = null;
         var result = new List<ExtensionViewContainerContribution>();
 
         for (int i = 0; i < catalog.Extensions.Count; i++)
@@ -546,7 +550,7 @@ public sealed partial class Workbench
             for (int j = 0; j < containers.Count; j++)
             {
                 var c = containers[j];
-                if (!string.Equals(c.Location, "activitybar", StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(c.Location, location, StringComparison.OrdinalIgnoreCase) || !ViewMatchesOnUi(c.When, ref whenContext))
                     continue;
                 if (string.IsNullOrWhiteSpace(c.Id) || !seen.Add(c.Id))
                     continue;
@@ -567,6 +571,7 @@ public sealed partial class Workbench
 
         var knownNonExplorerViewIds = new HashSet<string>(StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        ContextKeySnapshot? whenContext = null;
         var result = new List<ResolvedExtensionViewDescriptor>();
 
         for (int i = 0; i < catalog.Extensions.Count; i++)
@@ -579,7 +584,7 @@ public sealed partial class Workbench
             for (int j = 0; j < views.Count; j++)
             {
                 var v = views[j];
-                if (string.IsNullOrWhiteSpace(v.Id))
+                if (string.IsNullOrWhiteSpace(v.Id) || !ViewMatchesOnUi(v.When, ref whenContext))
                     continue;
 
                 if (string.Equals(v.Location, "explorer", StringComparison.OrdinalIgnoreCase))
@@ -588,7 +593,7 @@ public sealed partial class Workbench
                         continue;
                     liveById.TryGetValue(v.Id, out var liveReg);
                     var title = !string.IsNullOrWhiteSpace(liveReg?.Title) ? liveReg!.Title! : v.Name;
-                    result.Add(new ResolvedExtensionViewDescriptor(v.Id, "explorer", title, ext.ExtensionId, liveReg));
+                    result.Add(new ResolvedExtensionViewDescriptor(v.Id, "explorer", title, ext.ExtensionId, liveReg, v.Kind));
                 }
                 else
                 {
@@ -623,6 +628,7 @@ public sealed partial class Workbench
             liveById[liveViews[i].TreeViewId] = liveViews[i];
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        ContextKeySnapshot? whenContext = null;
         var result = new List<ResolvedExtensionViewDescriptor>();
 
         for (int i = 0; i < catalog.Extensions.Count; i++)
@@ -635,13 +641,13 @@ public sealed partial class Workbench
             for (int j = 0; j < views.Count; j++)
             {
                 var v = views[j];
-                if (!string.Equals(v.Location, containerId, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(v.Location, containerId, StringComparison.OrdinalIgnoreCase) || !ViewMatchesOnUi(v.When, ref whenContext))
                     continue;
                 if (string.IsNullOrWhiteSpace(v.Id) || !seen.Add(v.Id))
                     continue;
                 liveById.TryGetValue(v.Id, out var liveReg);
                 var title = !string.IsNullOrWhiteSpace(liveReg?.Title) ? liveReg!.Title! : v.Name;
-                result.Add(new ResolvedExtensionViewDescriptor(v.Id, containerId, title, ext.ExtensionId, liveReg));
+                result.Add(new ResolvedExtensionViewDescriptor(v.Id, containerId, title, ext.ExtensionId, liveReg, v.Kind));
             }
         }
 
@@ -677,8 +683,9 @@ public sealed partial class Workbench
                     badgeTotal += bv;
             }
 
-            var iconDoc = ExtensionIconResolver.ResolveActivityContainerIcon(container);
-            var btnChildren = new NodeList { Glyph(iconDoc, 22) };
+            var entryDirectory = container.ExtensionId is { } extensionId
+                ? extensionCatalog.Value.FindExtension(extensionId)?.EntryDirectory : null;
+            var btnChildren = new NodeList { ExtensionIconResolver.BuildActivityContainerIcon(container, entryDirectory, IsLightColorThemeOnUi) };
             if (badgeTotal > 0)
             {
                 var badgeText = badgeTotal > 99 ? "99+" : badgeTotal.ToString(CultureInfo.InvariantCulture);

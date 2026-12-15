@@ -5,6 +5,7 @@ using System.Text.Json;
 using AwA.Arc;
 using AwA.Arc.Tests;
 using AwA.Code.Core.Commands;
+using AwA.Code.Core.Localization;
 using AwA.Code.Core.Updates;
 using AwA.Code.Desktop;
 using AwA.Code.Desktop.LanguageFeatures;
@@ -20,6 +21,92 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private readonly DirectoryInfo tempRoot = Directory.CreateTempSubdirectory("awacode-p10-modern-");
+
+    [Fact]
+    public Task Overlays_AlwaysMountInTheWorkbenchPortal_SoOpeningAWebviewCannotReparentThem() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            // The portal host used to be chosen by webview count, so the first webview opening (or the
+            // last closing) moved open overlays between parents and remounted them, dropping typed input.
+            var (profileDir, wsDir) = CreateWorkspace("overlay-portal");
+            using var host = new ArcTestHost(1360, 840);
+            var shell = CreateWorkbench(profileDir, wsDir);
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+
+            shell.OpenCommandPaletteOnUi();
+            await ui.DrainUiAsync(host, shell);
+            host.TypeText("Configure");
+            host.Frame();
+            var search = host.FindBySlot("command-palette-search")!;
+
+            static bool InPortal(AwAUI.UI.Element element)
+            {
+                for (var e = element.Parent; e is not null; e = e.Parent)
+                    if (e.Tag == AwAUI.UI.OverlayRoot.LayerTag) return true;
+                return false;
+            }
+            Assert.True(InPortal(search), "Without any webview, overlays must already live in the stable portal.");
+
+            // An unrelated re-render keeps the very same mounted element (no remount).
+            shell.SetTransientPreviewColorThemeOnUi("Default Light Modern");
+            await ui.DrainUiAsync(host, shell);
+            Assert.Same(search, host.FindBySlot("command-palette-search"));
+        });
+
+    [Fact]
+    public Task DisplayLanguage_ExplorerSettingsAndPaletteShareLocale_AndSelectionAppliesOnNextLaunch() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (profileDir, wsDir) = CreateWorkspace("display-language");
+            UiLocalePreferenceStore.Write(profileDir, "en");
+            WriteFile(wsDir, "sample.txt", "example");
+            using (var host = new ArcTestHost(1360, 840))
+            {
+                var shell = CreateWorkbench(profileDir, wsDir, displayLocale: null);
+                host.Mount(shell);
+                await ui.DrainUiAsync(host, shell);
+
+                Assert.Equal("en", shell.DisplayLocale.EffectiveLanguage);
+                Assert.Equal("New File", host.FindBySlot("explorer-new-file")!.GetAttribute("aria-label"));
+                Assert.Contains("Editor font size in pixels.", shell.GetVisibleSettings("font size")
+                    .Single(item => item.Key == "editor.fontSize").Description, StringComparison.Ordinal);
+                shell.OpenCommandPaletteOnUi();
+                await ui.DrainUiAsync(host, shell);
+                var configure = Assert.Single(host.FindAll(e => e.GetAttribute("data-command-id") == Workbench.ConfigureLocaleCommand));
+                Assert.Contains("Configure Display Language", CollectText(configure), StringComparison.Ordinal);
+                host.Click(configure);
+                await ui.WaitUntilAsync(host, () => host.FindAllBySlot("quickpick-item").Count == 3);
+                host.KeyDown(host.Focused, PhysicalKey.Escape);
+                await ui.WaitUntilAsync(host, () => host.FindBySlot("quickpick") is null);
+                Assert.Equal("en", UiLocalePreferenceStore.Read(profileDir).Selection);
+
+                shell.OpenSettingsOnUi();
+                await ui.DrainUiAsync(host, shell);
+                Assert.Equal("Settings", host.FindBySlot("settings-modal")!.GetAttribute("aria-label"));
+                host.Click(Assert.Single(host.FindAllBySlot("settings-display-language")));
+                await ui.WaitUntilAsync(host, () => host.FindAllBySlot("quickpick-item").Count == 3);
+                host.Click(Assert.Single(host.FindAll(e => e.GetAttribute("data-slot") == "quickpick-item" && e.GetAttribute("data-handle") == "2")));
+                await ui.WaitUntilAsync(host, () => UiLocalePreferenceStore.Read(profileDir).Selection == "zh-CN");
+                Assert.Equal("en", shell.DisplayLocale.EffectiveLanguage);
+                Assert.Equal("Settings", host.FindBySlot("settings-modal")!.GetAttribute("aria-label"));
+            }
+
+            using (var host = new ArcTestHost(1360, 840))
+            {
+                var shell = CreateWorkbench(profileDir, wsDir, displayLocale: null);
+                host.Mount(shell);
+                await ui.DrainUiAsync(host, shell);
+                Assert.Equal("zh-CN", shell.DisplayLocale.EffectiveLanguage);
+                Assert.Equal("新建文件", host.FindBySlot("explorer-new-file")!.GetAttribute("aria-label"));
+                shell.OpenCommandPaletteOnUi();
+                await ui.DrainUiAsync(host, shell);
+                host.TypeText("Configure Display Language");
+                host.Frame();
+                var configure = Assert.Single(host.FindAll(e => e.GetAttribute("data-command-id") == Workbench.ConfigureLocaleCommand));
+                Assert.Contains("配置显示语言", CollectText(configure), StringComparison.Ordinal);
+            }
+        });
 
     [Fact]
     public Task ManageGearMenu_ToggleSubmenusPersistThemeAndDensity_EscapeDismissAndOpenSettingsModal() =>
@@ -693,12 +780,14 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
         string workspaceDir,
         string? initialPath = null,
         string? initialSidebarView = null,
-        AppUpdateService? updateService = null)
+        AppUpdateService? updateService = null,
+        string? displayLocale = "zh-CN")
     {
         return new Workbench(new WorkbenchOptions
         {
             InitialPath = initialPath ?? workspaceDir,
             ProfileDirectory = profileDir,
+            DisplayLocaleOverride = displayLocale,
             InitialSidebarView = initialSidebarView,
             DisableExtensionHost = true,
             IsWorkspaceTrusted = true,
