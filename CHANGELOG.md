@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.1.4] - 2026-12-16
+
+### Changed
+
+- **First-run setup:** The welcome screen now assembles the AwA Code logo from animated particles. The animation reuses a bounded drawing buffer, releases its resources when setup closes, and displays a still logo when motion is reduced or turned off.
+- **Display language:** More workbench labels and messages now follow your language preference, including those in the Git graph, terminal, keyboard shortcuts editor, notifications, and file previews.
+- **Explorer:** Drag section headers to reorder views in the Explorer sidebar.
+
+### Fixed
+
+- Workspace trust changes now reach running extension hosts, so extensions see the updated trust state without a restart.
+- Extension host diagnostic buffers are now bounded to limit memory growth during long sessions.
+
 ## [v0.1.3] - 2026-12-16
 
 ### Added
