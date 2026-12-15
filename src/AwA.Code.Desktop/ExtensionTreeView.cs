@@ -612,7 +612,7 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
                 Children =
                 [
                     Workbench.Glyph(ArcIcons.LoaderCircle, 12),
-                    new Text("正在加载视图…"),
+                    new Text(owner.L("extensionHost.loadingView")),
                 ],
             };
             loadingNode.Attributes["data-slot"] = "ext-tree-loading";
@@ -621,8 +621,8 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
         else if (rootItems is null || rootItems.Count == 0)
         {
             var hintText = !hostStatus.IsRunning
-                ? "等待扩展宿主启动…"
-                : loadedRoot ? "暂无可显示的项目。" : "正在连接扩展视图…";
+                ? owner.L("extensionHost.waiting")
+                : loadedRoot ? owner.L("extensionHost.noItems") : owner.L("extensionHost.connecting");
             var emptyNode = new Text(hintText) { Class = "wb-hint wb-ext-tree-empty" };
             emptyNode.Attributes["data-slot"] = "ext-tree-empty";
             bodyChildren.Add(emptyNode);
@@ -678,7 +678,9 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
                     Children = [chevron],
                 };
                 toggleBtn.Attributes["type"] = "button";
-                toggleBtn.Attributes["aria-label"] = isExpanded ? $"折叠 {item.Label}" : $"展开 {item.Label}";
+                toggleBtn.Attributes["aria-label"] = isExpanded
+                    ? owner.L("extensionView.collapse", item.Label)
+                    : owner.L("extensionView.expand", item.Label);
                 toggleBtn.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
                 toggleBtn.Attributes["data-slot"] = "ext-tree-chevron";
                 toggleBtn.Attributes["data-item-handle"] = item.Handle;
@@ -748,7 +750,7 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
                     Children =
                     [
                         Workbench.Glyph(ArcIcons.LoaderCircle, 11),
-                        new Text("加载中…"),
+                        new Text(owner.L("extensionHost.loadingShort")),
                     ],
                 };
                 rows.Add(childLoading);
@@ -814,16 +816,19 @@ internal sealed record ResolvedExtensionViewDescriptor(
 internal sealed class ExplorerExtensionViewAccordion(
     Workbench owner,
     ResolvedExtensionViewDescriptor descriptor,
-    bool defaultExpanded = false) : Component
+    bool defaultExpanded = false,
+    bool enableDrag = false) : Component
 {
     private Workbench owner = owner;
     private ResolvedExtensionViewDescriptor descriptor = descriptor;
     private bool defaultExpanded = defaultExpanded;
+    private bool enableDrag = enableDrag;
 
     protected override bool CanAdoptProps(Component other) =>
         other is ExplorerExtensionViewAccordion a &&
         ReferenceEquals(owner, a.owner) &&
-        string.Equals(descriptor.ViewId, a.descriptor.ViewId, StringComparison.Ordinal);
+        string.Equals(descriptor.ViewId, a.descriptor.ViewId, StringComparison.Ordinal) &&
+        enableDrag == a.enableDrag;
 
     protected override void AdoptProps(Component other)
     {
@@ -831,12 +836,17 @@ internal sealed class ExplorerExtensionViewAccordion(
         owner = next.owner;
         descriptor = next.descriptor;
         defaultExpanded = next.defaultExpanded;
+        enableDrag = next.enableDrag;
     }
 
     protected override Node Build()
     {
         bool isExpanded = owner.IsExtensionViewExpandedOnUi(descriptor.ViewId, defaultExpanded);
         var motionLevel = ArcThemeManager.MotionLevel;
+        string sectionViewId = Workbench.ExplorerExtensionViewIdPrefix + descriptor.ViewId;
+        bool isDragSource = enableDrag && owner.IsExplorerViewDragSourceOnUi(sectionViewId);
+        bool dropBefore = enableDrag && owner.TryGetExplorerViewDropTargetOnUi(sectionViewId, out bool dropAfter) && !dropAfter;
+        bool dropAfterTarget = enableDrag && owner.TryGetExplorerViewDropTargetOnUi(sectionViewId, out bool after) && after;
 
         var chevron = new Svg(ArcIcons.ChevronRight)
         {
@@ -862,20 +872,42 @@ internal sealed class ExplorerExtensionViewAccordion(
 
         var toggleBtn = new Button
         {
-            Class = "wb-button wb-folder wb-outline-toggle",
+            Class = "wb-button wb-folder wb-outline-toggle" +
+                (enableDrag ? " wb-explorer-view-drag-handle" : string.Empty),
             Style = "flex:1;min-width:0;height:22px;padding-left:4px;gap:3px;font-size:11px;font-weight:600;",
-            OnClick = _ => owner.ToggleExtensionViewExpandedOnUi(descriptor.ViewId, defaultExpanded),
+            OnClick = _ =>
+            {
+                if (enableDrag)
+                {
+                    owner.HandleExplorerViewHeaderClickOnUi(
+                        sectionViewId,
+                        () => owner.ToggleExtensionViewExpandedOnUi(descriptor.ViewId, defaultExpanded));
+                }
+                else
+                {
+                    owner.ToggleExtensionViewExpandedOnUi(descriptor.ViewId, defaultExpanded);
+                }
+            },
+            OnPointerDown = enableDrag ? e => owner.StartExplorerViewDragOnUi(sectionViewId, e) : null,
+            OnPointerMove = enableDrag ? owner.MoveExplorerViewDragOnUi : null,
+            OnPointerUp = enableDrag ? e => owner.EndExplorerViewDragOnUi(e, cancel: false) : null,
+            OnPointerCancel = enableDrag ? e => owner.EndExplorerViewDragOnUi(e, cancel: true) : null,
             Children = headerChildren,
         };
         toggleBtn.Attributes["type"] = "button";
-        toggleBtn.Attributes["title"] = isExpanded ? $"折叠 {descriptor.Title}" : $"展开 {descriptor.Title}";
+        toggleBtn.Attributes["title"] = isExpanded
+            ? owner.L("extensionView.collapse", descriptor.Title)
+            : owner.L("extensionView.expand", descriptor.Title);
         toggleBtn.Attributes["aria-label"] = descriptor.Title;
         toggleBtn.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
+        toggleBtn.Attributes["aria-grabbed"] = isDragSource ? "true" : "false";
         toggleBtn.Attributes["data-slot"] = "explorer-ext-view-header";
         toggleBtn.Attributes["data-view-id"] = descriptor.ViewId;
+        if (enableDrag)
+            toggleBtn.Attributes["data-explorer-view-drag-handle"] = "true";
 
         var refreshBtn = Workbench.ActionButton(
-            $"刷新 {descriptor.Title}",
+            owner.L("extensionView.refresh", descriptor.Title),
             "wb-tool",
             () => owner.TriggerRefreshExtensionTreeViewFromUi(descriptor.ViewId),
             Workbench.Glyph(ArcIcons.RefreshCw, 13));
@@ -892,7 +924,7 @@ internal sealed class ExplorerExtensionViewAccordion(
                 new Tooltip
                 {
                     Key = "refresh:" + descriptor.ViewId,
-                    Content = $"刷新 {descriptor.Title}",
+                    Content = owner.L("extensionView.refresh", descriptor.Title),
                     Side = Side.Bottom,
                     Children = [refreshBtn],
                 },
@@ -911,21 +943,38 @@ internal sealed class ExplorerExtensionViewAccordion(
                 {
                     ExtensionViewKind.Webview => new Workbench.SidebarWebview(owner, descriptor) { Key = "webview:" + descriptor.ViewId },
                     ExtensionViewKind.Tree => new ExtensionTreeView(owner, descriptor.ViewId) { Key = "tree:" + descriptor.ViewId },
-                    _ => new Text("暂不支持此视图类型"),
+                    _ => new Text(owner.L("extensionHost.unsupportedView")),
                 }],
             };
             sectionChildren.Add(viewBody);
         }
 
+        if (Workbench.BuildExplorerViewDropOverlayOnUi(dropBefore, dropAfterTarget) is { } dropOverlay)
+            sectionChildren.Add(dropOverlay);
+
         var section = new Div
         {
-            Class = isExpanded && descriptor.Kind == ExtensionViewKind.Webview
-                ? "wb-outline-section wb-ext-view-section wb-ext-webview-expanded"
-                : "wb-outline-section wb-ext-view-section",
+            Class = BuildSectionClass(),
             Children = sectionChildren,
         };
         section.Attributes["data-slot"] = "explorer-ext-view-section";
         section.Attributes["data-view-id"] = descriptor.ViewId;
+        section.Attributes["data-explorer-view-id"] = sectionViewId;
+        section.Attributes["data-drag-source"] = isDragSource ? "true" : "false";
         return section;
+
+        string BuildSectionClass()
+        {
+            string className = isExpanded && descriptor.Kind == ExtensionViewKind.Webview
+                ? "wb-outline-section wb-ext-view-section wb-ext-webview-expanded wb-explorer-view-section"
+                : "wb-outline-section wb-ext-view-section wb-explorer-view-section";
+            if (isDragSource)
+                className += " wb-explorer-view-drag-source";
+            if (dropBefore)
+                className += " wb-explorer-view-drop-before";
+            else if (dropAfterTarget)
+                className += " wb-explorer-view-drop-after";
+            return className;
+        }
     }
 }

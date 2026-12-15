@@ -121,8 +121,9 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
     public int ViewGeneration { get; private set; }
     public bool IsFocused => isFocused;
     public readonly State<bool> Focused = new(false);
-    public readonly State<string> Cursor = new("行 1，列 1");
+    public readonly State<string> Cursor = new("Ln 1, Col 1");
     public readonly State<int> CursorLine = new(1);
+    public readonly State<int> CursorColumn = new(1);
     public readonly State<EditorResolvedSettings> Settings = new(EditorResolvedSettings.Default);
     public string Language => Session.Buffer.LanguageId;
     public bool IsReadOnly => !Session.IsDisposed && (Session.Buffer.IsReadOnly || View?.IsReadOnly == true);
@@ -184,7 +185,9 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
                     captured.Add(ToExtensionSelection(live[i]));
                 selections = captured;
                 var primary = captured[0];
-                Cursor.Value = $"行 {primary.PositionLineNumber}，列 {primary.PositionColumn}";
+                CursorLine.Value = primary.PositionLineNumber;
+                CursorColumn.Value = primary.PositionColumn;
+                Cursor.Value = $"Ln {primary.PositionLineNumber}, Col {primary.PositionColumn}";
                 if (CursorLine.Peek() != primary.PositionLineNumber)
                     CursorLine.Value = primary.PositionLineNumber;
             }
@@ -262,7 +265,9 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
 
         selections = clamped;
         var primary = clamped[0];
-        Cursor.Value = $"行 {primary.PositionLineNumber}，列 {primary.PositionColumn}";
+        CursorLine.Value = primary.PositionLineNumber;
+        CursorColumn.Value = primary.PositionColumn;
+        Cursor.Value = $"Ln {primary.PositionLineNumber}, Col {primary.PositionColumn}";
         if (CursorLine.Peek() != primary.PositionLineNumber)
             CursorLine.Value = primary.PositionLineNumber;
 
@@ -362,7 +367,9 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
             list.Add(ToExtensionSelection(live[i]));
         selections = list;
         var primary = list[0];
-        Cursor.Value = $"行 {primary.PositionLineNumber}，列 {primary.PositionColumn}";
+        CursorLine.Value = primary.PositionLineNumber;
+        CursorColumn.Value = primary.PositionColumn;
+        Cursor.Value = $"Ln {primary.PositionLineNumber}, Col {primary.PositionColumn}";
         if (CursorLine.Peek() != primary.PositionLineNumber)
             CursorLine.Value = primary.PositionLineNumber;
     }
@@ -785,7 +792,9 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
                 },
                 OnCursorPositionChanged = e =>
                 {
-                    tab.Cursor.Value = $"行 {e.Position.LineNumber}，列 {e.Position.Column}";
+                    tab.CursorLine.Value = e.Position.LineNumber;
+                    tab.CursorColumn.Value = e.Position.Column;
+                    tab.Cursor.Value = $"Ln {e.Position.LineNumber}, Col {e.Position.Column}";
                     if (tab.CursorLine.Peek() != e.Position.LineNumber)
                         tab.CursorLine.Value = e.Position.LineNumber;
                     ResolveOwnerWorkbench()?.OnEditorCursorLineChangedForGitBlameOnUi(tab, e.Position.LineNumber);
@@ -1031,7 +1040,8 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
     }
 }
 
-internal sealed class CursorLabel(EditorTab tab) : Component
+internal sealed class CursorLabel(Workbench owner, EditorTab tab) : Component
 {
-    protected override Node Build() => new AwAUI.UI.Text(tab.Cursor.Value);
+    protected override Node Build() =>
+        new AwAUI.UI.Text(owner.L("status.lineColumn", tab.CursorLine.Value, tab.CursorColumn.Value));
 }

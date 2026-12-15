@@ -459,6 +459,95 @@ public sealed class WorkbenchSettingsAndExplorerTests : IDisposable
         });
 
     [Fact]
+    public Task ExplorerAccordionViews_DragHeadersToReorder_AndClickStillTogglesSection() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (profileDir, wsDir) = CreateWorkspace("explorer-view-drag");
+            WriteFile(wsDir, "Program.cs", "class Program {}\n");
+
+            using var host = new ArcTestHost(1360, 840);
+            var shell = CreateWorkbench(profileDir, wsDir, isTrusted: true, initialSidebarView: "files");
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+
+            var outlineSection = Assert.Single(host.FindAllBySlot("outline-section"));
+            var timelineSection = Assert.Single(host.FindAllBySlot("timeline-section"));
+            Assert.True(outlineSection.GetBoundingClientRect().Y < timelineSection.GetBoundingClientRect().Y);
+            bool outlineExpandedBeforeDrag = shell.IsOutlineSectionExpanded;
+            bool timelineExpandedBeforeDrag = shell.IsTimelineSectionExpanded;
+
+            var outlineHeader = Assert.Single(host.FindAllBySlot("outline-header"));
+            var timelineRect = timelineSection.GetBoundingClientRect();
+            var dropPoint = new Point(timelineRect.Center.X, timelineRect.Y + timelineRect.Height * 0.75f);
+
+            host.PointerDown(outlineHeader.GetBoundingClientRect().Center);
+            host.PointerMove(dropPoint);
+            await ui.DrainUiAsync(host, shell);
+            Assert.Contains(
+                "wb-explorer-view-drop-after",
+                Assert.Single(host.FindAllBySlot("timeline-section")).Classes);
+            Assert.Contains(
+                "wb-explorer-view-drop-overlay-after",
+                Assert.Single(host.FindAll(e => e.Classes.Contains("wb-explorer-view-drop-overlay"))).Classes);
+            host.PointerUp(dropPoint);
+            await ui.DrainUiAsync(host, shell);
+
+            var reorderedSections = host.FindAll(e =>
+                e.GetAttribute("data-slot") is "outline-section" or "timeline-section");
+            Assert.Equal(2, reorderedSections.Count);
+            Assert.Equal("timeline-section", reorderedSections[0].GetAttribute("data-slot"));
+            Assert.Equal("outline-section", reorderedSections[1].GetAttribute("data-slot"));
+            Assert.Equal(outlineExpandedBeforeDrag, shell.IsOutlineSectionExpanded);
+            Assert.Equal(timelineExpandedBeforeDrag, shell.IsTimelineSectionExpanded);
+
+            // Moving back above Timeline must use the upper-half insertion target.
+            var movedOutlineHeader = Assert.Single(host.FindAllBySlot("outline-header"));
+            var movedTimelineRect = Assert.Single(host.FindAllBySlot("timeline-section")).GetBoundingClientRect();
+            var beforePoint = new Point(
+                movedTimelineRect.Center.X,
+                movedTimelineRect.Y + movedTimelineRect.Height * 0.25f);
+            host.PointerDown(movedOutlineHeader.GetBoundingClientRect().Center);
+            host.PointerMove(beforePoint);
+            await ui.DrainUiAsync(host, shell);
+            Assert.Contains(
+                "wb-explorer-view-drop-before",
+                Assert.Single(host.FindAllBySlot("timeline-section")).Classes);
+            Assert.Contains(
+                "wb-explorer-view-drop-overlay-before",
+                Assert.Single(host.FindAll(e => e.Classes.Contains("wb-explorer-view-drop-overlay"))).Classes);
+            host.PointerUp(beforePoint);
+            await ui.DrainUiAsync(host, shell);
+
+            var restoredSections = host.FindAll(e =>
+                e.GetAttribute("data-slot") is "outline-section" or "timeline-section");
+            Assert.Equal("outline-section", restoredSections[0].GetAttribute("data-slot"));
+            Assert.Equal("timeline-section", restoredSections[1].GetAttribute("data-slot"));
+            Assert.Equal(outlineExpandedBeforeDrag, shell.IsOutlineSectionExpanded);
+            Assert.Equal(timelineExpandedBeforeDrag, shell.IsTimelineSectionExpanded);
+
+            // Dropping outside the Explorer view stack cancels the move and must not toggle the source section.
+            var cancelHeader = Assert.Single(host.FindAllBySlot("outline-header"));
+            var outsidePoint = new Point(700, 300);
+            host.PointerDown(cancelHeader.GetBoundingClientRect().Center);
+            host.PointerMove(outsidePoint);
+            host.PointerUp(outsidePoint);
+            await ui.DrainUiAsync(host, shell);
+            Assert.Equal(outlineExpandedBeforeDrag, shell.IsOutlineSectionExpanded);
+            var afterCancelSections = host.FindAll(e =>
+                e.GetAttribute("data-slot") is "outline-section" or "timeline-section");
+            Assert.Equal("outline-section", afterCancelSections[0].GetAttribute("data-slot"));
+            Assert.Equal("timeline-section", afterCancelSections[1].GetAttribute("data-slot"));
+
+            host.Click(Assert.Single(host.FindAllBySlot("outline-header")));
+            await ui.DrainUiAsync(host, shell);
+            Assert.NotEqual(outlineExpandedBeforeDrag, shell.IsOutlineSectionExpanded);
+            Assert.Empty(host.Diagnostics);
+
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
+    [Fact]
     public Task FormatTabBeforeSaveIfEnabledAsync_HonorsConfig_AppliesLspFormatting_AndNeverBlocksOnNoServerOrTimeout() =>
         RunOnSingleUiThreadAsync(async ui =>
         {

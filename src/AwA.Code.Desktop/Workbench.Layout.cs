@@ -525,20 +525,6 @@ public sealed partial class Workbench
         {
             leftBrandChildren.Add(BuildMacTrafficLightsOnUi());
         }
-        if (AppBranding.LogoImageSource is { } titleLogoSource)
-        {
-            var titleLogo = new Image
-            {
-                Source = titleLogoSource,
-                Alt = "AwA.Code",
-                Width = 18,
-                Height = 18,
-                Class = "wb-title-logo",
-            };
-            titleLogo.Attributes["data-slot"] = "titlebar-brand-logo";
-            leftBrandChildren.Add(titleLogo);
-        }
-        leftBrandChildren.Add(new Text("AwA.Code") { Class = "wb-title-brand" });
         if (BuildTopMenuBarOnUi() is { } topMenuBar)
             leftBrandChildren.Add(topMenuBar);
 
@@ -1180,7 +1166,9 @@ public sealed partial class Workbench
         _ = appearanceRevision.Value;
         var tab = group.Selected.Value;
         var caption = comparison.Value is { } diff && diff.Tab == tab ? (diff.Conflict ? "磁盘 ↔ 当前" : "已保存 ↔ 当前") : "";
-        bool showBreadcrumbs = CurrentBreadcrumbsEnabled;
+        bool showBreadcrumbs = CurrentBreadcrumbsEnabled &&
+            !(tab is not null && TryGetNonTextTabPayloadOnUi(tab, out var payload) &&
+              payload.Value is ExtensionWebview { CustomResource: not null });
         var showTabs = CurrentShowTabs;
         var inPlacePreview = GetInPlaceMarkdownPreviewOnUi(tab);
         bool hideTabStrip = string.Equals(showTabs, "none", StringComparison.OrdinalIgnoreCase);
@@ -1204,7 +1192,7 @@ public sealed partial class Workbench
         ] };
     }
 
-    private static string FormatStatusBarLanguage(string? languageId) => languageId switch
+    private string FormatStatusBarLanguage(string? languageId) => languageId switch
     {
         "csharp" => "C#",
         "typescript" => "TypeScript",
@@ -1220,11 +1208,11 @@ public sealed partial class Workbench
         "css" => "CSS",
         "html" => "HTML",
         "xml" => "XML",
-        "plaintext" => "纯文本",
+        "plaintext" => L("status.plainText"),
         var lang => LanguageRegistry.GetDisplayName(lang),
     };
 
-    private static string FormatStatusBarIndentation(EditorTab? tab)
+    private string FormatStatusBarIndentation(EditorTab? tab)
     {
         if (tab is null)
             return "";
@@ -1240,8 +1228,8 @@ public sealed partial class Workbench
                 size = detectedTabSize;
         }
         return insertSpaces
-            ? string.Create(CultureInfo.InvariantCulture, $"空格: {size}")
-            : string.Create(CultureInfo.InvariantCulture, $"制表符大小: {size}");
+            ? L("status.spaces", size)
+            : L("status.tabSize", size);
     }
 
     private Node Status(EditorTab? tab)
@@ -1276,7 +1264,7 @@ public sealed partial class Workbench
                 "wb-changes wb-status-item",
                 OpenSourceControlSidebarFromCommandOnUi,
                 Glyph(ArcIcons.GitCompareArrows, 13),
-                new Text($"{dirtyCount} 项更改"));
+                new Text(L("status.changes", dirtyCount)));
             unsavedBtn.Attributes["data-slot"] = "status-unsaved-changes";
             statusChildren.Add(unsavedBtn);
         }
@@ -1284,11 +1272,11 @@ public sealed partial class Workbench
         if (extensionBusy.Value || hasExtensionHostError)
         {
             var extStatusBtn = ActionButton(
-                hasExtensionHostError ? $"扩展宿主异常：{host.ErrorMessage}" : "正在加载扩展…",
+                hasExtensionHostError ? L("extensionHost.errorWithReason", host.ErrorMessage) : L("extensionHost.loading"),
                 hasExtensionHostError ? "wb-changes wb-status-item wb-status-ext-error" : "wb-changes wb-status-item",
                 () => DispatchUiCommand("workbench.view.extensions", CommandOrigin.Toolbar),
                 Glyph(hasExtensionHostError ? ArcIcons.TriangleAlert : ArcIcons.LoaderCircle, 13),
-                new Text(hasExtensionHostError ? "扩展宿主异常" : "正在加载扩展…"));
+                new Text(hasExtensionHostError ? L("extensionHost.error") : L("extensionHost.loading")));
             extStatusBtn.Attributes["data-slot"] = "status-extension-host";
             statusChildren.Add(extStatusBtn);
         }
@@ -1296,7 +1284,7 @@ public sealed partial class Workbench
         if (!string.IsNullOrEmpty(pendingChordHint.Value))
             statusChildren.Add(new Text(pendingChordHint.Value!) { Class = "wb-chord-hint" });
         if (busy.Value)
-            statusChildren.Add(new Text("处理中…") { Class = "wb-status-meta" });
+            statusChildren.Add(new Text(L("extensionHost.processing")) { Class = "wb-status-meta" });
 
         statusChildren.Add(new Div { Class = "wb-fill" });
         AppendExtensionStatusBarItemsOnUi(statusChildren, Core.ExtensionStatusBarAlignment.Right);
@@ -1310,7 +1298,7 @@ public sealed partial class Workbench
                     "转到行/列",
                     "wb-status-item",
                     () => OpenQuickOpenOnUi(":"),
-                    new CursorLabel(tab) { Key = tab });
+                    new CursorLabel(this, tab) { Key = tab });
                 cursorBtn.Attributes["data-slot"] = "status-cursor";
                 statusChildren.Add(cursorBtn);
             }
@@ -1776,6 +1764,9 @@ public sealed partial class Workbench
             Class = rootClass,
             Style = rootStyle,
             OnKeyDownCapture = onboarding ? null : KeyDown,
+            OnPointerMove = onboarding ? null : MoveExplorerViewDragOnUi,
+            OnPointerUp = onboarding ? null : e => EndExplorerViewDragOnUi(e, cancel: false),
+            OnPointerCancel = onboarding ? null : e => EndExplorerViewDragOnUi(e, cancel: true),
             OnDragEnter = onboarding ? null : HandleWorkbenchDragEnterOnUi,
             OnDragOver = onboarding ? null : HandleWorkbenchDragOverOnUi,
             OnDragLeave = onboarding ? null : HandleWorkbenchDragLeaveOnUi,

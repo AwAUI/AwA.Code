@@ -12,15 +12,19 @@ namespace AwA.Code.Desktop;
 /// VS Code-style collapsible "大纲 (OUTLINE)" section mounted at the bottom of the Explorer sidebar
 /// via <see cref="Workbench.BuildOutlineSectionOnUi"/>.
 /// </summary>
-internal sealed class OutlineView(Workbench owner) : Component
+internal sealed class OutlineView(Workbench owner, bool enableDrag = true) : Component
 {
     private Workbench owner = owner;
+    private bool enableDrag = enableDrag;
 
     protected override bool CanAdoptProps(Component other) =>
-        other is OutlineView ov && ReferenceEquals(owner, ov.owner);
+        other is OutlineView ov && ReferenceEquals(owner, ov.owner) && enableDrag == ov.enableDrag;
 
-    protected override void AdoptProps(Component other) =>
+    protected override void AdoptProps(Component other)
+    {
         owner = ((OutlineView)other).owner;
+        enableDrag = ((OutlineView)other).enableDrag;
+    }
 
     protected override Node Build()
     {
@@ -31,6 +35,9 @@ internal sealed class OutlineView(Workbench owner) : Component
         var collapsedKeys = owner.OutlineCollapsedSymbolKeysState.Value;
         var selectedKey = owner.OutlineSelectedSymbolKeyState.Value;
         var motionLevel = ArcThemeManager.MotionLevel;
+        bool isDragSource = enableDrag && owner.IsExplorerViewDragSourceOnUi(Workbench.ExplorerOutlineViewId);
+        bool dropBefore = enableDrag && owner.TryGetExplorerViewDropTargetOnUi(Workbench.ExplorerOutlineViewId, out bool dropAfter) && !dropAfter;
+        bool dropAfterTarget = enableDrag && owner.TryGetExplorerViewDropTargetOnUi(Workbench.ExplorerOutlineViewId, out bool after) && after;
 
         UseEffect(() =>
         {
@@ -45,9 +52,26 @@ internal sealed class OutlineView(Workbench owner) : Component
 
         var headerToggleBtn = new Button
         {
-            Class = "wb-button wb-folder wb-outline-toggle",
+            Class = "wb-button wb-folder wb-outline-toggle" +
+                (enableDrag ? " wb-explorer-view-drag-handle" : string.Empty),
             Style = "flex:1;min-width:0;height:22px;padding-left:4px;gap:3px;font-size:11px;font-weight:600;",
-            OnClick = _ => owner.SetOutlineSectionExpanded(!owner.IsOutlineSectionExpanded),
+            OnClick = _ =>
+            {
+                if (enableDrag)
+                {
+                    owner.HandleExplorerViewHeaderClickOnUi(
+                        Workbench.ExplorerOutlineViewId,
+                        () => owner.SetOutlineSectionExpanded(!owner.IsOutlineSectionExpanded));
+                }
+                else
+                {
+                    owner.SetOutlineSectionExpanded(!owner.IsOutlineSectionExpanded);
+                }
+            },
+            OnPointerDown = enableDrag ? e => owner.StartExplorerViewDragOnUi(Workbench.ExplorerOutlineViewId, e) : null,
+            OnPointerMove = enableDrag ? owner.MoveExplorerViewDragOnUi : null,
+            OnPointerUp = enableDrag ? e => owner.EndExplorerViewDragOnUi(e, cancel: false) : null,
+            OnPointerCancel = enableDrag ? e => owner.EndExplorerViewDragOnUi(e, cancel: true) : null,
             Children =
             [
                 headerChevron,
@@ -58,7 +82,10 @@ internal sealed class OutlineView(Workbench owner) : Component
         headerToggleBtn.Attributes["title"] = isExpanded ? owner.L("outline.collapse") : owner.L("outline.expand");
         headerToggleBtn.Attributes["aria-label"] = owner.L("outline.title");
         headerToggleBtn.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
+        headerToggleBtn.Attributes["aria-grabbed"] = isDragSource ? "true" : "false";
         headerToggleBtn.Attributes["data-slot"] = "outline-header";
+        if (enableDrag)
+            headerToggleBtn.Attributes["data-explorer-view-drag-handle"] = "true";
 
         var refreshBtn = Workbench.ActionButton(
             owner.L("outline.refresh"),
@@ -130,15 +157,32 @@ internal sealed class OutlineView(Workbench owner) : Component
             sectionChildren.Add(tree);
         }
 
+        if (Workbench.BuildExplorerViewDropOverlayOnUi(dropBefore, dropAfterTarget) is { } dropOverlay)
+            sectionChildren.Add(dropOverlay);
+
         var section = new Div
         {
-            Class = "wb-outline-section",
+            Class = BuildSectionClass(),
             Style = "display:flex;flex-direction:column;flex-shrink:0;min-width:0;",
             Children = sectionChildren,
         };
         section.Attributes["data-slot"] = "outline-section";
+        section.Attributes["data-explorer-view-id"] = Workbench.ExplorerOutlineViewId;
         section.Attributes["data-expanded"] = isExpanded ? "true" : "false";
+        section.Attributes["data-drag-source"] = isDragSource ? "true" : "false";
         return section;
+
+        string BuildSectionClass()
+        {
+            string className = "wb-outline-section wb-explorer-view-section";
+            if (isDragSource)
+                className += " wb-explorer-view-drag-source";
+            if (dropBefore)
+                className += " wb-explorer-view-drop-before";
+            else if (dropAfterTarget)
+                className += " wb-explorer-view-drop-after";
+            return className;
+        }
     }
 
     private void AppendSymbolRows(

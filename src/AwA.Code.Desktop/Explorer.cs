@@ -1989,15 +1989,40 @@ public sealed partial class Workbench
                 if (explorerFilterBar is not null)
                     explorerChildren.Add(explorerFilterBar);
                 explorerChildren.Add(explorerFilesBox);
-                explorerChildren.Add(BuildOutlineSectionOnUi());
-                explorerChildren.Add(BuildTimelineSectionOnUi());
-                AppendExplorerExtensionViewSectionsOnUi(explorerChildren);
-                content = new Div
+
+                IReadOnlyList<ResolvedExtensionViewDescriptor> explorerExtensionViews =
+                    GetContributedExplorerViewsOnUi();
+                var accordionSections = new Dictionary<string, Node>(
+                    explorerExtensionViews.Count + 2,
+                    StringComparer.Ordinal)
+                {
+                    [ExplorerOutlineViewId] = BuildOutlineSectionOnUi(),
+                    [ExplorerTimelineViewId] = BuildTimelineSectionOnUi(),
+                };
+                for (int i = 0; i < explorerExtensionViews.Count; i++)
+                {
+                    var descriptor = explorerExtensionViews[i];
+                    accordionSections[GetExplorerExtensionViewId(descriptor.ViewId)] =
+                        new ExplorerExtensionViewAccordion(this, descriptor, defaultExpanded: false, enableDrag: true)
+                        {
+                            Key = "explorer-ext-view:" + descriptor.ViewId,
+                        };
+                }
+
+                var orderedAccordionViewIds = GetOrderedExplorerAccordionViewIdsOnUi(explorerExtensionViews);
+                for (int i = 0; i < orderedAccordionViewIds.Length; i++)
+                {
+                    if (accordionSections.TryGetValue(orderedAccordionViewIds[i], out var section))
+                        explorerChildren.Add(section);
+                }
+                var explorerViewStack = new Div
                 {
                     Key = view,
                     Class = "wb-explorer-split wb-view-enter",
                     Children = explorerChildren,
                 };
+                explorerViewStack.Attributes["data-slot"] = "explorer-view-stack";
+                content = explorerViewStack;
                 break;
             }
             case View.Search:

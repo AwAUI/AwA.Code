@@ -15,15 +15,19 @@ namespace AwA.Code.Desktop;
 /// beneath Outline. Displays real per-file Git commit history via <see cref="IGitRepositoryService"/>,
 /// and degrades gracefully in non-Git workspaces.
 /// </summary>
-internal sealed class TimelineView(Workbench owner) : Component
+internal sealed class TimelineView(Workbench owner, bool enableDrag = true) : Component
 {
     private Workbench owner = owner;
+    private bool enableDrag = enableDrag;
 
     protected override bool CanAdoptProps(Component other) =>
-        other is TimelineView tv && ReferenceEquals(owner, tv.owner);
+        other is TimelineView tv && ReferenceEquals(owner, tv.owner) && enableDrag == tv.enableDrag;
 
-    protected override void AdoptProps(Component other) =>
+    protected override void AdoptProps(Component other)
+    {
         owner = ((TimelineView)other).owner;
+        enableDrag = ((TimelineView)other).enableDrag;
+    }
 
     protected override Node Build()
     {
@@ -34,6 +38,9 @@ internal sealed class TimelineView(Workbench owner) : Component
         var entries = owner.TimelineEntriesState.Value;
         var isLight = owner.IsLightColorThemeOnUi;
         var motionLevel = ArcThemeManager.MotionLevel;
+        bool isDragSource = enableDrag && owner.IsExplorerViewDragSourceOnUi(Workbench.ExplorerTimelineViewId);
+        bool dropBefore = enableDrag && owner.TryGetExplorerViewDropTargetOnUi(Workbench.ExplorerTimelineViewId, out bool dropAfter) && !dropAfter;
+        bool dropAfterTarget = enableDrag && owner.TryGetExplorerViewDropTargetOnUi(Workbench.ExplorerTimelineViewId, out bool after) && after;
 
         UseEffect(() =>
         {
@@ -49,9 +56,26 @@ internal sealed class TimelineView(Workbench owner) : Component
 
         var headerToggleBtn = new Button
         {
-            Class = "wb-button wb-folder wb-outline-toggle",
+            Class = "wb-button wb-folder wb-outline-toggle" +
+                (enableDrag ? " wb-explorer-view-drag-handle" : string.Empty),
             Style = "flex:1;min-width:0;height:22px;padding-left:4px;gap:3px;font-size:11px;font-weight:600;",
-            OnClick = _ => owner.ToggleTimelineExpandedOnUi(),
+            OnClick = _ =>
+            {
+                if (enableDrag)
+                {
+                    owner.HandleExplorerViewHeaderClickOnUi(
+                        Workbench.ExplorerTimelineViewId,
+                        owner.ToggleTimelineExpandedOnUi);
+                }
+                else
+                {
+                    owner.ToggleTimelineExpandedOnUi();
+                }
+            },
+            OnPointerDown = enableDrag ? e => owner.StartExplorerViewDragOnUi(Workbench.ExplorerTimelineViewId, e) : null,
+            OnPointerMove = enableDrag ? owner.MoveExplorerViewDragOnUi : null,
+            OnPointerUp = enableDrag ? e => owner.EndExplorerViewDragOnUi(e, cancel: false) : null,
+            OnPointerCancel = enableDrag ? e => owner.EndExplorerViewDragOnUi(e, cancel: true) : null,
             Children =
             [
                 chevron,
@@ -62,7 +86,10 @@ internal sealed class TimelineView(Workbench owner) : Component
         headerToggleBtn.Attributes["title"] = isExpanded ? owner.L("timeline.collapse") : owner.L("timeline.expand");
         headerToggleBtn.Attributes["aria-label"] = owner.L("timeline.title");
         headerToggleBtn.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
+        headerToggleBtn.Attributes["aria-grabbed"] = isDragSource ? "true" : "false";
         headerToggleBtn.Attributes["data-slot"] = "timeline-header";
+        if (enableDrag)
+            headerToggleBtn.Attributes["data-explorer-view-drag-handle"] = "true";
 
         var refreshBtn = Workbench.ActionButton(
             owner.L("timeline.refresh"),
@@ -205,14 +232,31 @@ internal sealed class TimelineView(Workbench owner) : Component
             sectionChildren.Add(list);
         }
 
+        if (Workbench.BuildExplorerViewDropOverlayOnUi(dropBefore, dropAfterTarget) is { } dropOverlay)
+            sectionChildren.Add(dropOverlay);
+
         var section = new Div
         {
-            Class = "wb-outline-section wb-timeline-section",
+            Class = BuildSectionClass(),
             Children = sectionChildren,
         };
         section.Attributes["data-slot"] = "timeline-section";
+        section.Attributes["data-explorer-view-id"] = Workbench.ExplorerTimelineViewId;
         section.Attributes["data-expanded"] = isExpanded ? "true" : "false";
+        section.Attributes["data-drag-source"] = isDragSource ? "true" : "false";
         return section;
+
+        string BuildSectionClass()
+        {
+            string className = "wb-outline-section wb-timeline-section wb-explorer-view-section";
+            if (isDragSource)
+                className += " wb-explorer-view-drag-source";
+            if (dropBefore)
+                className += " wb-explorer-view-drop-before";
+            else if (dropAfterTarget)
+                className += " wb-explorer-view-drop-after";
+            return className;
+        }
     }
 
     private string FormatRelativeCommitAge(DateTimeOffset timestamp)
@@ -253,7 +297,7 @@ public sealed partial class Workbench
         return timelineCommitsByHash.TryGetValue(commitHash, out var commit) ? commit : null;
     }
 
-    internal Node BuildTimelineSectionOnUi() => new TimelineView(this) { Key = "timeline-view" };
+    internal Node BuildTimelineSectionOnUi(bool enableDrag = true) => new TimelineView(this, enableDrag) { Key = "timeline-view" };
 
     internal void ToggleTimelineExpandedOnUi()
     {
