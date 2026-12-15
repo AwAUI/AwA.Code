@@ -72,6 +72,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
     {
         public required ExtensionHostClient Client { get; init; }
         public required long Generation { get; init; }
+        public required long WorkspaceEpoch { get; init; }
+        public required bool WorkspaceTrusted { get; set; }
         public required string LoadedSignature { get; init; }
         public required string BundleDirectory { get; init; }
         public Lock StateLock { get; } = new();
@@ -238,7 +240,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
                 Generation: host.Generation,
                 BundleAvailable: true,
                 BundleDirectory: host.BundleDirectory,
-                StatusText: $"宿主运行中 · 代号 #{host.Generation}",
+                StatusText: owner.L("extensionHost.running", host.Generation),
                 ErrorMessage: err,
                 DynamicCommands: dynamicCmds);
         }
@@ -248,8 +250,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         var statusText = !string.IsNullOrWhiteSpace(notice)
             ? notice!
             : bundle is null
-                ? bundleReason ?? "未检测到扩展宿主"
-                : "宿主待机（首次执行命令激活）";
+                ? bundleReason ?? owner.L("extensionHost.notDetected")
+                : owner.L("extensionHost.standby");
 
         return new ExtensionHostStatusSnapshot(
             IsRunning: false,
@@ -621,7 +623,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         }
         catch (ExtensionHostDisconnectedException ex)
         {
-            SetHostError($"扩展宿主已断开：{ex.Reason}");
+        SetHostError(owner.L("extensionHost.disconnected", ex.Reason));
             owner.NotifyExtensionRuntimeChanged();
             throw;
         }
@@ -796,6 +798,43 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         await FlushHostSyncAsync(host, cancellation).ConfigureAwait(false);
     }
 
+    public async Task SyncWorkspaceTrustAsync()
+    {
+        // Serialize trust transitions with startup, including a host still handshaking.
+        await lifecycleGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (activeHost is not { Stopping: false } host)
+                return;
+
+            var snapshot = owner.ConfigurationSnapshot;
+            if (host.WorkspaceEpoch != owner.WorkspaceEpoch || host.WorkspaceEpoch != snapshot.WorkspaceEpoch ||
+                (host.WorkspaceTrusted && !snapshot.IsWorkspaceTrusted))
+            {
+                // Code OSS has a grant event but no revoke event. Discard the old trust context.
+                await StopHostLockedAsync(null).ConfigureAwait(false);
+                return;
+            }
+
+            if (host.WorkspaceTrusted || !snapshot.IsWorkspaceTrusted)
+                return;
+
+            try
+            {
+                await host.Client.GrantWorkspaceTrustAsync().ConfigureAwait(false);
+                host.WorkspaceTrusted = true;
+            }
+            catch (Exception ex)
+            {
+                await StopHostLockedAsync(ex.Message).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            lifecycleGate.Release();
+        }
+    }
+
     public async Task StopHostAsync(string? notice = null, CancellationToken cancellation = default)
     {
         await lifecycleGate.WaitAsync(cancellation).ConfigureAwait(false);
@@ -839,6 +878,13 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         }
     }
 
+    internal async Task<ExtensionHostClient> GetChatStageBHostAsync(CancellationToken cancellation)
+    {
+        if (options.ChatStageBExtensions.Count == 0 || !owner.IsWorkspaceTrusted || owner.IsTeardownStarted)
+            throw new InvalidOperationException("The Sessions probe requires an isolated, trusted workspace.");
+        return (await EnsureHostStartedAsync(manager.GetSnapshot(), cancellation).ConfigureAwait(false)).Client;
+    }
+
     private async Task<HostSession> EnsureHostStartedAsync(ExtensionCatalogSnapshot snapshot, CancellationToken cancellation)
     {
         var trustedNode = GetTrustedActivatableNodeExtensions(snapshot);
@@ -848,6 +894,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         if (current is not null &&
             !current.Stopping &&
             current.Client.IsConnected &&
+            current.WorkspaceEpoch == owner.WorkspaceEpoch && current.WorkspaceTrusted == owner.IsWorkspaceTrusted &&
             string.Equals(current.LoadedSignature, desiredSignature, StringComparison.Ordinal))
         {
             return current;
@@ -856,8 +903,14 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         await lifecycleGate.WaitAsync(cancellation).ConfigureAwait(false);
         try
         {
+            var workspace = owner.ConfigurationSnapshot;
+            if (workspace.WorkspaceEpoch != owner.WorkspaceEpoch)
+                throw new OperationCanceledException("Workspace is changing.");
+            trustedNode = GetTrustedActivatableNodeExtensions(snapshot);
+            desiredSignature = ComputeSignature(trustedNode);
             current = activeHost;
             if (current is not null &&
+                current.WorkspaceEpoch == workspace.WorkspaceEpoch && current.WorkspaceTrusted == workspace.IsWorkspaceTrusted &&
                 !current.Stopping &&
                 current.Client.IsConnected &&
                 string.Equals(current.LoadedSignature, desiredSignature, StringComparison.Ordinal))
@@ -868,7 +921,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             if (current is not null)
                 await StopHostLockedAsync(null).ConfigureAwait(false);
 
-            if (trustedNode.Count == 0)
+            bool chatProbe = options.ChatStageBExtensions.Count > 0 && owner.IsWorkspaceTrusted;
+            if (trustedNode.Count == 0 && !chatProbe)
                 throw new InvalidOperationException("当前没有已信任且可激活的 Node 扩展。");
 
             var (bundle, bundleReason) = ResolveHostBundle();
@@ -907,10 +961,14 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             {
                 BridgeScriptPath = bundle.BridgeScriptPath,
                 ExtHostScriptPath = bundle.ExtHostScriptPath,
-                ExtensionPaths = extensionPaths,
+                ExtensionPaths = chatProbe ? [] : extensionPaths,
+                ChatStageBProbe = chatProbe,
+                DevelopmentExtensionPaths = chatProbe ? options.ChatStageBExtensions : [],
                 UiLocale = owner.DisplayLocale.EffectiveLanguage,
                 ManifestLocalizations = trustedNode.ToDictionary(static ext => Path.GetFullPath(ext.EntryDirectory), GetManifestLocalization, StringComparer.Ordinal),
                 WorkspaceFolder = owner.WorkspaceFolderPath,
+                IsWorkspaceTrusted = workspace.IsWorkspaceTrusted,
+                RequiredCapabilities = [.. ExtensionHostCapabilities.CoreV2, ExtensionHostCapabilities.WorkspaceTrust],
                 InitialConfiguration = initialConfig,
                 DataDirectory = hostDataDir,
                 NodeExecutable = string.IsNullOrWhiteSpace(options.NodeExecutable) ? "node" : options.NodeExecutable!,
@@ -925,6 +983,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             {
                 Client = client,
                 Generation = client.Generation,
+                WorkspaceEpoch = workspace.WorkspaceEpoch,
+                WorkspaceTrusted = workspace.IsWorkspaceTrusted,
                 LoadedSignature = desiredSignature,
                 BundleDirectory = bundle.Directory,
             };
@@ -947,7 +1007,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
                 ResetLanguageAndDiagnosticsForGeneration(createdSession.Generation);
                 ResetTerminalTestingDebugForGeneration(createdSession.Generation);
                 try { await client.DisposeAsync().ConfigureAwait(false); } catch { }
-                SetHostError($"启动扩展宿主失败：{ex.Message}");
+        SetHostError(owner.L("extensionHost.startFailed", ex.Message));
                 owner.NotifyExtensionRuntimeChanged();
                 throw;
             }
@@ -1056,7 +1116,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
     private (ExtensionHostBundleLocation? Bundle, string? Reason) ResolveHostBundle()
     {
         if (options.DisableExtensionHost)
-            return (null, "扩展宿主已禁用（--no-ext-host），本地编辑与保存不受影响。");
+        return (null, owner.L("extensionHost.stopDisabled"));
 
         string? explicitDir = options.ExtensionHostDirectory;
         string? envDir = string.IsNullOrWhiteSpace(explicitDir)
@@ -1080,7 +1140,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
         if (!ExtensionHostLocator.TryLocate(out var location, explicitDir) || location is null)
         {
-            resolvedReason = "未检测到已构建的扩展宿主（bridge.mjs / extHostProcess.mjs）。编辑器仍可正常打开、编辑与保存。";
+            resolvedReason = owner.L("extensionHost.notBuilt");
         }
         else if (string.IsNullOrWhiteSpace(explicitDir) &&
                  !string.IsNullOrWhiteSpace(workspaceFolder) &&
@@ -1088,7 +1148,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         {
             // Security invariant: never auto-resolve an executable host from inside the opened workspace folder
             // unless the user/caller explicitly configured --ext-host-dir / AWACODE_EXTHOST_DIR.
-            resolvedReason = $"已阻止从工作区目录自动加载扩展宿主：{location.Directory}";
+            resolvedReason = owner.L("extensionHost.blockedWorkspace", location.Directory);
         }
         else
         {

@@ -42,6 +42,7 @@ public sealed record WorkbenchOptions
     public string? DisplayLocaleOverride { get; init; }
     internal bool InvalidDisplayLocaleArgument { get; init; }
     public string? ExtensionHostDirectory { get; init; }
+    internal IReadOnlyList<string> ChatStageBExtensions { get; init; } = [];
     public bool DisableExtensionHost { get; init; }
     public string? InitialSidebarView { get; init; }
     public string? NodeExecutable { get; init; }

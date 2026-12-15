@@ -57,6 +57,49 @@ public sealed class WorkbenchRealHostTests : IDisposable
     }
 
     [RealExtensionHostFact]
+    public void RealHostTracksWorkspaceTrustAcrossGrantRevocationAndSwitch()
+    {
+        using var host = new ArcTestHost(1360, 814);
+        var shell = new Workbench(new WorkbenchOptions
+        {
+            InitialPath = WorkspaceDir,
+            ProfileDirectory = ProfileDir,
+            ExtensionHostDirectory = RequireRealHost().Directory,
+        });
+        host.Mount(shell);
+        DrainUi(host, shell);
+        var vsix = CreateRealWorkflowVsix("workspace-trust.vsix");
+        var install = RunAndPump(host, () => shell.InstallVsixAsync(vsix));
+        Assert.True(install.Succeeded, install.FailureMessage);
+        var enabled = RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(install.Extension!.ExtensionId));
+        Assert.True(enabled.Succeeded, enabled.FailureMessage);
+
+        void Check(bool trusted, int grants)
+        {
+            var result = RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("awacode.wb.echo", ["probe"])).Result;
+            Assert.Equal(trusted, result.GetProperty("trusted").GetBoolean());
+            Assert.Equal(grants, result.GetProperty("grants").GetInt32());
+        }
+
+        RunAndPump(host, () => shell.SetWorkspaceTrustedAsync(false));
+        Check(false, 0);
+        long generation = shell.ActiveExtensionHostGeneration;
+        RunAndPump(host, () => shell.SetWorkspaceTrustedAsync(true));
+        RunAndPump(host, () => shell.SetWorkspaceTrustedAsync(true));
+        Check(true, 1);
+        Assert.Equal(generation, shell.ActiveExtensionHostGeneration);
+        RunAndPump(host, () => shell.SetWorkspaceTrustedAsync(false));
+        Assert.False(shell.IsExtensionHostRunning);
+        Check(false, 0);
+        RunAndPump(host, () => shell.SetWorkspaceTrustedAsync(true));
+        var other = tempRoot.CreateSubdirectory("other-workspace").FullName;
+        RunAndPump(host, async () => { await shell.SwitchWorkspaceAsync(other); return true; });
+        Check(false, 0);
+        RunAndPump(host, async () => { await shell.SwitchWorkspaceAsync(WorkspaceDir); return true; });
+        Check(true, 0);
+    }
+
+    [RealExtensionHostFact]
     public void RealHostVsixFullWorkflowSplitUtf16EditsSingleUndoRedoSaveCloseAndRevocation()
     {
         var bundle = RequireRealHost();
@@ -415,13 +458,14 @@ public sealed class WorkbenchRealHostTests : IDisposable
 
             exports.activate = function (context) {
               activations++;
-
+              let grants = 0;
               context.subscriptions.push(
+                vscode.workspace.onDidGrantWorkspaceTrust(() => grants++),
                 vscode.commands.registerCommand('awacode.wb.dynamicPing', () => ({ pong: true, activations })),
 
                 vscode.commands.registerCommand('awacode.wb.echo', async value => {
                   await context.workspaceState.update('last', value);
-                  return { activations, value: context.workspaceState.get('last') };
+                  return { activations, value: context.workspaceState.get('last'), trusted: vscode.workspace.isTrusted, grants };
                 }),
 
                 vscode.commands.registerCommand('awacode.wb.openSplitAndCheckUtf16', async filePath => {

@@ -113,6 +113,7 @@ public sealed partial class Workbench
         }
 
         var snapshot = await configuration.SetWorkspaceTrustedAsync(isTrusted, cancellation).ConfigureAwait(false);
+        await extensions.SyncWorkspaceTrustAsync().ConfigureAwait(false);
         if (!WindowScope.IsActive || WorkspaceEpoch != expectedEpoch)
             return snapshot;
 
@@ -644,6 +645,7 @@ public sealed partial class Workbench
     {
         var target = ResolveWorkspaceConfigurationTarget(fullPath);
         Volatile.Write(ref activeWorkspaceTarget, target);
+        await extensions.SyncWorkspaceTrustAsync().ConfigureAwait(false);
         bool nextWorkspaceTrusted = ComputeWorkspaceTrustForSwitch(target, configuration.Snapshot);
         var snapshot = await configuration
             .UpdateWorkspaceAsync(target, targetWorkspaceEpoch, nextWorkspaceTrusted, cancellation)
