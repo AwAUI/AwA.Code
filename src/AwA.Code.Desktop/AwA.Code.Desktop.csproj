@@ -1,4 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup Condition="'$(AwACodeChatStageBProbe)' == 'true'">
+    <DefineConstants>$(DefineConstants);AWACODE_CHAT_STAGE_B_PROBE</DefineConstants>
+  </PropertyGroup>
   <PropertyGroup>
     <AwAUIRoot Condition="'$(AwAUIRoot)' == ''">$(MSBuildThisFileDirectory)../../../AwAUI/</AwAUIRoot>
     <OutputType>WinExe</OutputType>
@@ -28,6 +31,7 @@
     <ProjectReference Include="$(AwAUIRoot)src/WebView/AwAUI.WebView.Desktop/AwAUI.WebView.Desktop.csproj"
                       AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
     <PackageReference Include="AwAUI.Arc.Primitives" Version="0.1.6" />
+    <PackageReference Include="AwAUI.Arc.GradientMesh" Version="0.1.6" />
     <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.1.6" />
     <PackageReference Include="AwAUI.Arc.Editor" Version="0.1.6" />
     <PackageReference Include="AwAUI.Arc.Editor.Controls" Version="0.1.6" />

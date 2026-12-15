@@ -40,7 +40,13 @@ public sealed class CodeApplication : Application
             return 0;
         }
 
+#if AWACODE_CHAT_STAGE_B_PROBE
+        var opts = args is ["--chat-stage-b-probe", var sandbox]
+            ? ChatStageBStartup(sandbox)
+            : WorkbenchOptions.FromArgs(args);
+#else
         var opts = WorkbenchOptions.FromArgs(args);
+#endif
         if (opts.ShowVersion)
         {
             Console.WriteLine(WorkbenchOptions.FormatVersionText());
@@ -63,7 +69,7 @@ public sealed class CodeApplication : Application
         var localizer = WorkbenchLocalization.Create(profile, opts.DisplayLocaleOverride,
             reportIgnoredMessages: count => ignoredMessages = count);
         opts = opts.ResolveStartupWorkspaceRestore();
-        var terminalPath = ShellEnvironmentBootstrap.EnsureDesktopEnvironmentLoaded();
+        var terminalPath = opts.ChatStageBExtensions.Count == 0 ? ShellEnvironmentBootstrap.EnsureDesktopEnvironmentLoaded() : null;
         var app = new CodeApplication { options = opts, startupTerminalPath = terminalPath, startupLocalizer = localizer };
         app.InitializeRuntimeDiagnostics();
         if (ignoredMessages > 0)
@@ -86,6 +92,26 @@ public sealed class CodeApplication : Application
             _ = app.DrainShutdownOnExit(TimeSpan.FromSeconds(5));
         }
     }
+
+#if AWACODE_CHAT_STAGE_B_PROBE
+    private static WorkbenchOptions ChatStageBStartup(string path)
+    {
+        string root = Path.GetFullPath(path);
+        if (!Path.GetFileName(root).StartsWith("awa-chat-stage-b-", StringComparison.Ordinal) ||
+            !File.Exists(Path.Combine(root, "isolated-chat-stage-b")))
+            throw new InvalidOperationException("Use the isolated chat-stage-b runner.");
+        return new WorkbenchOptions
+        {
+            InitialPath = Path.Combine(root, "workspace"),
+            ProfileDirectory = Path.Combine(root, "profile"),
+            ExtensionHostDirectory = Path.Combine(root, "bundle"),
+            IsWorkspaceTrusted = true,
+            DisplayLocaleOverride = "en",
+            ChatStageBExtensions =
+            [Path.Combine(root, "extensions", "codex"), Path.Combine(root, "extensions", "fixture")],
+        };
+    }
+#endif
 
     private void InitializeRuntimeDiagnostics()
     {
@@ -134,6 +160,7 @@ public sealed class CodeApplication : Application
     {
         ArcControls.Register();
         ArcTheme.Register();
+        AwA.Arc.GradientMesh.ArcGradientMeshControls.Register();
         ArcTheme.Apply(t => t.Dark().Accent("#0078d4").Compact().HalfCorners());
     }
 
