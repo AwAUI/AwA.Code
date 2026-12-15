@@ -277,6 +277,26 @@ public sealed class VsixInspectionAndSecurityTests : IDisposable
     }
 
     [Fact]
+    public async Task DefaultLimitsAcceptLargeRealWorldEntryCountAndStayAlignedWithOpenVsx()
+    {
+        var defaults = new VsixSecurityLimits();
+        Assert.Equal(OpenVsxRegistryOptions.DefaultMaxPackageBytes, defaults.MaxArchiveBytes);
+        Assert.True(defaults.MaxEntryCount >= 50_000);
+
+        var realWorldSizedVsix = workspace.CreateRawZip("many-icons.vsix", zip =>
+        {
+            VsixTestWorkspace.WriteTextEntry(zip, "extension/package.json", ValidPackageJson("acme", "iconpack"));
+            for (int i = 0; i < 6_500; i++)
+                VsixTestWorkspace.WriteTextEntry(zip, $"extension/icons/icon-{i}.svg", "<svg/>");
+        });
+
+        using var manager = CreateManager();
+        var inspection = await manager.InspectVsixAsync(realWorldSizedVsix);
+        Assert.True(inspection.Succeeded, inspection.FailureMessage);
+        Assert.Equal(6_501, inspection.Metrics!.EntryCount);
+    }
+
+    [Fact]
     public async Task ManifestValidationRejectsOutOfBoundsEntryMissingEntryAndDuplicateCommands()
     {
         var escapedMainVsix = workspace.CreateRawZip("escaped-main.vsix", zip =>

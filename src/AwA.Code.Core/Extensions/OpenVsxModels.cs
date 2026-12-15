@@ -8,7 +8,7 @@ namespace AwA.Code.Core.Extensions;
 public sealed record OpenVsxRegistryOptions
 {
     public const string DefaultBaseUrl = "https://open-vsx.org";
-    public const long DefaultMaxPackageBytes = 100L * 1024 * 1024;
+    public const long DefaultMaxPackageBytes = 512L * 1024 * 1024;
     public const int DefaultMaxRedirects = 5;
 
     public string BaseUrl { get; init; } = DefaultBaseUrl;

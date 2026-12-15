@@ -128,11 +128,11 @@ public sealed record VsixHostEnvironment
 
 public sealed record VsixSecurityLimits
 {
-    public long MaxArchiveBytes { get; init; } = 100L * 1024 * 1024;
-    public int MaxEntryCount { get; init; } = 5_000;
-    public long MaxEntryUncompressedBytes { get; init; } = 25L * 1024 * 1024;
-    public long MaxTotalUncompressedBytes { get; init; } = 200L * 1024 * 1024;
-    public int MaxManifestBytes { get; init; } = 2 * 1024 * 1024;
+    public long MaxArchiveBytes { get; init; } = 512L * 1024 * 1024;
+    public int MaxEntryCount { get; init; } = 50_000;
+    public long MaxEntryUncompressedBytes { get; init; } = 256L * 1024 * 1024;
+    public long MaxTotalUncompressedBytes { get; init; } = 2L * 1024 * 1024 * 1024;
+    public int MaxManifestBytes { get; init; } = 8 * 1024 * 1024;
     public int MaxPathLength { get; init; } = 512;
     public int MaxDirectoryDepth { get; init; } = 32;
     public bool RequireVsixManifest { get; init; }
