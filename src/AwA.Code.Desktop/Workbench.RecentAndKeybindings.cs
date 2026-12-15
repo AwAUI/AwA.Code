@@ -340,6 +340,8 @@ public sealed partial class Workbench
                 settingsEditorTabOpen.Value = false;
             if (GitGraphOpenState.Peek())
                 CloseGitGraphOnUi();
+            if (ExtensionDetailTabOpenState.Peek())
+                CloseExtensionDetailTabOnUi();
             if (gitDiff.Peek() is not null)
                 CloseGitDiff();
 
@@ -562,6 +564,8 @@ public sealed partial class Workbench
                 settingsEditorTabOpen.Value = false;
             if (GitGraphOpenState.Peek())
                 CloseGitGraphOnUi();
+            if (ExtensionDetailTabOpenState.Peek())
+                CloseExtensionDetailTabOnUi();
             if (gitDiff.Peek() is not null)
                 CloseGitDiff();
 

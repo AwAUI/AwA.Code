@@ -2028,6 +2028,8 @@ public sealed partial class Workbench
             CloseKeybindingsEditorTabOnUi();
         if (SettingsEditorTabOpenState.Peek())
             CloseSettingsEditorTabOnUi();
+        if (ExtensionDetailTabOpenState.Peek())
+            CloseExtensionDetailTabOnUi();
 
         bool openAsPreview = !isDoubleClick && CurrentEnablePreview;
         OpenDocumentWithLifecycleOnUi(path, explicitGroup: null, openAsPreview: openAsPreview);

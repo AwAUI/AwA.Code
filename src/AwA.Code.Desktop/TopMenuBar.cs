@@ -875,6 +875,7 @@ public sealed partial class Workbench
         CloseSettingsEditorTabOnUi();
         CloseKeybindingsEditorTabOnUi();
         CloseGitGraphOnUi();
+        CloseExtensionDetailTabOnUi();
         if (gitDiff.Peek() is not null)
             CloseGitDiff();
 

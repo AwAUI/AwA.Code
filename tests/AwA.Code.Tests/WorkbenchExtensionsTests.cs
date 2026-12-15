@@ -73,7 +73,8 @@ public sealed class WorkbenchExtensionsTests : IDisposable
         Assert.Equal(extV1.ExtensionId, cmdAfterEnable.Owner);
         Assert.False(shell.IsExtensionHostRunning);
 
-        // Disable via UI -> command immediately removed.
+        // Disable via UI (Gear manage menu) -> command immediately removed.
+        Click(host, shell, $"管理 {extV1.ExtensionId}");
         Click(host, shell, $"禁用 {extV1.ExtensionId}");
         WaitUntil(host, () => shell.ExtensionCatalog.FindExtension(extV1.ExtensionId)?.IsEnabled == false);
         Assert.DoesNotContain(shell.GetRegisteredCommands(), c => c.Id == "awacode.demo.hello");
@@ -96,13 +97,15 @@ public sealed class WorkbenchExtensionsTests : IDisposable
             RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("awacode.demo.hello")));
         Assert.False(shell.IsExtensionHostRunning);
 
-        // Rollback to v1 via UI -> restores v1 (which matches the previously trusted SHA-256 + entry directory).
+        // Rollback to v1 via UI (Gear manage menu) -> restores v1 (which matches the previously trusted SHA-256 + entry directory).
+        Click(host, shell, $"管理 {extV1.ExtensionId}");
         Click(host, shell, $"回退 {extV1.ExtensionId}");
         WaitUntil(host, () => shell.ExtensionCatalog.FindExtension(extV1.ExtensionId)?.Version == "1.0.0");
         Assert.True(shell.IsExtensionTrusted(extV1.ExtensionId));
         Assert.Contains(shell.GetRegisteredCommands(), c => c.Id == "awacode.demo.hello");
 
-        // Uninstall via UI -> removed from catalog, trust revoked, command gone.
+        // Uninstall via UI (Gear manage menu) -> removed from catalog, trust revoked, command gone.
+        Click(host, shell, $"管理 {extV1.ExtensionId}");
         Click(host, shell, $"卸载 {extV1.ExtensionId}");
         WaitUntil(host, () => shell.ExtensionCatalog.FindExtension(extV1.ExtensionId) is null);
         Assert.False(shell.IsExtensionTrusted(extV1.ExtensionId));
@@ -290,7 +293,8 @@ public sealed class WorkbenchExtensionsTests : IDisposable
             Assert.False(shell.IsExtensionBusy);
             Assert.Contains(shell.GetRegisteredCommands(), c => c.Id == "awacode.rapid.run");
 
-            // Immediately click "禁用" on the newly rendered button -> must NEVER be dropped by stale extensionBusy!
+            // Immediately open manage menu & click "禁用" -> must NEVER be dropped by stale extensionBusy!
+            Click(host, shell, $"管理 {extId}");
             Click(host, shell, $"禁用 {extId}");
             WaitUntil(host, () => shell.ExtensionCatalog.FindExtension(extId)?.IsEnabled == false);
             Assert.False(shell.IsExtensionBusy);

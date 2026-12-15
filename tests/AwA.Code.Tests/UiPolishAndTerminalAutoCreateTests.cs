@@ -230,9 +230,10 @@ public sealed class UiPolishAndTerminalAutoCreateTests : IDisposable
             Assert.Empty(host.FindAllBySlot("extensions-host-error"));
             Assert.Empty(host.FindAll(e => e.Classes.Contains("wb-ext-host-ok")));
 
-            // 2. Clicking header VSIX button toggles the local .vsix drawer open and closed.
+            // 2. Opening More (···) menu -> clicking "从 VSIX 安装..." toggles the local .vsix drawer open and closed.
+            host.Click(Assert.Single(host.FindAllBySlot("extensions-more-btn")));
+            await ui.DrainUiAsync(host, shell);
             var vsixToggleBtn = Assert.Single(host.FindAllBySlot("extensions-vsix-toggle"));
-            Assert.Equal("false", vsixToggleBtn.GetAttribute("aria-expanded"));
             host.Click(vsixToggleBtn);
             await ui.DrainUiAsync(host, shell);
 
@@ -240,6 +241,8 @@ public sealed class UiPolishAndTerminalAutoCreateTests : IDisposable
             Assert.Single(host.FindAllBySlot("extensions-vsix-drawer"));
             Assert.Single(host.FindAllBySlot("extensions-vsix-input"));
 
+            host.Click(Assert.Single(host.FindAllBySlot("extensions-more-btn")));
+            await ui.DrainUiAsync(host, shell);
             host.Click(Assert.Single(host.FindAllBySlot("extensions-vsix-toggle")));
             await ui.DrainUiAsync(host, shell);
             Assert.False(shell.ShowLocalVsixInputState.Peek());

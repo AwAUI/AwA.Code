@@ -1,3 +1,4 @@
+using System.Globalization;
 using AwA.Code.Core;
 using AwA.Code.Core.Configuration;
 using AwA.Code.Core.Extensions;
@@ -8,7 +9,23 @@ namespace AwA.Code.Desktop;
 
 public sealed record WorkbenchOptions
 {
+    public const string CliCommandName = "awacode";
+
     public string? InitialPath { get; init; }
+    /// <summary>
+    /// Additional file paths passed on the command line (e.g. <c>awacode a.cs b.cs</c>) to open in editor tabs.
+    /// </summary>
+    public IReadOnlyList<string> AdditionalPaths { get; init; } = Array.Empty<string>();
+    /// <summary>Optional 1-based line number from <c>-g</c> / <c>--goto file:line[:col]</c>.</summary>
+    public int? InitialGotoLine { get; init; }
+    /// <summary>Optional 1-based column number from <c>-g</c> / <c>--goto file:line:col</c>.</summary>
+    public int? InitialGotoColumn { get; init; }
+    /// <summary>Optional file pair from <c>-d</c> / <c>--diff left right</c>.</summary>
+    public (string LeftPath, string RightPath)? InitialDiffFiles { get; init; }
+    /// <summary>When <see langword="true"/>, prints CLI usage to stdout and exits without starting the GUI.</summary>
+    public bool ShowHelp { get; init; }
+    /// <summary>When <see langword="true"/>, prints version information to stdout and exits without starting the GUI.</summary>
+    public bool ShowVersion { get; init; }
     /// <summary>
     /// When <see langword="true"/>, opens a clean empty window without auto-loading <see cref="Environment.CurrentDirectory"/>
     /// (used by <c>File &gt; New Window</c> / <c>Ctrl+Shift+N</c> when no target path is specified).
@@ -75,6 +92,15 @@ public sealed record WorkbenchOptions
     public static WorkbenchOptions FromArgs(string[] args)
     {
         string? initialPath = null;
+        List<string>? additionalPaths = null;
+        int? gotoLine = null;
+        int? gotoColumn = null;
+        (string LeftPath, string RightPath)? diffFiles = null;
+        bool showHelp = false;
+        bool showVersion = false;
+        bool forceNewWindow = false;
+        bool gotoMode = false;
+        bool endOfOptions = false;
         string? profileDir = Environment.GetEnvironmentVariable("AWACODE_PROFILE_DIR");
         string? extHostDir = Environment.GetEnvironmentVariable("AWACODE_EXTHOST_DIR");
         string? initialView = Environment.GetEnvironmentVariable("AWACODE_INITIAL_VIEW");
@@ -89,79 +115,144 @@ public sealed record WorkbenchOptions
         for (int i = 0; i < args.Length; i++)
         {
             var arg = args[i];
-            if (arg is "--profile" or "--user-data-dir" && i + 1 < args.Length)
+            if (!endOfOptions && arg == "--")
             {
-                profileDir = args[++i];
+                endOfOptions = true;
+                continue;
             }
-            else if (arg.StartsWith("--profile=", StringComparison.Ordinal))
+
+            if (!endOfOptions && arg is "-h" or "--help")
             {
-                profileDir = arg["--profile=".Length..];
+                showHelp = true;
             }
-            else if (arg.StartsWith("--user-data-dir=", StringComparison.Ordinal))
+            else if (!endOfOptions && arg is "-v" or "--version")
             {
-                profileDir = arg["--user-data-dir=".Length..];
+                showVersion = true;
             }
-            else if (arg == "--ext-host-dir" && i + 1 < args.Length)
+            else if (!endOfOptions && arg is "-n" or "--new-window")
             {
-                extHostDir = args[++i];
+                forceNewWindow = true;
             }
-            else if (arg.StartsWith("--ext-host-dir=", StringComparison.Ordinal))
+            else if (!endOfOptions && arg is "-g" or "--goto")
             {
-                extHostDir = arg["--ext-host-dir=".Length..];
+                gotoMode = true;
             }
-            else if (arg == "--view" && i + 1 < args.Length)
+            else if (!endOfOptions && arg is "-d" or "--diff" && i + 2 < args.Length)
             {
-                initialView = args[++i];
+                var left = ResolveCliPath(args[++i]);
+                var right = ResolveCliPath(args[++i]);
+                diffFiles = (left, right);
+                if (initialPath is null)
+                    initialPath = Path.GetDirectoryName(right) ?? right;
             }
-            else if (arg.StartsWith("--view=", StringComparison.Ordinal))
-            {
-                initialView = arg["--view=".Length..];
-            }
-            else if (arg == "--node" && i + 1 < args.Length)
-            {
-                nodeExe = args[++i];
-            }
-            else if (arg == "--no-ext-host")
-            {
-                disableExtHost = true;
-            }
-            else if (arg == "--trust-workspace")
-            {
-                isWorkspaceTrusted = true;
-            }
-            else if (arg == "--no-trust-prompt")
-            {
-                disableTrustPrompt = true;
-            }
-            else if (arg is "--no-first-run-import" or "--skip-import-prompt")
-            {
-                disableFirstRunImport = true;
-            }
-            else if (arg is "--disable-updates" or "--no-updates")
-            {
-                disableAutoUpdate = true;
-            }
-            else if (arg == "--software")
+            else if (!endOfOptions && arg is "-r" or "--reuse-window" or "-w" or "--wait" or "-a" or "--add")
             {
                 continue;
             }
-            else if (arg == "--native-frame")
+            else if (!endOfOptions && arg is "--profile" or "--user-data-dir" && i + 1 < args.Length)
+            {
+                profileDir = args[++i];
+            }
+            else if (!endOfOptions && arg.StartsWith("--profile=", StringComparison.Ordinal))
+            {
+                profileDir = arg["--profile=".Length..];
+            }
+            else if (!endOfOptions && arg.StartsWith("--user-data-dir=", StringComparison.Ordinal))
+            {
+                profileDir = arg["--user-data-dir=".Length..];
+            }
+            else if (!endOfOptions && arg == "--ext-host-dir" && i + 1 < args.Length)
+            {
+                extHostDir = args[++i];
+            }
+            else if (!endOfOptions && arg.StartsWith("--ext-host-dir=", StringComparison.Ordinal))
+            {
+                extHostDir = arg["--ext-host-dir=".Length..];
+            }
+            else if (!endOfOptions && arg == "--view" && i + 1 < args.Length)
+            {
+                initialView = args[++i];
+            }
+            else if (!endOfOptions && arg.StartsWith("--view=", StringComparison.Ordinal))
+            {
+                initialView = arg["--view=".Length..];
+            }
+            else if (!endOfOptions && arg == "--node" && i + 1 < args.Length)
+            {
+                nodeExe = args[++i];
+            }
+            else if (!endOfOptions && arg == "--no-ext-host")
+            {
+                disableExtHost = true;
+            }
+            else if (!endOfOptions && arg == "--trust-workspace")
+            {
+                isWorkspaceTrusted = true;
+            }
+            else if (!endOfOptions && arg == "--no-trust-prompt")
+            {
+                disableTrustPrompt = true;
+            }
+            else if (!endOfOptions && arg is "--no-first-run-import" or "--skip-import-prompt")
+            {
+                disableFirstRunImport = true;
+            }
+            else if (!endOfOptions && arg is "--disable-updates" or "--no-updates")
+            {
+                disableAutoUpdate = true;
+            }
+            else if (!endOfOptions && arg == "--software")
+            {
+                continue;
+            }
+            else if (!endOfOptions && arg == "--native-frame")
             {
                 useNativeFrame = true;
             }
-            else if (arg == "--custom-frame")
+            else if (!endOfOptions && arg == "--custom-frame")
             {
                 useNativeFrame = false;
             }
-            else if (!arg.StartsWith('-') && initialPath is null)
+            else if (endOfOptions || !arg.StartsWith('-'))
             {
-                initialPath = arg;
+                string candidatePath = arg;
+                int? parsedLine = null;
+                int? parsedCol = null;
+                if (gotoMode)
+                {
+                    (candidatePath, parsedLine, parsedCol) = ParseGotoLocation(arg);
+                }
+
+                var resolved = ResolveCliPath(candidatePath);
+                if (initialPath is null)
+                {
+                    initialPath = resolved;
+                    gotoLine = parsedLine;
+                    gotoColumn = parsedCol;
+                }
+                else
+                {
+                    additionalPaths ??= [];
+                    additionalPaths.Add(resolved);
+                }
             }
         }
+
+        bool startEmptyWindow =
+            initialPath is null &&
+            diffFiles is null &&
+            (forceNewWindow || IsNonWorkspaceLaunchDirectory(Directory.GetCurrentDirectory()));
 
         return new WorkbenchOptions
         {
             InitialPath = initialPath,
+            AdditionalPaths = additionalPaths is null ? Array.Empty<string>() : additionalPaths.ToArray(),
+            InitialGotoLine = gotoLine,
+            InitialGotoColumn = gotoColumn,
+            InitialDiffFiles = diffFiles,
+            ShowHelp = showHelp,
+            ShowVersion = showVersion,
+            StartEmptyWindow = startEmptyWindow,
             ProfileDirectory = string.IsNullOrWhiteSpace(profileDir)
                 ? DefaultApplicationProfileDirectory
                 : Path.GetFullPath(profileDir),
@@ -175,6 +266,82 @@ public sealed record WorkbenchOptions
             EnableAutoUpdateChecks = !disableAutoUpdate,
             UseCustomWindowChrome = !useNativeFrame,
         };
+    }
+
+    public static string FormatVersionText()
+    {
+        var info = AppVersionInfo.Current;
+        return $"{AppVersionInfo.ProductName} {info.VersionString}\n{info.Commit}\n{info.RuntimeIdentifier}";
+    }
+
+    public static string FormatHelpText()
+    {
+        var info = AppVersionInfo.Current;
+        return $$"""
+            {{AppVersionInfo.ProductName}} {{info.VersionString}}
+
+            Usage: {{CliCommandName}} [options] [paths...]
+
+            Options:
+              -d, --diff <file1> <file2>     Compare two files with each other.
+              -g, --goto <file[:line[:col]]> Open a file at the specified line and column.
+              -n, --new-window               Open an empty new window.
+              -w, --wait                     Wait for the window to close before returning.
+              -v, --version                  Print version information.
+              -h, --help                     Print usage.
+              --user-data-dir <dir>          Specify the profile directory.
+              --view <id>                    Initial view (files, search, changes, debug, testing, extensions, settings-modal).
+              --trust-workspace              Mark the opened workspace as trusted.
+              --no-ext-host                  Disable the external extension host.
+              --native-frame                 Use the OS native window frame.
+              --software                     Use the CPU software renderer.
+
+            Examples:
+              {{CliCommandName}} .
+              {{CliCommandName}} src/Program.cs
+              {{CliCommandName}} -g src/Program.cs:42:10
+              {{CliCommandName}} --diff old.txt new.txt
+            """;
+    }
+
+    internal static (string Path, int? Line, int? Column) ParseGotoLocation(string spec)
+    {
+        if (string.IsNullOrWhiteSpace(spec))
+            return (spec, null, null);
+
+        int lastColon = spec.LastIndexOf(':');
+        if (lastColon <= 0 || IsWindowsDriveColon(spec, lastColon))
+            return (spec, null, null);
+
+        if (!int.TryParse(spec.AsSpan(lastColon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int lastNum) || lastNum <= 0)
+            return (spec, null, null);
+
+        string prefix = spec[..lastColon];
+        int prevColon = prefix.LastIndexOf(':');
+        if (prevColon > 0 && !IsWindowsDriveColon(prefix, prevColon) &&
+            int.TryParse(prefix.AsSpan(prevColon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int prevNum) && prevNum > 0)
+        {
+            return (prefix[..prevColon], prevNum, lastNum);
+        }
+
+        return (prefix, lastNum, null);
+    }
+
+    private static bool IsWindowsDriveColon(string value, int colonIndex) =>
+        colonIndex == 1 && char.IsAsciiLetter(value[0]);
+
+    private static string ResolveCliPath(string rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+            return rawPath;
+        try
+        {
+            return Path.GetFullPath(rawPath);
+        }
+        catch
+        {
+            return rawPath;
+        }
     }
 
     internal static WorkbenchOptions ForBareWorkbench(string? path, ITextFiles? files)
@@ -208,4 +375,48 @@ public sealed record WorkbenchOptions
     private static bool IsTruthy(string? value) =>
         string.Equals(value, "1", StringComparison.Ordinal) ||
         string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsNonWorkspaceLaunchDirectory(string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+            return true;
+
+        string full;
+        try
+        {
+            full = Path.GetFullPath(directory);
+        }
+        catch
+        {
+            return true;
+        }
+
+        var root = Path.GetPathRoot(full);
+        if (!string.IsNullOrWhiteSpace(root) &&
+            string.Equals(full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (OperatingSystem.IsMacOS() &&
+            (full.Contains(".app/Contents/", StringComparison.OrdinalIgnoreCase) ||
+             full.EndsWith(".app", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            var sysDir = Environment.SystemDirectory;
+            if (!string.IsNullOrWhiteSpace(sysDir) &&
+                string.Equals(full.TrimEnd('\\'), sysDir.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

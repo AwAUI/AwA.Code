@@ -318,10 +318,14 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             throw new InvalidOperationException("ExtensionHostClient has already been started.");
 
         var requiredCapabilities = ResolveRequiredCapabilities();
+        var bridgeFullPath = Path.GetFullPath(options.BridgeScriptPath);
+        var resolvedNodeExecutable = ShellEnvironmentBootstrap.ResolveNodeExecutable(options.NodeExecutable);
+        var workingDirectory = ResolveExtensionHostWorkingDirectory(options.WorkspaceFolder, bridgeFullPath);
 
         var startInfo = new ProcessStartInfo
         {
-            FileName = options.NodeExecutable,
+            FileName = resolvedNodeExecutable,
+            WorkingDirectory = workingDirectory,
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -331,7 +335,10 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false),
         };
-        startInfo.ArgumentList.Add(Path.GetFullPath(options.BridgeScriptPath));
+        var enrichedPath = ShellEnvironmentBootstrap.BuildEnrichedPathForChildProcess(resolvedNodeExecutable);
+        if (!string.IsNullOrEmpty(enrichedPath))
+            startInfo.Environment["PATH"] = enrichedPath;
+        startInfo.ArgumentList.Add(bridgeFullPath);
 
         process = Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Failed to start extension host bridge: {options.BridgeScriptPath}");
@@ -455,6 +462,26 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             CleanupProcess();
             throw;
         }
+    }
+
+    private static string ResolveExtensionHostWorkingDirectory(string? workspaceFolder, string bridgeFullPath)
+    {
+        if (!string.IsNullOrWhiteSpace(workspaceFolder))
+        {
+            var fullWorkspace = Path.GetFullPath(workspaceFolder);
+            if (Directory.Exists(fullWorkspace))
+                return fullWorkspace;
+        }
+
+        var bridgeDir = Path.GetDirectoryName(bridgeFullPath);
+        if (!string.IsNullOrWhiteSpace(bridgeDir) && Directory.Exists(bridgeDir))
+            return bridgeDir;
+
+        var userHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(userHome) && Directory.Exists(userHome))
+            return userHome;
+
+        return AppContext.BaseDirectory;
     }
 
     public async Task<ExtensionCommandResult> ExecuteCommandAsync(

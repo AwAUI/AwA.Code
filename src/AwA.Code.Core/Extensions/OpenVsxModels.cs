@@ -92,7 +92,11 @@ public sealed record OpenVsxExtensionDetail(
     string? Homepage,
     string? ReadmeUrl,
     string? DownloadUrl,
-    string? Sha256Url)
+    string? Sha256Url,
+    string? ChangelogUrl = null,
+    int? ReviewCount = null,
+    string? BugsUrl = null,
+    string? NamespaceDisplayName = null)
 {
     public OpenVsxExtensionSummary ToSummary() => new(
         Namespace: Namespace,

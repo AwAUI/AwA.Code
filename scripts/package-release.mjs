@@ -379,7 +379,121 @@ StartupWMClass=com.awa.code
 }
 
 function buildWindowsCliShim() {
-  return '@echo off\r\nsetlocal\r\nstart "" "%~dp0..\\AwA Code.exe" %*\r\n';
+  return (
+    '@echo off\r\n' +
+    'setlocal\r\n' +
+    'for %%A in (%*) do (\r\n' +
+    '  if /I "%%~A"=="-h" goto :fg\r\n' +
+    '  if /I "%%~A"=="--help" goto :fg\r\n' +
+    '  if /I "%%~A"=="-v" goto :fg\r\n' +
+    '  if /I "%%~A"=="--version" goto :fg\r\n' +
+    '  if /I "%%~A"=="-w" goto :fg\r\n' +
+    '  if /I "%%~A"=="--wait" goto :fg\r\n' +
+    ')\r\n' +
+    'start "" "%~dp0..\\AwA Code.exe" %*\r\n' +
+    'exit /b 0\r\n' +
+    ':fg\r\n' +
+    '"%~dp0..\\AwA Code.exe" %*\r\n' +
+    'exit /b %ERRORLEVEL%\r\n'
+  );
+}
+
+function buildWindowsGitBashShim() {
+  return `#!/bin/sh
+# AwA.Code CLI launcher
+DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+EXE="$DIR/../AwA Code.exe"
+WAIT=0
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help|-v|--version|-w|--wait) WAIT=1 ;;
+  esac
+done
+if [ "$WAIT" = "1" ]; then
+  exec "$EXE" "$@"
+else
+  "$EXE" "$@" >/dev/null 2>&1 &
+fi
+`;
+}
+
+function buildMacCliShim() {
+  return `#!/bin/sh
+# AwA.Code CLI launcher
+SELF="$0"
+while [ -L "$SELF" ]; do
+  DIR="$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd -P)"
+  TARGET="$(readlink "$SELF")"
+  case "$TARGET" in
+    /*) SELF="$TARGET" ;;
+    *) SELF="$DIR/$TARGET" ;;
+  esac
+done
+BIN_DIR="$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd -P)"
+CONTENTS_DIR="$(CDPATH= cd -- "$BIN_DIR/../.." && pwd -P)"
+EXE="$CONTENTS_DIR/MacOS/AwA Code"
+if [ ! -x "$EXE" ]; then
+  echo "awacode: executable not found at $EXE" >&2
+  exit 1
+fi
+WAIT=0
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help|-v|--version|-w|--wait) WAIT=1 ;;
+  esac
+done
+if [ "$WAIT" = "1" ]; then
+  exec "$EXE" "$@"
+else
+  nohup "$EXE" "$@" >/dev/null 2>&1 </dev/null &
+fi
+`;
+}
+
+function buildLinuxCliShim(execTarget = '/opt/awa-code/AwA Code') {
+  return `#!/bin/sh
+# AwA.Code CLI launcher
+EXE="${execTarget}"
+WAIT=0
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help|-v|--version|-w|--wait) WAIT=1 ;;
+  esac
+done
+if [ "$WAIT" = "1" ]; then
+  exec "$EXE" "$@"
+else
+  nohup "$EXE" "$@" >/dev/null 2>&1 </dev/null &
+fi
+`;
+}
+
+function buildLinuxPortableCliShim() {
+  return `#!/bin/sh
+# AwA.Code CLI launcher
+SELF="$0"
+while [ -L "$SELF" ]; do
+  DIR="$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd -P)"
+  TARGET="$(readlink "$SELF")"
+  case "$TARGET" in
+    /*) SELF="$TARGET" ;;
+    *) SELF="$DIR/$TARGET" ;;
+  esac
+done
+BIN_DIR="$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd -P)"
+EXE="$BIN_DIR/../AwA Code"
+WAIT=0
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help|-v|--version|-w|--wait) WAIT=1 ;;
+  esac
+done
+if [ "$WAIT" = "1" ]; then
+  exec "$EXE" "$@"
+else
+  nohup "$EXE" "$@" >/dev/null 2>&1 </dev/null &
+fi
+`;
 }
 
 function resolveInnoSetupCompiler(explicitPath) {
@@ -485,9 +599,14 @@ function buildLinuxInstallTree(bundleDir, treeRoot) {
   }
   chmodSync(join(optAppDir, 'AwA Code'), 0o755);
 
-  const cliWrapperPath = join(usrBinDir, 'awa-code');
-  writeFileSync(cliWrapperPath, '#!/bin/sh\nexec "/opt/awa-code/AwA Code" "$@"\n', 'utf8');
-  chmodSync(cliWrapperPath, 0o755);
+  const linuxCliScript = buildLinuxCliShim('/opt/awa-code/AwA Code');
+  const primaryCliPath = join(usrBinDir, 'awacode');
+  writeFileSync(primaryCliPath, linuxCliScript, 'utf8');
+  chmodSync(primaryCliPath, 0o755);
+
+  const legacyCliPath = join(usrBinDir, 'awa-code');
+  writeFileSync(legacyCliPath, linuxCliScript, 'utf8');
+  chmodSync(legacyCliPath, 0o755);
 
   const desktopPath = join(applicationsDir, 'awa-code.desktop');
   writeFileSync(
@@ -583,6 +702,7 @@ cp -a "${installTreeRoot}/usr" %{buildroot}/
 %files
 %defattr(-,root,root,-)
 /opt/awa-code
+%attr(0755,root,root) /usr/bin/awacode
 %attr(0755,root,root) /usr/bin/awa-code
 /usr/share/applications/awa-code.desktop
 ${iconFilesBlock}`;
@@ -665,6 +785,13 @@ function packagePlatform(args) {
         cpSync(icnsSrc, join(resourcesDir, 'app-icon.icns'));
       }
 
+      // Bundle CLI launcher at Contents/Resources/bin/awacode (outside Contents/MacOS so codesign stays strict)
+      const macBinDir = join(resourcesDir, 'bin');
+      mkdirSync(macBinDir, { recursive: true });
+      const macCliPath = join(macBinDir, 'awacode');
+      writeFileSync(macCliPath, buildMacCliShim(), 'utf8');
+      chmodSync(macCliPath, 0o755);
+
       const exePath = join(macOsDir, 'AwA Code');
       if (!existsSync(exePath)) {
         throw new Error(`Expected macOS executable not found: ${exePath}`);
@@ -712,10 +839,14 @@ function packagePlatform(args) {
         throw new Error(`Expected Windows executable not found: ${exePath}`);
       }
 
-      // Include bin\awa-code.cmd in both portable .zip and Inno Setup .exe so CLI shim survives self-updates.
+      // Include bin\awacode.cmd (+ Git Bash bin\awacode + legacy bin\awa-code.cmd alias)
+      // in both portable .zip and Inno Setup .exe so CLI shims survive self-updates.
       const binDir = join(bundleDir, 'bin');
       mkdirSync(binDir, { recursive: true });
-      writeFileSync(join(binDir, 'awa-code.cmd'), buildWindowsCliShim(), 'utf8');
+      const winShim = buildWindowsCliShim();
+      writeFileSync(join(binDir, 'awacode.cmd'), winShim, 'utf8');
+      writeFileSync(join(binDir, 'awa-code.cmd'), winShim, 'utf8');
+      writeFileSync(join(binDir, 'awacode'), buildWindowsGitBashShim(), 'utf8');
 
       if (process.platform === 'win32') {
         run('powershell.exe', [
@@ -759,6 +890,12 @@ function packagePlatform(args) {
         throw new Error(`Expected Linux executable not found: ${exePath}`);
       }
       chmodSync(exePath, 0o755);
+
+      const portableBinDir = join(bundleDir, 'bin');
+      mkdirSync(portableBinDir, { recursive: true });
+      const portableCliPath = join(portableBinDir, 'awacode');
+      writeFileSync(portableCliPath, buildLinuxPortableCliShim(), 'utf8');
+      chmodSync(portableCliPath, 0o755);
 
       run('tar', ['-czf', primaryArchivePath, '-C', stageRoot, bundleName], stageRoot);
 

@@ -245,7 +245,8 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
 
         var body = new Div
         {
-            Class = bodyClass,
+            Key = "panel-body:" + activeTabId,
+            Class = bodyClass + " wb-view-enter",
             Children = [with(capacity: 1), bodyContent],
         };
         body.Attributes["data-slot"] = "bottom-panel-body";

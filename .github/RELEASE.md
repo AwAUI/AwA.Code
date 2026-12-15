@@ -42,7 +42,7 @@ Each release builds Native AOT binaries across 6 desktop targets, publishing **b
 | `win-arm64` | `AwA.Code-Setup-<ver>-win-arm64.exe` *(Inno Setup User Setup)* | `AwA.Code-<ver>-win-arm64.zip` |
 | `osx-arm64` | `AwA.Code-<ver>-osx-arm64.dmg` *(Signed & notarized DMG with `AwA Code.app` + `Applications` drag-to-install)* | `AwA.Code-<ver>-osx-arm64.zip` |
 | `osx-x64` | `AwA.Code-<ver>-osx-x64.dmg` *(Signed & notarized DMG)* | `AwA.Code-<ver>-osx-x64.zip` |
-| `linux-x64` | `AwA.Code-<ver>-linux-x64.deb`, `AwA.Code-<ver>-linux-x64.rpm` *(installs to `/opt/awa-code` + `/usr/bin/awa-code` + desktop icon)* | `AwA.Code-<ver>-linux-x64.tar.gz` |
+| `linux-x64` | `AwA.Code-<ver>-linux-x64.deb`, `AwA.Code-<ver>-linux-x64.rpm` *(installs to `/opt/awa-code` + `/usr/bin/awacode` + `/usr/bin/awa-code` + desktop icon)* | `AwA.Code-<ver>-linux-x64.tar.gz` |
 | `linux-arm64` | `AwA.Code-<ver>-linux-arm64.deb`, `AwA.Code-<ver>-linux-arm64.rpm` | `AwA.Code-<ver>-linux-arm64.tar.gz` |
 
 Plus:

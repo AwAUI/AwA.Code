@@ -746,13 +746,58 @@ public sealed partial class Workbench
                 badgeSlot: "activity-extensions-badge"),
         };
         AppendCustomActivityBarContainersOnUi(railChildren);
+
+        int activeIndex = ResolveActiveActivityRailIndexOnUi(railChildren.Count);
+        var indicatorY = activeIndex >= 0 ? activeIndex * 40 + 8 : 8;
+        var indicatorOpacity = activeIndex >= 0 ? "1" : "0";
+        var activeIndicator = new Div
+        {
+            Key = "activity-active-indicator",
+            Class = "wb-activity-indicator",
+            Style = string.Create(
+                CultureInfo.InvariantCulture,
+                $"transform:translateY({indicatorY}px);opacity:{indicatorOpacity};"),
+        };
+        activeIndicator.Attributes["data-slot"] = "activity-active-indicator";
+        activeIndicator.Attributes["aria-hidden"] = "true";
+
         railChildren.Add(new Div { Class = "wb-fill" });
         railChildren.Add(accountTooltip);
         railChildren.Add(manageTooltip);
+        railChildren.Add(activeIndicator);
 
         var rail = new Div { Class = "wb-rail", Children = railChildren };
         rail.Attributes["data-slot"] = "activity-bar";
         return rail;
+    }
+
+    private int ResolveActiveActivityRailIndexOnUi(int topActivityCount)
+    {
+        var customId = activeCustomActivityContainerId.Value;
+        if (!string.IsNullOrWhiteSpace(customId))
+        {
+            var containers = GetContributedActivityBarContainersOnUi();
+            for (int i = 0; i < containers.Count; i++)
+            {
+                if (string.Equals(containers[i].Id, customId, StringComparison.Ordinal))
+                {
+                    int idx = 6 + i;
+                    return idx < topActivityCount ? idx : -1;
+                }
+            }
+            return -1;
+        }
+
+        return sidebar.Value switch
+        {
+            View.Files => 0,
+            View.Search => 1,
+            View.Changes => 2,
+            View.Debug => 3,
+            View.Testing => 4,
+            View.Extensions => 5,
+            _ => -1,
+        };
     }
 
     private int CountDirtyUniqueSessionsOnUi()
@@ -1504,7 +1549,13 @@ public sealed partial class Workbench
             !showGitGraphTab &&
             !showKeybindingsEditorTab &&
             SettingsEditorTabOpenState.Value;
-        bool showEditorStage = gitDiffView is null && !showGitGraphTab && !showKeybindingsEditorTab && !showSettingsEditorTab;
+        bool showExtensionDetailTab = !wrappedByExternalSettingsHarness &&
+            gitDiffView is null &&
+            !showGitGraphTab &&
+            !showKeybindingsEditorTab &&
+            !showSettingsEditorTab &&
+            ExtensionDetailTabOpenState.Value;
+        bool showEditorStage = gitDiffView is null && !showGitGraphTab && !showKeybindingsEditorTab && !showSettingsEditorTab && !showExtensionDetailTab;
         var mdPreview = !wrappedByExternalSettingsHarness && showEditorStage
             ? MarkdownPreviewState.Value
             : null;
@@ -1551,6 +1602,8 @@ public sealed partial class Workbench
             centerChildren.Add(BuildKeybindingsEditorTabHostOnUi());
         else if (showSettingsEditorTab)
             centerChildren.Add(BuildSettingsEditorTabHostOnUi());
+        else if (showExtensionDetailTab)
+            centerChildren.Add(BuildExtensionDetailTabHostOnUi());
         if (BuildBottomPanel() is { } bottomPanel)
             centerChildren.Add(bottomPanel);
 

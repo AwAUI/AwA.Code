@@ -427,6 +427,8 @@ public sealed partial class Workbench : Component
             CloseKeybindingsEditorTabOnUi();
         if (GitGraphOpenState.Peek())
             CloseGitGraphOnUi();
+        if (ExtensionDetailTabOpenState.Peek())
+            CloseExtensionDetailTabOnUi();
         var previous = current.Peek();
         bool changed = previous != tab;
         if (changed && previous is { Session.IsDisposed: false })
@@ -929,5 +931,34 @@ public sealed partial class Workbench : Component
             default:
                 return (false, false, false, $"Unsupported workbench command '{command}'.");
         }
+    }
+
+    internal async Task<ShellCommandOperationResult> InstallShellCommandInPathAsync(CancellationToken ct = default)
+    {
+        var profileDir = ProfileDirectory;
+        var result = await Task.Run(
+            () => ShellCommandInstaller.Install(profileDirectory: profileDir),
+            ct).ConfigureAwait(false);
+
+        UpdateOnUiOrInline(() => ShowNotificationOnUi(
+            result.Success ? NotificationSeverity.Info : NotificationSeverity.Warning,
+            result.Message,
+            source: "Shell 命令"));
+
+        return result;
+    }
+
+    internal async Task<ShellCommandOperationResult> UninstallShellCommandFromPathAsync(CancellationToken ct = default)
+    {
+        var result = await Task.Run(
+            () => ShellCommandInstaller.Uninstall(),
+            ct).ConfigureAwait(false);
+
+        UpdateOnUiOrInline(() => ShowNotificationOnUi(
+            result.Success ? NotificationSeverity.Info : NotificationSeverity.Warning,
+            result.Message,
+            source: "Shell 命令"));
+
+        return result;
     }
 }

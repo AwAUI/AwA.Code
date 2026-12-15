@@ -29,6 +29,18 @@ public sealed class CodeApplication : Application
     public static int Main(string[] args)
     {
         var opts = WorkbenchOptions.FromArgs(args);
+        if (opts.ShowVersion)
+        {
+            Console.WriteLine(WorkbenchOptions.FormatVersionText());
+            return 0;
+        }
+        if (opts.ShowHelp)
+        {
+            Console.WriteLine(WorkbenchOptions.FormatHelpText());
+            return 0;
+        }
+
+        ShellEnvironmentBootstrap.EnsureDesktopEnvironmentLoaded();
         var app = new CodeApplication { options = opts };
         app.InitializeRuntimeDiagnostics();
         try

@@ -619,6 +619,69 @@ public sealed class OpenVsxRegistryClient : IDisposable
     }
 
     /// <summary>
+    /// Downloads an extension icon image (PNG / JPEG / WebP / SVG) from an allowed Open VSX URL,
+    /// strictly bounded to <paramref name="maxBytes"/> (default 512 KiB).
+    /// Returns <see langword="null"/> when unavailable or unsupported.
+    /// </summary>
+    public async Task<byte[]?> FetchIconBytesAsync(
+        string iconUrl,
+        int maxBytes = 512 * 1024,
+        CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        ct.ThrowIfCancellationRequested();
+
+        if (string.IsNullOrWhiteSpace(iconUrl))
+            return null;
+
+        if (!TryValidateAllowedUri(iconUrl, Options.AllowInsecureLoopbackHttp, out var uri, out _))
+            return null;
+
+        int effectiveMax = Math.Clamp(maxBytes, 4096, 2 * 1024 * 1024);
+
+        using var response = await SendSafeAsync(
+            uri!,
+            HttpCompletionOption.ResponseHeadersRead,
+            Options.RequestTimeout,
+            "image/png, image/jpeg, image/webp, image/svg+xml, image/*;q=0.8",
+            ct).ConfigureAwait(false);
+
+        if (!response.IsSuccessStatusCode)
+            return null;
+
+        if (response.Content.Headers.ContentLength is long cl && cl > effectiveMax)
+            return null;
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new MemoryStream(Math.Min(effectiveMax, 16384));
+        var buffer = ArrayPool<byte>.Shared.Rent(8192);
+        try
+        {
+            while (ms.Length < effectiveMax)
+            {
+                int remaining = effectiveMax - (int)ms.Length;
+                int read = await stream.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, remaining)), ct).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                ms.Write(buffer, 0, read);
+            }
+
+            if (ms.Length >= effectiveMax)
+            {
+                int probe = await stream.ReadAsync(buffer.AsMemory(0, 1), ct).ConfigureAwait(false);
+                if (probe > 0)
+                    return null;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        return ms.Length > 0 ? ms.ToArray() : null;
+    }
+
+    /// <summary>
     /// Validates whether <paramref name="rawUrl"/> satisfies Open VSX protocol security policy:
     /// HTTPS for any host, or HTTP strictly for local loopback (<c>localhost</c>, <c>127.0.0.1</c>, <c>[::1]</c>)
     /// when <paramref name="allowInsecureLoopbackHttp"/> is enabled. Embedded userinfo and non-HTTP schemes are rejected.
@@ -971,12 +1034,18 @@ public sealed class OpenVsxRegistryClient : IDisposable
             string? license = TryGetNonEmptyString(root, "license", out var lic) ? lic : null;
             string? repository = TryGetNonEmptyString(root, "repository", out var repo) ? repo : null;
             string? homepage = TryGetNonEmptyString(root, "homepage", out var home) ? home : null;
+            string? bugsUrl = TryGetNonEmptyString(root, "bugs", out var bugs) ? bugs : null;
+            string? namespaceDisplayName = TryGetNonEmptyString(root, "namespaceDisplayName", out var nsDisp) ? nsDisp : null;
+            int? reviewCount = TryGetInt64(root, "reviewCount") is { } rc and >= 0 ? (int)Math.Min(rc, int.MaxValue) : null;
 
             string? readmeUrl = null;
+            string? changelogUrl = null;
             if (root.TryGetProperty("files", out var files) && files.ValueKind == JsonValueKind.Object)
             {
                 if (TryGetNonEmptyString(files, "readme", out var rawReadme))
                     readmeUrl = ResolveOptionalUrl(rawReadme);
+                if (TryGetNonEmptyString(files, "changelog", out var rawChangelog))
+                    changelogUrl = ResolveOptionalUrl(rawChangelog);
             }
 
             return new OpenVsxExtensionDetail(
@@ -1007,7 +1076,11 @@ public sealed class OpenVsxRegistryClient : IDisposable
                 Homepage: homepage,
                 ReadmeUrl: readmeUrl,
                 DownloadUrl: summary.DownloadUrl,
-                Sha256Url: summary.Sha256Url);
+                Sha256Url: summary.Sha256Url,
+                ChangelogUrl: changelogUrl,
+                ReviewCount: reviewCount,
+                BugsUrl: bugsUrl,
+                NamespaceDisplayName: namespaceDisplayName);
         }
         catch (JsonException ex)
         {

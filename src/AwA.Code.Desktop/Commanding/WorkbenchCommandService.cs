@@ -1411,6 +1411,34 @@ internal sealed class WorkbenchCommandService :
         Commands.Register(
             new CoreCommandDescriptor
             {
+                Id = "workbench.action.installCommandLine",
+                Owner = builtinOwner,
+                Title = "Shell 命令: 在 PATH 中安装 'awacode' 命令 (Install 'awacode' command in PATH)",
+            },
+            async ctx =>
+            {
+                if (!ctx.IsStillValid(out _))
+                    return null;
+                return await owner.InstallShellCommandInPathAsync(ctx.CancellationToken).ConfigureAwait(false);
+            });
+
+        Commands.Register(
+            new CoreCommandDescriptor
+            {
+                Id = "workbench.action.uninstallCommandLine",
+                Owner = builtinOwner,
+                Title = "Shell 命令: 从 PATH 中卸载 'awacode' 命令 (Uninstall 'awacode' command from PATH)",
+            },
+            async ctx =>
+            {
+                if (!ctx.IsStillValid(out _))
+                    return null;
+                return await owner.UninstallShellCommandFromPathAsync(ctx.CancellationToken).ConfigureAwait(false);
+            });
+
+        Commands.Register(
+            new CoreCommandDescriptor
+            {
                 Id = "vscode.open",
                 Owner = builtinOwner,
                 Title = "打开资源 (vscode.open)",

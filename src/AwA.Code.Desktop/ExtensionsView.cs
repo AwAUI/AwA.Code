@@ -440,64 +440,22 @@ public sealed partial class Workbench
         _ => reason.Message,
     };
 
+    internal ExtensionHostStatusSnapshot ExtensionHostStatusSnapshotOnUi() => extensionHostStatus.Value;
+
+    internal bool ShouldShowExtensionHostWarningOnUi(ExtensionHostStatusSnapshot host) =>
+        !options.DisableExtensionHost && (!host.BundleAvailable || !string.IsNullOrWhiteSpace(host.ErrorMessage));
+
+    internal string? ExtensionNoticeTextOnUi() =>
+        string.IsNullOrWhiteSpace(extensionNotice.Value) ? null : extensionNotice.Value;
+
+    internal void ClearExtensionNoticeOnUi() => extensionNotice.Value = null;
+
     private void ExtensionsSidebar(NodeList heading, NodeList body)
     {
-        var host = extensionHostStatus.Value;
-        var catalog = extensionCatalog.Value;
         var upgrading = upgradeTargetExtensionId.Value;
         bool vsixDrawerOpen = showLocalVsixInput.Value || upgrading is not null;
 
-        var vsixToggleBtn = ActionButton(
-            "从 VSIX 安装...",
-            vsixDrawerOpen ? "wb-tool wb-tool-active" : "wb-tool",
-            ToggleLocalVsixInputOnUi,
-            Glyph(ArcIcons.FolderOpen, 14));
-        vsixToggleBtn.Attributes["data-slot"] = "extensions-vsix-toggle";
-        vsixToggleBtn.Attributes["aria-expanded"] = vsixDrawerOpen ? "true" : "false";
-        heading.Add(new Tooltip
-        {
-            Key = "从 VSIX 安装...",
-            Content = "从 VSIX 安装...",
-            Side = AwAUI.Controls.Primitives.Side.Bottom,
-            Children = [vsixToggleBtn],
-        });
-        heading.Add(Tool("刷新扩展", ArcIcons.RefreshCw, () => RunExtensionAction(
-            () => extensions.InitializeAsync(),
-            snapshot =>
-            {
-                extensionCatalog.Value = snapshot;
-                extensionHostStatus.Value = extensions.GetStatusSnapshot();
-                SyncExtensionConfigurationSchemas(snapshot);
-                commandService?.SyncContributions();
-            })));
-
-        // One-click update check & batch updater section (Open VSX + local AwA.Extensions catalog).
-        RenderExtensionUpdatesBannerOnUi(body);
-
-        // Online Open VSX marketplace section (search, detail/README, install/update, explicit trust).
-        RenderOpenVsxMarketplaceSectionOnUi(body);
-
-        // Clear section divider separating Open VSX marketplace from locally installed extensions & VSIX tools.
-        var installedCountBadge = new Div
-        {
-            Class = "wb-problem-count-badge",
-            Children = [new Text(catalog.Extensions.Count.ToString(System.Globalization.CultureInfo.InvariantCulture))],
-        };
-        var installedSectionHeader = new Div
-        {
-            Class = "wb-ext-section-divider",
-            Children =
-            [
-                new Text("已安装") { Class = "wb-ext-section-title" },
-                installedCountBadge,
-            ],
-        };
-        installedSectionHeader.Attributes["data-slot"] = "extensions-installed-section";
-        if (!string.IsNullOrWhiteSpace(host.StatusText))
-            installedSectionHeader.Attributes["title"] = host.StatusText;
-        body.Add(installedSectionHeader);
-
-        // Collapsible local VSIX path + install/upgrade drawer (hidden by default behind header VSIX button).
+        Node? localVsixDrawerNode = null;
         if (vsixDrawerOpen)
         {
             var vsixInputAttrs = new AttributeDictionary
@@ -539,187 +497,18 @@ public sealed partial class Workbench
                     showLocalVsixInput.Value = false;
                 }, new Text("取消")));
             }
+            else
+            {
+                installRow.Add(ActionButton("关闭本地 VSIX 安装栏", "wb-close", () => showLocalVsixInput.Value = false, Glyph(ArcIcons.X, 12)));
+            }
+
             var pathWrap = new Div { Class = "wb-ext-install", Children = installRow };
             pathWrap.Attributes["data-slot"] = "extensions-vsix-drawer";
             pathWrap.Attributes["aria-label"] = "本地 VSIX 路径";
-            body.Add(pathWrap);
+            localVsixDrawerNode = pathWrap;
         }
 
-        // Only surface extension host strip when the host is enabled and has an actual failure or missing runtime bundle.
-        bool hasHostWarningOrError = !options.DisableExtensionHost &&
-            (!host.BundleAvailable || !string.IsNullOrWhiteSpace(host.ErrorMessage));
-        if (hasHostWarningOrError)
-        {
-            var hostStrip = new Div
-            {
-                Class = "wb-ext-host wb-ext-host-warn",
-                Children =
-                [
-                    Glyph(ArcIcons.TriangleAlert, 13),
-                    new Text(string.IsNullOrWhiteSpace(host.ErrorMessage) ? host.StatusText : host.ErrorMessage!) { Class = "wb-truncate" },
-                ],
-            };
-            hostStrip.Attributes["data-slot"] = "extensions-host-error";
-            body.Add(hostStrip);
-        }
-
-        if (!string.IsNullOrWhiteSpace(extensionNotice.Value))
-        {
-            body.Add(new Div
-            {
-                Class = "wb-ext-notice",
-                Children =
-                [
-                    new Text(extensionNotice.Value!) { Class = "wb-truncate" },
-                    ActionButton("关闭提示", "wb-close", () => extensionNotice.Value = null, Glyph(ArcIcons.X, 12)),
-                ],
-            });
-        }
-
-        if (catalog.RecoveryNotices.Count > 0)
-        {
-            foreach (var notice in catalog.RecoveryNotices)
-                body.Add(new Text(notice) { Class = "wb-ext-reason wb-ext-recovery-note" });
-        }
-
-        if (catalog.Extensions.Count == 0)
-        {
-            body.Add(new Text("尚未安装本地扩展。可从上方市场安装，或点击标题栏按钮从本地 .vsix 安装。") { Class = "wb-hint" });
-            return;
-        }
-
-        bool outdatedOnly = ExtensionOutdatedFilterActiveState.Value;
-        int renderedInstalledCount = 0;
-        foreach (var ext in catalog.Extensions)
-        {
-            if (outdatedOnly && !ShouldIncludeInstalledExtensionInCurrentFilterOnUi(ext))
-                continue;
-            renderedInstalledCount++;
-            bool trusted = extensions.IsTrusted(ext);
-            bool healthyEnabled = ext.IsEnabled && trusted && ext.Availability == ExtensionAvailabilityStatus.Available;
-            var (statusText, statusCls) = DescribeStatus(ext, trusted);
-
-            var headerChildren = new NodeList
-            {
-                new Text(ext.DisplayName ?? ext.Name) { Class = "wb-ext-title wb-truncate" },
-                new Text($"v{ext.Version}") { Class = "wb-ext-ver" },
-            };
-            if (!healthyEnabled)
-            {
-                headerChildren.Add(new Text(statusText) { Class = "wb-ext-badge " + statusCls });
-            }
-
-            var cardRows = new NodeList
-            {
-                new Div
-                {
-                    Class = "wb-ext-header",
-                    Children = headerChildren,
-                },
-            };
-
-            if (!string.IsNullOrWhiteSpace(ext.Manifest.Description))
-            {
-                cardRows.Add(new Text(ext.Manifest.Description!) { Class = "wb-ext-desc wb-truncate" });
-            }
-
-            var publisherLabel = !string.IsNullOrWhiteSpace(ext.Publisher) ? ext.Publisher : ext.ExtensionId;
-            cardRows.Add(new Div
-            {
-                Class = "wb-ext-meta",
-                Children =
-                [
-                    new Text(publisherLabel) { Class = "wb-truncate" },
-                ],
-            });
-
-            if (ext.IsEnabled && !trusted)
-            {
-                cardRows.Add(new Text("当前包摘要尚未信任，未进入扩展宿主；请点击“信任并启用”确认当前摘要。") { Class = "wb-ext-reason wb-ext-reason-warn" });
-            }
-
-            foreach (var reason in ext.AvailabilityReasons)
-            {
-                if (reason.Code == ExtensionAvailabilityReasonCode.DisabledByProfile && !ext.IsEnabled)
-                {
-                    cardRows.Add(new Text(DescribeReason(reason)) { Class = "wb-ext-reason" });
-                }
-                else
-                {
-                    cardRows.Add(new Text(DescribeReason(reason)) { Class = "wb-ext-reason wb-ext-reason-warn" });
-                }
-            }
-
-            var actions = new NodeList();
-            if (!ext.IsEnabled || !trusted)
-            {
-                var captured = ext;
-                actions.Add(ActionButton(
-                    $"信任并启用 {ext.ExtensionId}",
-                    "wb-ext-btn wb-ext-btn-primary",
-                    () => trustPrompt.Value = captured,
-                    new Text("信任并启用")));
-            }
-            if (ext.IsEnabled)
-            {
-                var id = ext.ExtensionId;
-                actions.Add(ActionButton(
-                    $"禁用 {id}",
-                    "wb-ext-btn",
-                    () => RunExtensionAction(() => extensions.DisableAsync(id), r => ApplyDisableResultOnUi(id, r)),
-                    new Text("禁用")));
-            }
-            {
-                var id = ext.ExtensionId;
-                actions.Add(ActionButton(
-                    $"升级 {id}",
-                    "wb-ext-btn",
-                    () => PickVsixPackage(id),
-                    new Text("升级")));
-            }
-            if (ext.RollbackTarget is not null)
-            {
-                var id = ext.ExtensionId;
-                actions.Add(ActionButton(
-                    $"回退 {id}",
-                    "wb-ext-btn",
-                    () => RunExtensionAction(() => extensions.RollbackAsync(id), ApplyRollbackResultOnUi),
-                    new Text("回退")));
-            }
-            {
-                var id = ext.ExtensionId;
-                actions.Add(ActionButton(
-                    $"卸载 {id}",
-                    "wb-ext-btn wb-ext-btn-subtle-danger",
-                    () => RunExtensionAction(() => extensions.UninstallAsync(id), r => ApplyUninstallResultOnUi(id, r)),
-                    new Text("卸载")));
-            }
-
-            cardRows.Add(new Div { Class = "wb-ext-actions", Children = actions });
-
-            var tooltipLines = new List<string>(5)
-            {
-                $"{ext.DisplayName ?? ext.Name} ({ext.ExtensionId} v{ext.Version}) · {statusText}",
-                $"SHA-256: #{ShortHash(ext.PackageSha256)}",
-            };
-            if (ext.Commands.Count > 0)
-                tooltipLines.Add($"命令：{ext.Commands.Count} 项（{(ext.HasNodeMainEntry ? "Node 宿主" : "声明式")}）");
-            if (ext.RollbackTarget is { } rb)
-                tooltipLines.Add($"可回退版本：v{rb.Version}（#{ShortHash(rb.PackageSha256)}）");
-
-            var card = new Div { Key = ext.ExtensionId, Class = "wb-ext-card wb-ext-list-item", Children = cardRows };
-            card.Attributes["data-slot"] = "extensions-installed-item";
-            card.Attributes["data-extension-id"] = ext.ExtensionId;
-            card.Attributes["title"] = string.Join("\n", tooltipLines);
-            body.Add(card);
-        }
-
-        if (outdatedOnly && renderedInstalledCount == 0)
-        {
-            var hint = new Text("当前没有可更新的已安装扩展。") { Class = "wb-hint" };
-            hint.Attributes["data-slot"] = "extensions-outdated-empty";
-            body.Add(hint);
-        }
+        OpenVsxMarketplaceView.RenderSidebar(this, heading, body, localVsixDrawerNode);
     }
 
     private Node TrustDialog(InstalledExtensionDescriptor ext)

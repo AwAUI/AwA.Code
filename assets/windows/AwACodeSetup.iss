@@ -62,7 +62,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "addtopath"; Description: "Add 'awa-code' to PATH (requires shell restart)"; GroupDescription: "Other:"
+Name: "addtopath"; Description: "Add 'awacode' command to PATH (requires shell restart)"; GroupDescription: "Other:"
 Name: "addcontextmenufiles"; Description: "Add ""Open with AwA Code"" action to Windows Explorer file context menu"; GroupDescription: "Other:"; Flags: unchecked
 Name: "addcontextmenufolders"; Description: "Add ""Open with AwA Code"" action to Windows Explorer directory context menu"; GroupDescription: "Other:"; Flags: unchecked
 

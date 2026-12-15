@@ -675,8 +675,9 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             var extActivityBtn = host.FindAll(e => e.GetAttribute("aria-label") == "扩展").Single();
             host.Click(extActivityBtn);
             await ui.DrainUiAsync(host, shell);
-            Assert.Single(host.FindAllBySlot("openvsx-source-hint"));
+            Assert.Single(host.FindAllBySlot("openvsx-search-bar"));
             Assert.Single(host.FindAllBySlot("extensions-installed-section"));
+            Assert.Single(host.FindAllBySlot("extensions-recommended-section"));
 
             var manageActivityBtn = host.FindAll(e => e.GetAttribute("aria-label") == "管理").Single();
             host.Click(manageActivityBtn);

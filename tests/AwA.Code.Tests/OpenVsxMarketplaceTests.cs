@@ -857,10 +857,9 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
-            // Verify source hint renders cleanly ("Open VSX · open-vsx.org").
-            var sourceHint = host.FindBySlot("openvsx-source-hint");
-            Assert.NotNull(sourceHint);
-            Assert.Contains("Open VSX · open-vsx.org", CollectText(sourceHint!), StringComparison.Ordinal);
+            // Verify official VS Code Extensions sidebar sections render cleanly (Installed + Recommended + Search).
+            Assert.NotNull(host.FindBySlot("extensions-installed-section"));
+            Assert.NotNull(host.FindBySlot("extensions-recommended-section"));
 
             // Focus search input (data-slot="openvsx-search-input"), type "python", press Enter.
             var searchInput = host.FindBySlot("openvsx-search-input");
@@ -880,13 +879,19 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
             Assert.Contains("Python", CollectText(itemEl), StringComparison.Ordinal);
             Assert.Contains("2.4M", CollectText(itemEl), StringComparison.Ordinal);
 
-            // Click item toggle to expand compact detail panel & verify platform, engine, deps, license, versions, README.
+            // Click item row to open the full VS Code Extension Detail Editor Tab (#图3) & verify metadata, versions, README.
             var toggleEl = Assert.Single(host.FindAllBySlot("openvsx-item-toggle"));
             host.Click(toggleEl);
             await ui.WaitUntilAsync(
                 host,
-                () => host.FindBySlot("openvsx-detail-readme") is not null,
+                () => shell.IsExtensionDetailTabOpen &&
+                      shell.SelectedOpenVsxExtension is not null &&
+                      !string.IsNullOrEmpty(shell.SelectedOpenVsxReadme) &&
+                      host.FindBySlot("openvsx-detail-readme") is not null,
                 TimeSpan.FromSeconds(8));
+
+            Assert.NotNull(host.FindBySlot("extension-detail-tab-host"));
+            Assert.Contains("扩展: Python", CollectText(host.FindBySlot("extension-detail-tab")!), StringComparison.Ordinal);
 
             var detailPanel = host.FindBySlot("openvsx-detail-panel");
             Assert.NotNull(detailPanel);
@@ -894,8 +899,22 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
             Assert.Contains("MIT", detailText, StringComparison.Ordinal);
             Assert.Contains("^1.150.0", detailText, StringComparison.Ordinal);
             Assert.Contains("ms-python.debugpy", detailText, StringComparison.Ordinal);
+            Assert.Contains("open-vsx.org", detailText, StringComparison.Ordinal);
             Assert.Contains("IntelliSense, linting, formatting", CollectText(host.FindBySlot("openvsx-detail-readme")!), StringComparison.Ordinal);
             Assert.NotEmpty(host.FindAllBySlot("openvsx-version-chip"));
+
+            // Verify switching sub-tabs (功能 / 更改日志 / 细节) in the Extension Detail Editor Tab.
+            host.Click(Assert.Single(host.FindAllBySlot("ext-detail-tab-features")));
+            await ui.DrainUiAsync(host, shell);
+            Assert.Contains("扩展能力概览", CollectText(host.FindBySlot("openvsx-detail-panel")!), StringComparison.Ordinal);
+
+            host.Click(Assert.Single(host.FindAllBySlot("ext-detail-tab-changelog")));
+            await ui.DrainUiAsync(host, shell);
+            Assert.Contains("历史发布版本", CollectText(host.FindBySlot("openvsx-detail-panel")!), StringComparison.Ordinal);
+
+            host.Click(Assert.Single(host.FindAllBySlot("ext-detail-tab-details")));
+            await ui.DrainUiAsync(host, shell);
+            Assert.NotNull(host.FindBySlot("openvsx-detail-readme"));
 
             // Click "安装" button inside marketplace row -> downloads, verifies SHA-256, installs disabled!
             var installBtn = Assert.Single(host.FindAllBySlot("openvsx-action-install"));
@@ -932,7 +951,9 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
 
             Assert.Contains(shell.GetRegisteredCommands(), c => c.Id == "python.runFile");
 
-            // Switch sort pill to "评分" -> triggers sortBy=averageRating request!
+            // Open Filter (▽) dropdown and switch sort to "评分" -> triggers sortBy=averageRating request!
+            host.Click(Assert.Single(host.FindAllBySlot("extensions-filter-btn")));
+            await ui.DrainUiAsync(host, shell);
             var ratingSortBtn = Assert.Single(host.FindAllBySlot("openvsx-sort-rating"));
             host.Click(ratingSortBtn);
             await ui.WaitUntilAsync(
@@ -940,7 +961,16 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
                 () => searchQueries.Any(q => q.Contains("sortBy=averageRating", StringComparison.Ordinal)) &&
                       !shell.IsOpenVsxSearching,
                 TimeSpan.FromSeconds(5));
+
+            // Re-open Filter dropdown to verify active sort checkmark & aria-pressed state.
+            host.Click(Assert.Single(host.FindAllBySlot("extensions-filter-btn")));
+            await ui.DrainUiAsync(host, shell);
             Assert.Equal("true", host.FindBySlot("openvsx-sort-rating")!.GetAttribute("aria-pressed"));
+
+            // Close Extension Detail Editor Tab cleanly via tab close button.
+            host.Click(Assert.Single(host.FindAllBySlot("extension-detail-tab-close")));
+            await ui.DrainUiAsync(host, shell);
+            Assert.False(shell.IsExtensionDetailTabOpen);
 
             // Rasterize rendered UI and verify zero AwAUI diagnostics.
             using (var bmp = host.RenderBitmap())

@@ -763,8 +763,43 @@ public sealed partial class Workbench
             SyncWorkspaceRootsOnUi(data.root, CurrentCodeWorkspace);
             if (!hasExplicitInitialView) sidebar.Value = View.Files;
             Search("");
-            if (data.file is not null) Open(data.file);
-            else TryOpenStartupReadmeIfConfiguredOnUi(data.root);
+            if (data.file is not null)
+            {
+                Open(data.file);
+                if (options.InitialGotoLine is { } gotoLine && gotoLine > 0)
+                {
+                    int col = Math.Max(1, options.InitialGotoColumn ?? 1);
+                    _ = NavigateToFileRangeAsync(
+                        new Uri(Path.GetFullPath(data.file)),
+                        gotoLine,
+                        col,
+                        gotoLine,
+                        col,
+                        selectionSource: "cli.goto",
+                        ct: CancellationToken.None);
+                }
+            }
+            else if (options.InitialDiffFiles is null && options.AdditionalPaths.Count == 0)
+            {
+                TryOpenStartupReadmeIfConfiguredOnUi(data.root);
+            }
+
+            if (options.AdditionalPaths.Count > 0)
+            {
+                foreach (var extraPath in options.AdditionalPaths)
+                {
+                    if (!string.IsNullOrWhiteSpace(extraPath) && File.Exists(extraPath))
+                        Open(extraPath);
+                }
+            }
+
+            if (options.InitialDiffFiles is { } diff &&
+                File.Exists(diff.LeftPath) &&
+                File.Exists(diff.RightPath))
+            {
+                SelectFileForCompareOnUi(diff.LeftPath);
+                CompareFileWithSelectedOnUi(diff.RightPath);
+            }
             if (extensionCatalogLoadedOnMount)
                 ScheduleWorkspaceCSharpRecommendationCheckOnUi(data.root);
         });
@@ -1720,7 +1755,9 @@ public sealed partial class Workbench
             View.Search => "搜索",
             View.Debug => "运行和调试",
             View.Testing => "测试",
-            View.Extensions => "扩展",
+            View.Extensions => ParseExtensionSearchQuery(OpenVsxSearchQueryState.Value).Mode == ExtensionSidebarFilterMode.MarketplaceSearch
+                ? "扩展: 商店"
+                : "扩展",
             _ => "设置",
         };
         var body = new NodeList();
@@ -1857,39 +1894,40 @@ public sealed partial class Workbench
                 content = new Div
                 {
                     Key = view,
-                    Class = "wb-explorer-split",
+                    Class = "wb-explorer-split wb-view-enter",
                     Children = explorerChildren,
                 };
                 break;
             }
             case View.Search:
                 RenderSearchSidebarOnUi(heading, body);
-                content = new Div { Key = view, Class = "wb-sidebar-body", Children = body };
+                content = new Div { Key = view, Class = "wb-sidebar-body wb-view-enter", Children = body };
                 break;
             case View.Changes:
                 RenderSourceControlSidebarOnUi(heading, body);
-                content = new Div { Key = view, Class = "wb-tree", Children = body };
+                content = new Div { Key = view, Class = "wb-tree wb-view-enter", Children = body };
                 break;
             case View.Debug:
                 RenderDebugSidebarOnUi(heading, body);
-                content = new Div { Key = view, Class = "wb-tree", Children = body };
+                content = new Div { Key = view, Class = "wb-tree wb-view-enter", Children = body };
                 break;
             case View.Testing:
                 RenderTestingSidebarOnUi(heading, body);
                 content = new Div
                 {
                     Key = view,
+                    Class = "wb-view-enter",
                     Style = "flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;",
                     Children = body,
                 };
                 break;
             case View.Extensions:
                 ExtensionsSidebar(heading, body);
-                content = new Div { Key = view, Class = "wb-tree", Children = body };
+                content = new Div { Key = view, Class = "wb-sidebar-body wb-view-enter", Children = body };
                 break;
             default:
                 RenderSettingsSidebarOnUi(heading, body);
-                content = new Div { Key = view, Class = "wb-sidebar-body", Children = body };
+                content = new Div { Key = view, Class = "wb-sidebar-body wb-view-enter", Children = body };
                 break;
         }
         var sidebarChildren = new NodeList

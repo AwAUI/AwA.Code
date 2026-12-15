@@ -28,6 +28,15 @@ public static class WorkbenchMotion
     /// <summary>Baked CSS <c>linear(...)</c> curve from <see cref="ArcSpring.Quick"/>.</summary>
     public static string QuickSpringEasing { get; } = ArcMotionPresets.Get(ArcSpring.Quick).ToCssLinear();
 
+    /// <summary>Baked CSS <c>linear(...)</c> curve from <see cref="ArcSpring.Morph"/>.</summary>
+    public static string MorphSpringEasing { get; } = ArcMotionPresets.Get(ArcSpring.Morph).ToCssLinear();
+
+    /// <summary>Baked CSS <c>linear(...)</c> curve from <see cref="ArcSpring.Responsive"/>.</summary>
+    public static string ResponsiveSpringEasing { get; } = ArcMotionPresets.Get(ArcSpring.Responsive).ToCssLinear();
+
+    /// <summary>Baked CSS <c>linear(...)</c> curve from <see cref="ArcSpring.Gentle"/>.</summary>
+    public static string GentleSpringEasing { get; } = ArcMotionPresets.Get(ArcSpring.Gentle).ToCssLinear();
+
     /// <summary>Standard Arc cubic-bezier fallback easing for color/opacity micro-transitions.</summary>
     public const string StandardEasing = "cubic-bezier(0.22, 1, 0.36, 1)";
 
@@ -96,6 +105,9 @@ public static class WorkbenchMotion
               --wb-ease-snappy: {{SnappySpringEasing}};
               --wb-ease-smooth: {{SmoothSpringEasing}};
               --wb-ease-quick: {{QuickSpringEasing}};
+              --wb-ease-morph: {{MorphSpringEasing}};
+              --wb-ease-responsive: {{ResponsiveSpringEasing}};
+              --wb-ease-gentle: {{GentleSpringEasing}};
               --wb-ease-standard: {{StandardEasing}};
             }
 
@@ -119,9 +131,39 @@ public static class WorkbenchMotion
               100% { opacity: 1; transform: translateX(0px); }
             }
 
+            @keyframes wb-view-enter {
+              0% { opacity: 0; transform: translateY(5px); }
+              100% { opacity: 1; transform: translateY(0px); }
+            }
+
+            @keyframes wb-panel-slide-up {
+              0% { opacity: 0; transform: translateY(10px); }
+              100% { opacity: 1; transform: translateY(0px); }
+            }
+
+            @keyframes wb-sidebar-enter {
+              0% { opacity: 0; transform: translateX(-8px); }
+              100% { opacity: 1; transform: translateX(0px); }
+            }
+
+            @keyframes wb-secondary-sidebar-enter {
+              0% { opacity: 0; transform: translateX(8px); }
+              100% { opacity: 1; transform: translateX(0px); }
+            }
+
+            @keyframes wb-tab-enter {
+              0% { opacity: 0; transform: translateY(3px); }
+              100% { opacity: 1; transform: translateY(0px); }
+            }
+
             @keyframes wb-fade-in {
               0% { opacity: 0; }
               100% { opacity: 1; }
+            }
+
+            @keyframes wb-spin {
+              0% { transform: rotate(0deg); }
+              100% { transform: rotate(360deg); }
             }
 
             @keyframes wb-progress-indeterminate {
@@ -145,6 +187,27 @@ public static class WorkbenchMotion
             }
             .wb-toast-enter {
               animation: wb-toast-in 175ms var(--wb-ease-snappy) both;
+            }
+            .wb-view-enter,
+            .wb-git-graph-view,
+            .wb-settings-editor-page {
+              animation: wb-view-enter 175ms var(--wb-ease-snappy) both;
+            }
+            .wb-sidebar {
+              animation: wb-sidebar-enter 190ms var(--wb-ease-smooth) both;
+            }
+            .wb-secondary-sidebar {
+              animation: wb-secondary-sidebar-enter 190ms var(--wb-ease-smooth) both;
+            }
+            .wb-panel,
+            .wb-notification-drawer {
+              animation: wb-panel-slide-up 190ms var(--wb-ease-smooth) both;
+            }
+            .wb-tab {
+              animation: wb-tab-enter 140ms var(--wb-ease-snappy) both;
+            }
+            .wb-spin {
+              animation: wb-spin 850ms linear infinite;
             }
 
             .wb-progress-slot {
@@ -176,10 +239,23 @@ public static class WorkbenchMotion
             .wb-motion-reduced .wb-rename-box,
             .wb-motion-reduced .wb-settings-modal,
             .wb-motion-reduced .wb-popover-enter,
-            .wb-motion-reduced .wb-toast-enter {
+            .wb-motion-reduced .wb-toast-enter,
+            .wb-motion-reduced .wb-view-enter,
+            .wb-motion-reduced .wb-git-graph-view,
+            .wb-motion-reduced .wb-settings-editor-page,
+            .wb-motion-reduced .wb-sidebar,
+            .wb-motion-reduced .wb-secondary-sidebar,
+            .wb-motion-reduced .wb-panel,
+            .wb-motion-reduced .wb-notification-drawer,
+            .wb-motion-reduced .wb-tab {
               animation: wb-fade-in 100ms ease both;
             }
-            .wb-motion-reduced .wb-welcome-card:hover {
+            .wb-motion-reduced .wb-welcome-card:hover,
+            .wb-motion-reduced .wb-button:active,
+            .wb-motion-reduced .wb-activity:active,
+            .wb-motion-reduced .wb-tool:active,
+            .wb-motion-reduced .wb-git-graph-row:active,
+            .wb-motion-reduced .wb-git-graph-filter-pill:active {
               transform: none;
             }
             .wb-motion-reduced .wb-progress-indicator {
@@ -194,6 +270,15 @@ public static class WorkbenchMotion
             .wb-motion-off .wb-settings-modal,
             .wb-motion-off .wb-popover-enter,
             .wb-motion-off .wb-toast-enter,
+            .wb-motion-off .wb-view-enter,
+            .wb-motion-off .wb-git-graph-view,
+            .wb-motion-off .wb-settings-editor-page,
+            .wb-motion-off .wb-sidebar,
+            .wb-motion-off .wb-secondary-sidebar,
+            .wb-motion-off .wb-panel,
+            .wb-motion-off .wb-notification-drawer,
+            .wb-motion-off .wb-tab,
+            .wb-motion-off .wb-spin,
             .wb-motion-off .wb-palette,
             .wb-motion-off .wb-ctx-menu,
             .wb-motion-off .wb-ca-menu,
@@ -203,13 +288,31 @@ public static class WorkbenchMotion
             }
             .wb-motion-off .wb-button,
             .wb-motion-off .wb-tab,
+            .wb-motion-off .wb-panel-tab,
             .wb-motion-off .wb-activity,
+            .wb-motion-off .wb-activity-indicator,
             .wb-motion-off .wb-command,
             .wb-motion-off .wb-welcome-card,
-            .wb-motion-off .wb-sash {
+            .wb-motion-off .wb-sash,
+            .wb-motion-off .wb-panel-sash,
+            .wb-motion-off .wb-file,
+            .wb-motion-off .wb-folder,
+            .wb-motion-off .wb-folder-root-row,
+            .wb-motion-off .wb-scm-row,
+            .wb-motion-off .wb-scm-commit-row,
+            .wb-motion-off .wb-git-graph-row,
+            .wb-motion-off .wb-git-graph-file-row,
+            .wb-motion-off .wb-git-graph-filter-pill,
+            .wb-motion-off .wb-status-item,
+            .wb-motion-off .wb-crumb-seg {
               transition: none;
             }
-            .wb-motion-off .wb-welcome-card:hover {
+            .wb-motion-off .wb-welcome-card:hover,
+            .wb-motion-off .wb-button:active,
+            .wb-motion-off .wb-activity:active,
+            .wb-motion-off .wb-tool:active,
+            .wb-motion-off .wb-git-graph-row:active,
+            .wb-motion-off .wb-git-graph-filter-pill:active {
               transform: none;
             }
             """;

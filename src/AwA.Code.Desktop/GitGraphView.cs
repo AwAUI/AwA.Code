@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using AwA.Arc;
+using AwA.Arc.Motion;
 using AwA.Code.Core.Git;
 using AwAUI;
 using AwAUI.Svg;
@@ -86,13 +87,23 @@ internal sealed class GitGraphView(Workbench owner) : Component
 
     private Workbench owner = owner;
     private readonly Dictionary<string, SvgDocument> svgCache = new(StringComparer.Ordinal);
+    private readonly RowFlipAnimator rowFlip = new() { Spring = ArcMotionPresets.Smooth };
+    private readonly Ref<Element> listRef = new();
     private string? cachedThemeKey;
+    private string? lastRowOrderKey;
+    private GitGraphRow? retainedSelectedRow;
+    private IReadOnlyList<GitCommitFileChange> retainedSelectedFiles = Array.Empty<GitCommitFileChange>();
 
     protected override bool CanAdoptProps(Component other) =>
         other is GitGraphView v && ReferenceEquals(owner, v.owner);
 
     protected override void AdoptProps(Component other) =>
         owner = ((GitGraphView)other).owner;
+
+    protected override void OnUnmount()
+    {
+        rowFlip.Cancel();
+    }
 
     protected override Node Build()
     {
@@ -118,6 +129,19 @@ internal sealed class GitGraphView(Workbench owner) : Component
         GitGraphRow? selectedRow = FindSelectedRow(snapshot.Rows, selectedHash);
         int graphWidth = ComputeGraphColumnWidth(snapshot.MaxLanes);
 
+        if (selectedRow is not null)
+        {
+            retainedSelectedRow = selectedRow;
+            retainedSelectedFiles = selectedFiles;
+        }
+
+        var rowOrderKey = BuildRowOrderKey(branchFilter, searchQuery, visibleRows);
+        if (lastRowOrderKey is not null && !string.Equals(lastRowOrderKey, rowOrderKey, StringComparison.Ordinal))
+        {
+            rowFlip.CaptureBeforeReorder(listRef.Current, fadeNewRows: true);
+        }
+        lastRowOrderKey = rowOrderKey;
+
         string? currentBranch = gitStatus.IsRepository && !gitStatus.IsDetachedHead && !string.IsNullOrWhiteSpace(gitStatus.BranchName)
             ? gitStatus.BranchName
             : null;
@@ -136,18 +160,41 @@ internal sealed class GitGraphView(Workbench owner) : Component
         rootChildren.Add(BuildTableHeader(palette, graphWidth));
         rootChildren.Add(BuildCommitList(palette, visibleRows, graphWidth, selectedHash, snapshot.HasMore, isLoading, searchQuery));
 
-        if (selectedRow is not null)
-            rootChildren.Add(BuildCommitInspector(palette, selectedRow, selectedFiles, selectedFilesLoading));
+        var inspectorRow = selectedRow ?? retainedSelectedRow;
+        var inspectorFiles = selectedRow is not null ? selectedFiles : retainedSelectedFiles;
+        if (inspectorRow is not null)
+        {
+            rootChildren.Add(new ArcSpringDisclosure
+            {
+                Key = "git-graph-inspector-disclosure",
+                IsOpen = selectedRow is not null,
+                Spring = ArcSpring.Smooth,
+                Class = "shrink-0",
+                Children =
+                [
+                    BuildCommitInspector(palette, inspectorRow, inspectorFiles, selectedRow is not null && selectedFilesLoading),
+                ],
+            });
+        }
 
+        var hoverBg = palette.IsLight ? "rgba(0, 0, 0, 0.045)" : "rgba(255, 255, 255, 0.065)";
+        var selectedHoverBg = palette.IsLight ? "#cbe2fc" : "#064470";
         var root = new Div
         {
             Class = "wb-git-graph-view",
-            Style = $"display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;width:100%;height:100%;background:{palette.Bg};color:{palette.Fg};overflow:hidden;",
+            Style = $"display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;width:100%;height:100%;background:{palette.Bg};color:{palette.Fg};overflow:hidden;--wb-git-row-alt:{palette.RowAltBg};--wb-git-row-hover:{hoverBg};--wb-git-row-selected:{palette.SelectedBg};--wb-git-row-selected-hover:{selectedHoverBg};",
             Children = rootChildren,
         };
         root.Attributes["data-slot"] = "git-graph-view";
         root.Attributes["data-theme-id"] = palette.ThemeId;
         return root;
+    }
+
+    private static string BuildRowOrderKey(string? branchFilter, string searchQuery, List<GitGraphRow> visibleRows)
+    {
+        var first = visibleRows.Count > 0 ? visibleRows[0].Commit.ShortHash : string.Empty;
+        var last = visibleRows.Count > 1 ? visibleRows[^1].Commit.ShortHash : first;
+        return string.Create(CultureInfo.InvariantCulture, $"{branchFilter ?? "*"}|{searchQuery}|{visibleRows.Count}|{first}|{last}");
     }
 
     private Node BuildHeader(
@@ -162,14 +209,18 @@ internal sealed class GitGraphView(Workbench owner) : Component
         var branchIcon = Workbench.Glyph(ArcIcons.GitBranch, 15);
         branchIcon.Style = $"width:15px;height:15px;flex-shrink:0;pointer-events:none;color:{palette.Accent};";
 
-        var countText = visibleCount == totalCount
-            ? string.Create(CultureInfo.InvariantCulture, $"{totalCount} 提交")
-            : string.Create(CultureInfo.InvariantCulture, $"{visibleCount} / {totalCount} 提交");
+        var countDigits = visibleCount == totalCount
+            ? visibleCount.ToString(CultureInfo.InvariantCulture)
+            : string.Create(CultureInfo.InvariantCulture, $"{visibleCount} / {totalCount}");
 
         var countPill = new Div
         {
-            Style = $"display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:10px;background:{palette.PillBg};border:1px solid {palette.PillBorder};color:{palette.FgMuted};font-size:11px;font-weight:500;flex-shrink:0;",
-            Children = [new Text(countText)],
+            Style = $"display:inline-flex;align-items:center;gap:3px;height:20px;padding:0 7px;border-radius:10px;background:{palette.PillBg};border:1px solid {palette.PillBorder};color:{palette.FgMuted};font-size:11px;font-weight:500;flex-shrink:0;",
+            Children =
+            [
+                new ArcRollingDigits { Key = "git-graph-count-digits", Text = countDigits },
+                new Text("提交"),
+            ],
         };
         countPill.Attributes["data-slot"] = "git-graph-count-pill";
 
@@ -249,11 +300,14 @@ internal sealed class GitGraphView(Workbench owner) : Component
             Children = searchChildren,
         };
 
+        var refreshGlyph = Workbench.Glyph(ArcIcons.RefreshCw, 14);
+        if (isLoading)
+            refreshGlyph.Class = "wb-spin";
         var refreshBtn = Workbench.ActionButton(
             "刷新提交历史图",
             "wb-tool",
             owner.TriggerRefreshGitGraphFromUi,
-            Workbench.Glyph(ArcIcons.RefreshCw, 14));
+            refreshGlyph);
         refreshBtn.Disabled = isLoading;
         refreshBtn.Attributes["data-slot"] = "git-graph-refresh-btn";
 
@@ -307,8 +361,8 @@ internal sealed class GitGraphView(Workbench owner) : Component
         var btn = new Button
         {
             Key = slot,
-            Class = "wb-button",
-            Style = $"height:22px;padding:0 9px;border-radius:3px;font-size:11.5px;font-weight:{(active ? "600" : "400")};background:{bg};border:1px solid {border};color:{fg};",
+            Class = "wb-button wb-git-graph-filter-pill",
+            Style = $"height:22px;padding:0 9px;border-radius:4px;font-size:11.5px;font-weight:{(active ? "600" : "400")};background:{bg};border:1px solid {border};color:{fg};",
             OnClick = _ => onClick(),
             Children = [new Text(label) { Class = "wb-truncate" }],
         };
@@ -362,6 +416,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
         bool isLoading,
         string searchQuery)
     {
+        rowFlip.BeginBuild(isAbsolutePositioned: false);
         var rowNodes = new NodeList(visibleRows.Count + 2);
 
         if (visibleRows.Count == 0)
@@ -374,6 +429,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
 
             var emptyState = new Div
             {
+                Class = "wb-view-enter",
                 Style = $"display:flex;flex-direction:column;align-items:center;justify-content:center;padding:36px 16px;gap:6px;color:{palette.FgMuted};font-size:12.5px;",
                 Children = [new Text(emptyText)],
             };
@@ -385,6 +441,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
             for (int i = 0; i < visibleRows.Count; i++)
             {
                 var row = visibleRows[i];
+                rowFlip.RegisterRow(row.Commit.Hash, i * RowHeight);
                 bool isSelected = !string.IsNullOrEmpty(selectedHash) &&
                                   string.Equals(row.Commit.Hash, selectedHash, StringComparison.Ordinal);
                 rowNodes.Add(BuildCommitRow(palette, row, i, graphWidth, isSelected));
@@ -410,8 +467,11 @@ internal sealed class GitGraphView(Workbench owner) : Component
             }
         }
 
+        rowFlip.EndBuild(Root, listRef.Current, ArcThemeManager.MotionLevel);
+
         var list = new Div
         {
+            Ref = listRef,
             Style = "display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;",
             Children = rowNodes,
         };
@@ -470,19 +530,17 @@ internal sealed class GitGraphView(Workbench owner) : Component
             Style = $"width:74px;flex-shrink:0;text-align:right;font-size:11.5px;font-family:monospace;color:{palette.FgMuted};",
         };
 
-        var rowBg = isSelected
-            ? palette.SelectedBg
-            : (index % 2 == 1 ? palette.RowAltBg : "transparent");
         var leftAccent = isSelected ? palette.Accent : "transparent";
 
         var capturedHash = commit.Hash;
         var rowBtn = new Button
         {
             Key = "graph-row:" + commit.Hash,
+            Ref = rowFlip.GetRowRef(commit.Hash),
             Class = "wb-button wb-git-graph-row",
             Style = string.Create(
                 CultureInfo.InvariantCulture,
-                $"display:flex;flex-direction:row;align-items:center;gap:10px;height:{RowHeight}px;min-height:{RowHeight}px;padding:0 14px 0 12px;border-left:2px solid {leftAccent};border-bottom:1px solid {palette.Border};background:{rowBg};text-align:left;width:100%;flex-shrink:0;"),
+                $"display:flex;flex-direction:row;align-items:center;gap:10px;height:{RowHeight}px;min-height:{RowHeight}px;padding:0 14px 0 12px;border-left:2px solid {leftAccent};border-bottom:1px solid {palette.Border};text-align:left;width:100%;flex-shrink:0;"),
             OnClick = _ => owner.TriggerSelectGitGraphCommitFromUi(capturedHash),
             Children = [laneSvg, subjectCell, authorCell, dateCell, hashCell],
         };
@@ -490,6 +548,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
         rowBtn.Attributes["data-slot"] = "git-graph-row";
         rowBtn.Attributes["data-commit-hash"] = commit.Hash;
         rowBtn.Attributes["data-short-hash"] = commit.ShortHash;
+        rowBtn.Attributes["data-alt"] = index % 2 == 1 ? "true" : "false";
         rowBtn.Attributes["data-selected"] = isSelected ? "true" : "false";
         rowBtn.Attributes["data-merge"] = row.IsMergeCommit ? "true" : "false";
         rowBtn.Attributes["data-column"] = row.Column.ToString(CultureInfo.InvariantCulture);
@@ -512,13 +571,28 @@ internal sealed class GitGraphView(Workbench owner) : Component
             Workbench.Glyph(ArcIcons.X, 13));
         closeInspectorBtn.Attributes["data-slot"] = "git-graph-inspector-close";
 
+        var subjectTitle = new Div
+        {
+            Style = "flex:1;min-width:0;overflow:hidden;display:flex;align-items:center;",
+            Children =
+            [
+                new ArcBlurSwap
+                {
+                    Key = "git-graph-inspector-title-swap",
+                    ContentKey = commit.Hash,
+                    Mode = ArcSwapMode.BlurSwap,
+                    Content = new Text(string.IsNullOrEmpty(commit.Subject) ? "（无提交说明）" : commit.Subject)
+                    {
+                        Class = "wb-truncate",
+                        Style = $"font-size:13px;font-weight:600;color:{palette.Fg};",
+                    },
+                },
+            ],
+        };
+
         var headerRowChildren = new NodeList(commit.Refs.Count + 3)
         {
-            new Text(string.IsNullOrEmpty(commit.Subject) ? "（无提交说明）" : commit.Subject)
-            {
-                Class = "wb-truncate",
-                Style = $"font-size:13px;font-weight:600;color:{palette.Fg};flex:1;min-width:0;",
-            },
+            subjectTitle,
         };
         for (int i = 0; i < commit.Refs.Count; i++)
             headerRowChildren.Add(BuildRefBadge(palette, commit.Refs[i]));
@@ -607,9 +681,31 @@ internal sealed class GitGraphView(Workbench owner) : Component
         };
         filesList.Attributes["data-slot"] = "git-graph-files-list";
 
+        var inspectorBody = new Div
+        {
+            Key = "graph-inspector-body:" + commit.Hash,
+            Class = "wb-view-enter",
+            Style = "display:flex;flex-direction:column;gap:6px;flex:1;min-height:0;min-width:0;overflow:hidden;",
+            Children =
+            [
+                metaLine,
+                new Div
+                {
+                    Style = $"display:inline-flex;flex-direction:row;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:{palette.FgMuted};margin-top:2px;flex-shrink:0;",
+                    Children =
+                    [
+                        new Text("更改的文件 ("),
+                        new ArcRollingDigits { Key = "git-graph-files-count", Text = files.Count.ToString(CultureInfo.InvariantCulture) },
+                        new Text(")"),
+                    ],
+                },
+                filesList,
+            ],
+        };
+
         var inspector = new Div
         {
-            Style = $"display:flex;flex-direction:column;gap:6px;height:210px;min-height:150px;max-height:42%;padding:10px 14px;background:{palette.InspectorBg};border-top:2px solid {palette.Border};flex-shrink:0;overflow:hidden;",
+            Style = $"display:flex;flex-direction:column;gap:6px;height:210px;min-height:150px;padding:10px 14px;background:{palette.InspectorBg};border-top:2px solid {palette.Border};flex-shrink:0;overflow:hidden;",
             Children =
             [
                 new Div
@@ -617,12 +713,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
                     Style = "display:flex;flex-direction:row;align-items:center;gap:8px;min-width:0;flex-shrink:0;",
                     Children = headerRowChildren,
                 },
-                metaLine,
-                new Text(string.Create(CultureInfo.InvariantCulture, $"更改的文件 ({files.Count})"))
-                {
-                    Style = $"font-size:11.5px;font-weight:600;color:{palette.FgMuted};margin-top:2px;flex-shrink:0;",
-                },
-                filesList,
+                inspectorBody,
             ],
         };
         inspector.Attributes["data-slot"] = "git-graph-inspector";

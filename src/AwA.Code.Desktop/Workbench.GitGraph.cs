@@ -84,6 +84,8 @@ public sealed partial class Workbench
                 CloseSettingsEditorTabOnUi();
             if (keybindingsEditorTabOpen.Peek())
                 CloseKeybindingsEditorTabOnUi();
+            if (extensionDetailTabOpen.Peek())
+                CloseExtensionDetailTabOnUi();
             if (gitDiff.Peek() is not null)
                 CloseGitDiff();
 

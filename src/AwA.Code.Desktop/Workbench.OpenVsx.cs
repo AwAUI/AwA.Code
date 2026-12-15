@@ -204,6 +204,8 @@ public sealed partial class Workbench
                 openVsxSearching.Value = false;
                 openVsxHasSearched.Value = true;
                 openVsxError.Value = null;
+                for (int i = 0; i < result.Extensions.Count; i++)
+                    EnsureRemoteIconLoadedOnUi(result.Extensions[i].IconUrl);
             }, CancellationToken.None).ConfigureAwait(false);
 
             return result;
@@ -302,7 +304,7 @@ public sealed partial class Workbench
             {
                 try
                 {
-                    readme = await client.FetchReadmeAsync(detail.ReadmeUrl, ct: linkedCts.Token).ConfigureAwait(false);
+                    readme = await client.FetchReadmeAsync(detail.ReadmeUrl, maxChars: 65536, ct: linkedCts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -312,6 +314,23 @@ public sealed partial class Workbench
                 {
                     // README preview failure is non-fatal; keep extension metadata visible.
                     readme = null;
+                }
+            }
+
+            string? changelog = null;
+            if (detail is not null && !string.IsNullOrWhiteSpace(detail.ChangelogUrl))
+            {
+                try
+                {
+                    changelog = await client.FetchReadmeAsync(detail.ChangelogUrl, maxChars: 32768, ct: linkedCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    changelog = null;
                 }
             }
 
@@ -331,7 +350,10 @@ public sealed partial class Workbench
                 openVsxSelectedExtensionId.Value = detail?.ExtensionId ?? targetId;
                 openVsxSelectedDetail.Value = detail;
                 openVsxSelectedReadme.Value = readme;
+                openVsxSelectedChangelog.Value = changelog;
                 openVsxDetailLoading.Value = false;
+                if (detail?.IconUrl is { } iconUrl)
+                    EnsureRemoteIconLoadedOnUi(iconUrl);
             }, CancellationToken.None).ConfigureAwait(false);
 
             return detail;
@@ -705,7 +727,14 @@ public sealed partial class Workbench
     internal void SetOpenVsxSearchQueryFromUi(string text)
     {
         EnsureOpenVsxLifecycleHooked();
-        openVsxSearchQuery.Value = text ?? string.Empty;
+        var next = text ?? string.Empty;
+        openVsxSearchQuery.Value = next;
+
+        var (mode, cleanQuery, explicitSort) = ParseExtensionSearchQuery(next);
+        if (explicitSort is { } s)
+            openVsxSortBy.Value = s;
+
+        extensionOutdatedFilterActive.Value = mode == ExtensionSidebarFilterMode.Outdated;
 
         CancellationTokenSource debounceCts;
         lock (openVsxSync)
@@ -713,12 +742,23 @@ public sealed partial class Workbench
             CancelAndDisposeOpenVsxCtsLocked(ref openVsxSearchDebounceCts);
             if (Volatile.Read(ref openVsxDetached) != 0 || !WindowScope.IsActive)
                 return;
+            if (mode != ExtensionSidebarFilterMode.MarketplaceSearch)
+            {
+                if (mode == ExtensionSidebarFilterMode.Default)
+                {
+                    openVsxSearchResults.Value = Array.Empty<OpenVsxExtensionSummary>();
+                    openVsxTotalSize.Value = 0;
+                    openVsxOffset.Value = 0;
+                    openVsxHasSearched.Value = false;
+                    openVsxError.Value = null;
+                }
+                return;
+            }
             debounceCts = CancellationTokenSource.CreateLinkedTokenSource(WindowScope.LifetimeToken);
             openVsxSearchDebounceCts = debounceCts;
         }
 
-        var capturedQuery = openVsxSearchQuery.Peek();
-        var capturedSort = openVsxSortBy.Peek();
+        var capturedSort = explicitSort ?? openVsxSortBy.Peek();
 
         Tasks.Run(
             DiagnosticCategories.ExtensionHost,
@@ -730,7 +770,7 @@ public sealed partial class Workbench
                     await Task.Delay(OpenVsxSearchDebounceMs, debounceCts.Token).ConfigureAwait(false);
                     if (debounceCts.IsCancellationRequested || Volatile.Read(ref openVsxDetached) != 0)
                         return;
-                    await SearchOpenVsxAsync(capturedQuery, capturedSort, size: 20, offset: 0, ct: WindowScope.LifetimeToken)
+                    await SearchOpenVsxAsync(cleanQuery, capturedSort, size: 20, offset: 0, ct: WindowScope.LifetimeToken)
                         .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
@@ -740,11 +780,22 @@ public sealed partial class Workbench
             epoch: WindowEpoch);
     }
 
-    internal void TriggerOpenVsxSearchFromUi(int offset = 0)
+    internal void TriggerOpenVsxSearchFromUi(int offset = 0, string? queryOverride = null, OpenVsxSortBy? sortOverride = null)
     {
         EnsureOpenVsxLifecycleHooked();
-        var query = openVsxSearchQuery.Peek();
-        var sort = openVsxSortBy.Peek();
+        var raw = queryOverride ?? openVsxSearchQuery.Peek();
+        var (mode, cleanQuery, explicitSort) = ParseExtensionSearchQuery(raw);
+        if (mode is ExtensionSidebarFilterMode.Installed or ExtensionSidebarFilterMode.Enabled or ExtensionSidebarFilterMode.Disabled)
+            return;
+        if (mode == ExtensionSidebarFilterMode.Outdated)
+        {
+            extensionOutdatedFilterActive.Value = true;
+            TriggerCheckAllExtensionUpdatesFromUi();
+            return;
+        }
+
+        var query = mode == ExtensionSidebarFilterMode.MarketplaceSearch ? cleanQuery : string.Empty;
+        var sort = sortOverride ?? explicitSort ?? openVsxSortBy.Peek();
 
         Tasks.Run(
             DiagnosticCategories.ExtensionHost,
@@ -765,8 +816,9 @@ public sealed partial class Workbench
     internal void SetOpenVsxSortByFromUi(OpenVsxSortBy sortBy)
     {
         EnsureOpenVsxLifecycleHooked();
+        CloseExtensionsMenusOnUi();
         openVsxSortBy.Value = sortBy;
-        TriggerOpenVsxSearchFromUi(offset: 0);
+        TriggerOpenVsxSearchFromUi(offset: 0, sortOverride: sortBy);
     }
 
     internal void TriggerOpenVsxCheckUpdatesFromUi()
@@ -795,36 +847,7 @@ public sealed partial class Workbench
     {
         EnsureOpenVsxLifecycleHooked();
         ArgumentNullException.ThrowIfNull(summary);
-
-        if (string.Equals(openVsxSelectedExtensionId.Peek(), summary.ExtensionId, StringComparison.OrdinalIgnoreCase))
-        {
-            lock (openVsxSync)
-            {
-                Interlocked.Increment(ref openVsxDetailSequence);
-                Volatile.Write(ref latestOpenVsxDetailSequence, openVsxDetailSequence);
-                CancelAndDisposeOpenVsxCtsLocked(ref activeOpenVsxDetailCts);
-            }
-            openVsxSelectedExtensionId.Value = null;
-            openVsxSelectedDetail.Value = null;
-            openVsxSelectedReadme.Value = null;
-            openVsxDetailLoading.Value = false;
-            return;
-        }
-
-        Tasks.Run(
-            DiagnosticCategories.ExtensionHost,
-            "openvsx.select_detail",
-            async ct =>
-            {
-                try
-                {
-                    await SelectOpenVsxExtensionAsync(summary.Namespace, summary.Name, ct).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                }
-            },
-            epoch: WindowEpoch);
+        OpenMarketplaceExtensionDetailOnUi(summary);
     }
 
     internal void TriggerInstallFromOpenVsxUi(string ns, string name, string? version = null)

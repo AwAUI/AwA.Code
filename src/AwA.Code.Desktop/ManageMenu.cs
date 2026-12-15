@@ -99,6 +99,7 @@ public sealed partial class Workbench
         CloseExplorerOrTabContextMenuOnUi();
         CloseKeybindingsEditorTabOnUi();
         CloseGitGraphOnUi();
+        CloseExtensionDetailTabOnUi();
         if (string.Equals(CurrentSettingsEditor, "json", StringComparison.OrdinalIgnoreCase))
         {
             OpenSettingsJsonInEditorOnUi(workspaceScope: false);
@@ -117,6 +118,7 @@ public sealed partial class Workbench
         CloseExplorerOrTabContextMenuOnUi();
         CloseKeybindingsEditorTabOnUi();
         CloseGitGraphOnUi();
+        CloseExtensionDetailTabOnUi();
         PopOutSettingsToEditorTabOnUi();
     }
 

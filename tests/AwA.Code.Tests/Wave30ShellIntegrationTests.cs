@@ -272,9 +272,14 @@ public sealed class Wave30ShellIntegrationTests : IDisposable
 
         try
         {
-            // 1. Extensions sidebar mounts the one-click update banner cleanly.
-            Assert.NotNull(FindElementBySlot(host.Root.RootElement, "extensions-updates-panel"));
-            Assert.NotNull(FindElementBySlot(host.Root.RootElement, "extensions-check-updates-btn"));
+            // 1. Extensions sidebar mounts official VS Code header controls & More Actions menu cleanly.
+            Assert.NotNull(FindElementBySlot(host.Root.RootElement, "extensions-refresh-btn"));
+            Assert.NotNull(FindElementBySlot(host.Root.RootElement, "extensions-more-btn"));
+            shell.ToggleExtensionsMoreMenuOnUi();
+            DrainUi(host);
+            Assert.NotNull(FindElementBySlot(host.Root.RootElement, "extensions-more-menu"));
+            shell.CloseExtensionsMenusOnUi();
+            DrainUi(host);
 
             // 2. git.viewGraph command mounts full-stage GitGraphView in center stage & renders commit rows!
             var graphRes = RunAndPump(host, () => shell.DispatchCommandAsync("git.viewGraph", CommandOrigin.Palette).AsTask());

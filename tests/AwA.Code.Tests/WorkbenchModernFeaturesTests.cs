@@ -341,14 +341,48 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
             host.Click(Assert.Single(host.FindAllBySlot("status-notification-bell")));
             await ui.DrainUiAsync(host, shell);
             Assert.True(shell.IsNotificationDrawerOpen);
-            Assert.Single(host.FindAllBySlot("notification-drawer"));
-            Assert.Equal(2, host.FindAllBySlot("notification-drawer-item").Count);
+            var drawerEl = Assert.Single(host.FindAllBySlot("notification-drawer"));
+            var drawerListEl = Assert.Single(host.FindAllBySlot("notification-drawer-list"));
+            var drawerItems = host.FindAllBySlot("notification-drawer-item");
+            Assert.Equal(2, drawerItems.Count);
             Assert.Equal(0, shell.UnreadNotificationCount);
+
+            var drawerRect = drawerEl.GetBoundingClientRect();
+            var listRect = drawerListEl.GetBoundingClientRect();
+            Assert.True(drawerRect.Height >= 140f && drawerRect.Height <= 460f,
+                $"Expected notification drawer to expand for 2 items (140..460px), got {drawerRect.Height:F1}px.");
+            Assert.True(listRect.Height >= 100f,
+                $"Expected notification drawer body not to collapse, got {listRect.Height:F1}px.");
+            foreach (var itemEl in drawerItems)
+            {
+                var itemRect = itemEl.GetBoundingClientRect();
+                Assert.True(itemRect.Height >= 50f,
+                    $"Expected notification drawer item to render full height, got {itemRect.Height:F1}px.");
+            }
+
+            // Overflowing list (8 items) caps cleanly at drawer max-height without squishing individual cards.
+            for (int i = 0; i < 6; i++)
+                shell.ShowNotificationOnUi(NotificationSeverity.Info, $"批处理通知 #{i + 1}", source: "测试");
+            await ui.DrainUiAsync(host, shell);
+            var overflowDrawerRect = Assert.Single(host.FindAllBySlot("notification-drawer")).GetBoundingClientRect();
+            var overflowListRect = Assert.Single(host.FindAllBySlot("notification-drawer-list")).GetBoundingClientRect();
+            Assert.True(overflowDrawerRect.Height <= 461f,
+                $"Expected overflowing notification drawer to cap at 460px, got {overflowDrawerRect.Height:F1}px.");
+            Assert.True(overflowListRect.Height is >= 380f and <= 425f,
+                $"Expected overflowing notification drawer list height in 380..425px, got {overflowListRect.Height:F1}px.");
+            foreach (var itemEl in host.FindAllBySlot("notification-drawer-item"))
+            {
+                var itemRect = itemEl.GetBoundingClientRect();
+                Assert.True(itemRect.Height >= 45f,
+                    $"Expected overflowing notification item not to squish, got {itemRect.Height:F1}px.");
+            }
 
             host.Click(Assert.Single(host.FindAllBySlot("notification-drawer-clear")));
             await ui.DrainUiAsync(host, shell);
             Assert.Empty(shell.Notifications);
-            Assert.Single(host.FindAllBySlot("notification-drawer-empty"));
+            var emptyEl = Assert.Single(host.FindAllBySlot("notification-drawer-empty"));
+            Assert.True(emptyEl.GetBoundingClientRect().Height >= 30f,
+                $"Expected empty notification drawer placeholder to be visible, got {emptyEl.GetBoundingClientRect().Height:F1}px.");
 
             // Close drawer via Bell toggle.
             host.Click(Assert.Single(host.FindAllBySlot("status-notification-bell")));

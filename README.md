@@ -120,11 +120,28 @@ Use software rendering if GPU initialization is problematic:
 dotnet run --project src/AwA.Code.Desktop -- --software "$PWD"
 ```
 
+### Shell CLI (`awacode`)
+
+Like VS Code's `code` CLI, AwA.Code provides the **`awacode`** command (installed automatically by the Windows/Linux installers, or via Command Palette → `Shell Command: Install 'awacode' command in PATH` on macOS/Linux/Windows):
+
+```sh
+awacode .                         # Open current directory
+awacode src/Program.cs            # Open file (and its parent workspace)
+awacode -g src/Program.cs:42:10   # Open file at line 42, column 10
+awacode --diff old.txt new.txt    # Compare two files
+awacode --version                 # Print version info
+```
+
 ### Command-line options
 
 | Option | Environment variable | Effect |
 | --- | --- | --- |
-| positional path | — | File, folder, or `.code-workspace` file to open. An ordinary file also selects its parent folder as the workspace. |
+| positional path(s) | — | File(s), folder, or `.code-workspace` file to open. An ordinary file also selects its parent folder as the workspace. |
+| `-g`, `--goto <file[:line[:col]]>` | — | Open a file at the specified 1-based line and optional column. |
+| `-d`, `--diff <file1> <file2>` | — | Open a side-by-side diff comparing two files. |
+| `-n`, `--new-window` | — | Open a clean empty window when no path is passed. |
+| `-w`, `--wait` | — | Wait for the window to close before returning to the shell. |
+| `-v`, `--version` / `-h`, `--help` | — | Print version or CLI usage and exit immediately. |
 | `--software` | — | Use software rendering instead of GPU rendering. |
 | `--native-frame` / `--custom-frame` | `AWACODE_NATIVE_FRAME` | Use the OS window frame or AwA.Code's custom frame. |
 | `--profile <dir>` / `--user-data-dir <dir>` | `AWACODE_PROFILE_DIR` | Store settings, keybindings, trust, extensions, and recovery data in a specific profile. |

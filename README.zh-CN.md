@@ -120,11 +120,28 @@ GPU 初始化有问题时使用软件渲染：
 dotnet run --project src/AwA.Code.Desktop -- --software "$PWD"
 ```
 
+### 终端快捷命令（`awacode`）
+
+对标 VS Code 的 `code` 命令，AwA.Code 提供 **`awacode`** 快捷命令（Windows / Linux 安装包会自动加入 `PATH`；macOS 及绿色压缩包可在命令面板执行 `Shell 命令: 在 PATH 中安装 'awacode' 命令` 一键安装）：
+
+```sh
+awacode .                         # 打开当前目录
+awacode src/Program.cs            # 打开文件（并以其父目录作为工作区）
+awacode -g src/Program.cs:42:10   # 打开文件并跳转到第 42 行第 10 列
+awacode --diff old.txt new.txt    # 对比两个文件差异
+awacode --version                 # 查看版本信息
+```
+
 ### 命令行参数
 
 | 参数 | 环境变量 | 作用 |
 | --- | --- | --- |
-| 位置路径 | — | 要打开的文件、文件夹或 `.code-workspace` 文件。打开普通文件时会使用其父目录作为工作区。 |
+| 位置路径 | — | 要打开的一个或多个文件、文件夹或 `.code-workspace` 文件。打开普通文件时会使用其父目录作为工作区。 |
+| `-g`, `--goto <file[:line[:col]]>` | — | 打开文件并跳转到指定行号（及可选列号，1-based）。 |
+| `-d`, `--diff <file1> <file2>` | — | 并排对比两个文件的差异。 |
+| `-n`, `--new-window` | — | 未传入路径时直接打开空白窗口。 |
+| `-w`, `--wait` | — | 阻塞等待窗口关闭后再返回终端。 |
+| `-v`, `--version` / `-h`, `--help` | — | 打印版本或帮助信息并立即退出。 |
 | `--software` | — | 使用软件渲染而不是 GPU 渲染。 |
 | `--native-frame` / `--custom-frame` | `AWACODE_NATIVE_FRAME` | 使用系统窗口边框或 AwA.Code 自定义边框。 |
 | `--profile <dir>` / `--user-data-dir <dir>` | `AWACODE_PROFILE_DIR` | 指定存放设置、快捷键、信任、扩展与恢复数据的 profile。 |

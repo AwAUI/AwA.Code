@@ -1,5 +1,6 @@
 using System.Globalization;
 using AwA.Arc;
+using AwA.Arc.Motion;
 using AwA.Code.Core.Git;
 using AwAUI;
 using AwAUI.Svg;
@@ -974,11 +975,17 @@ internal static class SourceControlView
                 onToggle: () => owner.ToggleGitSectionExpanded("staged"),
                 groupUnstageBtn));
 
-            if (stagedExpanded)
+            var stagedRows = new NodeList(status.StagedChanges.Count);
+            for (int i = 0; i < status.StagedChanges.Count; i++)
+                stagedRows.Add(BuildStagedRow(owner, status.StagedChanges[i], isBusy));
+
+            body.Add(new ArcSpringDisclosure
             {
-                for (int i = 0; i < status.StagedChanges.Count; i++)
-                    body.Add(BuildStagedRow(owner, status.StagedChanges[i], isBusy));
-            }
+                Key = "scm-disclosure-staged",
+                IsOpen = stagedExpanded,
+                Spring = ArcSpring.Smooth,
+                Children = stagedRows,
+            });
         }
 
         // Group 3: Working Tree Changes + Untracked Files (Index ↔ Working Tree).
@@ -999,31 +1006,36 @@ internal static class SourceControlView
             onToggle: () => owner.ToggleGitSectionExpanded("changes"),
             groupStageBtn));
 
-        if (changesExpanded)
+        var changeRows = new NodeList(Math.Max(1, changesTotal));
+        if (changesTotal == 0)
         {
-            if (changesTotal == 0)
+            if (status.StagedChanges.Count == 0 && !status.HasConflicts)
+                changeRows.Add(new Text("工作区没有待提交的 Git 更改") { Class = "wb-hint" });
+        }
+        else
+        {
+            bool hasDirtyTabs = dirtyRealPathKeys.Count > 0;
+            for (int i = 0; i < status.WorkingTreeChanges.Count; i++)
             {
-                if (status.StagedChanges.Count == 0 && !status.HasConflicts)
-                    body.Add(new Text("工作区没有待提交的 Git 更改") { Class = "wb-hint" });
+                var item = status.WorkingTreeChanges[i];
+                bool isDirty = hasDirtyTabs && dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
+                changeRows.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy));
             }
-            else
-            {
-                bool hasDirtyTabs = dirtyRealPathKeys.Count > 0;
-                for (int i = 0; i < status.WorkingTreeChanges.Count; i++)
-                {
-                    var item = status.WorkingTreeChanges[i];
-                    bool isDirty = hasDirtyTabs && dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
-                    body.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy));
-                }
 
-                for (int i = 0; i < status.UntrackedFiles.Count; i++)
-                {
-                    var item = status.UntrackedFiles[i];
-                    bool isDirty = hasDirtyTabs && dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
-                    body.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy));
-                }
+            for (int i = 0; i < status.UntrackedFiles.Count; i++)
+            {
+                var item = status.UntrackedFiles[i];
+                bool isDirty = hasDirtyTabs && dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
+                changeRows.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy));
             }
         }
+        body.Add(new ArcSpringDisclosure
+        {
+            Key = "scm-disclosure-changes",
+            IsOpen = changesExpanded,
+            Spring = ArcSpring.Smooth,
+            Children = changeRows,
+        });
 
         // Group 4: Recent Commits (collapsible).
         var refreshCommitsBtn = ScmMiniButton(
@@ -1042,18 +1054,23 @@ internal static class SourceControlView
             onToggle: () => owner.ToggleGitSectionExpanded("commits"),
             refreshCommitsBtn));
 
-        if (commitsExpanded)
+        var commitRows = new NodeList(Math.Max(1, commits.Count));
+        if (commits.Count == 0)
         {
-            if (commits.Count == 0)
-            {
-                body.Add(new Text(commitsLoaded ? "暂无提交历史" : "正在加载提交历史…") { Class = "wb-hint" });
-            }
-            else
-            {
-                for (int i = 0; i < commits.Count; i++)
-                    body.Add(BuildCommitRow(owner, commits[i]));
-            }
+            commitRows.Add(new Text(commitsLoaded ? "暂无提交历史" : "正在加载提交历史…") { Class = "wb-hint" });
         }
+        else
+        {
+            for (int i = 0; i < commits.Count; i++)
+                commitRows.Add(BuildCommitRow(owner, commits[i]));
+        }
+        body.Add(new ArcSpringDisclosure
+        {
+            Key = "scm-disclosure-commits",
+            IsOpen = commitsExpanded,
+            Spring = ArcSpring.Smooth,
+            Children = commitRows,
+        });
     }
 
     private static void RenderUnsavedChangesSection(
@@ -1071,17 +1088,23 @@ internal static class SourceControlView
             badgeSlot: "scm-unsaved-badge",
             onToggle: () => owner.ToggleGitSectionExpanded("unsaved")));
 
-        if (!expanded)
-            return;
-
+        var unsavedRows = new NodeList(Math.Max(1, unsavedTabs.Length));
         if (unsavedTabs.Length == 0)
         {
-            body.Add(new Text("没有未保存的更改") { Class = "wb-hint" });
-            return;
+            unsavedRows.Add(new Text("没有未保存的更改") { Class = "wb-hint" });
         }
-
-        for (int i = 0; i < unsavedTabs.Length; i++)
-            body.Add(owner.BuildUnsavedDirtyRowOnUi(unsavedTabs[i]));
+        else
+        {
+            for (int i = 0; i < unsavedTabs.Length; i++)
+                unsavedRows.Add(owner.BuildUnsavedDirtyRowOnUi(unsavedTabs[i]));
+        }
+        body.Add(new ArcSpringDisclosure
+        {
+            Key = "scm-disclosure-unsaved",
+            IsOpen = expanded,
+            Spring = ArcSpring.Smooth,
+            Children = unsavedRows,
+        });
     }
 
     private static Node BuildConflictRow(Workbench owner, GitFileChange change)
