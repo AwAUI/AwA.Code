@@ -7,14 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added / 新增
+## [v0.1.3] - 2026-12-16
 
-- **macOS 终端命令**：从「应用程序」首次启动时，自动为当前用户在 `~/.local/bin` 注册 `awacode`，无需管理员权限。保留已有命令；如果目录未加入 `PATH`，应用会提示，不会改写 shell 配置。
+### Added
 
-### Fixed / 修复
+- **Display language:** AwA Code now follows the system display language by default, with English and Simplified Chinese built in. Use **Help → Configure Display Language** to set a preference for the next launch, or pass `--locale en` to override it for one launch.
+- **First-run setup:** A full-window, three-step guide lets you choose a display language, optionally import settings, shortcuts, and snippets, then open the workbench. Workspace Trust appears separately after setup and never grants trust automatically.
+- **Community language packs:** Browse and install data-only workbench language packs from Open VSX, or install a local VSIX. A separate enable action is required. Packs cannot replace built-in languages or security prompts, and missing translations fall back to built-in English.
+- **Extension localization:** The display language is shared with the extension host, with support for `package.nls` and `vscode.l10n.t` and fallback to the extension's original text.
+- **Experimental extension webviews:** Trusted Node extensions can open webview editor panels and sidebar views in the system webview, with scoped local resources, two-way messaging, page state, and basic theme variables.
+- **macOS command-line setup:** Opening AwA Code from Applications can register `awacode` in the current user's `~/.local/bin` without admin access, overwriting an existing command, or modifying shell configuration.
 
-- **应用更新**：检查更新时，底部状态栏的加载图标现在会旋转。
-- **扩展安装**：普通 VSIX 文件不再受单文件解压大小限制；检查和安装都按实际解压字节执行 2 GiB 的包总量限制，清单大小限制保持不变。
+### Fixed
+
+- The status-bar spinner animates while checking for application updates.
+- Regular VSIX packages can contain individual files larger than the former per-file limit. Inspection and installation still enforce the 2 GiB total uncompressed limit and existing manifest limits.
+
+### Verification
+
+- The first-run flow was verified on macOS. An end-to-end installation and first launch on a fresh English Windows profile has not yet been verified ([#3](https://github.com/AwAUI/AwA.Code/issues/3)).
 
 ## [v0.1.2] - 2026-12-15
 

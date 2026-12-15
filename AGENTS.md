@@ -47,6 +47,10 @@ dotnet publish src\AwA.Code.Desktop\AwA.Code.Desktop.csproj -c Release -r win-x6
 - Follow `.agents/skills/csharp-15/SKILL.md`: prefer non-boxing `[Union] readonly struct : IUnion` on hot value types, `closed record class` with `sealed` leaves for exhaustive AST/ADT hierarchies, `[with(capacity: ...)]` / `[with(comparer)]` collection expression arguments, labeled `break`/`continue` (`IDE0410`), `ReadOnlySpan<char>` + `AlternateLookup`, `SearchValues<char>`, `FrozenSet`/`FrozenDictionary`, and `ArrayPool<T>` / `stackalloc` on hot loops.
 - Preserve `src/AwA.Code.Desktop/runtimeconfig.template.json` GC memory conservation settings (`System.GC.ConserveMemory=9`, `Server=false`, `RetainVM=false`, `HeapCount=1`, `DynamicAdaptationMode=1`), bounded LRU mounted editor panes per group, and `UIHost.TrimMemory` reclamation hooks.
 
+## Release Notes (Mandatory)
+
+- Write every new version's release notes in English, both in its `CHANGELOG.md` section and in the published GitHub Release body. Do not mix in localized headings or translated notes; place translations in separate documentation if needed.
+
 ## General Rules
 
 - Do not commit without an explicit user request.

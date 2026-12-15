@@ -5,7 +5,7 @@
     so sibling AwAUI ProjectReferences keep their own declared package versions.
   -->
   <PropertyGroup>
-    <AwACodeVersion Condition="'$(AwACodeVersion)' == ''">0.1.2</AwACodeVersion>
+    <AwACodeVersion Condition="'$(AwACodeVersion)' == ''">0.1.3</AwACodeVersion>
     <AwACodeChannel Condition="'$(AwACodeChannel)' == '' and $([System.String]::Copy('$(AwACodeVersion)').Contains('-'))">prerelease</AwACodeChannel>
     <AwACodeChannel Condition="'$(AwACodeChannel)' == ''">stable</AwACodeChannel>
     <AwACodeCommit Condition="'$(AwACodeCommit)' == ''">dev</AwACodeCommit>
