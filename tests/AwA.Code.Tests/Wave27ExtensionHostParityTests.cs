@@ -302,6 +302,51 @@ public sealed class Wave27ExtensionHostParityTests : IDisposable
     }
 
     [RealExtensionHostFact]
+    public async Task RealHostInheritsUserEnvironmentWithoutRedirectingHomeToExtensionStorage()
+    {
+        var bundle = RequireRealHost();
+        var extDir = tempRoot.CreateSubdirectory("environment-test").FullName;
+        var dataDir = tempRoot.CreateSubdirectory("host-data").FullName;
+        var wrapper = Path.Combine(tempRoot.FullName, "environment.mjs");
+        // Set markers only in this bridge, without changing the test runner's environment.
+        File.WriteAllText(wrapper, $$"""
+            process.env.AWA_TEST_EXPORT = 'parent=value';
+            process.env.DEBUG = 'discard';
+            process.env.VSCODE_EXTHOST_WILL_SEND_SOCKET = '1';
+            await import('{{new Uri(bundle.BridgeScriptPath).AbsoluteUri}}');
+            """);
+        File.WriteAllText(Path.Combine(extDir, "package.json"), """
+            {"name":"env-test","publisher":"test","version":"1.0.0","engines":{"vscode":"^1.90.0"},
+             "activationEvents":["onCommand:test.environment"],"main":"./extension.js",
+             "contributes":{"commands":[{"command":"test.environment","title":"Check environment"}]}}
+            """);
+        File.WriteAllText(Path.Combine(extDir, "extension.js"), """
+            const vscode = require('vscode');
+            exports.activate = ctx => ctx.subscriptions.push(vscode.commands.registerCommand('test.environment', () => ({
+                marker: process.env.AWA_TEST_EXPORT,
+                home: process.env.HOME ?? null,
+                temp: process.env.TMPDIR ?? null,
+                clean: !process.env.DEBUG && !process.env.VSCODE_EXTHOST_WILL_SEND_SOCKET,
+                storage: ctx.globalStorageUri.fsPath
+            })));
+            """);
+        await using var client = new ExtensionHostClient(new ExtensionHostLaunchOptions
+        {
+            BridgeScriptPath = wrapper,
+            ExtHostScriptPath = bundle.ExtHostScriptPath,
+            ExtensionPaths = [extDir],
+            DataDirectory = dataDir,
+        });
+        await client.StartAsync();
+        var result = (await client.ExecuteCommandAsync("test.environment")).Result;
+        Assert.Equal("parent=value", result.GetProperty("marker").GetString());
+        Assert.Equal(Environment.GetEnvironmentVariable("HOME"), result.GetProperty("home").GetString());
+        Assert.Equal(Environment.GetEnvironmentVariable("TMPDIR"), result.GetProperty("temp").GetString());
+        Assert.True(result.GetProperty("clean").GetBoolean());
+        Assert.Equal(Path.Combine(dataDir, "globalStorage", "test.env-test"), result.GetProperty("storage").GetString(), ignoreCase: OperatingSystem.IsWindows());
+    }
+
+    [RealExtensionHostFact]
     public async Task RealHostExtensionHostClientDiagnosticsLanguageFeaturesAndDecorationsEndToEnd()
     {
         var bundle = RequireRealHost();

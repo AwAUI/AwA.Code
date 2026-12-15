@@ -423,9 +423,53 @@ public sealed class VsixContributionsTests : IDisposable
     }
 
     [Theory]
+    [InlineData("""{ "command": "cline.generateGitCommitMessage", "when": "scmProvider == git" }""", false)]
+    [InlineData("""
+        [
+          { "command": "cline.generateGitCommitMessage" },
+          { "command": "cline.otherCommand", "mac": "cmd+f9" }
+        ]
+        """, true)]
+    public async Task KeybindingWithoutDefaultShortcutDoesNotBlockExtension(string keybindings, bool hasPlatformShortcut)
+    {
+        var vsix = workspace.CreateRawZip("unbound-cline.vsix", zip =>
+        {
+            VsixTestWorkspace.WriteTextEntry(zip, "extension/package.json", $$"""
+                {
+                  "publisher": "acme",
+                  "name": "unbound-cline",
+                  "version": "1.0.0",
+                  "engines": { "vscode": "^1.150.0" },
+                  "contributes": {
+                    "commands": [{ "command": "cline.generateGitCommitMessage", "title": "Generate commit message" }],
+                    "keybindings": {{keybindings}}
+                  }
+                }
+                """);
+        });
+
+        using var manager = CreateManager();
+        var inspected = await manager.InspectVsixAsync(vsix);
+        Assert.True(inspected.Succeeded, inspected.FailureMessage);
+        var installed = await manager.InstallAsync(vsix, new VsixInstallOptions { EnableOnInstall = true });
+        Assert.True(installed.Succeeded, installed.FailureMessage);
+        Assert.NotNull(installed.Snapshot.FindAvailableCommand("cline.generateGitCommitMessage"));
+        Assert.Empty(installed.Snapshot.GetAvailableKeybindingsForCommand("cline.generateGitCommitMessage"));
+        if (hasPlatformShortcut)
+        {
+            var shortcut = Assert.Single(installed.Snapshot.AvailableKeybindings);
+            Assert.Equal("cmd+f9", shortcut.Mac);
+            Assert.Equal(1, shortcut.DeclarationOrder);
+        }
+        else
+        {
+            Assert.Empty(installed.Snapshot.AvailableKeybindings);
+        }
+    }
+
+    [Theory]
     [InlineData("bad-enablement", """{ "commands": [{ "command": "a.b", "title": "T", "enablement": 123 }] }""", VsixFailureCode.InvalidPackageManifest)]
     [InlineData("kb-wrong-type", """{ "keybindings": "f9" }""", VsixFailureCode.InvalidPackageManifest)]
-    [InlineData("kb-no-key", """{ "keybindings": [{ "command": "a.b", "when": "editorTextFocus" }] }""", VsixFailureCode.InvalidPackageManifest)]
     [InlineData("kb-empty-key", """{ "keybindings": [{ "command": "a.b", "key": "   " }] }""", VsixFailureCode.InvalidPackageManifest)]
     [InlineData("kb-bad-when", """{ "keybindings": [{ "command": "a.b", "key": "f9", "when": true }] }""", VsixFailureCode.InvalidPackageManifest)]
     [InlineData("sub-dup", """{ "submenus": [{ "id": "s1", "label": "A" }, { "id": "s1", "label": "B" }] }""", VsixFailureCode.DuplicateSubmenuContribution)]

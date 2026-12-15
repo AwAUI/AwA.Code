@@ -8,6 +8,34 @@ namespace AwA.Code.Tests;
 public sealed class ShellEnvironmentBootstrapTests
 {
     [Fact]
+    public void ExtensionShellDefaultsKeepCustomExportsAndRespectParentAndProbeBoundaries()
+    {
+        var defaults = ShellEnvironmentBootstrap.GetExtensionShellDefaults(new()
+        {
+            ["CUSTOM_PROFILE"] = "custom=value",
+            ["EXPLICIT"] = "shell",
+            ["PATH"] = "/bin",
+            ["NONINTERACTIVE"] = "1",
+            ["SHLVL"] = "3",
+        }, key => key == "EXPLICIT" ? "parent" : null);
+        Assert.Equal("custom=value", Assert.Single(defaults).Value);
+    }
+
+    [Fact]
+    public void BridgeRemovesNodeStartupOverridesBeforeProcessLaunch()
+    {
+        Dictionary<string, string?> environment = new()
+        {
+            ["HOME"] = "/profile",
+            ["Node_Options"] = "--inspect",
+            ["LD_PRELOAD"] = "example",
+            ["NODE_CHANNEL_FD"] = "4",
+        };
+        ShellEnvironmentBootstrap.PrepareExtensionHostEnvironment(environment, isolated: true);
+        Assert.Equal("/profile", Assert.Single(environment).Value);
+    }
+
+    [Fact]
     public void TryResolveNodeExecutable_FindsHomebrewAndUsrLocalNode_WhenFinderPathIsMinimal()
     {
         var minimalMacPath = "/usr/bin:/bin:/usr/sbin:/sbin";

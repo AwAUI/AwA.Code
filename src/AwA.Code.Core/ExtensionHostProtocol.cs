@@ -23,6 +23,7 @@ public static class ExtensionHostCapabilities
     public const string WorkbenchCommandCallback = "workbenchCommandCallback";
     public const string DocumentOpenCallback = "documentOpenCallback";
     public const string QuickPick = "quickPick";
+    public const string WorkspaceTrust = "workspaceTrust";
     public const string LayeredConfiguration = "layeredConfiguration";
     public const string InputBox = "inputBox";
     public const string QuickInputSessions = "quickInputSessions";
@@ -1090,6 +1091,8 @@ public sealed record ExtensionHostLaunchOptions
     /// Explicit development extension directories (loaded with ExtensionMode.Development, isUnderDevelopment = true).
     /// </summary>
     public IReadOnlyList<string> DevelopmentExtensionPaths { get; init; } = [];
+    public bool IsWorkspaceTrusted { get; init; }
+    public bool ChatStageBProbe { get; init; }
     public string? WorkspaceFolder { get; init; }
     public IReadOnlyList<ExtensionWorkspaceFolderData>? WorkspaceFolders { get; init; }
     public ExtensionConfigurationSnapshot? InitialConfiguration { get; init; }

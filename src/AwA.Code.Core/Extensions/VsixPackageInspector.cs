@@ -1084,7 +1084,8 @@ internal static partial class VsixPackageInspector
             {
                 if (!TryParseKeybindingObject(keybindingsProp, extensionId, declarationOrder: 0, out var kb, out var kbErr))
                     return new ContributesParseResult(false, VsixFailureCode.InvalidPackageManifest, kbErr, null);
-                keybindings.Add(kb!);
+                if (kb is not null)
+                    keybindings.Add(kb);
             }
             else if (keybindingsProp.ValueKind == JsonValueKind.Array)
             {
@@ -1093,7 +1094,8 @@ internal static partial class VsixPackageInspector
                 {
                     if (!TryParseKeybindingObject(kbElement, extensionId, kbOrder++, out var kb, out var kbErr))
                         return new ContributesParseResult(false, VsixFailureCode.InvalidPackageManifest, kbErr, null);
-                    keybindings.Add(kb!);
+                    if (kb is not null)
+                        keybindings.Add(kb);
                 }
             }
             else
@@ -1536,14 +1538,13 @@ internal static partial class VsixPackageInspector
         if (!TryReadOptionalStringStrict(kbElement, "linux", out var linux, out error))
             return false;
 
-        if (key is null && mac is null && win is null && linux is null)
-        {
-            error = $"Keybinding for command '{commandId}' must specify at least one of 'key', 'mac', 'win', or 'linux'.";
-            return false;
-        }
-
         if (!TryReadOptionalNullableStringStrict(kbElement, "when", out var whenClause, out error))
             return false;
+
+        // VS Code's runtime ignores a descriptor with no applicable binding.
+        // A command without a default shortcut can still be invoked or bound by the user.
+        if (key is null && mac is null && win is null && linux is null)
+            return true;
 
         string? argsJson = null;
         if (kbElement.TryGetProperty("args", out var argsProp) && argsProp.ValueKind != JsonValueKind.Null)

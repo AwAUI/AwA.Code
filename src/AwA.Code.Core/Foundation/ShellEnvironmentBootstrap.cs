@@ -54,6 +54,7 @@ public static class ShellEnvironmentBootstrap
 
     private static int bootstrapped;
     private static string? terminalSearchPath;
+    private static Dictionary<string, string>? extensionShellDefaults;
 
     /// <summary>
     /// Idempotently enriches the current process <c>PATH</c> and key developer runtime
@@ -80,6 +81,8 @@ public static class ShellEnvironmentBootstrap
 
             if (shellEnv is not null)
             {
+                // Keep shell-only exports local to extension launches, not every desktop subprocess.
+                extensionShellDefaults = GetExtensionShellDefaults(shellEnv, Environment.GetEnvironmentVariable);
                 foreach (var key in InheritedDeveloperEnvKeys)
                 {
                     if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(key)) &&
@@ -123,6 +126,40 @@ public static class ShellEnvironmentBootstrap
         }
 
         return terminalSearchPath;
+    }
+
+    internal static Dictionary<string, string> GetExtensionShellDefaults(
+        Dictionary<string, string> shell, Func<string, string?> inherited)
+    {
+        Dictionary<string, string> defaults = [with(StringComparer.Ordinal)];
+        foreach (var (key, value) in shell)
+        {
+            // Exclude probe overrides, shell bookkeeping and the separately merged PATH.
+            if (key is "PATH" or "TERM" or "ZSH_DISABLE_COMPFIX" or "NONINTERACTIVE" or
+                "PWD" or "OLDPWD" or "SHLVL" or "_" || inherited(key) is not null)
+                continue;
+
+            defaults[key] = value;
+        }
+        return defaults;
+    }
+
+    internal static void PrepareExtensionHostEnvironment(IDictionary<string, string?> environment, bool isolated)
+    {
+        if (!isolated && extensionShellDefaults is { } defaults)
+        {
+            foreach (var (key, value) in defaults)
+                environment.TryAdd(key, value);
+        }
+
+        // The bridge is itself a Node process. Apply Code OSS removeDangerousEnvVariables
+        // before Node starts, and don't let it attach to a parent Node IPC channel.
+        foreach (var key in environment.Keys.ToArray())
+        {
+            if (key.ToUpperInvariant() is "DEBUG" or "NODE_OPTIONS" or "VSCODE_NODE_OPTIONS" or
+                "LD_PRELOAD" or "DYLD_INSERT_LIBRARIES" or "NODE_CHANNEL_FD" or "NODE_CHANNEL_SERIALIZATION_MODE")
+                environment.Remove(key);
+        }
     }
 
     /// <summary>

@@ -252,6 +252,8 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     public event Action<ExtensionStatusBarEntry>? StatusBarEntryChanged;
     public event Action<string>? StatusBarEntryDisposed;
     public event Action<JsonElement>? WebviewChanged;
+    private int chatStageBNotificationQueued;
+    public event Action? ChatStageBChanged;
     public event Action<ExtensionTreeViewRegistration>? TreeViewRegistered;
     public event Action<string>? TreeViewDisposed;
     public event Action<ExtensionTreeViewRefreshEvent>? TreeViewRefreshRequested;
@@ -338,6 +340,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false),
         };
+        ShellEnvironmentBootstrap.PrepareExtensionHostEnvironment(startInfo.Environment, options.ChatStageBProbe);
         var enrichedPath = ShellEnvironmentBootstrap.BuildEnrichedPathForChildProcess(resolvedNodeExecutable);
         if (!string.IsNullOrEmpty(enrichedPath))
             startInfo.Environment["PATH"] = enrichedPath;
@@ -383,6 +386,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                     WriteStringArrayProperty(writer, "extensionPaths", extensionPaths);
                     WriteStringArrayProperty(writer, "developmentExtensionPaths", developmentExtensionPaths);
                     writer.WriteString("uiLocale", uiLocale.ToLowerInvariant());
+                    if (options.ChatStageBProbe) writer.WriteBoolean("chatStageBProbe", true);
                     if (manifestLocalizations.Count > 0)
                     {
                         writer.WriteStartObject("manifestLocalizations");
@@ -393,6 +397,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                         }
                         writer.WriteEndObject();
                     }
+                    writer.WriteBoolean("isWorkspaceTrusted", options.IsWorkspaceTrusted);
                     WriteNullableString(writer, "workspaceFolder", workspaceFolder);
                     if (options.WorkspaceFolders is { Count: > 0 } folders)
                     {
@@ -901,6 +906,13 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             cancellation).ConfigureAwait(false);
     }
 
+    public async Task GrantWorkspaceTrustAsync(CancellationToken cancellation = default)
+    {
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.WorkspaceTrust);
+        await CallRawAsync("grantWorkspaceTrust", static _ => { }, options.RequestTimeout, cancellation).ConfigureAwait(false);
+    }
+
     public async Task<bool> SyncConfigurationChangedAsync(
         ExtensionConfigurationSnapshot configuration,
         ExtensionConfigurationChange? change = null,
@@ -1100,6 +1112,28 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             writeGroups(writer);
             writer.WriteEndArray();
         }, options.RequestTimeout, cancellation).ConfigureAwait(false);
+    }
+
+    private void PublishChatStageBChange()
+    {
+        Volatile.Write(ref chatStageBNotificationQueued, 0);
+        ChatStageBChanged?.Invoke();
+    }
+
+    public bool IsChatStageBProbe => options.ChatStageBProbe;
+
+    public Task<JsonElement> RequestChatStageBAsync(string action, string? type, string? uri, CancellationToken cancellation = default, long? knownRevision = null)
+    {
+        if (!IsChatStageBProbe)
+            throw new InvalidOperationException("The chat probe is not enabled for this client.");
+        EnsureRunning();
+        return CallRawAsync("chatStageB", writer =>
+        {
+            writer.WriteString("action", action);
+            WriteNullableString(writer, "type", type);
+            WriteNullableString(writer, "uri", uri);
+            if (knownRevision is long revision) writer.WriteNumber("knownRevision", revision);
+        }, options.RequestTimeout, cancellation);
     }
 
     public async Task SendWebviewActionAsync(
@@ -1955,6 +1989,12 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                     eventChannel.Writer.TryWrite(() => StatusBarEntryDisposed?.Invoke(entryId));
                 break;
             }
+            case "chatStageB/changed":
+            case "chatStageB/committed":
+                if (IsChatStageBProbe && Interlocked.Exchange(ref chatStageBNotificationQueued, 1) == 0 &&
+                    !eventChannel.Writer.TryWrite(PublishChatStageBChange))
+                    Volatile.Write(ref chatStageBNotificationQueued, 0);
+                break;
             case "ui/webview":
             {
                 if (eventParams.ValueKind != JsonValueKind.Object) break;
