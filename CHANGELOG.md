@@ -5,6 +5,23 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.2] - 2026-12-15
+
+### Fixed / 修复
+
+- **Windows 首屏缩放**（[#1](https://github.com/AwAUI/AwA.Code/issues/1)）：首次绘制前按窗口实际 DPI 和客户区像素尺寸同步渲染目标，避免使用旧尺寸拉伸首帧。4K、150% 缩放场景仍待 Windows 实机确认。
+- **资源管理器交互**（[#2](https://github.com/AwAUI/AwA.Code/issues/2)）：双击文件树空白处可直接输入新文件名；选中文件或文件夹后支持 F2 重命名、剪切、复制、粘贴及带确认的删除快捷键。
+- **启动工作区恢复**（[#2](https://github.com/AwAUI/AwA.Code/issues/2)）：从安装目录无参数启动时不再把安装目录当作工作区，默认恢复上次打开且仍存在的工作区。`window.restoreWindows` 设为 `none` 时不恢复，显式路径和 `--new-window` 保持原有行为。
+- **macOS 启动环境**：从 Finder 或 Spotlight 启动时读取登录 shell 的环境，改善 Node.js 等开发工具的发现，并避免误把文件系统根目录打开为工作区。
+
+### Added / 新增
+
+- **`awacode` 命令行入口**：新增命令面板中的安装和卸载入口，支持 `--help`、`--version`、`--goto`、`--diff`、`--new-window` 和 `--wait`。
+
+### Changed / 变更
+
+- 更新扩展市场布局和扩展详情页，并改善活动栏、工作台切换和 Git 图等界面的动效与显示。
+
 ## [v0.1.1] - 2026-12-15
 
 补丁发布版本：新增各平台原生安装程序，完善独立 Extension Host 构建分发，并修复安装大型真实 Open VSX 扩展包时的 VSIX 安全上限误拦截问题。
