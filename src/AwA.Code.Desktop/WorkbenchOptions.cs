@@ -31,6 +31,12 @@ public sealed record WorkbenchOptions
     /// (used by <c>File &gt; New Window</c> / <c>Ctrl+Shift+N</c> when no target path is specified).
     /// </summary>
     public bool StartEmptyWindow { get; init; }
+    /// <summary>
+    /// <see langword="true"/> when the process was started without path arguments or <c>-n</c> from a directory that is
+    /// not a user workspace (filesystem root, system directory, app bundle or install folder). The previous workspace
+    /// is then reopened according to <c>window.restoreWindows</c> via <see cref="ResolveStartupWorkspaceRestore"/>.
+    /// </summary>
+    public bool RestorePreviousWorkspaceOnStartup { get; init; }
     public string? ProfileDirectory { get; init; }
     public string? ExtensionHostDirectory { get; init; }
     public bool DisableExtensionHost { get; init; }
@@ -238,10 +244,15 @@ public sealed record WorkbenchOptions
             }
         }
 
+        bool launchedFromNonWorkspaceDirectory =
+            initialPath is null &&
+            diffFiles is null &&
+            !forceNewWindow &&
+            IsNonWorkspaceLaunchDirectory(Directory.GetCurrentDirectory());
         bool startEmptyWindow =
             initialPath is null &&
             diffFiles is null &&
-            (forceNewWindow || IsNonWorkspaceLaunchDirectory(Directory.GetCurrentDirectory()));
+            (forceNewWindow || launchedFromNonWorkspaceDirectory);
 
         return new WorkbenchOptions
         {
@@ -253,6 +264,7 @@ public sealed record WorkbenchOptions
             ShowHelp = showHelp,
             ShowVersion = showVersion,
             StartEmptyWindow = startEmptyWindow,
+            RestorePreviousWorkspaceOnStartup = launchedFromNonWorkspaceDirectory,
             ProfileDirectory = string.IsNullOrWhiteSpace(profileDir)
                 ? DefaultApplicationProfileDirectory
                 : Path.GetFullPath(profileDir),
@@ -376,7 +388,10 @@ public sealed record WorkbenchOptions
         string.Equals(value, "1", StringComparison.Ordinal) ||
         string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
 
-    internal static bool IsNonWorkspaceLaunchDirectory(string? directory)
+    internal static bool IsNonWorkspaceLaunchDirectory(string? directory) =>
+        IsNonWorkspaceLaunchDirectory(directory, AppContext.BaseDirectory);
+
+    internal static bool IsNonWorkspaceLaunchDirectory(string? directory, string? applicationBaseDirectory)
     {
         if (string.IsNullOrWhiteSpace(directory))
             return true;
@@ -417,6 +432,108 @@ public sealed record WorkbenchOptions
             }
         }
 
+        // Start-menu / desktop shortcuts created by installers default the working directory to the
+        // install folder (e.g. %LOCALAPPDATA%\Programs\AwA Code); never treat the app's own install
+        // directory (or anything inside it) as a user workspace.
+        if (IsSameOrDescendantDirectory(full, applicationBaseDirectory))
+            return true;
+
         return false;
+    }
+
+    private static bool IsSameOrDescendantDirectory(string fullPath, string? ancestor)
+    {
+        if (string.IsNullOrWhiteSpace(ancestor))
+            return false;
+
+        string normalizedAncestor;
+        try
+        {
+            normalizedAncestor = Path.GetFullPath(ancestor);
+        }
+        catch
+        {
+            return false;
+        }
+
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var trimmedPath = Path.TrimEndingDirectorySeparator(fullPath);
+        var trimmedAncestor = Path.TrimEndingDirectorySeparator(normalizedAncestor);
+        if (trimmedAncestor.Length == 0)
+            return false;
+        if (string.Equals(trimmedPath, trimmedAncestor, comparison))
+            return true;
+
+        return trimmedPath.Length > trimmedAncestor.Length &&
+            trimmedPath.StartsWith(trimmedAncestor, comparison) &&
+            (trimmedPath[trimmedAncestor.Length] == Path.DirectorySeparatorChar ||
+             trimmedPath[trimmedAncestor.Length] == Path.AltDirectorySeparatorChar);
+    }
+
+    /// <summary>
+    /// Applies <c>window.restoreWindows</c> for an implicit startup (no path arguments, no <c>-n</c>, launched
+    /// from a non-workspace directory such as the install folder): reopens the most recently opened folder or
+    /// <c>.code-workspace</c> recorded in <see cref="RecentWorkspacesStore"/> unless the setting is <c>none</c>.
+    /// </summary>
+    public WorkbenchOptions ResolveStartupWorkspaceRestore()
+    {
+        if (!RestorePreviousWorkspaceOnStartup || InitialPath is not null || InitialDiffFiles is not null)
+            return this;
+
+        var profileDir = string.IsNullOrWhiteSpace(ProfileDirectory)
+            ? DefaultApplicationProfileDirectory
+            : ProfileDirectory;
+        var restored = TryResolveRestorableWorkspace(profileDir);
+        return restored is null
+            ? this
+            : this with { InitialPath = restored, StartEmptyWindow = false };
+    }
+
+    internal static string? TryResolveRestorableWorkspace(string profileDirectory)
+    {
+        try
+        {
+            if (string.Equals(ReadRestoreWindowsSetting(profileDirectory), "none", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            using var store = new RecentWorkspacesStore(profileDirectory);
+            RecentWorkspaceEntry? best = null;
+            foreach (var entry in store.GetEntries(existingOnly: true))
+            {
+                if (entry.Kind is not (RecentEntryKind.Folder or RecentEntryKind.WorkspaceFile))
+                    continue;
+                if (IsNonWorkspaceLaunchDirectory(entry.Kind == RecentEntryKind.Folder ? entry.Path : Path.GetDirectoryName(entry.Path)))
+                    continue;
+                if (best is null || entry.LastOpenedUtc > best.LastOpenedUtc)
+                    best = entry;
+            }
+
+            return best?.Path;
+        }
+        catch
+        {
+            // Restoring the previous workspace is best-effort; fall back to an empty window.
+            return null;
+        }
+    }
+
+    private static string? ReadRestoreWindowsSetting(string profileDirectory)
+    {
+        var settingsPath = Path.Combine(profileDirectory, "settings.json");
+        if (!File.Exists(settingsPath))
+            return null;
+
+        var result = JsoncParser.ParseBytes(File.ReadAllBytes(settingsPath));
+        if (!result.Succeeded ||
+            result.RootElement is not { ValueKind: System.Text.Json.JsonValueKind.Object } root ||
+            !root.TryGetProperty("window.restoreWindows", out var value) ||
+            value.ValueKind != System.Text.Json.JsonValueKind.String)
+        {
+            return null;
+        }
+
+        return value.GetString();
     }
 }

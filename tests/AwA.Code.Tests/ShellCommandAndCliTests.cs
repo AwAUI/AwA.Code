@@ -56,12 +56,64 @@ public sealed class ShellCommandAndCliTests
 
         var newWinOpts = WorkbenchOptions.FromArgs(["-n"]);
         Assert.True(newWinOpts.StartEmptyWindow);
+        Assert.False(newWinOpts.RestorePreviousWorkspaceOnStartup);
 
         var multiOpts = WorkbenchOptions.FromArgs(["first.cs", "second.cs", "third.cs"]);
         Assert.Equal(Path.GetFullPath("first.cs"), multiOpts.InitialPath);
         Assert.Equal(2, multiOpts.AdditionalPaths.Count);
         Assert.Equal(Path.GetFullPath("second.cs"), multiOpts.AdditionalPaths[0]);
         Assert.Equal(Path.GetFullPath("third.cs"), multiOpts.AdditionalPaths[1]);
+    }
+
+    [Fact]
+    public void ImplicitLaunch_IgnoresApplicationDirectoryButNotASiblingWithTheSamePrefix()
+    {
+        var app = Path.Combine(Path.GetTempPath(), "AwA Code");
+        Assert.True(WorkbenchOptions.IsNonWorkspaceLaunchDirectory(app + Path.DirectorySeparatorChar, app));
+        Assert.True(WorkbenchOptions.IsNonWorkspaceLaunchDirectory(Path.Combine(app, "bin"), app));
+        Assert.False(WorkbenchOptions.IsNonWorkspaceLaunchDirectory(app + " Projects", app));
+    }
+
+    [Theory]
+    [InlineData("all", true)]
+    [InlineData("none", false)]
+    public async Task ImplicitLaunch_RestoresAnExistingWorkspaceUnlessDisabled(string setting, bool restore)
+    {
+        var temp = Directory.CreateTempSubdirectory("awacode-startup-");
+        try
+        {
+            var profile = temp.CreateSubdirectory("profile").FullName;
+            var workspace = temp.CreateSubdirectory("project").FullName;
+            var file = Path.Combine(workspace, "readme.txt");
+            File.WriteAllText(file, "hello");
+            using (var history = new RecentWorkspacesStore(profile))
+            {
+                await history.RecordOpenedAsync(workspace, RecentEntryKind.Folder);
+                await history.RecordOpenedAsync(file, RecentEntryKind.File);
+                await history.RecordOpenedAsync(Path.Combine(temp.FullName, "missing"), RecentEntryKind.Folder);
+            }
+            File.WriteAllText(Path.Combine(profile, "settings.json"),
+                $$"""
+                { // JSONC
+                    "window.restoreWindows": "{{setting}}",
+                }
+                """);
+
+            var options = new WorkbenchOptions
+            {
+                ProfileDirectory = profile,
+                StartEmptyWindow = true,
+                RestorePreviousWorkspaceOnStartup = true,
+            };
+            var resolved = options.ResolveStartupWorkspaceRestore();
+            Assert.Equal(restore ? workspace : null, resolved.InitialPath);
+            Assert.Equal(!restore, resolved.StartEmptyWindow);
+            Assert.Equal(file, (options with { InitialPath = file }).ResolveStartupWorkspaceRestore().InitialPath);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
     }
 
     [Fact]

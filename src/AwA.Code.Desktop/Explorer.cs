@@ -240,6 +240,8 @@ public sealed partial class Workbench
     private Dictionary<string, FolderGitStatus>? cachedFolderGitStatuses;
     private string? lastExplorerFileClickPath;
     private long lastExplorerFileClickTick;
+    private (long Tick, Point Position)? lastExplorerBlankClick;
+    private (long PointerId, Point Position)? explorerBlankPress;
     private ExplorerPointerDragState explorerDrag;
     private string? suppressedExplorerClickPath;
     private long suppressedExplorerClickTick;
@@ -483,20 +485,21 @@ public sealed partial class Workbench
         return match;
     }
 
-    private void OnExplorerFileRowActivatedOnUi(string path)
+    private void OnExplorerFileRowActivatedOnUi(string path, PointerEvent e)
     {
         if (ConsumeSuppressedExplorerClickOnUi(path))
             return;
 
         long nowMs = Environment.TickCount64;
-        bool isDoubleClick = lastExplorerFileClickPath is not null &&
+        bool isDoubleClick = !e.IsSynthetic && lastExplorerFileClickPath is not null &&
             Documents.PathComparer.Equals(lastExplorerFileClickPath, path) &&
             (nowMs - lastExplorerFileClickTick) <= ExplorerDoubleClickThresholdMs;
 
-        if (isDoubleClick)
+        if (isDoubleClick || e.IsSynthetic)
         {
             lastExplorerFileClickPath = null;
             lastExplorerFileClickTick = 0;
+            e.CurrentTarget?.Blur();
         }
         else
         {
@@ -505,7 +508,7 @@ public sealed partial class Workbench
         }
 
         bool handled = false;
-        HandleExplorerFileRowClickOnUi(path, isDoubleClick, ref handled);
+        HandleExplorerFileRowClickOnUi(path, isDoubleClick || e.IsSynthetic, ref handled);
         if (!handled)
             OpenFileFromExplorerMenuOnUi(path);
     }
@@ -1197,10 +1200,10 @@ public sealed partial class Workbench
             Key = path,
             Class = rowClass,
             Style = GetFileRowStyle(depth, isCut),
-            OnClick = _ =>
+            OnClick = e =>
             {
                 if (capturedChanged is null)
-                    OnExplorerFileRowActivatedOnUi(capturedPath);
+                    OnExplorerFileRowActivatedOnUi(capturedPath, e);
                 else
                     Compare(capturedChanged);
             },
@@ -1707,6 +1710,87 @@ public sealed partial class Workbench
         sidebar.Value = View.Settings;
     }
 
+    private void HandleExplorerBlankClickOnUi(PointerEvent e)
+    {
+        var press = explorerBlankPress;
+        explorerBlankPress = null;
+        if (e.Target != e.CurrentTarget || e.IsSynthetic || e.PointerType != PointerType.Mouse ||
+            e.Button != PointerButtons.Left || e.Modifiers != KeyModifiers.None ||
+            press is not { } down || down.PointerId != e.PointerId || !IsNearExplorerClick(down.Position, e.Position) ||
+            IsInlineExplorerCreateOpen || IsInlineExplorerRenameOpen)
+        {
+            lastExplorerBlankClick = null;
+            return;
+        }
+
+        long now = Environment.TickCount64;
+        if (lastExplorerBlankClick is { } previous && now - previous.Tick <= ExplorerDoubleClickThresholdMs &&
+            IsNearExplorerClick(previous.Position, e.Position))
+        {
+            lastExplorerBlankClick = null;
+            StartInlineExplorerCreateOnUi(isFolder: false);
+            return;
+        }
+
+        lastExplorerBlankClick = (now, e.Position);
+    }
+
+    private static bool IsNearExplorerClick(Point first, Point second)
+    {
+        double dx = first.X - second.X;
+        double dy = first.Y - second.Y;
+        return dx * dx + dy * dy <= ExplorerDragThresholdSquaredPx;
+    }
+
+    private (string Path, bool IsDirectory)? GetFocusedExplorerEntryOnUi()
+    {
+        var row = Root?.FocusManager.FocusedElement;
+        var slot = row?.GetAttribute("data-slot");
+        if (slot is not ("explorer-file-row" or "explorer-folder-row") ||
+            row?.GetAttribute("data-path") is not { Length: > 0 } path)
+            return null;
+        return (path, slot == "explorer-folder-row");
+    }
+
+    internal void RunFocusedExplorerActionOnUi(string action)
+    {
+        if (IsExplorerOrTabContextMenuOpen || GetFocusedExplorerEntryOnUi() is not { } entry)
+            return;
+
+        switch (action)
+        {
+            case "rename":
+                StartInlineExplorerRenameOnUi(entry.Path);
+                break;
+            case "delete":
+                Tasks.Run(DiagnosticCategories.Workspace, "explorer.confirmDelete", async ct =>
+                {
+                    var pick = await ShowQuickPickAsync(
+                        new ExtensionQuickPickOptions(
+                            Title: $"永久删除 {Path.GetFileName(entry.Path)}？",
+                            PlaceHolder: "此操作不可撤销"),
+                        Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(
+                            [new(0, "取消"), new(1, "永久删除", Detail: entry.Path)]),
+                        ct).ConfigureAwait(false);
+                    if (pick.Accepted && pick.SelectedHandle == 1)
+                        await InvokeOnUiAsync(() =>
+                        {
+                            TriggerDeleteWorkspaceEntryOnUi(entry.Path, entry.IsDirectory);
+                            return true;
+                        }, ct).ConfigureAwait(false);
+                }, epoch: WindowEpoch);
+                break;
+            case "cut":
+            case "copy":
+                SetExplorerFileClipboardOnUi(entry.Path, isCut: action == "cut");
+                break;
+            case "paste" when HasExplorerFileClipboard:
+                if ((entry.IsDirectory ? entry.Path : Path.GetDirectoryName(entry.Path)) is { } directory)
+                    TriggerPasteExplorerFileClipboardOnUi(directory);
+                break;
+        }
+    }
+
     internal void StartExplorerNewFileFromCommandOnUi()
     {
         ClearCustomActivityContainerOnUi();
@@ -1865,6 +1949,23 @@ public sealed partial class Workbench
                 var explorerFilesBox = new Div
                 {
                     Class = "wb-tree wb-explorer-files",
+                    OnClick = hasOpenWorkspace ? HandleExplorerBlankClickOnUi : null,
+                    OnPointerDownCapture = e =>
+                    {
+                        if (hasOpenWorkspace && e.Target == e.CurrentTarget && e.Button == PointerButtons.Left &&
+                            e.PointerType == PointerType.Mouse && e.Modifiers == KeyModifiers.None)
+                            explorerBlankPress = (e.PointerId, e.Position);
+                        else
+                        {
+                            explorerBlankPress = null;
+                            lastExplorerBlankClick = null;
+                        }
+                    },
+                    OnPointerUpCapture = e =>
+                    {
+                        if (e.Target != e.CurrentTarget)
+                            explorerBlankPress = null;
+                    },
                     OnPointerDown = e =>
                     {
                         if (e.Button != PointerButtons.Right)

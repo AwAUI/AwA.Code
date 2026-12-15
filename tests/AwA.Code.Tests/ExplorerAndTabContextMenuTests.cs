@@ -21,6 +21,57 @@ public sealed class ExplorerAndTabContextMenuTests : IDisposable
     private readonly DirectoryInfo tempRoot = Directory.CreateTempSubdirectory("awacode-p13b-ctx-");
 
     [Fact]
+    public Task ExplorerBlankDoubleClick_StartsNewFileButFileRowDoubleClickDoesNot() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (profileDir, wsDir) = CreateWorkspace("blank-double-click");
+            var file = WriteFile(wsDir, "sample.txt", "hello\n");
+            using var host = new ArcTestHost(1360, 840);
+            var shell = CreateWorkbench(profileDir, wsDir, initialPath: wsDir, isTrusted: true);
+            host.Mount(new ContextMenuHostHarness(shell));
+            await ui.DrainUiAsync(host, shell);
+
+            var row = FindExplorerRowByPath(host, "explorer-file-row", file);
+            host.Click(row);
+            host.Click(row);
+            Assert.False(shell.IsInlineExplorerCreateOpen);
+
+            var area = Assert.Single(host.FindAllBySlot("explorer-files-area")).GetBoundingClientRect();
+            var blank = new Point(area.X + area.Width / 2, area.Y + area.Height - 16);
+            host.ClickAt(blank);
+            Assert.False(shell.IsInlineExplorerCreateOpen);
+            host.ClickAt(blank);
+            Assert.True(shell.IsInlineExplorerCreateOpen);
+            Assert.False(shell.IsInlineExplorerCreateFolder);
+            Assert.Null(shell.InlineExplorerCreateTargetDirectory);
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
+    [Fact]
+    public Task ExplorerClick_LeavesRowFocusedForF2RenameAfterPreviewOpens() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (profileDir, wsDir) = CreateWorkspace("f2-rename");
+            var file = WriteFile(wsDir, "sample.txt", "hello\n");
+            using var host = new ArcTestHost(1360, 840);
+            var shell = CreateWorkbench(profileDir, wsDir, initialPath: wsDir, isTrusted: true);
+            host.Mount(new ContextMenuHostHarness(shell));
+            await ui.DrainUiAsync(host, shell);
+
+            host.Click(FindExplorerRowByPath(host, "explorer-file-row", file));
+            await ui.WaitUntilAsync(host, () => shell.ActiveDocument is not null);
+            await ui.DrainUiAsync(host, shell);
+            Assert.Equal("explorer-file-row", host.Focused?.GetAttribute("data-slot"));
+
+            host.KeyDown(null, PhysicalKey.F2, "F2");
+            await ui.WaitUntilAsync(host, () => shell.IsInlineExplorerRenameOpen);
+            Assert.Equal(file, shell.InlineExplorerRenameTargetPath);
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
+    [Fact]
     public Task ExplorerFolderRightClick_CreatesInsideTargetSubfolder_AndFindInFolderPreFillsIncludeGlob() =>
         RunOnSingleUiThreadAsync(async ui =>
         {

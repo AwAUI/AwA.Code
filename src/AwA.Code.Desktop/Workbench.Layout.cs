@@ -1487,6 +1487,7 @@ public sealed partial class Workbench
                 !KeybindingsEditorTabOpenState.Peek() &&
                 !GitGraphOpenState.Peek() &&
                 !IsExplorerOrTabContextMenuOpen &&
+                GetFocusedExplorerEntryOnUi() is null &&
                 !IsExplorerFilterOpen &&
                 !IsVsCodeImportDialogOpenOnUi &&
                 !IsGitGutterPeekOpen &&

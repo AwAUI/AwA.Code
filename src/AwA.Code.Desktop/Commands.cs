@@ -783,6 +783,8 @@ public sealed partial class Workbench
             [ContextKeyNames.InCommandPalette] = palette.Peek(),
             [ContextKeyNames.ModalDialogOpen] = prompt.Peek() is not null || trustPrompt.Peek() is not null || IsWorkspaceTrustPromptOpenOnUi || SettingsModalOpenState.Peek() || IsVsCodeImportDialogOpenOnUi,
             [ContextKeyNames.TerminalFocus] = false,
+            ["explorerResourceFocus"] = !forEditorContextMenu && !IsExplorerOrTabContextMenuOpen && GetFocusedExplorerEntryOnUi() is not null,
+            ["explorerHasFileClipboard"] = HasExplorerFileClipboard,
             [ContextKeyNames.SideBarVisible] = sidebar.Peek() is not null,
             [ContextKeyNames.ActiveEditorGroupCount] = GroupCount,
             [ContextKeyNames.HasDirtyFiles] = tabs.Peek().DistinctBy(t => t.Session).Any(t => !t.Session.IsDisposed && t.Document.Dirty),

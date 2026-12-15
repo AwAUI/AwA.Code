@@ -1490,6 +1490,20 @@ internal sealed class WorkbenchCommandService :
             "资源管理器: 新建文件夹",
             _ => owner.StartExplorerNewFolderFromCommandOnUi());
 
+        const string explorerFocus = "explorerResourceFocus";
+        RegisterUi("explorer.rename", "资源管理器: 重命名", _ => owner.RunFocusedExplorerActionOnUi("rename"),
+            enablement: explorerFocus, keybinding: "f2", keyWhen: $"{noOverlay} && {explorerFocus}");
+        RegisterUi("explorer.delete", "资源管理器: 删除", _ => owner.RunFocusedExplorerActionOnUi("delete"),
+            enablement: explorerFocus,
+            keybinding: OperatingSystem.IsMacOS() ? "primary+backspace" : "delete", keyWhen: $"{noOverlay} && {explorerFocus}");
+        RegisterUi("explorer.cut", "资源管理器: 剪切", _ => owner.RunFocusedExplorerActionOnUi("cut"),
+            enablement: explorerFocus, keybinding: "primary+x", keyWhen: $"{noOverlay} && {explorerFocus}");
+        RegisterUi("explorer.copy", "资源管理器: 复制", _ => owner.RunFocusedExplorerActionOnUi("copy"),
+            enablement: explorerFocus, keybinding: "primary+c", keyWhen: $"{noOverlay} && {explorerFocus}");
+        RegisterUi("explorer.paste", "资源管理器: 粘贴", _ => owner.RunFocusedExplorerActionOnUi("paste"),
+            enablement: $"{explorerFocus} && explorerHasFileClipboard",
+            keybinding: "primary+v", keyWhen: $"{noOverlay} && {explorerFocus} && explorerHasFileClipboard");
+
         RegisterUi(
             "workbench.action.files.save",
             "文件: 保存",

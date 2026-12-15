@@ -40,6 +40,7 @@ public sealed class CodeApplication : Application
             return 0;
         }
 
+        opts = opts.ResolveStartupWorkspaceRestore();
         ShellEnvironmentBootstrap.EnsureDesktopEnvironmentLoaded();
         var app = new CodeApplication { options = opts };
         app.InitializeRuntimeDiagnostics();

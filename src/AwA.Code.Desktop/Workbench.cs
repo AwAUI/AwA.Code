@@ -444,7 +444,7 @@ public sealed partial class Workbench : Component
         tab.Group.Selected.Value = tab;
         TouchTabMruOnUi(tab);
         comparison.Value = null;
-        if (!changed) tab.View?.FocusEditor();
+        if (!changed && GetFocusedExplorerEntryOnUi() is null) tab.View?.FocusEditor();
         current.Value = tab;
         TrimInactiveEditorCachesOnUi();
 
