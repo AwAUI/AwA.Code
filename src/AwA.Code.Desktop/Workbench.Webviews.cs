@@ -104,7 +104,8 @@ public sealed partial class Workbench
         if (ExtensionWebview.String(change, "handle") is not { } handle || !Guid.TryParse(handle, out _) ||
             ExtensionWebview.String(change, "action") is not { } action) return;
         bool preserveFocus = ExtensionWebview.Flag(change, "preserveFocus");
-        if (action is "create" or "view")
+        if (action == "custom" && (!client.IsChatStageBProbe || ExtensionWebview.String(change, "resource") is not { Length: > 0 })) return;
+        if (action is "create" or "view" or "custom")
         {
             if (webviews.ContainsKey(handle)) return;
             var title = ExtensionWebview.String(change, "title") ?? ExtensionWebview.String(change, "viewType") ?? "Webview";
@@ -147,6 +148,7 @@ public sealed partial class Workbench
 
     internal void ResetWebviewsOnUi(long generation)
     {
+        ResetChatStageBOnUi(generation);
         foreach (var group in groups.Peek())
             if (group.LockedByExtensionHost == generation) group.LockedByExtensionHost = null;
         foreach (var tab in tabs.Peek())

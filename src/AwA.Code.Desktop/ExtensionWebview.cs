@@ -29,6 +29,7 @@ internal sealed class ExtensionWebview(ExtensionHostClient client, string handle
     public long Generation => client.Generation;
     public State<string> Title { get; } = new(title);
     public EditorTab? Tab { get; set; }
+    public string? CustomResource { get; private set; }
 
     internal static string? String(JsonElement change, string field) =>
         change.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
@@ -42,9 +43,11 @@ internal sealed class ExtensionWebview(ExtensionHostClient client, string handle
         switch (action)
         {
             case "create":
+            case "custom":
             case "view":
                 sidebar = action == "view";
                 ViewType = String(change, "viewType");
+                CustomResource = action == "custom" ? String(change, "resource") : null;
                 binary = Flag(change, "serializeBuffersForPostMessage");
                 retain = Flag(change, "retainContextWhenHidden");
                 goto case "options";
@@ -107,6 +110,9 @@ internal sealed class ExtensionWebview(ExtensionHostClient client, string handle
             var surface = controller = new WebViewController(options);
             surface.RegisterResourceHandler(resources.Document.Scheme, resources);
             if (scripts) surface.AddPreloadScript(WebviewBootstrap.Create(state, theme, binary, sidebar));
+#if AWACODE_CHAT_STAGE_B_PROBE
+            if (scripts && IsCodexFixtureEditor) surface.AddPreloadScript(ChatFixturePreload);
+#endif
             surface.NavigationStarting += e => e.Cancel = e.Uri != resources.Document;
             surface.NewWindowRequested += e => e.Handled = true;
             surface.PermissionRequested += e => e.Decision = WebPermissionDecision.Deny;
@@ -130,6 +136,77 @@ internal sealed class ExtensionWebview(ExtensionHostClient client, string handle
             Style = "flex:1;width:100%;height:100%;min-height:0;overflow:hidden;",
         };
     }
+
+#if AWACODE_CHAT_STAGE_B_PROBE
+    private TaskCompletionSource<string>? chatFixtureStep;
+    private bool IsCodexFixtureEditor => client.IsChatStageBProbe && ViewType == "chatgpt.conversationEditor" &&
+        Environment.GetEnvironmentVariable("AWA_STAGE_B_MODEL_REPORT") is { Length: > 0 };
+
+    internal async Task<string> RunCodexFixtureStepAsync(CancellationToken cancellation)
+    {
+        if (!IsCodexFixtureEditor || !ready || controller is not { } surface || chatFixtureStep is not null)
+            return "Fixture WebView is not ready.";
+        var response = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        chatFixtureStep = response;
+        try
+        {
+            surface.PostWebMessage("""{"action":"awaChatFixtureStep","buffers":[],"message":"null"}""");
+            return await response.Task.WaitAsync(cancellation);
+        }
+        finally { chatFixtureStep = null; }
+    }
+
+    // The fixed probe script is injected at document start. No eval or CSP relaxation.
+    private const string ChatFixturePreload = """
+        (() => {
+          if (window !== window.top) return;
+          const port = window.awaui;
+          function step() {
+            if (document.body?.textContent.includes('AWA_STAGE_B_SESSION_READY')) return 'fixture reply visible';
+            const visible = e => !!e.getClientRects().length && !e.disabled;
+            const buttons = [...document.querySelectorAll('button,[role=button]')];
+            const labelOf = e => (e.getAttribute('aria-label') || e.textContent).replace(/\s+/g, ' ').trim();
+            for (const [label, result] of [['Sign in with GitHub Copilot', 'fixture provider selected'], ['Continue', 'onboarding continued']]) {
+              const button = buttons.find(e => labelOf(e) === label && visible(e));
+              if (button) { button.click(); return result; }
+            }
+            const editor = [...document.querySelectorAll('[contenteditable=true].ProseMirror')].find(visible);
+            if (!editor) {
+              const more = buttons.find(e => labelOf(e) === 'More options' && visible(e));
+              if (more && !window.__awaStageBMoreOptionsOpened) {
+                window.__awaStageBMoreOptionsOpened = true;
+                more.click();
+                return 'fixture options opened';
+              }
+              if (buttons.some(e => labelOf(e) === 'Sign in with ChatGPT' && visible(e))) return 'Codex is asking for sign-in';
+              return document.getElementById('root')?.childElementCount ? 'waiting for composer' : 'webview did not render';
+            }
+            if (window.__awaStageBFixtureSubmitted) return 'waiting for fixture response';
+            const prompt = 'Reply with OK only';
+            const view = editor.pmViewDesc?.view;
+            if (editor.textContent.trim() && editor.textContent.trim() !== prompt) return 'composer contains non-fixture text';
+            if (!editor.textContent.trim()) {
+              if (view?.state?.tr) view.dispatch(view.state.tr.insertText(prompt));
+              else {
+                editor.focus();
+                if (!document.execCommand('insertText', false, prompt)) return 'could not enter test prompt';
+              }
+            }
+            window.__awaStageBFixtureSubmitted = true;
+            setTimeout(() => {
+              const send = [...document.querySelectorAll('button')].find(e => labelOf(e) === 'Send' && visible(e));
+              if (send) send.click();
+              else editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+            }, 50);
+            return 'fixture prompt submitted';
+          }
+          port.addEventListener(raw => {
+            if (JSON.parse(raw).action === 'awaChatFixtureStep')
+              port.postMessage(JSON.stringify({ action: 'awaChatFixtureStepResult', status: step() }));
+          });
+        })();
+        """;
+#endif
 
     private void Fail(WebViewController surface, string message)
     {
@@ -176,6 +253,16 @@ internal sealed class ExtensionWebview(ExtensionHostClient client, string handle
             if (data.ValueKind != JsonValueKind.Object) return;
             switch (String(data, "action"))
             {
+#if AWACODE_CHAT_STAGE_B_PROBE
+                case "awaChatFixtureStepResult" when IsCodexFixtureEditor:
+                    string? status = String(data, "status");
+                    if (status is "fixture reply visible" or "fixture provider selected" or "onboarding continued" or
+                        "waiting for composer" or "webview did not render" or "waiting for fixture response" or
+                        "could not enter test prompt" or "fixture prompt submitted" or "fixture options opened" or "Codex is asking for sign-in" or "composer contains non-fixture text")
+                        chatFixtureStep?.TrySetResult(status);
+
+                    break;
+#endif
                 case "themeApplied" when awaitingTheme && String(data, "id") == theme?.Id:
                     awaitingTheme = false;
                     if (controller is { IsAutoFrozenByOverlay: true } frozen)

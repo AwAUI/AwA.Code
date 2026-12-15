@@ -1,0 +1,16 @@
+{
+  "name": "chat-stage-b-fixture",
+  "publisher": "awacode",
+  "version": "0.0.1",
+  "private": true,
+  "engines": { "vscode": "^1.150.0" },
+  "main": "fixture.cjs",
+  "activationEvents": ["onStartupFinished"],
+  "enabledApiProposals": ["chatSessionsProvider", "chatParticipantPrivate"],
+  "contributes": {
+    "chatSessions": [{ "type": "awa-stage-b", "name": "Test sessions", "displayName": "Test sessions", "description": "Isolated read-only editor fixture" }],
+    "customEditors": [{ "viewType": "awacode.stageBEditor", "displayName": "Fixture editor", "selector": [{ "filenamePattern": "awa-stage-b:/**/*" }] }],
+    "commands": [{ "command": "awacode.stageB.new", "title": "Create a fixture item" }, { "command": "awacode.stageB.observe", "title": "Get fixture observations" }],
+    "menus": { "chatSessions/newSession": [{ "command": "awacode.stageB.new", "when": "chatSessionType == awa-stage-b" }] }
+  }
+}

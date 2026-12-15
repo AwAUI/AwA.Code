@@ -14,7 +14,7 @@ internal sealed record ExtensionDiff(long Generation, string Label, ExtensionDif
 public sealed partial class Workbench
 {
     internal sealed record ExtensionTab(string Id, string Label, bool Active, bool Pinned, bool Preview,
-        bool Dirty, string? Uri, string? ViewType, string? Original, string? Modified);
+        bool Dirty, string? Uri, string? ViewType, string? Original, string? Modified, string? CustomResource = null);
     internal sealed record ExtensionGroup(int Id, bool Active, List<ExtensionTab> Tabs);
 
     private ExtensionDiff? GetExtensionDiff(EditorTab tab) =>
@@ -36,7 +36,7 @@ public sealed partial class Workbench
                 var diff = value as ExtensionDiff;
                 items.Add(new(tab.EditorId, web?.Title.Peek() ?? diff?.Label ?? tab.Document.Name,
                     group.Selected.Peek() == tab, IsTabPinnedOnUi(tab), IsTabPreviewOnUi(tab), tab.Dirty.Peek(),
-                    value is null || diff is not null ? tab.Session.CanonicalUri.AbsoluteUri : null, web?.ViewType, diff?.Original.Uri, diff?.Modified.Uri));
+                    value is null || diff is not null ? tab.Session.CanonicalUri.AbsoluteUri : null, web?.ViewType, diff?.Original.Uri, diff?.Modified.Uri, web?.CustomResource));
             }
             result.Add(new(group.Id, group == active, items));
         }
@@ -62,6 +62,7 @@ public sealed partial class Workbench
                 writer.WriteBoolean("dirty", tab.Dirty);
                 writer.WriteString("uri", tab.Uri);
                 writer.WriteString("viewType", tab.ViewType);
+                writer.WriteString("customResource", tab.CustomResource);
                 writer.WriteString("original", tab.Original);
                 writer.WriteString("modified", tab.Modified);
                 writer.WriteEndObject();

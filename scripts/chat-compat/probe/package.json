@@ -1,0 +1,39 @@
+{
+  "name": "chat-compat-probe",
+  "publisher": "awacode",
+  "displayName": "AwA.Code chat compatibility probe",
+  "version": "0.0.1",
+  "private": true,
+  "engines": {
+    "vscode": "^1.150.0"
+  },
+  "enabledApiProposals": [
+    "chatSessionsProvider",
+    "chatParticipantPrivate",
+    "languageModelProxy"
+  ],
+  "contributes": {
+    "chatSessions": [
+      {
+        "type": "awa-compat-legacy",
+        "name": "Legacy probe",
+        "displayName": "AwA legacy probe",
+        "description": "Legacy list registration"
+      },
+      {
+        "type": "awa-compat-native",
+        "name": "Native probe",
+        "displayName": "AwA native probe",
+        "description": "Native session registration"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "id": "awacode.chat-compat-probe.agent",
+        "name": "awacompat",
+        "description": "AwA.Code chat compatibility probe"
+      }
+    ]
+  },
+  "main": "./reference.cjs"
+}

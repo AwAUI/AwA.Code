@@ -1,0 +1,76 @@
+{
+  "mode": "fixture",
+  "outcome": "codex-fixture-stream-completed",
+  "archiveSha256": "f95c1c685ef7e7da4c02750257cd98f1356872a0d9db346f6465c06451dec31e",
+  "referenceCommit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
+  "events": [
+    {
+      "event": "samePackageInstalled",
+      "version": "26.51212.32238",
+      "vscodeVersion": "1.150.0"
+    },
+    {
+      "event": "probeLeaseRequested"
+    },
+    {
+      "event": "probeLeaseDisposed"
+    },
+    {
+      "event": "thirdPartyProxyContractPassed"
+    },
+    {
+      "event": "chatProvidersRegistered"
+    },
+    {
+      "event": "legacyListRead"
+    },
+    {
+      "event": "controllerRefresh"
+    },
+    {
+      "event": "codexActivated"
+    },
+    {
+      "event": "codexPanelCommandCompleted"
+    },
+    {
+      "event": "legacyListRead"
+    },
+    {
+      "event": "controllerRefresh"
+    },
+    {
+      "event": "legacyListRead"
+    },
+    {
+      "event": "controllerRefresh"
+    },
+    {
+      "event": "legacyListRead"
+    },
+    {
+      "event": "controllerRefresh"
+    },
+    {
+      "event": "legacyListRead"
+    },
+    {
+      "event": "controllerRefresh"
+    },
+    {
+      "event": "legacyListRead"
+    },
+    {
+      "event": "controllerRefresh"
+    },
+    {
+      "event": "codexLeaseRequested"
+    }
+  ],
+  "counters": {
+    "authenticatedRequests": 1,
+    "rejectedRequests": 0,
+    "completedStreams": 1,
+    "failedRequests": 0
+  }
+}

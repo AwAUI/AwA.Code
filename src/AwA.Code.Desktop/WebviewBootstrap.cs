@@ -87,6 +87,7 @@ internal static class WebviewBootstrap
               send({ action: 'themeApplied', id: theme.id });
               return;
             }
+            if (packet.action !== 'post') return;
             const buffers = packet.buffers.map(decode);
             const data = JSON.parse(packet.message, (_, ref) => {
               if (!ref?.$$vscode_array_buffer_reference$$ || !buffers[ref.index]) return ref;

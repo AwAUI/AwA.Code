@@ -1,0 +1,20 @@
+{
+  "extension": {
+    "id": "openai.chatgpt",
+    "version": "26.51212.32238",
+    "targetPlatform": "darwin-arm64",
+    "proposals": [
+      "chatSessionsProvider",
+      "languageModelProxy"
+    ]
+  },
+  "archive": {
+    "url": "https://marketplace.visualstudio.com/_apis/public/gallery/publishers/openai/vsextensions/chatgpt/26.51212.32238/vspackage?targetPlatform=darwin-arm64",
+    "bytes": 438256968,
+    "sha256": "f95c1c685ef7e7da4c02750257cd98f1356872a0d9db346f6465c06451dec31e"
+  },
+  "reference": {
+    "version": "1.150.0",
+    "commit": "c1c08d4bc39acf595a956a93846b9cd257d466af"
+  }
+}

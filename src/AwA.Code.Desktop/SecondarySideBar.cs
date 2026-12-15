@@ -18,6 +18,7 @@ public enum SecondarySideBarView
     Problems = 2,
     Extensions = 3,
     Hierarchy = 4,
+    Sessions = 5,
 }
 
 public sealed partial class Workbench
@@ -90,6 +91,8 @@ public sealed partial class Workbench
             return;
         }
 
+        if (view == SecondarySideBarView.Sessions && !HasChatStageBProbe) return;
+
         if (secondarySideBarView.Peek() != view)
             secondarySideBarView.Value = view;
 
@@ -133,6 +136,13 @@ public sealed partial class Workbench
             return;
         }
 
+        if (HasChatStageBProbe)
+        {
+            SelectSecondarySideBarViewOnUi(SecondarySideBarView.Sessions);
+            SetSecondarySideBarVisibleOnUi(true);
+            return;
+        }
+
         var configured = ConfigurationSnapshot.Get<string>("workbench.secondarySideBar.defaultVisibility", fallback: "hidden");
         bool shouldShow = !string.IsNullOrWhiteSpace(configured) &&
                           configured.AsSpan().Trim().Equals("visible", StringComparison.OrdinalIgnoreCase);
@@ -169,26 +179,28 @@ public sealed partial class Workbench
         };
         sash.Attributes["data-slot"] = "secondary-sidebar-sash";
         sash.Attributes["aria-orientation"] = "vertical";
-        sash.Attributes["aria-label"] = "调整辅助侧栏宽度（双击重置）";
-        sash.Attributes["title"] = "拖动调整辅助侧栏宽度，双击重置为默认宽度";
+    sash.Attributes["aria-label"] = L("secondary.resizeAria");
+    sash.Attributes["title"] = L("secondary.resizeTitle");
 
-        NodeList tabs = [with(capacity: 5)];
+        NodeList tabs = [with(capacity: 6)];
+        if (HasChatStageBProbe)
+            tabs.Add(BuildSecondarySideBarTabOnUi(SecondarySideBarView.Sessions, "sessions", "Sessions", activeView == SecondarySideBarView.Sessions, badgeCount: 0));
         tabs.Add(BuildSecondarySideBarTabOnUi(
             SecondarySideBarView.Outline,
             "outline",
-            "大纲",
+                L("secondary.outline"),
             activeView == SecondarySideBarView.Outline,
             badgeCount: 0));
         tabs.Add(BuildSecondarySideBarTabOnUi(
             SecondarySideBarView.Timeline,
             "timeline",
-            "时间线",
+                L("secondary.timeline"),
             activeView == SecondarySideBarView.Timeline,
             badgeCount: 0));
         tabs.Add(BuildSecondarySideBarTabOnUi(
             SecondarySideBarView.Problems,
             "problems",
-            "问题",
+                L("secondary.problems"),
             activeView == SecondarySideBarView.Problems,
             badgeCount: problemCountsSnapshot.Total));
         if (showHierarchyTab)
@@ -196,7 +208,7 @@ public sealed partial class Workbench
             tabs.Add(BuildSecondarySideBarTabOnUi(
                 SecondarySideBarView.Hierarchy,
                 "hierarchy",
-                "层次结构",
+                L("secondary.hierarchy"),
                 activeView == SecondarySideBarView.Hierarchy,
                 badgeCount: 0));
         }
@@ -205,7 +217,7 @@ public sealed partial class Workbench
             tabs.Add(BuildSecondarySideBarTabOnUi(
                 SecondarySideBarView.Extensions,
                 "extensions",
-                "扩展",
+                L("secondary.extensions"),
                 activeView == SecondarySideBarView.Extensions,
                 badgeCount: extensionViews.Count));
         }
@@ -217,10 +229,10 @@ public sealed partial class Workbench
             Children = tabs,
         };
         tabStrip.Attributes["role"] = "tablist";
-        tabStrip.Attributes["aria-label"] = "辅助侧栏视图";
+        tabStrip.Attributes["aria-label"] = L("secondary.tabAria");
 
         var closeBtn = ActionButton(
-            "关闭辅助侧栏",
+                L("secondary.close"),
             "wb-tool wb-secondary-close",
             () => SetSecondarySideBarVisibleOnUi(false),
             Glyph(ArcIcons.X, 14));
@@ -256,7 +268,7 @@ public sealed partial class Workbench
         aside.Attributes["data-slot"] = "secondary-sidebar";
         aside.Attributes["data-active-view"] = SecondarySideBarViewKey(activeView);
         aside.Attributes["data-width"] = width.ToString("0", CultureInfo.InvariantCulture);
-        aside.Attributes["aria-label"] = "辅助侧栏";
+        aside.Attributes["aria-label"] = L("secondary.aria");
 
         var host = new Div
         {
@@ -317,6 +329,8 @@ public sealed partial class Workbench
     {
         switch (activeView)
         {
+            case SecondarySideBarView.Sessions when HasChatStageBProbe:
+                return BuildChatStageBOnUi();
             case SecondarySideBarView.Outline:
             {
                 var wrap = new Div
@@ -324,7 +338,7 @@ public sealed partial class Workbench
                     Key = "secondary-content-outline",
                     Class = "wb-secondary-view wb-secondary-view-outline",
                     Style = "display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;",
-                    Children = [with(capacity: 1), BuildOutlineSectionOnUi()],
+                    Children = [with(capacity: 1), BuildOutlineSectionOnUi(enableDrag: false)],
                 };
                 wrap.Attributes["data-slot"] = "secondary-sidebar-outline";
                 return wrap;
@@ -336,7 +350,7 @@ public sealed partial class Workbench
                     Key = "secondary-content-timeline",
                     Class = "wb-secondary-view wb-secondary-view-timeline",
                     Style = "display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;",
-                    Children = [with(capacity: 1), BuildTimelineSectionOnUi()],
+                    Children = [with(capacity: 1), BuildTimelineSectionOnUi(enableDrag: false)],
                 };
                 wrap.Attributes["data-slot"] = "secondary-sidebar-timeline";
                 return wrap;
@@ -370,7 +384,7 @@ public sealed partial class Workbench
                 NodeList extNodes = [with(capacity: Math.Max(1, extensionViews.Count))];
                 if (extensionViews.Count == 0)
                 {
-                    var empty = new Text("当前没有可用的扩展视图。")
+            var empty = new Text(L("secondary.noExtensionViews"))
                     {
                         Class = "wb-hint",
                         Style = "padding:10px 12px;font-size:12px;",
@@ -438,7 +452,9 @@ public sealed partial class Workbench
 
     private void EnsureActiveSecondarySideBarViewExpandedOnUi(SecondarySideBarView view)
     {
-        if (view == SecondarySideBarView.Outline && !IsOutlineSectionExpanded)
+        if (view == SecondarySideBarView.Sessions && HasChatStageBProbe)
+            LoadChatStageBOnShowOnUi();
+        else if (view == SecondarySideBarView.Outline && !IsOutlineSectionExpanded)
         {
             SetOutlineSectionExpanded(true);
         }
@@ -455,6 +471,7 @@ public sealed partial class Workbench
         SecondarySideBarView.Problems => "problems",
         SecondarySideBarView.Hierarchy => "hierarchy",
         SecondarySideBarView.Extensions => "extensions",
+        SecondarySideBarView.Sessions => "sessions",
         _ => "outline",
     };
 
