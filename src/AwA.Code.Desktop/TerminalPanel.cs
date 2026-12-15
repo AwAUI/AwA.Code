@@ -217,7 +217,7 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
             activeShellLabel = "shell";
 
         var newButton = Workbench.ActionButton(
-            "新建终端",
+            owner.L("terminal.new"),
             "wb-tool",
             owner.TriggerCreateTerminalSessionFromUi,
             Workbench.Glyph(ArcIcons.Plus, 15));
@@ -226,8 +226,8 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
         bool canSplit = activeInstance is not null && owner.CanSplitTerminalOnUi(activeInstance.TerminalId);
         var splitButton = Workbench.ActionButton(
             hasActive
-                ? (canSplit ? "拆分终端" : "拆分终端（当前终端组已达上限）")
-                : "拆分终端（当前无活动终端）",
+                ? (canSplit ? owner.L("terminal.split") : owner.L("terminal.splitMax"))
+                : owner.L("terminal.splitNoActive"),
             "wb-tool",
             () =>
             {
@@ -243,14 +243,14 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
         }
 
         var profilesButton = Workbench.ActionButton(
-            "选择终端配置文件",
+            owner.L("terminal.profiles"),
             "wb-tool",
             owner.TriggerSelectShellProfileFromUi,
             Workbench.Glyph(ArcIcons.ChevronDown, 13));
         profilesButton.Attributes["data-slot"] = "terminal-action-profiles";
 
         var findButton = Workbench.ActionButton(
-            hasActive ? "在终端输出中查找 (⌘F)" : "在终端输出中查找（当前无活动终端）",
+            hasActive ? owner.L("terminal.find") : owner.L("terminal.findNoActive"),
             "wb-tool",
             () =>
             {
@@ -271,7 +271,7 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
         }
 
         var clearButton = Workbench.ActionButton(
-            hasActive ? "清空终端" : "清空终端（当前无活动终端）",
+            hasActive ? owner.L("terminal.clear") : owner.L("terminal.clearNoActive"),
             "wb-tool",
             () =>
             {
@@ -287,7 +287,7 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
         }
 
         var killButton = Workbench.ActionButton(
-            hasActive ? "终止终端" : "终止终端（当前无活动终端）",
+            hasActive ? owner.L("terminal.kill") : owner.L("terminal.killNoActive"),
             "wb-tool",
             () =>
             {
@@ -307,7 +307,7 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
         {
             var capturedActiveId = activeInstance.TerminalId;
             var shellPill = Workbench.ActionButton(
-                $"当前终端 {activeShellLabel}",
+                owner.L("terminal.current", activeShellLabel),
                 "wb-terminal-shell-pill",
                 () => owner.SelectTerminalSession(capturedActiveId),
                 Workbench.Glyph(ArcIcons.Terminal, 12),
@@ -318,12 +318,12 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
             shellPill.Attributes["title"] = $"{activeShellLabel} ({activeInstance.WorkingDirectory})";
             headerChildren.Add(shellPill);
         }
-        headerChildren.Add(new Tooltip { Key = "term-new", Content = "新建终端", Side = Side.Top, Children = [newButton] });
-        headerChildren.Add(new Tooltip { Key = "term-split", Content = "拆分终端", Side = Side.Top, Children = [splitButton] });
-        headerChildren.Add(new Tooltip { Key = "term-profiles", Content = "选择终端配置文件", Side = Side.Top, Children = [profilesButton] });
-        headerChildren.Add(new Tooltip { Key = "term-find", Content = "查找终端输出 (⌘F)", Side = Side.Top, Children = [findButton] });
-        headerChildren.Add(new Tooltip { Key = "term-clear", Content = "清空终端", Side = Side.Top, Children = [clearButton] });
-        headerChildren.Add(new Tooltip { Key = "term-kill", Content = "终止终端", Side = Side.Top, Children = [killButton] });
+        headerChildren.Add(new Tooltip { Key = "term-new", Content = owner.L("terminal.new"), Side = Side.Top, Children = [newButton] });
+        headerChildren.Add(new Tooltip { Key = "term-split", Content = owner.L("terminal.split"), Side = Side.Top, Children = [splitButton] });
+        headerChildren.Add(new Tooltip { Key = "term-profiles", Content = owner.L("terminal.profiles"), Side = Side.Top, Children = [profilesButton] });
+        headerChildren.Add(new Tooltip { Key = "term-find", Content = owner.L("terminal.find"), Side = Side.Top, Children = [findButton] });
+        headerChildren.Add(new Tooltip { Key = "term-clear", Content = owner.L("terminal.clear"), Side = Side.Top, Children = [clearButton] });
+        headerChildren.Add(new Tooltip { Key = "term-kill", Content = owner.L("terminal.kill"), Side = Side.Top, Children = [killButton] });
 
         var headerDivider = new Div { Class = "wb-panel-header-divider" };
         headerDivider.Attributes["data-slot"] = "terminal-header-divider";
@@ -607,7 +607,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             };
             viewport.Attributes["data-slot"] = "terminal-viewport";
             viewport.Attributes["data-terminal-id"] = active.TerminalId;
-            viewport.Attributes["aria-label"] = $"终端 {activeTitle}";
+            viewport.Attributes["aria-label"] = owner.L("terminal.aria", activeTitle);
             mainChildren.Add(viewport);
         }
 
@@ -649,11 +649,11 @@ internal sealed class TerminalPanel(Workbench owner) : Component
     private Node BuildEmptyState(in TerminalChromeColors chrome, string terminalTheme)
     {
         var createBtn = Workbench.ActionButton(
-            "新建终端",
+            owner.L("terminal.new"),
             "wb-primary",
             owner.TriggerCreateTerminalSessionFromUi,
             Workbench.Glyph(ArcIcons.Plus, 13),
-            new Text("新建终端"));
+            new Text(owner.L("terminal.new")));
         createBtn.Style = $"height:22px;padding:0 10px;border-radius:3px;font-size:12px;color:{chrome.PrimaryBtnText};gap:5px;";
         createBtn.Attributes["data-slot"] = "terminal-empty-new";
 
@@ -663,7 +663,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             Children =
             [
                 Workbench.Glyph(ArcIcons.Terminal, 15),
-                new Text("尚未创建终端会话。"),
+                new Text(owner.L("terminal.none")),
                 createBtn,
             ],
         };
@@ -680,8 +680,8 @@ internal sealed class TerminalPanel(Workbench owner) : Component
     {
         var isFailure = state == TerminalSessionState.Faulted || (exitCode.HasValue && exitCode.Value != 0);
         var badgeText = state == TerminalSessionState.Faulted && !exitCode.HasValue
-            ? "启动失败"
-            : $"已退出 ({(exitCode ?? 0).ToString(CultureInfo.InvariantCulture)})";
+            ? owner.L("terminal.startFailed")
+            : owner.L("terminal.exited", (exitCode ?? 0).ToString(CultureInfo.InvariantCulture));
 
         var badgeStyle = isFailure
             ? $"display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:3px;font-size:11px;background:{chrome.ExitFailBg};border:1px solid {chrome.ExitFailBorder};color:{chrome.ExitFailText};flex-shrink:0;"
@@ -698,18 +698,18 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         var capturedId = instance.TerminalId;
         var restartBtn = Workbench.ActionButton(
-            "重启终端",
+            owner.L("terminal.restart"),
             "",
             () => owner.TriggerRestartTerminalFromUi(capturedId),
             Workbench.Glyph(ArcIcons.RotateCw, 12),
-            new Text("重启"));
+            new Text(owner.L("terminal.restartShort")));
         restartBtn.Style = $"height:20px;padding:0 8px;border-radius:3px;background:{chrome.ControlBg};border:1px solid {chrome.ControlBorder};font-size:11px;color:{chrome.ControlText};gap:4px;";
         restartBtn.Attributes["data-slot"] = "terminal-action-restart";
 
         var bannerChildren = new NodeList
         {
             badge,
-            new Text("终端进程已结束，输出已保留。") { Class = "wb-truncate" },
+            new Text(owner.L("terminal.ended")) { Class = "wb-truncate" },
             new Div { Class = "wb-fill" },
             restartBtn,
         };
@@ -770,7 +770,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 divider.Attributes["data-slot"] = "terminal-split-divider";
                 divider.Attributes["data-divider-index"] = dividerIdx.ToString(CultureInfo.InvariantCulture);
                 divider.Attributes["data-dragging"] = isDraggingThis ? "true" : "false";
-                divider.Attributes["title"] = "拖动调整拆分终端比例，双击重置等宽";
+                divider.Attributes["title"] = owner.L("terminal.dividerTitle");
                 rowChildren.Add(divider);
             }
 
@@ -812,7 +812,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
             var capturedPaneId = paneId;
             var closePaneBtn = Workbench.ActionButton(
-                $"关闭拆分终端 {paneTitle}",
+                owner.L("terminal.closeSplit", paneTitle),
                 "wb-close",
                 () => owner.TriggerKillTerminalFromUi(capturedPaneId),
                 Workbench.Glyph(ArcIcons.X, 11));
@@ -921,7 +921,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             paneViewport.Attributes["data-slot"] = "terminal-viewport";
             paneViewport.Attributes["data-terminal-id"] = paneId;
             paneViewport.Attributes["data-active"] = isPaneActive ? "true" : "false";
-            paneViewport.Attributes["aria-label"] = $"终端 {paneTitle}";
+            paneViewport.Attributes["aria-label"] = owner.L("terminal.aria", paneTitle);
 
             double paneWeight = i < weights.Count ? weights[i] : 1.0 / panes.Count;
             var weightStr = paneWeight.ToString("0.####", CultureInfo.InvariantCulture);
@@ -1118,21 +1118,21 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "terminal-rename-input",
-            ["aria-label"] = "重命名终端",
+            ["aria-label"] = owner.L("terminal.renameAria"),
         };
         var input = new AwA.Arc.Input
         {
             Ref = renameInputRef,
             Size = ControlSize.Small,
             Value = draft,
-            Placeholder = "输入新的终端名称…",
+            Placeholder = owner.L("terminal.renamePlaceholder"),
             ValueChanged = owner.SetRenamingTerminalDraftOnUi,
             OnSubmit = _ => owner.CommitRenameTerminalOnUi(),
             Rest = inputAttrs,
         };
 
         var confirmBtn = Workbench.ActionButton(
-            "确认重命名",
+            owner.L("terminal.confirmRename"),
             "wb-tool",
             owner.CommitRenameTerminalOnUi,
             Workbench.Glyph(ArcIcons.Check, 13));
@@ -1140,7 +1140,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         confirmBtn.Attributes["data-slot"] = "terminal-rename-confirm";
 
         var cancelBtn = Workbench.ActionButton(
-            "取消重命名 (Esc)",
+            owner.L("terminal.cancelRename"),
             "wb-tool",
             owner.CancelRenameTerminalOnUi,
             Workbench.Glyph(ArcIcons.X, 13));
@@ -1164,7 +1164,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             Children =
             [
                 Workbench.Glyph(ArcIcons.Pencil, 13),
-                new Text("重命名终端") { Style = $"font-size:11px;color:{chrome.TextMuted};flex-shrink:0;" },
+                new Text(owner.L("terminal.renameAria")) { Style = $"font-size:11px;color:{chrome.TextMuted};flex-shrink:0;" },
                 new Div { Style = "width:220px;max-width:45%;min-width:120px;", Children = [input] },
                 confirmBtn,
                 cancelBtn,
@@ -1195,7 +1195,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         var menuItems = new NodeList(12)
         {
             BuildContextMenuItem(
-                label: "复制",
+                label: owner.L("terminal.copy"),
                 slot: "terminal-ctx-copy",
                 icon: ArcIcons.Copy,
                 chrome: chrome,
@@ -1206,7 +1206,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                     owner.CloseTerminalContextMenuOnUi();
                 }),
             BuildContextMenuItem(
-                label: "粘贴",
+                label: owner.L("terminal.paste"),
                 slot: "terminal-ctx-paste",
                 icon: ArcIcons.ClipboardPaste,
                 chrome: chrome,
@@ -1217,7 +1217,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                     owner.TriggerPasteIntoTerminalFromUi(capturedTerminalId);
                 }),
             BuildContextMenuItem(
-                label: "全选",
+                label: owner.L("terminal.selectAll"),
                 slot: "terminal-ctx-select-all",
                 icon: ArcIcons.TextSelect,
                 chrome: chrome,
@@ -1229,7 +1229,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 }),
             new Div { Class = "wb-ctx-sep", Style = sepStyle },
             BuildContextMenuItem(
-                label: "拆分终端",
+                label: owner.L("terminal.split"),
                 slot: "terminal-ctx-split",
                 icon: ArcIcons.Columns2,
                 chrome: chrome,
@@ -1240,14 +1240,14 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                     owner.TriggerSplitTerminalFromUi(capturedTerminalId);
                 }),
             BuildContextMenuItem(
-                label: "重命名终端...",
+                label: owner.L("terminal.renameMenu"),
                 slot: "terminal-ctx-rename",
                 icon: ArcIcons.Pencil,
                 chrome: chrome,
                 disabled: false,
                 onClick: () => owner.BeginRenameTerminalOnUi(capturedTerminalId)),
             BuildContextMenuItem(
-                label: "清空终端",
+                label: owner.L("terminal.clear"),
                 slot: "terminal-ctx-clear",
                 icon: ArcIcons.Eraser,
                 chrome: chrome,
@@ -1259,7 +1259,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                     owner.CloseTerminalContextMenuOnUi();
                 }),
             BuildContextMenuItem(
-                label: "查找...",
+                label: owner.L("terminal.findMenu"),
                 slot: "terminal-ctx-find",
                 icon: ArcIcons.Search,
                 chrome: chrome,
@@ -1272,7 +1272,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 }),
             new Div { Class = "wb-ctx-sep", Style = sepStyle },
             BuildContextMenuItem(
-                label: "终止终端",
+                label: owner.L("terminal.kill"),
                 slot: "terminal-ctx-kill",
                 icon: ArcIcons.Trash2,
                 chrome: chrome,
@@ -1389,21 +1389,21 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 var renameAttrs = new AttributeDictionary
                 {
                     ["data-slot"] = "terminal-rename-input",
-                    ["aria-label"] = "重命名终端",
+                    ["aria-label"] = owner.L("terminal.renameAria"),
                 };
                 var renameInput = new AwA.Arc.Input
                 {
                     Ref = renameInputRef,
                     Size = ControlSize.Small,
                     Value = renamingDraft,
-                    Placeholder = "终端名称…",
+                    Placeholder = owner.L("terminal.namePlaceholder"),
                     ValueChanged = owner.SetRenamingTerminalDraftOnUi,
                     OnSubmit = _ => owner.CommitRenameTerminalOnUi(),
                     Rest = renameAttrs,
                 };
 
                 var confirmBtn = Workbench.ActionButton(
-                    "确认重命名",
+                    owner.L("terminal.confirmRename"),
                     "wb-close",
                     owner.CommitRenameTerminalOnUi,
                     Workbench.Glyph(ArcIcons.Check, 11));
@@ -1472,13 +1472,13 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             };
             selectBtn.Attributes["type"] = "button";
             selectBtn.Attributes["title"] = $"{title} ({inst.WorkingDirectory})";
-            selectBtn.Attributes["aria-label"] = $"切换到终端 {title}";
+            selectBtn.Attributes["aria-label"] = owner.L("terminal.switchTo", title);
             selectBtn.Attributes["aria-selected"] = isActive ? "true" : "false";
             selectBtn.Attributes["data-slot"] = "terminal-session-select";
             selectBtn.Attributes["data-terminal-id"] = capturedId;
 
             var closeBtn = Workbench.ActionButton(
-                $"关闭终端 {title}",
+                owner.L("terminal.close", title),
                 "wb-close",
                 () => owner.TriggerKillTerminalFromUi(capturedId),
                 Workbench.Glyph(ArcIcons.X, 12));
@@ -1533,14 +1533,14 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "terminal-find-input",
-            ["aria-label"] = "在终端输出中查找",
+            ["aria-label"] = owner.L("terminal.findAria"),
         };
         var input = new AwA.Arc.Input
         {
             Ref = findInputRef,
             Size = ControlSize.Small,
             Value = query,
-            Placeholder = "查找终端输出…",
+            Placeholder = owner.L("terminal.findPlaceholder"),
             ValueChanged = owner.SetTerminalFindQueryOnUi,
             OnSubmit = _ => owner.FindNextTerminalMatchOnUi(),
             Rest = inputAttrs,
@@ -1555,7 +1555,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         countText.Attributes["data-slot"] = "terminal-find-count";
 
         var prevBtn = Workbench.ActionButton(
-            "上一个匹配项",
+            owner.L("terminal.previousMatch"),
             "wb-tool",
             owner.FindPreviousTerminalMatchOnUi,
             Workbench.Glyph(ArcIcons.ArrowUp, 13));
@@ -1563,7 +1563,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         prevBtn.Attributes["data-slot"] = "terminal-find-prev";
 
         var nextBtn = Workbench.ActionButton(
-            "下一个匹配项",
+            owner.L("terminal.nextMatch"),
             "wb-tool",
             owner.FindNextTerminalMatchOnUi,
             Workbench.Glyph(ArcIcons.ArrowDown, 13));
@@ -1571,7 +1571,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         nextBtn.Attributes["data-slot"] = "terminal-find-next";
 
         var closeBtn = Workbench.ActionButton(
-            "关闭终端查找 (Esc)",
+            owner.L("terminal.closeFind"),
             "wb-tool",
             () =>
             {
@@ -1625,7 +1625,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             var capturedLink = link;
 
             var linkBtn = Workbench.ActionButton(
-                $"跳转到 {link.ResolvedPath}:{link.Line}:{link.Column}",
+                owner.L("terminal.gotoLink", link.ResolvedPath, link.Line, link.Column),
                 "wb-button",
                 () => owner.OpenTerminalFileLinkOnUi(capturedLink),
                 new Text(link.DisplayText) { Style = $"text-decoration:underline;font-family:{owner.ResolveTerminalFontFamilyOnUi()};font-size:11px;color:{chrome.LinkText};" });

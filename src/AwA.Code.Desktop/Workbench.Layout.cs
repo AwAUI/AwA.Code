@@ -1073,6 +1073,7 @@ public sealed partial class Workbench
                     ExtensionDiff proposal => BuildExtensionDiffOnUi(tab, proposal),
                     ExtensionWebview webview => WebviewEditorOnUi(webview, tab, active, groupIndex),
                     ImagePreviewDescriptor img => new ImagePreviewView(
+                        this,
                         img,
                         isDarkTheme,
                         onOpenSvgSource: img.IsSvg ? () => OpenSvgSourceFromPreviewOnUi(tab) : null,
@@ -1082,6 +1083,7 @@ public sealed partial class Workbench
                         Key = $"img-preview:{tab.Session.SessionId}",
                     },
                     BinaryPlaceholderDescriptor bin => new BinaryFilePlaceholderView(
+                        this,
                         bin,
                         isDarkTheme,
                         onOpenInSystem: () => OpenFileInSystemAppOnUi(bin.FilePath),

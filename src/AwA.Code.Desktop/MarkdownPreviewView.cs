@@ -289,7 +289,7 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
             Style = $"width:14px;height:14px;flex-shrink:0;pointer-events:none;color:{palette.LinkText};",
         };
 
-        var titleText = new Text($"预览 {session.Title}")
+        var titleText = new Text(owner.L("markdown.previewTitle", session.Title))
         {
             Style = $"font-size:12.5px;font-weight:600;line-height:18px;color:{palette.HeadingText};min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;",
         };
@@ -304,7 +304,7 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
             Children =
             [
                 liveDot,
-                new Text("实时同步")
+                new Text(owner.L("markdown.liveSync"))
                 {
                     Style = $"font-size:11px;line-height:16px;color:{palette.LiveDotColor};white-space:nowrap;",
                 },
@@ -322,7 +322,7 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         var capturedAst = ast;
         var syncBtn = BuildToolbarButton(
             slot: "markdown-preview-sync-source",
-            label: "跳转源码",
+            label: owner.L("markdown.goToSource"),
             icon: ArcIcons.Code,
             palette: palette,
             onClick: () =>
@@ -336,7 +336,7 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
 
         var closeBtn = BuildToolbarButton(
             slot: "markdown-preview-close",
-            label: "关闭预览",
+            label: owner.L("markdown.closePreview"),
             icon: ArcIcons.X,
             palette: palette,
             onClick: owner.CloseMarkdownPreviewOnUi);
@@ -386,7 +386,7 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         var blockNodes = new NodeList();
         if (ast.Blocks.Count == 0)
         {
-            var emptyHint = new Text("空 Markdown 文档 — 编辑源文件即可实时刷新预览")
+            var emptyHint = new Text(owner.L("markdown.empty"))
             {
                 Style = $"font-size:13px;line-height:20px;color:{palette.MutedText};",
             };
@@ -483,7 +483,7 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         node.Attributes["data-level"] = heading.Level.ToString(CultureInfo.InvariantCulture);
         node.Attributes["data-slug"] = heading.Slug;
         node.Attributes["data-source-line"] = heading.SourceStartLine.ToString(CultureInfo.InvariantCulture);
-        node.Attributes["title"] = $"跳转到源码第 {heading.SourceStartLine} 行";
+        node.Attributes["title"] = owner.L("markdown.goToHeading", heading.SourceStartLine);
         return node;
     }
 
@@ -534,11 +534,11 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
                 e.StopPropagation();
                 owner.CopyMarkdownCodeBlockOnUi(capturedCode, capturedKey);
             },
-            Children = [copyIcon, new Text(isCopied ? "已复制" : "复制") { Style = $"font-size:11px;line-height:16px;color:{(isCopied ? palette.LiveDotColor : palette.ButtonText)};" }],
+            Children = [copyIcon, new Text(isCopied ? owner.L("markdown.copied") : owner.L("markdown.copy")) { Style = $"font-size:11px;line-height:16px;color:{(isCopied ? palette.LiveDotColor : palette.ButtonText)};" }],
         };
         copyBtn.Attributes["type"] = "button";
-        copyBtn.Attributes["title"] = "复制代码块";
-        copyBtn.Attributes["aria-label"] = "复制代码块";
+        copyBtn.Attributes["title"] = owner.L("markdown.copyCodeBlock");
+        copyBtn.Attributes["aria-label"] = owner.L("markdown.copyCodeBlock");
         copyBtn.Attributes["data-slot"] = "md-code-copy";
         copyBtn.Attributes["data-copied"] = isCopied ? "true" : "false";
 

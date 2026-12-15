@@ -194,13 +194,13 @@ internal sealed class GutterBreakpointPopover(
 
         var (modeAttr, placeholder) = live.ActiveMode switch
         {
-            GutterBreakpointEditMode.HitCount => ("hitCount", "命中次数条件，例如 >= 5 或 % 2 == 0（按 Enter 保存）"),
-            GutterBreakpointEditMode.LogMessage => ("logMessage", "日志点消息，用 {表达式} 插入变量，例如 x = {x}（按 Enter 保存）"),
-            _ => ("condition", "条件表达式，例如 i > 10 && user != null（按 Enter 保存）"),
+            GutterBreakpointEditMode.HitCount => ("hitCount", owner.L("breakpoint.hitPlaceholder")),
+            GutterBreakpointEditMode.LogMessage => ("logMessage", owner.L("breakpoint.logPlaceholder")),
+            _ => ("condition", owner.L("breakpoint.conditionPlaceholder")),
         };
 
         var condBtn = BuildModeTab(
-            label: "表达式",
+            label: owner.L("breakpoint.expression"),
             slot: "gutter-breakpoint-mode-condition",
             active: live.ActiveMode == GutterBreakpointEditMode.Condition,
             hasDraft: !string.IsNullOrWhiteSpace(live.ConditionDraft),
@@ -208,7 +208,7 @@ internal sealed class GutterBreakpointPopover(
             onClick: () => owner.SetGutterBreakpointEditorModeOnUi(GutterBreakpointEditMode.Condition));
 
         var hitBtn = BuildModeTab(
-            label: "命中次数",
+            label: owner.L("breakpoint.hitCount"),
             slot: "gutter-breakpoint-mode-hitcount",
             active: live.ActiveMode == GutterBreakpointEditMode.HitCount,
             hasDraft: !string.IsNullOrWhiteSpace(live.HitConditionDraft),
@@ -216,7 +216,7 @@ internal sealed class GutterBreakpointPopover(
             onClick: () => owner.SetGutterBreakpointEditorModeOnUi(GutterBreakpointEditMode.HitCount));
 
         var logBtn = BuildModeTab(
-            label: "日志消息",
+            label: owner.L("breakpoint.logMessage"),
             slot: "gutter-breakpoint-mode-logmessage",
             active: live.ActiveMode == GutterBreakpointEditMode.LogMessage,
             hasDraft: !string.IsNullOrEmpty(live.LogMessageDraft),
@@ -245,12 +245,12 @@ internal sealed class GutterBreakpointPopover(
             Children =
             [
                 Workbench.Glyph(ArcIcons.Check, 12),
-                new Text("保存"),
+                new Text(owner.L("breakpoint.save")),
             ],
         };
         saveBtn.Attributes["type"] = "button";
-        saveBtn.Attributes["title"] = "保存断点设置 (Enter)";
-        saveBtn.Attributes["aria-label"] = "保存断点设置";
+        saveBtn.Attributes["title"] = owner.L("breakpoint.saveTitle");
+        saveBtn.Attributes["aria-label"] = owner.L("breakpoint.saveAria");
         saveBtn.Attributes["data-slot"] = "gutter-breakpoint-save";
 
         var closeBtn = new Button
@@ -265,8 +265,8 @@ internal sealed class GutterBreakpointPopover(
             Children = [Workbench.Glyph(ArcIcons.X, 13)],
         };
         closeBtn.Attributes["type"] = "button";
-        closeBtn.Attributes["title"] = "取消 (Esc)";
-        closeBtn.Attributes["aria-label"] = "取消断点编辑";
+        closeBtn.Attributes["title"] = owner.L("breakpoint.cancelTitle");
+        closeBtn.Attributes["aria-label"] = owner.L("breakpoint.cancelAria");
         closeBtn.Attributes["data-slot"] = "gutter-breakpoint-close";
 
         var topRow = new Div
@@ -289,7 +289,7 @@ internal sealed class GutterBreakpointPopover(
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "gutter-breakpoint-input",
-            ["aria-label"] = "断点条件或日志点输入",
+            ["aria-label"] = owner.L("breakpoint.inputAria"),
         };
         var input = new AwA.Arc.Input
         {

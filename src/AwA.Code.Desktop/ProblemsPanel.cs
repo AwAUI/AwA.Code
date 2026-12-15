@@ -28,7 +28,7 @@ internal sealed class StatusBarProblemsButton(Workbench owner) : Component
         var counts = owner.ProblemCountsState.Value;
         var errorText = ProblemsPanel.FormatNonNegativeInt(counts.Errors);
         var warningText = ProblemsPanel.FormatNonNegativeInt(counts.Warnings);
-        var label = $"问题: {errorText} 个错误，{warningText} 个警告";
+        var label = owner.L("problems.status", errorText, warningText);
 
         var errorPair = new Div
         {
@@ -101,7 +101,7 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
             OnPointerCancel = owner.EndBottomPanelResize,
         };
         sash.Attributes["role"] = "separator";
-        sash.Attributes["aria-label"] = "调整底部面板高度";
+        sash.Attributes["aria-label"] = owner.L("problems.resizeAria");
         sash.Attributes["data-slot"] = "panel-sash";
 
         var bottomTabs = owner.BottomPanelTabs;
@@ -178,7 +178,7 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
                 controls.Add(terminalActions);
         }
 
-        var maxLabel = maximized ? "还原面板大小" : "最大化面板大小";
+        var maxLabel = maximized ? owner.L("problems.restorePanel") : owner.L("problems.maximizePanel");
         var maxButton = Workbench.ActionButton(
             maxLabel,
             "wb-tool",
@@ -187,7 +187,7 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
         maxButton.Attributes["data-slot"] = "panel-maximize";
 
         var closeButton = Workbench.ActionButton(
-            "关闭面板",
+            owner.L("problems.closePanel"),
             "wb-tool",
             owner.CloseBottomPanel,
             Workbench.Glyph(ArcIcons.X, 15));
@@ -200,7 +200,7 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
             [
                 with(capacity: 2),
                 new Tooltip { Key = "panel-max", Content = maxLabel, Side = Side.Top, Children = [with(capacity: 1), maxButton] },
-                new Tooltip { Key = "panel-close", Content = "关闭面板", Side = Side.Top, Children = [with(capacity: 1), closeButton] },
+                new Tooltip { Key = "panel-close", Content = owner.L("problems.closePanel"), Side = Side.Top, Children = [with(capacity: 1), closeButton] },
             ],
         };
         controls.Add(actions);
@@ -227,12 +227,12 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
             Workbench.TerminalBottomPanelTabId => owner.GetTerminalPanelBodyOnUi() ?? new Div
             {
                 Class = "wb-problems-empty",
-                Children = [with(capacity: 1), new Text("终端服务正在初始化或当前不可用。")],
+                Children = [with(capacity: 1), new Text(owner.L("problems.terminalUnavailable"))],
             },
             _ => new Div
             {
                 Class = "wb-problems-empty",
-                Children = [with(capacity: 1), new Text("暂无内容。")],
+                Children = [with(capacity: 1), new Text(owner.L("problems.noContent"))],
             },
         };
 
@@ -279,14 +279,14 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "problems-filter-input",
-            ["aria-label"] = "筛选问题",
+            ["aria-label"] = owner.L("problems.filterAria"),
         };
 
         Node? clearTrailing = null;
         if (!string.IsNullOrEmpty(filterText))
         {
             var clearBtn = Workbench.ActionButton(
-                "清除筛选文本",
+                owner.L("problems.clearFilterText"),
                 "wb-problems-input-clear",
                 () => owner.SetProblemsFilterText(""),
                 Workbench.Glyph(ArcIcons.X, 12));
@@ -299,7 +299,7 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
             Size = ControlSize.Small,
             Class = "wb-problems-filter-input",
             Value = filterText,
-            Placeholder = "筛选问题 (例如: text, ts2322)",
+            Placeholder = owner.L("problems.filterPlaceholder"),
             ValueChanged = owner.SetProblemsFilterText,
             Trailing = clearTrailing,
             Rest = inputAttrs,
@@ -328,8 +328,8 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
             with(capacity: 3),
             BuildSeverityToggle(
                 slot: "problems-filter-errors",
-                label: "筛选错误",
-                pillTitle: "错误",
+                label: owner.L("problems.filterErrors"),
+                pillTitle: owner.L("problems.errors"),
                 icon: ArcIcons.CircleX,
                 severityClass: "wb-sev-error",
                 count: counts.Errors,
@@ -337,8 +337,8 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
                 onToggle: () => owner.SetProblemsSeverityFilter(errors: !owner.ProblemsShowErrorsState.Peek())),
             BuildSeverityToggle(
                 slot: "problems-filter-warnings",
-                label: "筛选警告",
-                pillTitle: "警告",
+                label: owner.L("problems.filterWarnings"),
+                pillTitle: owner.L("problems.warnings"),
                 icon: ArcIcons.TriangleAlert,
                 severityClass: "wb-sev-warning",
                 count: counts.Warnings,
@@ -346,8 +346,8 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
                 onToggle: () => owner.SetProblemsSeverityFilter(warnings: !owner.ProblemsShowWarningsState.Peek())),
             BuildSeverityToggle(
                 slot: "problems-filter-info",
-                label: "筛选信息与提示",
-                pillTitle: "信息",
+                label: owner.L("problems.filterInfo"),
+                pillTitle: owner.L("problems.info"),
                 icon: ArcIcons.Info,
                 severityClass: "wb-sev-info",
                 count: infoAndHintCount,
@@ -360,11 +360,11 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
         ];
 
         var activeFileBtn = Workbench.ActionButton(
-            "仅活动文件",
+            owner.L("problems.activeFile"),
             currentFileOnly ? "wb-problems-sev-btn wb-problems-toggle-active" : "wb-problems-sev-btn",
             () => owner.SetProblemsCurrentFileOnly(!owner.ProblemsCurrentFileOnlyState.Peek()),
             Workbench.Glyph(ArcIcons.FileCode, 12),
-            new Text("仅活动文件"));
+            new Text(owner.L("problems.activeFile")));
         activeFileBtn.Style = "white-space:nowrap;flex-shrink:0;";
         activeFileBtn.Attributes["data-slot"] = "problems-toggle-active-file";
         activeFileBtn.Attributes["data-active"] = currentFileOnly ? "true" : "false";
@@ -380,7 +380,7 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
         activeFileCompatWrap.Attributes["data-active"] = currentFileOnly ? "true" : "false";
         activeFileCompatWrap.Attributes["aria-pressed"] = currentFileOnly ? "true" : "false";
 
-        var viewModeLabel = flatView ? "切换为按文件分组视图" : "切换为平铺列表视图";
+        var viewModeLabel = flatView ? owner.L("problems.groupedView") : owner.L("problems.flatView");
         var viewModeBtn = Workbench.ActionButton(
             viewModeLabel,
             flatView ? "wb-tool wb-problems-toggle-active" : "wb-tool",
@@ -399,7 +399,7 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
             new Tooltip
             {
                 Key = "problems-current-file",
-                Content = "仅显示当前活动文件的问题",
+                Content = owner.L("problems.activeFileTooltip"),
                 Side = Side.Top,
                 Children = [with(capacity: 1), activeFileCompatWrap],
             },
@@ -415,7 +415,7 @@ internal sealed class BottomPanelHost(Workbench owner) : Component
         if (!flatView)
         {
             bool allCollapsed = owner.AreAllProblemFileGroupsCollapsed();
-            var collapseLabel = allCollapsed ? "全部展开" : "全部折叠";
+            var collapseLabel = allCollapsed ? owner.L("problems.expandAll") : owner.L("problems.collapseAll");
             var collapseAllBtn = Workbench.ActionButton(
                 collapseLabel,
                 allCollapsed ? "wb-tool wb-problems-toggle-active" : "wb-tool",
@@ -601,7 +601,7 @@ internal sealed class ProblemsPanel(Workbench owner) : Component
             var empty = new Div
             {
                 Class = "wb-problems-empty",
-                Children = [with(capacity: 1), new Text("工作区中未检测到问题。")],
+                Children = [with(capacity: 1), new Text(owner.L("problems.noWorkspaceProblems"))],
             };
             empty.Attributes["data-slot"] = "problems-empty";
             return empty;
@@ -610,10 +610,10 @@ internal sealed class ProblemsPanel(Workbench owner) : Component
         if (snapshot.FileGroups.Count == 0 || snapshot.FlatItems.Count == 0)
         {
             var clearBtn = Workbench.ActionButton(
-                "清除筛选",
+                owner.L("problems.clearFilters"),
                 "wb-problems-clear-btn",
                 owner.ClearProblemsFilters,
-                new Text("清除筛选"));
+                new Text(owner.L("problems.clearFilters")));
             clearBtn.Attributes["data-slot"] = "problems-clear-filters";
 
             var filteredEmpty = new Div
@@ -622,7 +622,7 @@ internal sealed class ProblemsPanel(Workbench owner) : Component
                 Children =
                 [
                     with(capacity: 2),
-                    new Text("没有符合当前筛选条件的问题。"),
+                    new Text(owner.L("problems.noFilteredProblems")),
                     clearBtn,
                 ],
             };
@@ -735,7 +735,7 @@ internal sealed class ProblemsPanel(Workbench owner) : Component
                     };
                     groupRow.Attributes["type"] = "button";
                     groupRow.Attributes["title"] = groupTitle;
-                    groupRow.Attributes["aria-label"] = $"{fileName} ({groupCountText} 个问题)";
+                    groupRow.Attributes["aria-label"] = owner.L("problems.fileGroupAria", fileName, groupCountText);
                     groupRow.Attributes["aria-expanded"] = isCollapsed ? "false" : "true";
                     groupRow.Attributes["data-slot"] = "problem-file-group";
                     groupRow.Attributes["data-uri-key"] = uriKey;
@@ -863,7 +863,7 @@ internal sealed class ProblemsPanel(Workbench owner) : Component
         itemBtn.Attributes["data-column"] = colText;
 
         var quickFixBtn = Workbench.ActionButton(
-            "快速修复",
+            owner.L("problems.quickFix"),
             "wb-tool",
             () => owner.TriggerQuickFixProblem(capturedItem),
             Workbench.Glyph(ArcIcons.Lightbulb, 12));
@@ -877,7 +877,7 @@ internal sealed class ProblemsPanel(Workbench owner) : Component
         quickFixBtn.Attributes["data-column"] = colText;
 
         var copyBtn = Workbench.ActionButton(
-            "复制消息",
+            owner.L("problems.copyMessage"),
             "wb-tool",
             () => owner.CopyProblemMessageOnUi(capturedItem),
             Workbench.Glyph(ArcIcons.Copy, 12));
@@ -1217,7 +1217,7 @@ internal sealed class ProblemsPanel(Workbench owner) : Component
             ? $"{item.Message} {locationText}"
             : $"{item.Message} ({sourceAndCode}) {locationText}";
 
-    private static string BuildProblemAriaLabel(
+    private string BuildProblemAriaLabel(
         WorkspaceDiagnosticItem item,
         string fileName,
         string sourceAndCode,
@@ -1225,10 +1225,10 @@ internal sealed class ProblemsPanel(Workbench owner) : Component
     {
         var severityLabel = item.Severity switch
         {
-            WorkspaceDiagnosticSeverity.Error => "错误",
-            WorkspaceDiagnosticSeverity.Warning => "警告",
-            WorkspaceDiagnosticSeverity.Information => "信息",
-            _ => "提示",
+            WorkspaceDiagnosticSeverity.Error => owner.L("problems.errors"),
+            WorkspaceDiagnosticSeverity.Warning => owner.L("problems.warnings"),
+            WorkspaceDiagnosticSeverity.Information => owner.L("problems.info"),
+            _ => owner.L("problems.hint"),
         };
         return string.IsNullOrEmpty(sourceAndCode)
             ? $"{severityLabel}: {item.Message} {fileName} {locationText}"

@@ -279,7 +279,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            ShowNotificationOnUi(NotificationSeverity.Error, ex.Message, source: "通知");
+            ShowNotificationOnUi(NotificationSeverity.Error, ex.Message, source: L("notifications.source"));
         }
     }
 
@@ -316,10 +316,10 @@ public sealed partial class Workbench
         ShowNotificationOnUi(
             severity,
             text,
-            source: string.IsNullOrWhiteSpace(title) ? "设置" : title,
+            source: string.IsNullOrWhiteSpace(title) ? L("notifications.settingsSource") : title,
             actions: isError
                 ? null
-                : [new WorkbenchNotificationAction("打开设置", IsPrimary: false, OnInvoke: OpenSettingsOnUi)],
+                : [new WorkbenchNotificationAction(L("notifications.openSettings"), IsPrimary: false, OnInvoke: OpenSettingsOnUi)],
             title: title);
     }
 
@@ -343,13 +343,13 @@ public sealed partial class Workbench
         }
 
         var tooltipText = all.Count == 0
-            ? "通知（没有新通知）"
+            ? L("notifications.none")
             : unread > 0
-                ? $"通知（{unread} 条未读，共 {all.Count} 条）"
-                : $"通知（共 {all.Count} 条）";
+                ? L("notifications.unreadCount", unread, all.Count)
+                : L("notifications.totalCount", all.Count);
 
         var btn = ActionButton(
-            "通知",
+            L("notifications.source"),
             drawerOpen ? "wb-status-bell wb-status-bell-open" : "wb-status-bell",
             ToggleNotificationDrawerOnUi,
             [.. bellChildren]);
@@ -444,27 +444,27 @@ internal sealed class NotificationCenter(Workbench owner) : Component
         };
         stack.Attributes["data-slot"] = "notification-toast-stack";
         stack.Attributes["role"] = "region";
-        stack.Attributes["aria-label"] = "通知";
+        stack.Attributes["aria-label"] = owner.L("notifications.source");
         return stack;
     }
 
     private Node BuildHistoryDrawer(IReadOnlyList<WorkbenchNotificationItem> all)
     {
         var clearBtn = Workbench.ActionButton(
-            "全部清除",
+            owner.L("notifications.clearAll"),
             "wb-tool wb-notif-clear-btn",
             owner.ClearAllNotificationsOnUi,
-            new Text("全部清除"));
+            new Text(owner.L("notifications.clearAll")));
         clearBtn.Attributes["data-slot"] = "notification-drawer-clear";
 
         var closeBtn = Workbench.ActionButton(
-            "隐藏通知",
+            owner.L("notifications.hide"),
             "wb-tool",
             owner.CloseNotificationDrawerOnUi,
             Workbench.Glyph(ArcIcons.ChevronDown, 14));
         closeBtn.Attributes["data-slot"] = "notification-drawer-close";
 
-        var headerText = all.Count == 0 ? "没有新通知" : $"通知 ({all.Count})";
+        var headerText = all.Count == 0 ? owner.L("notifications.noNew") : owner.L("notifications.count", all.Count);
         var header = new Div
         {
             Class = "wb-notif-drawer-header",
@@ -484,7 +484,7 @@ internal sealed class NotificationCenter(Workbench owner) : Component
             var empty = new Div
             {
                 Class = "wb-notif-drawer-empty",
-                Children = [new Text("暂无通知记录。")],
+                Children = [new Text(owner.L("notifications.empty"))],
             };
             empty.Attributes["data-slot"] = "notification-drawer-empty";
             bodyChildren.Add(empty);
@@ -510,7 +510,7 @@ internal sealed class NotificationCenter(Workbench owner) : Component
         };
         drawer.Attributes["data-slot"] = "notification-drawer";
         drawer.Attributes["role"] = "dialog";
-        drawer.Attributes["aria-label"] = "通知中心";
+        drawer.Attributes["aria-label"] = owner.L("notifications.center");
         return drawer;
     }
 
@@ -523,7 +523,7 @@ internal sealed class NotificationCenter(Workbench owner) : Component
         sevIcon.Style = $"width:15px;height:15px;flex-shrink:0;pointer-events:none;color:{iconColor};margin-top:2px;";
 
         var settingsBtn = Workbench.ActionButton(
-            "打开设置",
+            owner.L("notifications.openSettings"),
             "wb-tool wb-toast-icon-btn",
             () =>
             {
@@ -534,7 +534,7 @@ internal sealed class NotificationCenter(Workbench owner) : Component
         settingsBtn.Attributes["data-slot"] = "notification-settings-btn";
 
         var closeBtn = Workbench.ActionButton(
-            inDrawer ? "移除通知" : "关闭通知",
+            inDrawer ? owner.L("notifications.remove") : owner.L("notifications.dismiss"),
             "wb-tool wb-toast-icon-btn",
             () =>
             {
@@ -575,7 +575,7 @@ internal sealed class NotificationCenter(Workbench owner) : Component
             var footerChildren = new NodeList();
             if (!string.IsNullOrWhiteSpace(item.Source))
             {
-                var sourceText = new Text($"来源: {item.Source}") { Class = "wb-toast-source wb-truncate" };
+                var sourceText = new Text(owner.L("notifications.fromSource", item.Source)) { Class = "wb-toast-source wb-truncate" };
                 sourceText.Attributes["data-slot"] = "notification-source";
                 footerChildren.Add(sourceText);
             }

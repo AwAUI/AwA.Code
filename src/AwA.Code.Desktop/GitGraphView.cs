@@ -219,7 +219,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
             Children =
             [
                 new ArcRollingDigits { Key = "git-graph-count-digits", Text = countDigits },
-                new Text("提交"),
+                new Text(owner.L("gitGraph.commit")),
             ],
         };
         countPill.Attributes["data-slot"] = "git-graph-count-pill";
@@ -230,7 +230,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
             BuildFilterPill(
                 palette,
                 slot: "git-graph-filter-all",
-                label: "全部分支",
+                label: owner.L("gitGraph.allBranches"),
                 active: isAllBranchesActive,
                 onClick: () => owner.SetGitGraphBranchFilterOnUi(null)),
         };
@@ -267,13 +267,13 @@ internal sealed class GitGraphView(Workbench owner) : Component
         var searchAttrs = new AttributeDictionary
         {
             ["data-slot"] = "git-graph-search",
-            ["aria-label"] = "搜索提交消息、作者、分支或哈希",
+            ["aria-label"] = owner.L("gitGraph.searchAria"),
         };
         var searchInput = new AwA.Arc.Input
         {
             Size = ControlSize.Small,
             Value = searchQuery,
-            Placeholder = "搜索提交消息、作者、分支或哈希...",
+            Placeholder = owner.L("gitGraph.searchPlaceholder"),
             ValueChanged = owner.SetGitGraphSearchQueryOnUi,
             Rest = searchAttrs,
         };
@@ -286,7 +286,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
         if (!string.IsNullOrEmpty(searchQuery))
         {
             var clearSearchBtn = Workbench.ActionButton(
-                "清空搜索",
+                owner.L("gitGraph.clearSearch"),
                 "wb-tool",
                 () => owner.SetGitGraphSearchQueryOnUi(string.Empty),
                 Workbench.Glyph(ArcIcons.X, 12));
@@ -304,7 +304,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
         if (isLoading)
             refreshGlyph.Class = "wb-spin";
         var refreshBtn = Workbench.ActionButton(
-            "刷新提交历史图",
+            owner.L("gitGraph.refresh"),
             "wb-tool",
             owner.TriggerRefreshGitGraphFromUi,
             refreshGlyph);
@@ -312,7 +312,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
         refreshBtn.Attributes["data-slot"] = "git-graph-refresh-btn";
 
         var closeBtn = Workbench.ActionButton(
-            "关闭 Git 提交历史图",
+            owner.L("gitGraph.close"),
             "wb-tool",
             owner.CloseGitGraphOnUi,
             Workbench.Glyph(ArcIcons.X, 14));
@@ -329,7 +329,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
                     Children =
                     [
                         branchIcon,
-                        new Text("Git 提交历史图") { Style = $"font-size:13px;font-weight:600;color:{palette.Fg};" },
+                        new Text(owner.L("gitGraph.title")) { Style = $"font-size:13px;font-weight:600;color:{palette.Fg};" },
                         countPill,
                     ],
                 },
@@ -389,18 +389,18 @@ internal sealed class GitGraphView(Workbench owner) : Component
         return banner;
     }
 
-    private static Node BuildTableHeader(GraphThemePalette palette, int graphWidth)
+    private Node BuildTableHeader(GraphThemePalette palette, int graphWidth)
     {
         var header = new Div
         {
             Style = $"display:flex;flex-direction:row;align-items:center;gap:10px;height:26px;padding:0 14px;background:{palette.Chrome};border-bottom:1px solid {palette.Border};font-size:11px;font-weight:600;color:{palette.FgMuted};flex-shrink:0;",
             Children =
             [
-                new Text("分支图") { Style = string.Create(CultureInfo.InvariantCulture, $"width:{graphWidth}px;flex-shrink:0;") },
-                new Text("提交说明") { Style = "flex:1;min-width:180px;" },
-                new Text("作者") { Style = "width:130px;flex-shrink:0;" },
-                new Text("时间") { Style = "width:92px;flex-shrink:0;text-align:right;" },
-                new Text("提交") { Style = "width:74px;flex-shrink:0;text-align:right;" },
+                new Text(owner.L("gitGraph.graph")) { Style = string.Create(CultureInfo.InvariantCulture, $"width:{graphWidth}px;flex-shrink:0;") },
+                new Text(owner.L("gitGraph.message")) { Style = "flex:1;min-width:180px;" },
+                new Text(owner.L("gitGraph.author")) { Style = "width:130px;flex-shrink:0;" },
+                new Text(owner.L("gitGraph.time")) { Style = "width:92px;flex-shrink:0;text-align:right;" },
+                new Text(owner.L("gitGraph.commit")) { Style = "width:74px;flex-shrink:0;text-align:right;" },
             ],
         };
         header.Attributes["data-slot"] = "git-graph-table-header";
@@ -422,10 +422,10 @@ internal sealed class GitGraphView(Workbench owner) : Component
         if (visibleRows.Count == 0)
         {
             var emptyText = isLoading
-                ? "正在加载 Git 提交历史..."
+                ? owner.L("gitGraph.loading")
                 : !string.IsNullOrWhiteSpace(searchQuery)
-                    ? "未找到匹配的提交记录，请尝试其他关键字。"
-                    : "当前仓库暂无提交记录。";
+                    ? owner.L("gitGraph.noMatches")
+                    : owner.L("gitGraph.noCommits");
 
             var emptyState = new Div
             {
@@ -450,11 +450,11 @@ internal sealed class GitGraphView(Workbench owner) : Component
             if (hasMore)
             {
                 var loadMoreBtn = Workbench.ActionButton(
-                    "加载更多提交",
+                    owner.L("gitGraph.loadMore"),
                     "wb-ext-btn",
                     owner.TriggerLoadMoreGitGraphCommitsFromUi,
                     Workbench.Glyph(ArcIcons.ChevronDown, 13),
-                    new Text("加载更多提交"));
+                    new Text(owner.L("gitGraph.loadMore")));
                 loadMoreBtn.Disabled = isLoading;
                 loadMoreBtn.Attributes["data-slot"] = "git-graph-load-more-btn";
 
@@ -502,7 +502,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
             subjectCellChildren.Add(BuildRefBadge(palette, commit.Refs[r]));
         }
 
-        subjectCellChildren.Add(new Text(string.IsNullOrEmpty(commit.Subject) ? "（无提交说明）" : commit.Subject)
+        subjectCellChildren.Add(new Text(string.IsNullOrEmpty(commit.Subject) ? owner.L("gitGraph.noMessage") : commit.Subject)
         {
             Class = "wb-truncate",
             Style = $"font-size:12.5px;color:{palette.Fg};font-weight:{(HasCurrentHeadRef(commit.Refs) ? "600" : "400")};min-width:0;flex:1;",
@@ -565,7 +565,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
         var commit = selectedRow.Commit;
 
         var closeInspectorBtn = Workbench.ActionButton(
-            "收起提交详情",
+            owner.L("gitGraph.collapseDetails"),
             "wb-tool",
             owner.ClearGitGraphSelectionOnUi,
             Workbench.Glyph(ArcIcons.X, 13));
@@ -581,7 +581,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
                     Key = "git-graph-inspector-title-swap",
                     ContentKey = commit.Hash,
                     Mode = ArcSwapMode.BlurSwap,
-                    Content = new Text(string.IsNullOrEmpty(commit.Subject) ? "（无提交说明）" : commit.Subject)
+                    Content = new Text(string.IsNullOrEmpty(commit.Subject) ? owner.L("gitGraph.noMessage") : commit.Subject)
                     {
                         Class = "wb-truncate",
                         Style = $"font-size:13px;font-weight:600;color:{palette.Fg};",
@@ -601,7 +601,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
         var parentSummary = FormatParentShortHashes(commit.ParentHashes);
         var formattedDate = commit.AuthoredAt != default
             ? commit.AuthoredAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
-            : "未知时间";
+            : owner.L("gitGraph.unknownTime");
         var authorText = string.IsNullOrWhiteSpace(commit.AuthorEmail)
             ? commit.AuthorName
             : $"{commit.AuthorName} <{commit.AuthorEmail}>";
@@ -612,23 +612,23 @@ internal sealed class GitGraphView(Workbench owner) : Component
             Children =
             [
                 new Text(commit.Hash) { Style = $"font-family:monospace;color:{palette.Fg};" },
-                new Text($"作者: {authorText}"),
-                new Text($"时间: {formattedDate}"),
-                new Text($"父提交: {parentSummary}") { Style = "font-family:monospace;" },
+                new Text(owner.L("gitGraph.authorLine", authorText)),
+                new Text(owner.L("gitGraph.timeLine", formattedDate)),
+                new Text(owner.L("gitGraph.parentLine", parentSummary)) { Style = "font-family:monospace;" },
             ],
         };
 
         var fileNodes = new NodeList(files.Count + 1);
         if (filesLoading)
         {
-            fileNodes.Add(new Text("正在加载更改的文件...")
+            fileNodes.Add(new Text(owner.L("gitGraph.loadingFiles"))
             {
                 Style = $"padding:8px 4px;font-size:12px;color:{palette.FgMuted};",
             });
         }
         else if (files.Count == 0)
         {
-            fileNodes.Add(new Text("该提交没有可展示的文件更改。")
+            fileNodes.Add(new Text(owner.L("gitGraph.noFiles"))
             {
                 Style = $"padding:8px 4px;font-size:12px;color:{palette.FgMuted};",
             });
@@ -662,14 +662,14 @@ internal sealed class GitGraphView(Workbench owner) : Component
                         statusBadge,
                         Workbench.FileIcon(file.RelativePath),
                         new Text(displayPath) { Class = "wb-truncate", Style = "font-size:12px;flex:1;min-width:0;" },
-                        new Text("查看差异") { Style = $"font-size:11px;color:{palette.Accent};flex-shrink:0;" },
+                        new Text(owner.L("gitGraph.viewDiff")) { Style = $"font-size:11px;color:{palette.Accent};flex-shrink:0;" },
                     ],
                 };
                 fileRow.Attributes["type"] = "button";
                 fileRow.Attributes["data-slot"] = "git-graph-file-row";
                 fileRow.Attributes["data-path"] = file.RelativePath;
                 fileRow.Attributes["data-change-kind"] = letter;
-                fileRow.Attributes["title"] = $"打开 {displayPath} 在 {commit.ShortHash} 的提交差异";
+                fileRow.Attributes["title"] = owner.L("gitGraph.openDiff", displayPath, commit.ShortHash);
                 fileNodes.Add(fileRow);
             }
         }
@@ -694,7 +694,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
                     Style = $"display:inline-flex;flex-direction:row;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:{palette.FgMuted};margin-top:2px;flex-shrink:0;",
                     Children =
                     [
-                        new Text("更改的文件 ("),
+                        new Text(owner.L("gitGraph.changedFiles")),
                         new ArcRollingDigits { Key = "git-graph-files-count", Text = files.Count.ToString(CultureInfo.InvariantCulture) },
                         new Text(")"),
                     ],
@@ -885,7 +885,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
     internal static int ComputeGraphColumnWidth(int maxLanes) =>
         Math.Max(32, (Math.Max(1, maxLanes) + 1) * LaneSpacing);
 
-    internal static string FormatGraphRelativeDate(DateTimeOffset timestamp)
+    internal string FormatGraphRelativeDate(DateTimeOffset timestamp)
     {
         if (timestamp == default)
             return "—";
@@ -895,9 +895,9 @@ internal sealed class GitGraphView(Workbench owner) : Component
         int dayDiff = (today - local.Date).Days;
 
         if (dayDiff <= 0)
-            return "今天";
+            return owner.L("gitGraph.today");
         if (dayDiff < 30)
-            return string.Create(CultureInfo.InvariantCulture, $"{dayDiff} 天前");
+            return owner.L("gitGraph.daysAgo", dayDiff);
 
         return local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     }
@@ -972,10 +972,10 @@ internal sealed class GitGraphView(Workbench owner) : Component
         return null;
     }
 
-    private static string FormatParentShortHashes(IReadOnlyList<string> parents)
+    private string FormatParentShortHashes(IReadOnlyList<string> parents)
     {
         if (parents.Count == 0)
-            return "（初始提交）";
+            return owner.L("gitGraph.initialCommit");
 
         if (parents.Count == 1)
             return parents[0].Length > 7 ? parents[0][..7] : parents[0];

@@ -65,6 +65,9 @@ internal static class AppBranding
     /// <summary>Cached transparent brand ribbon logo for in-app UI (TitleBar, WelcomeView, etc.).</summary>
     public static ImageSource? LogoImageSource => CachedLogoSource.Value;
 
+    internal static AwAUI.Graphics.Bitmap? DecodeLogo() =>
+        LogoBytes.Value is { Length: > 0 } bytes ? AwAUI.Imaging.PngCodec.Decode(bytes) : null;
+
     /// <summary>
     /// Returns the embedded real raster product logo for the given <see cref="EditorImportSourceKind"/>,
     /// or <see langword="null"/> if it uses a vector fallback.

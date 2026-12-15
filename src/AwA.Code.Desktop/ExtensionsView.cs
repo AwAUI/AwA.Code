@@ -50,7 +50,7 @@ public sealed partial class Workbench
         {
             Post(() =>
             {
-                error.Value = $"加载扩展配置失败：{ex.Message}";
+                error.Value = L("extensions.loadConfigFailed", ex.Message);
                 extensionHostStatus.Value = extensions.GetStatusSnapshot();
             });
         }
@@ -168,14 +168,14 @@ public sealed partial class Workbench
         if (result.Succeeded && result.Extension is { } ext)
         {
             extensionNotice.Value = ext.IsLanguagePack ? L("languagePack.installed", ext.ExtensionId) :
-                $"已安装 {ext.ExtensionId} v{ext.Version}（默认禁用，需显式信任后启用）。";
+                L("extensions.installedDisabled", ext.ExtensionId, ext.Version);
             vsixInputPath.Value = "";
             showLocalVsixInput.Value = false;
             error.Value = null;
         }
         else if (!result.Succeeded)
         {
-            error.Value = result.FailureMessage ?? $"安装 VSIX 失败（{result.FailureCode}）。";
+            error.Value = result.FailureMessage ?? L("extensions.installFailed", result.FailureCode);
         }
     }
 
@@ -197,12 +197,12 @@ public sealed partial class Workbench
                     [new WorkbenchNotificationAction(L("locale.title"), IsPrimary: true, OnInvoke: OpenDisplayLanguagePickerOnUi)]);
             }
             else
-                extensionNotice.Value = $"已信任并启用 {ext.ExtensionId} v{ext.Version}（摘要 {ShortHash(ext.PackageSha256)}）。";
+                extensionNotice.Value = L("extensions.trustedEnabled", ext.ExtensionId, ext.Version, ShortHash(ext.PackageSha256));
             error.Value = null;
         }
         else if (!result.Succeeded)
         {
-            error.Value = result.FailureMessage ?? $"启用扩展失败（{result.FailureCode}）。";
+            error.Value = result.FailureMessage ?? L("extensions.enableFailed", result.FailureCode);
         }
     }
 
@@ -216,12 +216,12 @@ public sealed partial class Workbench
             ScheduleContributedViewActivationOnUi(result.Snapshot);
         if (result.Succeeded)
         {
-            extensionNotice.Value = result.Extension?.IsLanguagePack == true ? L("languagePack.disabled", extensionId) : $"已禁用 {extensionId}。";
+            extensionNotice.Value = result.Extension?.IsLanguagePack == true ? L("languagePack.disabled", extensionId) : L("extensions.disabledNamed", extensionId);
             error.Value = null;
         }
         else
         {
-            error.Value = result.FailureMessage ?? $"禁用扩展失败（{result.FailureCode}）。";
+            error.Value = result.FailureMessage ?? L("extensions.disableFailed", result.FailureCode);
         }
     }
 
@@ -236,7 +236,7 @@ public sealed partial class Workbench
         if (result.Succeeded && result.Extension is { } ext)
         {
             extensionNotice.Value = ext.IsLanguagePack ? L(ext.IsEnabled ? "languagePack.enabled" : "languagePack.updated", ext.ExtensionId) :
-                $"已将 {ext.ExtensionId} 升级至 v{ext.Version}（新包摘要需重新信任）。";
+                L("extensions.upgraded", ext.ExtensionId, ext.Version);
             upgradeTargetExtensionId.Value = null;
             vsixInputPath.Value = "";
             showLocalVsixInput.Value = false;
@@ -244,7 +244,7 @@ public sealed partial class Workbench
         }
         else if (!result.Succeeded)
         {
-            error.Value = result.FailureMessage ?? $"升级扩展失败（{result.FailureCode}）。";
+            error.Value = result.FailureMessage ?? L("extensions.upgradeFailed", result.FailureCode);
         }
     }
 
@@ -258,12 +258,12 @@ public sealed partial class Workbench
             ScheduleContributedViewActivationOnUi(result.Snapshot);
         if (result.Succeeded && result.Extension is { } ext)
         {
-            extensionNotice.Value = $"已将 {ext.ExtensionId} 回退至 v{ext.Version}。";
+            extensionNotice.Value = L("extensions.rolledBack", ext.ExtensionId, ext.Version);
             error.Value = null;
         }
         else if (!result.Succeeded)
         {
-            error.Value = result.FailureMessage ?? $"回退扩展失败（{result.FailureCode}）。";
+            error.Value = result.FailureMessage ?? L("extensions.rollbackFailed", result.FailureCode);
         }
     }
 
@@ -278,12 +278,12 @@ public sealed partial class Workbench
             ScheduleContributedViewActivationOnUi(result.Snapshot);
         if (result.Succeeded)
         {
-            extensionNotice.Value = wasLanguagePack ? L("languagePack.uninstalled", extensionId) : $"已卸载 {extensionId}。";
+            extensionNotice.Value = wasLanguagePack ? L("languagePack.uninstalled", extensionId) : L("extensions.uninstalled", extensionId);
             error.Value = null;
         }
         else
         {
-            error.Value = result.FailureMessage ?? $"卸载扩展失败（{result.FailureCode}）。";
+            error.Value = result.FailureMessage ?? L("extensions.uninstallFailed", result.FailureCode);
         }
     }
 
@@ -297,7 +297,7 @@ public sealed partial class Workbench
         extensions.FlushActiveHostSyncAsync(cancellation);
 
     public Task StopExtensionHostAsync(CancellationToken cancellation = default) =>
-        extensions.StopHostAsync("扩展宿主已停止。", cancellation);
+        extensions.StopHostAsync(L("extensions.hostStopped"), cancellation);
 
     public bool IsExtensionTrusted(string extensionId) =>
         extensionCatalog.Peek().FindExtension(extensionId) is { } ext && extensions.IsTrusted(ext);
@@ -354,11 +354,11 @@ public sealed partial class Workbench
             if (targetExtensionId is not null)
             {
                 upgradeTargetExtensionId.Value = targetExtensionId;
-                extensionNotice.Value = $"请在上方输入 {targetExtensionId} 的新版本 .vsix 路径后点击升级。";
+                extensionNotice.Value = L("extensions.enterUpgradePath", targetExtensionId);
             }
             else
             {
-                error.Value = "当前平台没有可用的文件选择器，请直接在输入框填写本地 .vsix 路径。";
+                error.Value = L("extensions.noFilePicker");
             }
             return;
         }
@@ -368,9 +368,9 @@ public sealed partial class Workbench
             {
                 var picker = new FilePickerOptions
                 {
-                    Title = targetExtensionId is null ? "选择本地 VSIX 扩展包" : $"选择 {targetExtensionId} 的升级 VSIX 包",
+                    Title = targetExtensionId is null ? L("extensions.chooseVsix") : L("extensions.chooseUpgradeVsix", targetExtensionId),
                 };
-                var vsixType = new FilePickerFileType("VS Code 扩展包 (*.vsix)");
+                var vsixType = new FilePickerFileType(L("extensions.vsixFileType"));
                 vsixType.Patterns.Add("*.vsix");
                 picker.FileTypes.Add(vsixType);
 
@@ -401,7 +401,7 @@ public sealed partial class Workbench
         var path = vsixInputPath.Peek().Trim();
         if (string.IsNullOrEmpty(path))
         {
-            error.Value = "请先选择或输入本地 .vsix 文件路径。";
+            error.Value = L("extensions.enterVsixPath");
             return;
         }
 
@@ -418,36 +418,36 @@ public sealed partial class Workbench
     private (string Label, string CssClass) DescribeStatus(InstalledExtensionDescriptor ext, bool trusted)
     {
         if (!ext.IsEnabled)
-            return ("已禁用", "wb-ext-badge-muted");
+            return (L("extensions.statusDisabled"), "wb-ext-badge-muted");
         if (!trusted)
-            return ("未信任", "wb-ext-badge-warn");
+            return (L("extensions.statusUntrusted"), "wb-ext-badge-warn");
         return ext.Availability switch
         {
-            ExtensionAvailabilityStatus.Available => ("已启用", "wb-ext-badge-ok"),
-            ExtensionAvailabilityStatus.Disabled => ("已禁用", "wb-ext-badge-muted"),
-            ExtensionAvailabilityStatus.Incompatible => ("不兼容", "wb-ext-badge-err"),
-            ExtensionAvailabilityStatus.DependencyBlocked => ("缺依赖", "wb-ext-badge-warn"),
-            ExtensionAvailabilityStatus.ConflictBlocked => ("命令冲突", "wb-ext-badge-err"),
-            ExtensionAvailabilityStatus.Faulted => ("文件异常", "wb-ext-badge-err"),
+            ExtensionAvailabilityStatus.Available => (L("extensions.statusEnabled"), "wb-ext-badge-ok"),
+            ExtensionAvailabilityStatus.Disabled => (L("extensions.statusDisabled"), "wb-ext-badge-muted"),
+            ExtensionAvailabilityStatus.Incompatible => (L("extensions.statusIncompatible"), "wb-ext-badge-err"),
+            ExtensionAvailabilityStatus.DependencyBlocked => (L("extensions.statusMissingDependency"), "wb-ext-badge-warn"),
+            ExtensionAvailabilityStatus.ConflictBlocked => (L("extensions.statusCommandConflict"), "wb-ext-badge-err"),
+            ExtensionAvailabilityStatus.Faulted => (L("extensions.statusFileError"), "wb-ext-badge-err"),
             _ => (ext.Availability.ToString(), "wb-ext-badge-muted"),
         };
     }
 
-    private static string DescribeReason(ExtensionAvailabilityReason reason) => reason.Code switch
+    private string DescribeReason(ExtensionAvailabilityReason reason) => reason.Code switch
     {
-        ExtensionAvailabilityReasonCode.DisabledByProfile => "默认禁用，需显式信任并启用。",
-        ExtensionAvailabilityReasonCode.EngineRangeInvalid => $"引擎版本范围无效：{reason.Message}",
-        ExtensionAvailabilityReasonCode.EngineIncompatible => $"宿主版本不兼容：{reason.Message}",
-        ExtensionAvailabilityReasonCode.PlatformIncompatible => $"目标平台不兼容：{reason.Message}",
-        ExtensionAvailabilityReasonCode.ProposedApiUnsupported => $"包含未受支持的实验性 API：{reason.Message}",
-        ExtensionAvailabilityReasonCode.MissingDependency => $"缺少依赖扩展：{reason.Message}",
-        ExtensionAvailabilityReasonCode.DependencyDisabled => $"依赖扩展未启用：{reason.Message}",
-        ExtensionAvailabilityReasonCode.DependencyUnavailable => $"依赖扩展不可用：{reason.Message}",
-        ExtensionAvailabilityReasonCode.CyclicDependency => $"检测到循环依赖：{reason.Message}",
-        ExtensionAvailabilityReasonCode.CommandConflict => $"命令 ID 冲突：{reason.Message}",
-        ExtensionAvailabilityReasonCode.InstallFilesMissing => $"安装目录缺失：{reason.Message}",
-        ExtensionAvailabilityReasonCode.EntryPointMissing => $"入口文件缺失：{reason.Message}",
-        ExtensionAvailabilityReasonCode.ManifestCorrupted => $"清单损坏：{reason.Message}",
+        ExtensionAvailabilityReasonCode.DisabledByProfile => L("extensions.reasonDisabled"),
+        ExtensionAvailabilityReasonCode.EngineRangeInvalid => L("extensions.reasonEngineRange", reason.Message),
+        ExtensionAvailabilityReasonCode.EngineIncompatible => L("extensions.reasonEngineIncompatible", reason.Message),
+        ExtensionAvailabilityReasonCode.PlatformIncompatible => L("extensions.reasonPlatform", reason.Message),
+        ExtensionAvailabilityReasonCode.ProposedApiUnsupported => L("extensions.reasonApi", reason.Message),
+        ExtensionAvailabilityReasonCode.MissingDependency => L("extensions.reasonMissingDependency", reason.Message),
+        ExtensionAvailabilityReasonCode.DependencyDisabled => L("extensions.reasonDependencyDisabled", reason.Message),
+        ExtensionAvailabilityReasonCode.DependencyUnavailable => L("extensions.reasonDependencyUnavailable", reason.Message),
+        ExtensionAvailabilityReasonCode.CyclicDependency => L("extensions.reasonCycle", reason.Message),
+        ExtensionAvailabilityReasonCode.CommandConflict => L("extensions.reasonCommandConflict", reason.Message),
+        ExtensionAvailabilityReasonCode.InstallFilesMissing => L("extensions.reasonMissingFiles", reason.Message),
+        ExtensionAvailabilityReasonCode.EntryPointMissing => L("extensions.reasonMissingEntry", reason.Message),
+        ExtensionAvailabilityReasonCode.ManifestCorrupted => L("extensions.reasonCorruptManifest", reason.Message),
         _ => reason.Message,
     };
 
@@ -472,23 +472,23 @@ public sealed partial class Workbench
             var vsixInputAttrs = new AttributeDictionary
             {
                 ["data-slot"] = "extensions-vsix-input",
-                ["aria-label"] = upgrading is null ? "本地 .vsix 文件路径" : $"升级 {upgrading} 的 .vsix 文件路径",
+                ["aria-label"] = upgrading is null ? L("extensions.vsixPathAria") : L("extensions.upgradePathAria", upgrading),
             };
             var input = new AwA.Arc.Input
             {
                 Size = ControlSize.Small,
                 Class = "wb-search-input",
                 Value = vsixInputPath.Value,
-                Placeholder = upgrading is null ? "本地 .vsix 路径…" : $"升级 {upgrading} 的 .vsix 路径…",
+                Placeholder = upgrading is null ? L("extensions.vsixPathPlaceholder") : L("extensions.upgradePathPlaceholder", upgrading),
                 ValueChanged = text => vsixInputPath.Value = text,
                 OnSubmit = _ => SubmitLocalVsixPath(),
                 Rest = vsixInputAttrs,
             };
-            var installBtnLabel = upgrading is null ? "安装本地 VSIX" : $"确认升级 {upgrading}";
-            var installBtnText = upgrading is null ? "安装" : "升级";
+            var installBtnLabel = upgrading is null ? L("extensions.installLocal") : L("extensions.confirmUpgrade", upgrading);
+            var installBtnText = upgrading is null ? L("extensions.installShort") : L("extensions.upgradeShort");
 
             var browseBtn = ActionButton(
-                "选择 VSIX 文件",
+                L("extensions.chooseVsixFile"),
                 "wb-tool",
                 () => PickVsixPackage(upgrading),
                 Glyph(ArcIcons.FolderOpen, 13));
@@ -502,20 +502,20 @@ public sealed partial class Workbench
             };
             if (upgrading is not null)
             {
-                installRow.Add(ActionButton("取消升级", "wb-ext-btn", () =>
+                installRow.Add(ActionButton(L("extensions.cancelUpgrade"), "wb-ext-btn", () =>
                 {
                     upgradeTargetExtensionId.Value = null;
                     showLocalVsixInput.Value = false;
-                }, new Text("取消")));
+                }, new Text(L("extensions.cancelShort"))));
             }
             else
             {
-                installRow.Add(ActionButton("关闭本地 VSIX 安装栏", "wb-close", () => showLocalVsixInput.Value = false, Glyph(ArcIcons.X, 12)));
+                installRow.Add(ActionButton(L("extensions.closeVsixBar"), "wb-close", () => showLocalVsixInput.Value = false, Glyph(ArcIcons.X, 12)));
             }
 
             var pathWrap = new Div { Class = "wb-ext-install", Children = installRow };
             pathWrap.Attributes["data-slot"] = "extensions-vsix-drawer";
-            pathWrap.Attributes["aria-label"] = "本地 VSIX 路径";
+            pathWrap.Attributes["aria-label"] = L("extensions.vsixPathAria");
             localVsixDrawerNode = pathWrap;
         }
 
@@ -524,11 +524,8 @@ public sealed partial class Workbench
 
     private Node TrustDialog(InstalledExtensionDescriptor ext)
     {
-        var details = $"扩展 ID：{ext.ExtensionId}\n" +
-                      $"版本：v{ext.Version}\n" +
-                      $"包摘要 (SHA-256)：{ext.PackageSha256}\n" +
-                      $"可执行目录：{ext.EntryDirectory}" +
-                      (ext.ResolvedMainEntryPath is not null ? $"\n入口文件：{ext.ResolvedMainEntryPath}" : "\n入口类型：声明式扩展（无 Node 入口）");
+        var details = L("extensions.details", ext.ExtensionId, ext.Version, ext.PackageSha256, ext.EntryDirectory) +
+                      (ext.ResolvedMainEntryPath is not null ? L("extensions.entryFile", ext.ResolvedMainEntryPath) : L("extensions.entryDeclarative"));
 
         return new Dialog
         {
@@ -539,14 +536,14 @@ public sealed partial class Workbench
                 ShowCloseButton = false,
                 Children =
                 [
-                    new DialogTitle { Children = [new Text($"信任并启用“{ext.DisplayName ?? ext.ExtensionId}”？")] },
-                    new DialogDescription { Children = [new Text("仅当前校验通过的包摘要与目录会被允许进入真实扩展宿主。升级版本后需重新确认信任。")] },
+                    new DialogTitle { Children = [new Text(L("extensions.trustTitle", ext.DisplayName ?? ext.ExtensionId))] },
+                    new DialogDescription { Children = [new Text(L("extensions.trustDescription"))] },
                     new Div { Class = "wb-ext-trust-box", Children = [new Text(details)] },
                     new DialogFooter
                     {
                         Children =
                         [
-                            ActionButton("确认信任并启用", "wb-dialog-button wb-primary", () =>
+                            ActionButton(L("extensions.confirmTrustEnable"), "wb-dialog-button wb-primary", () =>
                             {
                                 var expectedId = ext.ExtensionId;
                                 var expectedSha = ext.PackageSha256;
@@ -555,8 +552,8 @@ public sealed partial class Workbench
                                 RunExtensionAction(
                                     () => extensions.TrustAndEnableAsync(expectedId, expectedSha, expectedDir),
                                     ApplyEnableResultOnUi);
-                            }, new Text("确认信任并启用")),
-                            ActionButton("取消信任", "wb-dialog-button", () => trustPrompt.Value = null, new Text("取消")),
+                            }, new Text(L("extensions.confirmTrustEnable"))),
+                            ActionButton(L("extensions.cancelTrust"), "wb-dialog-button", () => trustPrompt.Value = null, new Text(L("extensions.cancelShort"))),
                         ],
                     },
                 ],

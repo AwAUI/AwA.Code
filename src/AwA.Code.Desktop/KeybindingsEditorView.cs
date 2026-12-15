@@ -63,8 +63,8 @@ internal sealed class KeybindingsEditorView(Workbench owner) : Component
                 Style = "display:flex;flex-direction:column;align-items:center;justify-content:center;padding:36px 16px;gap:6px;color:#8c8c8c;font-size:12.5px;",
                 Children =
                 [
-                    new Text("未找到匹配的命令或键绑定。") { Style = "color:#cccccc;font-size:13px;" },
-                    new Text("尝试清空搜索词，或使用 @source:user、@assigned、@unassigned 进行筛选。"),
+                    new Text(owner.L("keybindings.noMatches")) { Style = "color:#cccccc;font-size:13px;" },
+                    new Text(owner.L("keybindings.noMatchesHint")),
                 ],
             };
             emptyBox.Attributes["data-slot"] = "keybindings-empty";
@@ -83,10 +83,10 @@ internal sealed class KeybindingsEditorView(Workbench owner) : Component
             {
                 int remaining = filtered.Count - renderCount;
                 var showMoreBtn = Workbench.ActionButton(
-                    "显示更多命令",
+                    owner.L("keybindings.showMore"),
                     "wb-ext-btn",
                     owner.ShowMoreKeybindingsRowsOnUi,
-                    new Text(string.Create(CultureInfo.InvariantCulture, $"显示更多（剩余 {remaining} 条）")));
+                    new Text(owner.L("keybindings.showMoreCount", remaining)));
                 showMoreBtn.Attributes["data-slot"] = "keybindings-show-more";
                 rows.Add(new Div
                 {
@@ -120,14 +120,14 @@ internal sealed class KeybindingsEditorView(Workbench owner) : Component
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "keybindings-search-input",
-            ["aria-label"] = "搜索键绑定",
+            ["aria-label"] = owner.L("keybindings.searchAria"),
         };
 
         var searchInput = new AwA.Arc.Input
         {
             Size = ControlSize.Small,
             Value = searchQuery,
-            Placeholder = "键入以在键绑定中搜索（支持 @source:user、@assigned、\"ctrl+k\"）",
+            Placeholder = owner.L("keybindings.searchPlaceholder"),
             ValueChanged = owner.SetKeybindingsSearchQueryOnUi,
             Rest = inputAttrs,
         };
@@ -148,7 +148,7 @@ internal sealed class KeybindingsEditorView(Workbench owner) : Component
         if (!string.IsNullOrEmpty(searchQuery))
         {
             var clearBtn = Workbench.ActionButton(
-                "清空搜索",
+                owner.L("keybindings.clearSearch"),
                 "wb-tool",
                 () => owner.SetKeybindingsSearchQueryOnUi(string.Empty),
                 Workbench.Glyph(ArcIcons.X, 13));
@@ -157,11 +157,11 @@ internal sealed class KeybindingsEditorView(Workbench owner) : Component
         }
 
         var openJsonBtn = Workbench.ActionButton(
-            "打开 keybindings.json",
+            owner.L("keybindings.openJson"),
             "wb-ext-btn",
             owner.OpenKeybindingsJsonFileOnUi,
             Workbench.Glyph(ArcIcons.FileCode, 13),
-            new Text("打开 keybindings.json"));
+            new Text(owner.L("keybindings.openJson")));
         openJsonBtn.Attributes["data-slot"] = "keybindings-open-json";
         searchRowChildren.Add(openJsonBtn);
 
@@ -172,12 +172,12 @@ internal sealed class KeybindingsEditorView(Workbench owner) : Component
 
         var pills = new NodeList
         {
-            BuildFilterPill("keybindings-filter-all", "全部", isAllActive, () => owner.ApplyKeybindingsFilterPillOnUi(null)),
-            BuildFilterPill("keybindings-filter-user", "用户修改 (@source:user)", hasUserFilter, () => owner.ApplyKeybindingsFilterPillOnUi("@source:user")),
-            BuildFilterPill("keybindings-filter-assigned", "已分配 (@assigned)", hasAssignedFilter, () => owner.ApplyKeybindingsFilterPillOnUi("@assigned")),
-            BuildFilterPill("keybindings-filter-unassigned", "未分配 (@unassigned)", hasUnassignedFilter, () => owner.ApplyKeybindingsFilterPillOnUi("@unassigned")),
+            BuildFilterPill("keybindings-filter-all", owner.L("keybindings.all"), isAllActive, () => owner.ApplyKeybindingsFilterPillOnUi(null)),
+            BuildFilterPill("keybindings-filter-user", owner.L("keybindings.userModified"), hasUserFilter, () => owner.ApplyKeybindingsFilterPillOnUi("@source:user")),
+            BuildFilterPill("keybindings-filter-assigned", owner.L("keybindings.assigned"), hasAssignedFilter, () => owner.ApplyKeybindingsFilterPillOnUi("@assigned")),
+            BuildFilterPill("keybindings-filter-unassigned", owner.L("keybindings.unassigned"), hasUnassignedFilter, () => owner.ApplyKeybindingsFilterPillOnUi("@unassigned")),
             new Div { Class = "wb-fill" },
-            new Text(string.Create(CultureInfo.InvariantCulture, $"显示 {matchedCount} / {totalCount} 条命令"))
+            new Text(owner.L("keybindings.shownCount", matchedCount, totalCount))
             {
                 Style = "font-size:11.5px;color:#9d9d9d;flex-shrink:0;",
             },
@@ -233,7 +233,7 @@ internal sealed class KeybindingsEditorView(Workbench owner) : Component
         var icon = isError ? ArcIcons.CircleAlert : ArcIcons.CircleCheck;
 
         var dismissBtn = Workbench.ActionButton(
-            "关闭提示",
+            owner.L("keybindings.closeNotice"),
             "wb-tool",
             owner.DismissKeybindingsEditorStatusOnUi,
             Workbench.Glyph(ArcIcons.X, 12));
@@ -253,18 +253,18 @@ internal sealed class KeybindingsEditorView(Workbench owner) : Component
         return banner;
     }
 
-    private static Node BuildTableHeader()
+    private Node BuildTableHeader()
     {
         var header = new Div
         {
             Style = "display:flex;flex-direction:row;align-items:center;gap:10px;height:28px;padding:0 16px;background:#202021;border-bottom:1px solid #2b2b2b;font-size:11.5px;font-weight:600;color:#9d9d9d;flex-shrink:0;",
             Children =
             [
-                new Text("命令") { Style = "flex:2.6;min-width:160px;" },
-                new Text("键绑定") { Style = "flex:1.6;min-width:140px;" },
-                new Text("何时") { Style = "flex:1.5;min-width:120px;" },
-                new Text("源") { Style = "width:68px;flex-shrink:0;" },
-                new Text("操作") { Style = "width:96px;flex-shrink:0;text-align:right;" },
+                new Text(owner.L("keybindings.command")) { Style = "flex:2.6;min-width:160px;" },
+                new Text(owner.L("keybindings.keybinding")) { Style = "flex:1.6;min-width:140px;" },
+                new Text(owner.L("keybindings.when")) { Style = "flex:1.5;min-width:120px;" },
+                new Text(owner.L("keybindings.source")) { Style = "width:68px;flex-shrink:0;" },
+                new Text(owner.L("keybindings.actions")) { Style = "width:96px;flex-shrink:0;text-align:right;" },
             ],
         };
         header.Attributes["data-slot"] = "keybindings-table-header";
@@ -356,7 +356,7 @@ internal sealed class KeybindingsEditorView(Workbench owner) : Component
 
         var actionButtons = new NodeList();
         var editBtn = Workbench.ActionButton(
-            $"编辑键绑定 {entry.CommandId}",
+            owner.L("keybindings.edit", entry.CommandId),
             "wb-tool",
             () => owner.BeginEditKeybindingOnUi(entry.CommandId, entry.EffectiveKey),
             Workbench.Glyph(ArcIcons.Pencil, 13));
@@ -367,7 +367,7 @@ internal sealed class KeybindingsEditorView(Workbench owner) : Component
         if (!string.IsNullOrWhiteSpace(entry.EffectiveKey))
         {
             var removeBtn = Workbench.ActionButton(
-                $"移除键绑定 {entry.CommandId}",
+                owner.L("keybindings.remove", entry.CommandId),
                 "wb-tool",
                 () => owner.TriggerRemoveKeybindingFromUi(entry),
                 Workbench.Glyph(ArcIcons.Trash2, 13));
@@ -379,7 +379,7 @@ internal sealed class KeybindingsEditorView(Workbench owner) : Component
         if (entry.IsUserModified)
         {
             var resetBtn = Workbench.ActionButton(
-                $"重置为默认值 {entry.CommandId}",
+                owner.L("keybindings.reset", entry.CommandId),
                 "wb-tool",
                 () => owner.TriggerResetKeybindingFromUi(entry),
                 Workbench.Glyph(ArcIcons.RotateCcw, 13));
@@ -414,33 +414,33 @@ internal sealed class KeybindingsEditorView(Workbench owner) : Component
         return row;
     }
 
-    private static (string Label, string Style) FormatSourceBadge(KeybindingSourceKind source, bool isUserModified)
+    private (string Label, string Style) FormatSourceBadge(KeybindingSourceKind source, bool isUserModified)
     {
         if (source == KeybindingSourceKind.User || isUserModified)
         {
             return (
-                "用户",
+                owner.L("keybindings.sourceUser"),
                 "display:inline-flex;align-items:center;padding:1px 7px;border-radius:3px;font-size:11px;font-weight:600;background:#1c3852;border:1px solid #0078d4;color:#75beff;");
         }
 
         if (source == KeybindingSourceKind.Extension)
         {
             return (
-                "扩展",
+                owner.L("keybindings.sourceExtension"),
                 "display:inline-flex;align-items:center;padding:1px 7px;border-radius:3px;font-size:11px;background:#2f263d;border:1px solid #59447a;color:#d2b5ff;");
         }
 
         return (
-            "默认",
+            owner.L("keybindings.sourceDefault"),
             "display:inline-flex;align-items:center;padding:1px 7px;border-radius:3px;font-size:11px;background:#2a2a2c;border:1px solid #3c3c3c;color:#9d9d9d;");
     }
 
-    internal static NodeList BuildKeycapBadges(string? effectiveKey, bool isRemovedByUser, bool isMac)
+    internal NodeList BuildKeycapBadges(string? effectiveKey, bool isRemovedByUser, bool isMac)
     {
         var nodes = new NodeList();
         if (string.IsNullOrWhiteSpace(effectiveKey))
         {
-            var emptyText = isRemovedByUser ? "已移除" : "—";
+            var emptyText = isRemovedByUser ? owner.L("keybindings.removed") : "—";
             var color = isRemovedByUser ? "#cca700" : "#666666";
             nodes.Add(new Text(emptyText) { Style = $"font-size:11.5px;color:{color};" });
             return nodes;
@@ -672,7 +672,7 @@ internal sealed class KeybindingInlineCaptureBox(
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "keybindings-capture-input",
-            ["aria-label"] = $"输入或按下 {entry.CommandId} 的键绑定",
+            ["aria-label"] = owner.L("keybindings.inputAria", entry.CommandId),
         };
 
         var input = new AwA.Arc.Input
@@ -681,7 +681,7 @@ internal sealed class KeybindingInlineCaptureBox(
             Size = ControlSize.Small,
             Value = liveChord,
             Invalid = hasInput && !isValidChord,
-            Placeholder = "按下组合键或键入如 primary+shift+y",
+            Placeholder = owner.L("keybindings.inputPlaceholder"),
             ValueChanged = v =>
             {
                 capturedViaKeyDownCount = 0;
@@ -697,23 +697,23 @@ internal sealed class KeybindingInlineCaptureBox(
             Style = "height:24px;padding:0 8px;border-radius:3px;font-size:11.5px;background:#0078d4;color:#ffffff;flex-shrink:0;",
             Disabled = !hasInput || !isValidChord,
             OnClick = _ => owner.TriggerSaveKeybindingFromUi(entry),
-            Children = [new Text("保存 (Enter)")],
+            Children = [new Text(owner.L("keybindings.saveEnter"))],
         };
         saveBtn.Attributes["type"] = "button";
         saveBtn.Attributes["data-slot"] = "keybindings-save-btn";
         saveBtn.Attributes["data-command-id"] = entry.CommandId;
-        saveBtn.Attributes["aria-label"] = "保存键绑定";
+        saveBtn.Attributes["aria-label"] = owner.L("keybindings.saveAria");
 
         var cancelBtn = new Button
         {
             Class = "wb-button",
             Style = "height:24px;padding:0 8px;border-radius:3px;font-size:11.5px;background:#2d2d30;border:1px solid #3c3c3c;color:#cccccc;flex-shrink:0;",
             OnClick = _ => owner.CancelEditKeybindingOnUi(),
-            Children = [new Text("取消 (Esc)")],
+            Children = [new Text(owner.L("keybindings.cancelEsc"))],
         };
         cancelBtn.Attributes["type"] = "button";
         cancelBtn.Attributes["data-slot"] = "keybindings-cancel-btn";
-        cancelBtn.Attributes["aria-label"] = "取消编辑键绑定";
+        cancelBtn.Attributes["aria-label"] = owner.L("keybindings.cancelAria");
 
         var children = new NodeList
         {
@@ -737,7 +737,7 @@ internal sealed class KeybindingInlineCaptureBox(
                 Children =
                 [
                     Workbench.Glyph(ArcIcons.CircleAlert, 12),
-                    new Text("键绑定格式无效，请输入有效组合（例如 primary+shift+y 或 ctrl+k ctrl+s）。"),
+                    new Text(owner.L("keybindings.invalid")),
                 ],
             };
             errNote.Attributes["data-slot"] = "keybindings-capture-error";
@@ -746,9 +746,7 @@ internal sealed class KeybindingInlineCaptureBox(
         else if (conflicts.Count > 0)
         {
             var sample = conflicts[0].Title;
-            var conflictText = string.Create(
-                CultureInfo.InvariantCulture,
-                $"有 {conflicts.Count} 个其他命令使用此键绑定（如：{sample}）");
+            var conflictText = owner.L("keybindings.conflicts", conflicts.Count, sample);
             var warnBox = new Div
             {
                 Style = "display:flex;flex-direction:row;align-items:center;gap:5px;padding:3px 6px;border-radius:3px;background:#362917;border:1px solid #705122;font-size:11px;color:#f2c97d;",

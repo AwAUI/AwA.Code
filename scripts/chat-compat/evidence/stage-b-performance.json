@@ -1,0 +1,388 @@
+{
+  "machine": "Apple M5, 32 GiB",
+  "vsix": "openai.chatgpt@26.51212.32238 darwin-arm64",
+  "runs": {
+    "baseline": {
+      "arch": "arm64",
+      "platform": "darwin",
+      "os": "27.2.1",
+      "archiveSha256": "f95c1c685ef7e7da4c02750257cd98f1356872a0d9db346f6465c06451dec31e",
+      "rows": 2048,
+      "cycles": 8,
+      "bridgeSha256": "e9299a8179f7979496c82eef20b3a580f9813e6ad43ae05bc387d21e9209ee1c",
+      "desktopSha256": "f6b7bb940392d723571af563baee61d1e92b33e56d1e4625042e1a829d84e12e",
+      "referenceCommit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
+      "samples": [
+        {"phase":"idle-before-webview","desktopRssKiB":235104,"desktopTreeRssKiB":563744,"children":[{"name":"node","rssKiB":65296},{"name":"node","rssKiB":195744},{"name":"codex","rssKiB":67600}],"webkitCandidateRssKiBByRole":{}},
+        {"phase":"open","cycle":1,"desktopRssKiB":262096,"desktopTreeRssKiB":591152,"children":[{"name":"node","rssKiB":65632},{"name":"node","rssKiB":195856},{"name":"codex","rssKiB":67568}],"webkitCandidateRssKiBByRole":{"GPU":19968,"WebContent":329312,"Networking":7744}},
+        {"phase":"closed","cycle":1,"desktopRssKiB":275552,"desktopTreeRssKiB":604816,"children":[{"name":"node","rssKiB":65680},{"name":"node","rssKiB":196016},{"name":"codex","rssKiB":67568}],"webkitCandidateRssKiBByRole":{"GPU":19600}},
+        {"phase":"open","cycle":2,"desktopRssKiB":279600,"desktopTreeRssKiB":608960,"children":[{"name":"node","rssKiB":65712},{"name":"node","rssKiB":196064},{"name":"codex","rssKiB":67584}],"webkitCandidateRssKiBByRole":{"GPU":20128,"WebContent":342304,"Networking":7696}},
+        {"phase":"closed","cycle":2,"desktopRssKiB":281664,"desktopTreeRssKiB":611168,"children":[{"name":"node","rssKiB":65760},{"name":"node","rssKiB":196160},{"name":"codex","rssKiB":67584}],"webkitCandidateRssKiBByRole":{"GPU":19808}},
+        {"phase":"open","cycle":3,"desktopRssKiB":283120,"desktopTreeRssKiB":613008,"children":[{"name":"node","rssKiB":65888},{"name":"node","rssKiB":196240},{"name":"codex","rssKiB":67760}],"webkitCandidateRssKiBByRole":{"GPU":20384,"WebContent":234064,"Networking":7680}},
+        {"phase":"closed","cycle":3,"desktopRssKiB":283776,"desktopTreeRssKiB":613712,"children":[{"name":"node","rssKiB":65936},{"name":"node","rssKiB":196240},{"name":"codex","rssKiB":67760}],"webkitCandidateRssKiBByRole":{"GPU":19808}},
+        {"phase":"open","cycle":4,"desktopRssKiB":294176,"desktopTreeRssKiB":624784,"children":[{"name":"node","rssKiB":66256},{"name":"node","rssKiB":196368},{"name":"codex","rssKiB":67984}],"webkitCandidateRssKiBByRole":{"GPU":20400,"WebContent":275648,"Networking":7760}},
+        {"phase":"closed","cycle":4,"desktopRssKiB":300768,"desktopTreeRssKiB":631488,"children":[{"name":"node","rssKiB":66368},{"name":"node","rssKiB":196368},{"name":"codex","rssKiB":67984}],"webkitCandidateRssKiBByRole":{"GPU":19824}},
+        {"phase":"open","cycle":5,"desktopRssKiB":298992,"desktopTreeRssKiB":629968,"children":[{"name":"node","rssKiB":66560},{"name":"node","rssKiB":196432},{"name":"codex","rssKiB":67984}],"webkitCandidateRssKiBByRole":{"GPU":20464,"WebContent":297296,"Networking":7712}},
+        {"phase":"closed","cycle":5,"desktopRssKiB":299040,"desktopTreeRssKiB":630080,"children":[{"name":"node","rssKiB":66624},{"name":"node","rssKiB":196432},{"name":"codex","rssKiB":67984}],"webkitCandidateRssKiBByRole":{"GPU":19776}},
+        {"phase":"open","cycle":6,"desktopRssKiB":303600,"desktopTreeRssKiB":635040,"children":[{"name":"node","rssKiB":66800},{"name":"node","rssKiB":196656},{"name":"codex","rssKiB":67984}],"webkitCandidateRssKiBByRole":{"GPU":20352,"WebContent":315456,"Networking":7728}},
+        {"phase":"closed","cycle":6,"desktopRssKiB":304992,"desktopTreeRssKiB":636448,"children":[{"name":"node","rssKiB":66848},{"name":"node","rssKiB":196624},{"name":"codex","rssKiB":67984}],"webkitCandidateRssKiBByRole":{"GPU":19776}},
+        {"phase":"open","cycle":7,"desktopRssKiB":306240,"desktopTreeRssKiB":638048,"children":[{"name":"node","rssKiB":67136},{"name":"node","rssKiB":196688},{"name":"codex","rssKiB":67984}],"webkitCandidateRssKiBByRole":{"GPU":20384,"WebContent":315584,"Networking":7792}},
+        {"phase":"closed","cycle":7,"desktopRssKiB":303872,"desktopTreeRssKiB":635728,"children":[{"name":"node","rssKiB":67184},{"name":"node","rssKiB":196688},{"name":"codex","rssKiB":67984}],"webkitCandidateRssKiBByRole":{"GPU":19824}},
+        {"phase":"open","cycle":8,"desktopRssKiB":304176,"desktopTreeRssKiB":636688,"children":[{"name":"node","rssKiB":67792},{"name":"node","rssKiB":196736},{"name":"codex","rssKiB":67984}],"webkitCandidateRssKiBByRole":{"GPU":20400,"WebContent":285472,"Networking":7840}},
+        {"phase":"closed","cycle":8,"desktopRssKiB":305120,"desktopTreeRssKiB":637648,"children":[{"name":"node","rssKiB":67808},{"name":"node","rssKiB":196736},{"name":"codex","rssKiB":67984}],"webkitCandidateRssKiBByRole":{"GPU":19824}},
+        {"phase":"closed-quiescent","cycle":8,"desktopRssKiB":304976,"desktopTreeRssKiB":637584,"children":[{"name":"node","rssKiB":67824},{"name":"node","rssKiB":196736},{"name":"codex","rssKiB":68048}],"webkitCandidateRssKiBByRole":{"GPU":19824}},
+        {"phase":"large-list","cycle":1,"desktopRssKiB":320448,"desktopTreeRssKiB":657808,"children":[{"name":"node","rssKiB":71664},{"name":"node","rssKiB":197648},{"name":"codex","rssKiB":68048}],"webkitCandidateRssKiBByRole":{"GPU":19824}},
+        {"phase":"large-list","cycle":2,"desktopRssKiB":345808,"desktopTreeRssKiB":687312,"children":[{"name":"node","rssKiB":73360},{"name":"node","rssKiB":200096},{"name":"codex","rssKiB":68048}],"webkitCandidateRssKiBByRole":{"GPU":19712}},
+        {"phase":"large-list","cycle":3,"desktopRssKiB":356752,"desktopTreeRssKiB":711792,"children":[{"name":"node","rssKiB":77328},{"name":"node","rssKiB":209664},{"name":"codex","rssKiB":68048}],"webkitCandidateRssKiBByRole":{"GPU":19712}}
+      ],
+      "list": [
+        {
+          "iteration": 1,
+          "actionWallMs": 290.27129199999763,
+          "creation": {
+            "frames": 1,
+            "p95Ms": 116.041125,
+            "maxMs": 116.041125,
+            "droppedFrames": 0
+          },
+          "scroll": {
+            "frames": 12,
+            "p95Ms": 12.653374999999999,
+            "maxMs": 12.653374999999999,
+            "droppedFrames": 0
+          },
+          "treeWorkingSetRssKiB": 657808,
+          "memory": {
+            "managedBytes": 65379832,
+            "workingSetBytes": 333889536,
+            "allocatedBytes": 242777400,
+            "elementCount": 4459,
+            "componentCount": 192,
+            "displayListBytes": 3808,
+            "textureBytes": 16384
+          }
+        },
+        {
+          "iteration": 2,
+          "actionWallMs": 366.6420840000028,
+          "creation": {
+            "frames": 1,
+            "p95Ms": 198.495667,
+            "maxMs": 198.495667,
+            "droppedFrames": 0
+          },
+          "scroll": {
+            "frames": 12,
+            "p95Ms": 4.72675,
+            "maxMs": 4.72675,
+            "droppedFrames": 0
+          },
+          "treeWorkingSetRssKiB": 687312,
+          "memory": {
+            "managedBytes": 80624136,
+            "workingSetBytes": 358105088,
+            "allocatedBytes": 284173736,
+            "elementCount": 4459,
+            "componentCount": 192,
+            "displayListBytes": 3808,
+            "textureBytes": 16384
+          }
+        },
+        {
+          "iteration": 3,
+          "actionWallMs": 373.8216669999965,
+          "creation": {
+            "frames": 1,
+            "p95Ms": 202.921959,
+            "maxMs": 202.921959,
+            "droppedFrames": 0
+          },
+          "scroll": {
+            "frames": 12,
+            "p95Ms": 17.827875,
+            "maxMs": 17.827875,
+            "droppedFrames": 0
+          },
+          "treeWorkingSetRssKiB": 711792,
+          "memory": {
+            "managedBytes": 71831000,
+            "workingSetBytes": 358596608,
+            "allocatedBytes": 323987944,
+            "elementCount": 4459,
+            "componentCount": 192,
+            "displayListBytes": 3808,
+            "textureBytes": 16384
+          }
+        }
+      ],
+      "outcome": "completed",
+      "elapsedSeconds": 35.842046540999995,
+      "webKitObservedPids": 17,
+      "webKitPidsGoneAfterExit": 17,
+      "initialMemory": {
+        "managedBytes": 20087512,
+        "workingSetBytes": 240680960,
+        "allocatedBytes": 50186048,
+        "elementCount": 291,
+        "componentCount": 192,
+        "displayListBytes": 2644,
+        "textureBytes": 16384
+      }
+    },
+    "boundedTransport": {
+      "arch": "arm64",
+      "platform": "darwin",
+      "os": "27.2.1",
+      "archiveSha256": "f95c1c685ef7e7da4c02750257cd98f1356872a0d9db346f6465c06451dec31e",
+      "rows": 2048,
+      "cycles": 8,
+      "bridgeSha256": "ae6b85080b4639f27d01e3222038e9234d4971cd273d8528aa2cdb982a5a70ad",
+      "desktopSha256": "d152af61fe608086bca9254caf32efafcd422e1c1f132e695692be70b018a468",
+      "referenceCommit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
+      "samples": [
+        {"phase":"idle-before-webview","desktopRssKiB":233392,"desktopTreeRssKiB":583632,"children":[{"name":"git","rssKiB":7120},{"name":"git","rssKiB":6832},{"name":"git-remote-https","rssKiB":10976},{"name":"node","rssKiB":65168},{"name":"node","rssKiB":193776},{"name":"codex","rssKiB":66368}],"webkitCandidateRssKiBByRole":{}},
+        {"phase":"open","cycle":1,"desktopRssKiB":276608,"desktopTreeRssKiB":627664,"children":[{"name":"git","rssKiB":7136},{"name":"git","rssKiB":6816},{"name":"git-remote-https","rssKiB":11344},{"name":"node","rssKiB":65504},{"name":"node","rssKiB":193904},{"name":"codex","rssKiB":66352}],"webkitCandidateRssKiBByRole":{"GPU":20192,"WebContent":283808,"Networking":7680}},
+        {"phase":"closed","cycle":1,"desktopRssKiB":279504,"desktopTreeRssKiB":631312,"children":[{"name":"git","rssKiB":7648},{"name":"git","rssKiB":6896},{"name":"git-remote-https","rssKiB":11392},{"name":"node","rssKiB":65552},{"name":"node","rssKiB":193872},{"name":"codex","rssKiB":66448}],"webkitCandidateRssKiBByRole":{"GPU":19632}},
+        {"phase":"open","cycle":2,"desktopRssKiB":285840,"desktopTreeRssKiB":647088,"children":[{"name":"git","rssKiB":7968},{"name":"git","rssKiB":6880},{"name":"git-remote-https","rssKiB":11632},{"name":"git","rssKiB":8080},{"name":"node","rssKiB":65616},{"name":"node","rssKiB":194016},{"name":"codex","rssKiB":67056}],"webkitCandidateRssKiBByRole":{"GPU":20272,"WebContent":232992,"Networking":7616}},
+        {"phase":"closed","cycle":2,"desktopRssKiB":289712,"desktopTreeRssKiB":655040,"children":[{"name":"git","rssKiB":7968},{"name":"git","rssKiB":6880},{"name":"git-remote-https","rssKiB":11648},{"name":"git","rssKiB":12144},{"name":"node","rssKiB":65616},{"name":"node","rssKiB":194000},{"name":"codex","rssKiB":67072}],"webkitCandidateRssKiBByRole":{"GPU":19888}},
+        {"phase":"open","cycle":3,"desktopRssKiB":292176,"desktopTreeRssKiB":664352,"children":[{"name":"git","rssKiB":7968},{"name":"git","rssKiB":6880},{"name":"git-remote-https","rssKiB":11696},{"name":"git","rssKiB":18784},{"name":"node","rssKiB":65696},{"name":"node","rssKiB":194064},{"name":"codex","rssKiB":67088}],"webkitCandidateRssKiBByRole":{"GPU":20320,"WebContent":286096,"Networking":7696}},
+        {"phase":"closed","cycle":3,"desktopRssKiB":294176,"desktopTreeRssKiB":667712,"children":[{"name":"git","rssKiB":46640},{"name":"node","rssKiB":65696},{"name":"node","rssKiB":194080},{"name":"codex","rssKiB":67120}],"webkitCandidateRssKiBByRole":{"GPU":19936}},
+        {"phase":"open","cycle":4,"desktopRssKiB":295984,"desktopTreeRssKiB":624176,"children":[{"name":"node","rssKiB":65888},{"name":"node","rssKiB":194192},{"name":"codex","rssKiB":68112}],"webkitCandidateRssKiBByRole":{"GPU":20288,"WebContent":243216,"Networking":7696}},
+        {"phase":"closed","cycle":4,"desktopRssKiB":296704,"desktopTreeRssKiB":625088,"children":[{"name":"node","rssKiB":65936},{"name":"node","rssKiB":194320},{"name":"codex","rssKiB":68128}],"webkitCandidateRssKiBByRole":{"GPU":19904}},
+        {"phase":"open","cycle":5,"desktopRssKiB":297184,"desktopTreeRssKiB":626208,"children":[{"name":"node","rssKiB":66224},{"name":"node","rssKiB":194432},{"name":"codex","rssKiB":68368}],"webkitCandidateRssKiBByRole":{"GPU":20304,"WebContent":301920,"Networking":7744}},
+        {"phase":"closed","cycle":5,"desktopRssKiB":297856,"desktopTreeRssKiB":626992,"children":[{"name":"node","rssKiB":66320},{"name":"node","rssKiB":194432},{"name":"codex","rssKiB":68384}],"webkitCandidateRssKiBByRole":{"GPU":19920}},
+        {"phase":"open","cycle":6,"desktopRssKiB":298144,"desktopTreeRssKiB":627536,"children":[{"name":"node","rssKiB":66512},{"name":"node","rssKiB":194496},{"name":"codex","rssKiB":68384}],"webkitCandidateRssKiBByRole":{"GPU":20320,"WebContent":350832,"Networking":7760}},
+        {"phase":"closed","cycle":6,"desktopRssKiB":299008,"desktopTreeRssKiB":628800,"children":[{"name":"node","rssKiB":66704},{"name":"node","rssKiB":194704},{"name":"codex","rssKiB":68384}],"webkitCandidateRssKiBByRole":{"GPU":19904}},
+        {"phase":"open","cycle":7,"desktopRssKiB":299456,"desktopTreeRssKiB":629776,"children":[{"name":"node","rssKiB":66928},{"name":"node","rssKiB":194768},{"name":"codex","rssKiB":68624}],"webkitCandidateRssKiBByRole":{"GPU":20288,"WebContent":349216,"Networking":7776}},
+        {"phase":"closed","cycle":7,"desktopRssKiB":300128,"desktopTreeRssKiB":630912,"children":[{"name":"node","rssKiB":67328},{"name":"node","rssKiB":194832},{"name":"codex","rssKiB":68624}],"webkitCandidateRssKiBByRole":{"GPU":19904}},
+        {"phase":"open","cycle":8,"desktopRssKiB":300336,"desktopTreeRssKiB":631840,"children":[{"name":"node","rssKiB":67760},{"name":"node","rssKiB":194896},{"name":"codex","rssKiB":68848}],"webkitCandidateRssKiBByRole":{"GPU":20288,"WebContent":335952,"Networking":7792}},
+        {"phase":"closed","cycle":8,"desktopRssKiB":301200,"desktopTreeRssKiB":632720,"children":[{"name":"node","rssKiB":67760},{"name":"node","rssKiB":194912},{"name":"codex","rssKiB":68848}],"webkitCandidateRssKiBByRole":{"GPU":19904}},
+        {"phase":"closed-quiescent","cycle":8,"desktopRssKiB":284880,"desktopTreeRssKiB":616560,"children":[{"name":"node","rssKiB":67760},{"name":"node","rssKiB":195072},{"name":"codex","rssKiB":68848}],"webkitCandidateRssKiBByRole":{"GPU":19792}},
+        {"phase":"large-list","cycle":1,"desktopRssKiB":301760,"desktopTreeRssKiB":636528,"children":[{"name":"node","rssKiB":70016},{"name":"node","rssKiB":195904},{"name":"codex","rssKiB":68848}],"webkitCandidateRssKiBByRole":{"GPU":19792}},
+        {"phase":"large-list","cycle":2,"desktopRssKiB":326032,"desktopTreeRssKiB":664784,"children":[{"name":"node","rssKiB":71392},{"name":"node","rssKiB":198512},{"name":"codex","rssKiB":68848}],"webkitCandidateRssKiBByRole":{"GPU":19792}},
+        {"phase":"large-list","cycle":3,"desktopRssKiB":334928,"desktopTreeRssKiB":684128,"children":[{"name":"node","rssKiB":72624},{"name":"node","rssKiB":207712},{"name":"codex","rssKiB":68864}],"webkitCandidateRssKiBByRole":{"GPU":19792}}
+      ],
+      "list": [
+        {
+          "iteration": 1,
+          "actionWallMs": 334.6547500000015,
+          "creation": {
+            "frames": 1,
+            "p95Ms": 154.541916,
+            "maxMs": 154.541916,
+            "droppedFrames": 0
+          },
+          "scroll": {
+            "frames": 12,
+            "p95Ms": 16.742459,
+            "maxMs": 16.742459,
+            "droppedFrames": 0
+          },
+          "treeWorkingSetRssKiB": 636528,
+          "memory": {
+            "managedBytes": 57487656,
+            "workingSetBytes": 319012864,
+            "allocatedBytes": 141563144,
+            "elementCount": 4459,
+            "componentCount": 192,
+            "displayListBytes": 3808,
+            "textureBytes": 16384
+          }
+        },
+        {
+          "iteration": 2,
+          "actionWallMs": 731.9192919999987,
+          "creation": {
+            "frames": 1,
+            "p95Ms": 418.698125,
+            "maxMs": 418.698125,
+            "droppedFrames": 0
+          },
+          "scroll": {
+            "frames": 12,
+            "p95Ms": 17.039749999999998,
+            "maxMs": 17.039749999999998,
+            "droppedFrames": 0
+          },
+          "treeWorkingSetRssKiB": 664784,
+          "memory": {
+            "managedBytes": 64810960,
+            "workingSetBytes": 336478208,
+            "allocatedBytes": 175053536,
+            "elementCount": 4459,
+            "componentCount": 192,
+            "displayListBytes": 3808,
+            "textureBytes": 16384
+          }
+        },
+        {
+          "iteration": 3,
+          "actionWallMs": 440.62858400000187,
+          "creation": {
+            "frames": 1,
+            "p95Ms": 242.405375,
+            "maxMs": 242.405375,
+            "droppedFrames": 0
+          },
+          "scroll": {
+            "frames": 12,
+            "p95Ms": 8.069834,
+            "maxMs": 8.069834,
+            "droppedFrames": 0
+          },
+          "treeWorkingSetRssKiB": 684128,
+          "memory": {
+            "managedBytes": 54225920,
+            "workingSetBytes": 340393984,
+            "allocatedBytes": 207608448,
+            "elementCount": 4459,
+            "componentCount": 192,
+            "displayListBytes": 3808,
+            "textureBytes": 16384
+          }
+        }
+      ],
+      "outcome": "completed",
+      "elapsedSeconds": 26.617831833,
+      "webKitObservedPids": 17,
+      "webKitPidsGoneAfterExit": 17,
+      "initialMemory": {
+        "managedBytes": 23237016,
+        "workingSetBytes": 238895104,
+        "allocatedBytes": 45335632,
+        "elementCount": 291,
+        "componentCount": 192,
+        "displayListBytes": 2264,
+        "textureBytes": 16384
+      }
+    },
+    "windowedList": {
+      "arch": "arm64",
+      "platform": "darwin",
+      "os": "27.2.1",
+      "archiveSha256": "f95c1c685ef7e7da4c02750257cd98f1356872a0d9db346f6465c06451dec31e",
+      "rows": 2048,
+      "cycles": 8,
+      "bridgeSha256": "ae6b85080b4639f27d01e3222038e9234d4971cd273d8528aa2cdb982a5a70ad",
+      "desktopSha256": "22168cfa24c83841fa76ecc00858a990872afdba779f74f230e5934371ebfa31",
+      "referenceCommit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
+      "samples": [
+        {"phase":"idle-before-webview","desktopRssKiB":236032,"desktopTreeRssKiB":558960,"children":[{"name":"node","rssKiB":65280},{"name":"node","rssKiB":189920},{"name":"codex","rssKiB":67728}],"webkitCandidateRssKiBByRole":{}},
+        {"phase":"open","cycle":1,"desktopRssKiB":264064,"desktopTreeRssKiB":587776,"children":[{"name":"node","rssKiB":65712},{"name":"node","rssKiB":190064},{"name":"codex","rssKiB":67936}],"webkitCandidateRssKiBByRole":{"GPU":19936,"WebContent":330624,"Networking":7760}},
+        {"phase":"closed","cycle":1,"desktopRssKiB":271968,"desktopTreeRssKiB":595920,"children":[{"name":"node","rssKiB":65744},{"name":"node","rssKiB":190192},{"name":"codex","rssKiB":68016}],"webkitCandidateRssKiBByRole":{"GPU":19616}},
+        {"phase":"open","cycle":2,"desktopRssKiB":273792,"desktopTreeRssKiB":598096,"children":[{"name":"node","rssKiB":65824},{"name":"node","rssKiB":190432},{"name":"codex","rssKiB":68048}],"webkitCandidateRssKiBByRole":{"GPU":20400,"WebContent":286336,"Networking":7696}},
+        {"phase":"closed","cycle":2,"desktopRssKiB":276896,"desktopTreeRssKiB":601216,"children":[{"name":"node","rssKiB":65840},{"name":"node","rssKiB":190432},{"name":"codex","rssKiB":68048}],"webkitCandidateRssKiBByRole":{"GPU":19824}},
+        {"phase":"open","cycle":3,"desktopRssKiB":278384,"desktopTreeRssKiB":602848,"children":[{"name":"node","rssKiB":65904},{"name":"node","rssKiB":190512},{"name":"codex","rssKiB":68048}],"webkitCandidateRssKiBByRole":{"GPU":20432,"WebContent":255376,"Networking":7600}},
+        {"phase":"closed","cycle":3,"desktopRssKiB":279040,"desktopTreeRssKiB":603520,"children":[{"name":"node","rssKiB":65920},{"name":"node","rssKiB":190512},{"name":"codex","rssKiB":68048}],"webkitCandidateRssKiBByRole":{"GPU":19856}},
+        {"phase":"open","cycle":4,"desktopRssKiB":279472,"desktopTreeRssKiB":604336,"children":[{"name":"node","rssKiB":66208},{"name":"node","rssKiB":190608},{"name":"codex","rssKiB":68048}],"webkitCandidateRssKiBByRole":{"GPU":20368,"WebContent":300992,"Networking":7760}},
+        {"phase":"closed","cycle":4,"desktopRssKiB":280992,"desktopTreeRssKiB":605936,"children":[{"name":"node","rssKiB":66272},{"name":"node","rssKiB":190624},{"name":"codex","rssKiB":68048}],"webkitCandidateRssKiBByRole":{"GPU":19984}},
+        {"phase":"open","cycle":5,"desktopRssKiB":282288,"desktopTreeRssKiB":607568,"children":[{"name":"node","rssKiB":66544},{"name":"node","rssKiB":190688},{"name":"codex","rssKiB":68048}],"webkitCandidateRssKiBByRole":{"GPU":20400,"WebContent":326912,"Networking":7696}},
+        {"phase":"closed","cycle":5,"desktopRssKiB":282880,"desktopTreeRssKiB":608208,"children":[{"name":"node","rssKiB":66592},{"name":"node","rssKiB":190688},{"name":"codex","rssKiB":68048}],"webkitCandidateRssKiBByRole":{"GPU":20016}},
+        {"phase":"open","cycle":6,"desktopRssKiB":283280,"desktopTreeRssKiB":608960,"children":[{"name":"node","rssKiB":66832},{"name":"node","rssKiB":190784},{"name":"codex","rssKiB":68064}],"webkitCandidateRssKiBByRole":{"GPU":20400,"WebContent":350448,"Networking":7728}},
+        {"phase":"closed","cycle":6,"desktopRssKiB":283152,"desktopTreeRssKiB":609152,"children":[{"name":"node","rssKiB":67072},{"name":"node","rssKiB":190864},{"name":"codex","rssKiB":68064}],"webkitCandidateRssKiBByRole":{"GPU":20000}},
+        {"phase":"open","cycle":7,"desktopRssKiB":283472,"desktopTreeRssKiB":609792,"children":[{"name":"node","rssKiB":67312},{"name":"node","rssKiB":190944},{"name":"codex","rssKiB":68064}],"webkitCandidateRssKiBByRole":{"GPU":20384,"WebContent":341712,"Networking":7760}},
+        {"phase":"closed","cycle":7,"desktopRssKiB":284064,"desktopTreeRssKiB":610496,"children":[{"name":"node","rssKiB":67424},{"name":"node","rssKiB":190944},{"name":"codex","rssKiB":68064}],"webkitCandidateRssKiBByRole":{"GPU":20000}},
+        {"phase":"open","cycle":8,"desktopRssKiB":285248,"desktopTreeRssKiB":612336,"children":[{"name":"node","rssKiB":68000},{"name":"node","rssKiB":191008},{"name":"codex","rssKiB":68080}],"webkitCandidateRssKiBByRole":{"GPU":20384,"WebContent":352880,"Networking":7840}},
+        {"phase":"closed","cycle":8,"desktopRssKiB":287280,"desktopTreeRssKiB":614704,"children":[{"name":"node","rssKiB":68032},{"name":"node","rssKiB":191296},{"name":"codex","rssKiB":68096}],"webkitCandidateRssKiBByRole":{"GPU":20000}},
+        {"phase":"closed-quiescent","cycle":8,"desktopRssKiB":287968,"desktopTreeRssKiB":615392,"children":[{"name":"node","rssKiB":68032},{"name":"node","rssKiB":191296},{"name":"codex","rssKiB":68096}],"webkitCandidateRssKiBByRole":{"GPU":19888}},
+        {"phase":"large-list","cycle":1,"desktopRssKiB":290528,"desktopTreeRssKiB":621632,"children":[{"name":"node","rssKiB":70608},{"name":"node","rssKiB":192400},{"name":"codex","rssKiB":68096}],"webkitCandidateRssKiBByRole":{"GPU":19888}},
+        {"phase":"large-list","cycle":2,"desktopRssKiB":295760,"desktopTreeRssKiB":634112,"children":[{"name":"node","rssKiB":72656},{"name":"node","rssKiB":197600},{"name":"codex","rssKiB":68096}],"webkitCandidateRssKiBByRole":{"GPU":19888}},
+        {"phase":"large-list","cycle":3,"desktopRssKiB":292192,"desktopTreeRssKiB":638080,"children":[{"name":"node","rssKiB":74224},{"name":"node","rssKiB":203520},{"name":"codex","rssKiB":68144}],"webkitCandidateRssKiBByRole":{"GPU":19888}}
+      ],
+      "list": [
+        {
+          "iteration": 1,
+          "actionWallMs": 563.9551670000001,
+          "creation": {
+            "frames": 1,
+            "p95Ms": 6.864667,
+            "maxMs": 6.864667,
+            "droppedFrames": 0
+          },
+          "scroll": {
+            "frames": 12,
+            "p95Ms": 11.423041999999999,
+            "maxMs": 11.423041999999999,
+            "droppedFrames": 0
+          },
+          "treeWorkingSetRssKiB": 621632,
+          "memory": {
+            "managedBytes": 26912872,
+            "workingSetBytes": 301219840,
+            "allocatedBytes": 99173872,
+            "elementCount": 469,
+            "componentCount": 193,
+            "displayListBytes": 3584,
+            "textureBytes": 16384
+          }
+        },
+        {
+          "iteration": 2,
+          "actionWallMs": 410.0888750000013,
+          "creation": {
+            "frames": 1,
+            "p95Ms": 5.7706669999999995,
+            "maxMs": 5.7706669999999995,
+            "droppedFrames": 0
+          },
+          "scroll": {
+            "frames": 12,
+            "p95Ms": 12.953958,
+            "maxMs": 12.953958,
+            "droppedFrames": 0
+          },
+          "treeWorkingSetRssKiB": 634112,
+          "memory": {
+            "managedBytes": 37223176,
+            "workingSetBytes": 301531136,
+            "allocatedBytes": 114644136,
+            "elementCount": 469,
+            "componentCount": 193,
+            "displayListBytes": 3584,
+            "textureBytes": 16384
+          }
+        },
+        {
+          "iteration": 3,
+          "actionWallMs": 371.9467500000028,
+          "creation": {
+            "frames": 1,
+            "p95Ms": 4.275958,
+            "maxMs": 4.275958,
+            "droppedFrames": 0
+          },
+          "scroll": {
+            "frames": 12,
+            "p95Ms": 5.857708,
+            "maxMs": 5.857708,
+            "droppedFrames": 0
+          },
+          "treeWorkingSetRssKiB": 638080,
+          "memory": {
+            "managedBytes": 34745800,
+            "workingSetBytes": 300023808,
+            "allocatedBytes": 128882512,
+            "elementCount": 469,
+            "componentCount": 193,
+            "displayListBytes": 3556,
+            "textureBytes": 16384
+          }
+        }
+      ],
+      "windowedTailOpenCloseReopen": true,
+      "outcome": "completed",
+      "elapsedSeconds": 62.411415083,
+      "webKitObservedPids": 17,
+      "webKitPidsGoneAfterExit": 17,
+      "initialMemory": {
+        "managedBytes": 20559272,
+        "workingSetBytes": 241664000,
+        "allocatedBytes": 44253256,
+        "elementCount": 291,
+        "componentCount": 192,
+        "displayListBytes": 1352,
+        "textureBytes": 16384
+      }
+    }
+  }
+}

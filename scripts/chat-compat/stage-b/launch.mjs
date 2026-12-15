@@ -8,13 +8,15 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const [rootArg, dllArg, ...flags] = process.argv.slice(2);
-assert.ok(rootArg && dllArg && flags.every(x => x === '--agent' || x === '--fixture-controls'),
-  'Usage: node launch.mjs <prepared-root> <probe AwA Code.dll> [--agent] [--fixture-controls]');
+const [rootArg, desktopArg, ...flags] = process.argv.slice(2);
+assert.ok(rootArg && desktopArg && flags.every(x => x === '--agent' || x === '--fixture-controls'),
+  'Usage: node launch.mjs <prepared-root> <probe AwA Code.dll or AwA Code> [--agent] [--fixture-controls]');
 const lock = JSON.parse(await readFile(new URL('../codex.lock.json', import.meta.url), 'utf8'));
 // Preserve the launcher spelling (macOS /var can resolve to /private/var) for the probe profile check.
 const root = resolve(rootArg);
-const dll = await realpath(dllArg);
+const desktop = await realpath(desktopArg);
+const managed = desktop.endsWith('.dll');
+assert.ok(managed || (process.platform === 'darwin' && basename(desktop) === 'AwA Code'), 'Expected the Stage B desktop executable');
 assert.ok(basename(root).startsWith('awa-chat-stage-b-'));
 assert.equal(await readFile(join(root, 'isolated-chat-stage-b'), 'utf8'), lock.archive.sha256);
 const allowed = ['PATH', 'TMPDIR', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', '__CF_USER_TEXT_ENCODING'];
@@ -34,7 +36,9 @@ if (flags.includes('--agent')) {
 }
 const installedDotnet = join(homedir(), '.dotnet', 'dotnet');
 const dotnet = await access(installedDotnet).then(() => installedDotnet, () => 'dotnet');
-const child = spawn(dotnet, [dll, '--chat-stage-b-probe', root], { env, cwd: root, detached: true, stdio: 'inherit' });
+const args = ['--chat-stage-b-probe', root];
+if (managed) args.unshift(desktop);
+const child = spawn(managed ? dotnet : desktop, args, { env, cwd: root, detached: true, stdio: 'inherit' });
 console.log(`Isolated Sessions window PID: ${child.pid}`);
 const relay = () => signalGroup('SIGTERM');
 process.on('SIGINT', relay);

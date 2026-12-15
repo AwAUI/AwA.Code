@@ -19,25 +19,19 @@ public sealed partial class Workbench
     // Keep point identities stable across language previews, import updates and navigation.
     private static class FirstRunPalette
     {
-        internal static readonly Color DarkBase = Color.Parse("#0B1220");
-        internal static readonly Color LightBase = Color.Parse("#F3F7FC");
+        internal static readonly Color DarkBase = Color.Parse("#0D1116");
+        internal static readonly Color LightBase = Color.Parse("#F6F8FA");
 
         internal static readonly GradientMeshPoint[] Dark =
         [
-            new(Color.Parse("#182F65"), 0.89, 0.27, 0.49),
-            new(Color.Parse("#342765"), 0.73, 0.89, 0.38),
-            new(Color.Parse("#06526C"), 0.26, 0.91, 0.48),
-            new(Color.Parse("#08806D"), 0.05, 0.67, 0.32),
-            new(Color.Parse("#12233C"), 0.43, 0.32, 0.52),
+            new(Color.Parse("#0A2632"), 0.68, 0.62, 0.40),
+            new(Color.Parse("#0B3430"), 0.36, 0.42, 0.42),
         ];
 
         internal static readonly GradientMeshPoint[] Light =
         [
-            new(Color.Parse("#A1C3FA"), 0.89, 0.27, 0.49),
-            new(Color.Parse("#C4B6FA"), 0.73, 0.89, 0.38),
-            new(Color.Parse("#80D3EC"), 0.26, 0.91, 0.48),
-            new(Color.Parse("#74DFBF"), 0.05, 0.67, 0.32),
-            new(Color.Parse("#EAF3FF"), 0.43, 0.32, 0.52),
+            new(Color.Parse("#DAE8FE"), 0.68, 0.62, 0.40),
+            new(Color.Parse("#C8F4E7"), 0.36, 0.42, 0.42),
         ];
     }
 
@@ -55,9 +49,8 @@ public sealed partial class Workbench
                     Mode = GradientMeshMode.Background,
                     BaseColor = light ? FirstRunPalette.LightBase : FirstRunPalette.DarkBase,
                     Points = light ? FirstRunPalette.Light : FirstRunPalette.Dark,
-                    IsAnimated = animated,
-                    Speed = 0.75,
-                    Grain = 0.08,
+                    IsAnimated = false,
+                    Grain = 0,
                 },
                 new Div { Class = "wb-first-run-veil" },
                 new FirstRunParticles { Animated = animated, Light = light },
@@ -260,30 +253,23 @@ public sealed partial class Workbench
             Children =
             [
                 BuildFirstRunStep(FirstRunStep.Language, step, "onboarding.language"),
+                new Div { Class = "wb-first-run-connector" },
                 BuildFirstRunStep(FirstRunStep.Import, step, "onboarding.import"),
+                new Div { Class = "wb-first-run-connector" },
                 BuildFirstRunStep(FirstRunStep.Ready, step, "onboarding.ready"),
             ],
         };
         steps.Attributes["role"] = "group";
         steps.Attributes["aria-label"] = FirstRunText("onboarding.steps");
-        var brand = new Div
-        {
-            Class = "wb-first-run-brand",
-            Children =
-            [
-                AppBranding.LogoImageSource is { } logo ? new Image { Source = logo, Alt = "", Width = 42, Height = 42 } : null,
-                new Text("AwA.Code") { Class = "wb-first-run-wordmark" },
-            ],
-        };
         var rail = new Div
         {
             Class = "wb-first-run-rail",
-            Children = [brand, new Text(FirstRunText("onboarding.intro")) { Class = "wb-first-run-intro" }, steps],
+            Children = [BuildFirstRunBackdrop(), new Text("AwA.Code") { Class = "wb-first-run-wordmark" }, steps],
         };
         var screen = new Div
         {
             Class = "wb-first-run",
-            Children = [BuildFirstRunBackdrop(), new Div { Class = "wb-first-run-shell", Children = [rail, main] }],
+            Children = [new Div { Class = "wb-first-run-shell", Children = [rail, main] }],
         };
         screen.Attributes["data-slot"] = "first-run-welcome";
         screen.Attributes["role"] = "main";

@@ -249,6 +249,7 @@ internal sealed partial class ImagePreviewView : Component
     private static readonly HashSet<ImagePreviewView> MountedInstances = [with(ReferenceEqualityComparer.Instance)];
     private static long svgParseCountForTesting;
 
+    private readonly Workbench? owner;
     private ImagePreviewDescriptor descriptor;
     private ImagePreviewDescriptor? loadedDescriptor;
     private bool isDarkTheme;
@@ -267,7 +268,20 @@ internal sealed partial class ImagePreviewView : Component
     private int unmounted = 1;
     private bool needsReloadOnMount;
 
+    private string T(string key, params ReadOnlySpan<object?> args) => owner?.L(key, args) ?? key;
+
     public ImagePreviewView(
+        ImagePreviewDescriptor descriptor,
+        bool isDarkTheme,
+        Action? onOpenSvgSource = null,
+        Action? onRevealInOs = null,
+        Action? onOpenInSystem = null)
+        : this(null, descriptor, isDarkTheme, onOpenSvgSource, onRevealInOs, onOpenInSystem)
+    {
+    }
+
+    public ImagePreviewView(
+        Workbench? owner,
         ImagePreviewDescriptor descriptor,
         bool isDarkTheme,
         Action? onOpenSvgSource = null,
@@ -275,6 +289,7 @@ internal sealed partial class ImagePreviewView : Component
         Action? onOpenInSystem = null)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
+        this.owner = owner;
         this.descriptor = descriptor;
         this.isDarkTheme = isDarkTheme;
         this.onOpenSvgSource = onOpenSvgSource;
@@ -475,7 +490,7 @@ internal sealed partial class ImagePreviewView : Component
         StartAsyncLoadOnUi();
     }
 
-    private static ImagePreviewLoadResult ParseSvgTextSafe(string svgText)
+    private ImagePreviewLoadResult ParseSvgTextSafe(string svgText)
     {
         Interlocked.Increment(ref svgParseCountForTesting);
         try
@@ -485,11 +500,11 @@ internal sealed partial class ImagePreviewView : Component
         }
         catch (Exception ex)
         {
-            return new PreviewErrorPayload($"无法解析 SVG：{ex.Message}");
+            return new PreviewErrorPayload(T("image.svgParseFailed", ex.Message));
         }
     }
 
-    private static ImagePreviewLoadResult ParseSvgBytesSafe(byte[] bytes)
+    private ImagePreviewLoadResult ParseSvgBytesSafe(byte[] bytes)
     {
         Interlocked.Increment(ref svgParseCountForTesting);
         try
@@ -499,7 +514,7 @@ internal sealed partial class ImagePreviewView : Component
         }
         catch (Exception ex)
         {
-            return new PreviewErrorPayload($"无法解析 SVG：{ex.Message}");
+            return new PreviewErrorPayload(T("image.svgParseFailed", ex.Message));
         }
     }
 
@@ -526,7 +541,7 @@ internal sealed partial class ImagePreviewView : Component
             {
                 if (string.IsNullOrWhiteSpace(snapshot.FilePath) || !File.Exists(snapshot.FilePath))
                 {
-                    result = new PreviewErrorPayload("找不到图像文件。");
+                    result = new PreviewErrorPayload(T("image.notFound"));
                 }
                 else
                 {
@@ -534,7 +549,7 @@ internal sealed partial class ImagePreviewView : Component
                     if (info.Length > MaxPreviewFileBytes)
                     {
                         result = new PreviewErrorPayload(
-                            $"图像文件过大（{PreviewFormatting.FormatByteSize(info.Length)}），超过预览上限（64 MB）。");
+                            T("image.tooLarge", PreviewFormatting.FormatByteSize(info.Length)));
                     }
                     else
                     {
@@ -571,7 +586,7 @@ internal sealed partial class ImagePreviewView : Component
             {
                 decodedBitmap?.Dispose();
                 decodedBitmap = null;
-                result = new PreviewErrorPayload($"无法解码图像：{ex.Message}");
+                result = new PreviewErrorPayload(T("image.decodeFailed", ex.Message));
             }
 
             if (token.IsCancellationRequested ||
@@ -780,7 +795,7 @@ internal sealed partial class ImagePreviewView : Component
         var zoomOutBtn = BuildToolbarButton(
             slot: "image-preview-zoom-out",
             label: "−",
-            title: "缩小",
+            title: T("image.zoomOut"),
             icon: null,
             palette: palette,
             isActive: false,
@@ -791,7 +806,7 @@ internal sealed partial class ImagePreviewView : Component
         var zoomResetBtn = BuildToolbarButton(
             slot: "image-preview-zoom-label",
             label: zoomLabelText,
-            title: "重置缩放为 100%",
+            title: T("image.resetZoom"),
             icon: null,
             palette: palette,
             isActive: !isFit && Math.Abs(currentZoom - 1.0) < 0.005,
@@ -804,7 +819,7 @@ internal sealed partial class ImagePreviewView : Component
         var zoomInBtn = BuildToolbarButton(
             slot: "image-preview-zoom-in",
             label: "+",
-            title: "放大",
+            title: T("image.zoomIn"),
             icon: null,
             palette: palette,
             isActive: false,
@@ -814,8 +829,8 @@ internal sealed partial class ImagePreviewView : Component
 
         var fitBtn = BuildToolbarButton(
             slot: "image-preview-zoom-fit",
-            label: "适应窗口",
-            title: "缩放以适应窗口",
+            label: T("image.fitWindow"),
+            title: T("image.fitWindowTitle"),
             icon: ArcIcons.Maximize2,
             palette: palette,
             isActive: isFit,
@@ -827,8 +842,8 @@ internal sealed partial class ImagePreviewView : Component
         {
             leftChildren.Add(BuildToolbarButton(
                 slot: "image-preview-open-source",
-                label: "查看源码",
-                title: "在文本编辑器中查看 SVG 源码",
+                label: T("image.viewSource"),
+                title: T("image.viewSourceTitle"),
                 icon: ArcIcons.Code,
                 palette: palette,
                 isActive: false,
@@ -840,8 +855,8 @@ internal sealed partial class ImagePreviewView : Component
         {
             leftChildren.Add(BuildToolbarButton(
                 slot: "image-preview-reveal",
-                label: "在文件夹中显示",
-                title: "在系统文件管理器中显示",
+                label: T("image.reveal"),
+                title: T("image.revealTitle"),
                 icon: ArcIcons.FolderOpen,
                 palette: palette,
                 isActive: false,
@@ -853,8 +868,8 @@ internal sealed partial class ImagePreviewView : Component
         {
             leftChildren.Add(BuildToolbarButton(
                 slot: "image-preview-open-system",
-                label: "在系统中打开",
-                title: "使用系统默认程序打开",
+                label: T("image.openSystem"),
+                title: T("image.openSystemTitle"),
                 icon: ArcIcons.ExternalLink,
                 palette: palette,
                 isActive: false,
@@ -891,11 +906,11 @@ internal sealed partial class ImagePreviewView : Component
     {
         Node stageContent = state switch
         {
-            ImagePreviewLoadingState => BuildStatusPlaceholder(palette, ArcIcons.LoaderCircle, "正在加载图像预览…", isError: false),
+            ImagePreviewLoadingState => BuildStatusPlaceholder(palette, ArcIcons.LoaderCircle, T("image.loading"), isError: false),
             PreviewErrorPayload err => BuildStatusPlaceholder(palette, ArcIcons.TriangleAlert, err.Message, isError: true),
             RasterPreviewPayload raster => BuildRasterStage(palette, raster, currentZoom, isFit),
             SvgPreviewPayload svg => BuildSvgStage(palette, svg, currentZoom, isFit),
-            null => BuildStatusPlaceholder(palette, ArcIcons.TriangleAlert, "图像预览不可用。", isError: true),
+            null => BuildStatusPlaceholder(palette, ArcIcons.TriangleAlert, T("image.unavailable"), isError: true),
         };
 
         var canvas = new Div
@@ -1057,18 +1072,32 @@ internal sealed partial class ImagePreviewView : Component
 /// </summary>
 internal sealed partial class BinaryFilePlaceholderView : Component
 {
+    private readonly Workbench? owner;
     private BinaryPlaceholderDescriptor descriptor;
     private bool isDarkTheme;
     private Action? onOpenInSystem;
     private Action? onRevealInOs;
+
+    private string T(string key, params ReadOnlySpan<object?> args) => owner?.L(key, args) ?? key;
 
     public BinaryFilePlaceholderView(
         BinaryPlaceholderDescriptor descriptor,
         bool isDarkTheme,
         Action? onOpenInSystem = null,
         Action? onRevealInOs = null)
+        : this(null, descriptor, isDarkTheme, onOpenInSystem, onRevealInOs)
+    {
+    }
+
+    public BinaryFilePlaceholderView(
+        Workbench? owner,
+        BinaryPlaceholderDescriptor descriptor,
+        bool isDarkTheme,
+        Action? onOpenInSystem = null,
+        Action? onRevealInOs = null)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
+        this.owner = owner;
         this.descriptor = descriptor;
         this.isDarkTheme = isDarkTheme;
         this.onOpenInSystem = onOpenInSystem;
@@ -1144,7 +1173,7 @@ internal sealed partial class BinaryFilePlaceholderView : Component
         metaNode.Attributes["data-slot"] = "binary-file-meta";
 
         var reasonText = string.IsNullOrWhiteSpace(descriptor.Reason)
-            ? "该文件为二进制文件或使用了不受支持的文本编码，因此未在编辑器中显示。"
+            ? T("image.binaryUnsupported")
             : descriptor.Reason;
         var reasonNode = new Text(reasonText)
         {
@@ -1159,14 +1188,14 @@ internal sealed partial class BinaryFilePlaceholderView : Component
             [
                 BuildActionButton(
                     slot: "binary-file-open-system",
-                    label: "在系统中打开",
+                    label: T("image.openSystem"),
                     icon: ArcIcons.ExternalLink,
                     palette: palette,
                     isPrimary: true,
                     onClick: onOpenInSystem is not null ? InvokeOpenInSystemOnUi : null),
                 BuildActionButton(
                     slot: "binary-file-reveal",
-                    label: "在文件夹中显示",
+                    label: T("image.reveal"),
                     icon: ArcIcons.FolderOpen,
                     palette: palette,
                     isPrimary: false,

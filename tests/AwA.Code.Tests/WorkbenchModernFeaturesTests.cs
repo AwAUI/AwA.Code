@@ -313,6 +313,54 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
         });
 
     [Fact]
+    public Task RemainingWorkbenchChrome_UsesEnglishInEnglishMode() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (profileDir, wsDir) = CreateWorkspace("remaining-english-chrome");
+            var sampleFile = WriteFile(wsDir, "Sample.cs", "class Sample { }\n");
+            using var host = new ArcTestHost(1360, 840);
+            var shell = CreateWorkbench(profileDir, wsDir, initialPath: sampleFile, displayLocale: "en");
+            host.Mount(shell);
+            await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null);
+            await ui.DrainUiAsync(host, shell);
+
+            shell.OpenCommandPaletteOnUi();
+            await ui.DrainUiAsync(host, shell);
+            var quickOpen = Assert.Single(host.FindAllBySlot("quickopen-overlay"));
+            Assert.Equal("Search commands or command IDs", Assert.Single(host.FindAllBySlot("quickopen-input")).GetAttribute("placeholder"));
+            Assert.DoesNotContain("搜索命令", CollectText(quickOpen), StringComparison.Ordinal);
+            host.KeyDown(host.Focused, PhysicalKey.Escape);
+            await ui.DrainUiAsync(host, shell);
+
+            shell.ShowNotificationOnUi(NotificationSeverity.Info, "Localization regression", source: "Tests");
+            shell.ToggleNotificationDrawerOnUi();
+            await ui.DrainUiAsync(host, shell);
+            var drawer = Assert.Single(host.FindAllBySlot("notification-drawer"));
+            Assert.Contains("Clear All", CollectText(drawer), StringComparison.Ordinal);
+            Assert.DoesNotContain("全部清除", CollectText(drawer), StringComparison.Ordinal);
+
+            shell.OpenProblemsPanel();
+            await ui.DrainUiAsync(host, shell);
+            var problemsText = CollectText(Assert.Single(host.FindAllBySlot("problems-panel")));
+            Assert.Contains("Filter problems", problemsText, StringComparison.Ordinal);
+            Assert.Contains("No problems", problemsText, StringComparison.Ordinal);
+            Assert.DoesNotContain("筛选问题", problemsText, StringComparison.Ordinal);
+
+            shell.OpenKeybindingsEditorTabOnUi();
+            await ui.DrainUiAsync(host, shell);
+            var keybindingsText = CollectText(Assert.Single(host.FindAllBySlot("keybindings-editor")));
+            Assert.Contains("Command", keybindingsText, StringComparison.Ordinal);
+            Assert.Contains("Keybinding", keybindingsText, StringComparison.Ordinal);
+            Assert.DoesNotContain("键绑定", keybindingsText, StringComparison.Ordinal);
+
+            shell.OpenTerminalPanel();
+            await ui.DrainUiAsync(host, shell);
+            var terminalText = CollectText(Assert.Single(host.FindAllBySlot("terminal-panel")));
+            Assert.Contains("New Terminal", terminalText, StringComparison.Ordinal);
+            Assert.DoesNotContain("新建终端", terminalText, StringComparison.Ordinal);
+        });
+
+    [Fact]
     public Task SettingsOpenModes_CommandShortcutModalPopOutEditorTab_AndCliOverlayViews_WorkCleanly() =>
         RunOnSingleUiThreadAsync(async ui =>
         {

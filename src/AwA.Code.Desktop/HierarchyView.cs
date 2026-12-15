@@ -109,7 +109,7 @@ internal sealed class HierarchyView(Workbench owner) : Component
         var modeIcon = Workbench.Glyph(modeIconDoc, 14);
         modeIcon.Style = $"width:14px;height:14px;flex-shrink:0;pointer-events:none;color:{palette.Accent};";
 
-        var titleText = isCall ? "调用层次结构" : "类型层次结构";
+        var titleText = isCall ? owner.L("hierarchy.callTitle") : owner.L("hierarchy.typeTitle");
         var titleCluster = new Div
         {
             Style = "display:flex;flex-direction:row;align-items:center;gap:5px;min-width:0;flex:1;",
@@ -127,14 +127,14 @@ internal sealed class HierarchyView(Workbench owner) : Component
 
         var refreshIcon = Workbench.Glyph(isLoading ? ArcIcons.LoaderCircle : ArcIcons.RefreshCw, 13);
         var refreshBtn = Workbench.ActionButton(
-            "刷新层次结构",
+            owner.L("hierarchy.refresh"),
             "wb-tool wb-hierarchy-action",
             owner.TriggerRefreshHierarchyFromUi,
             refreshIcon);
         refreshBtn.Attributes["data-slot"] = "hierarchy-refresh-btn";
 
         var closeBtn = Workbench.ActionButton(
-            "关闭层次结构",
+            owner.L("hierarchy.close"),
             "wb-tool wb-hierarchy-action",
             owner.CloseHierarchyViewOnUi,
             Workbench.Glyph(ArcIcons.X, 13));
@@ -146,8 +146,8 @@ internal sealed class HierarchyView(Workbench owner) : Component
             Children =
             [
                 with(capacity: 2),
-                new Tooltip { Key = "hierarchy-tip-refresh", Content = "刷新", Side = Side.Bottom, Children = [refreshBtn] },
-                new Tooltip { Key = "hierarchy-tip-close", Content = "关闭", Side = Side.Bottom, Children = [closeBtn] },
+                new Tooltip { Key = "hierarchy-tip-refresh", Content = owner.L("hierarchy.refreshShort"), Side = Side.Bottom, Children = [refreshBtn] },
+                new Tooltip { Key = "hierarchy-tip-close", Content = owner.L("hierarchy.closeShort"), Side = Side.Bottom, Children = [closeBtn] },
             ],
         };
 
@@ -159,8 +159,8 @@ internal sealed class HierarchyView(Workbench owner) : Component
 
         var primaryDir = isCall ? HierarchyDirection.Incoming : HierarchyDirection.Supertypes;
         var secondaryDir = isCall ? HierarchyDirection.Outgoing : HierarchyDirection.Subtypes;
-        var primaryLabel = isCall ? "传入调用" : "超类型";
-        var secondaryLabel = isCall ? "传出调用" : "子类型";
+        var primaryLabel = isCall ? owner.L("hierarchy.incoming") : owner.L("hierarchy.supertypes");
+        var secondaryLabel = isCall ? owner.L("hierarchy.outgoing") : owner.L("hierarchy.subtypes");
 
         var dirRow = new Div
         {
@@ -197,7 +197,7 @@ internal sealed class HierarchyView(Workbench owner) : Component
             : (palette.IsHighContrast ? palette.BorderColor : "transparent");
 
         var btn = Workbench.ActionButton(
-            $"切换方向：{label}",
+            owner.L("hierarchy.switchDirection", label),
             isActive ? "wb-hierarchy-dir-btn wb-hierarchy-dir-active" : "wb-hierarchy-dir-btn",
             () => owner.TriggerSwitchHierarchyDirectionFromUi(targetDirection),
             new Text(label));
@@ -245,7 +245,7 @@ internal sealed class HierarchyView(Workbench owner) : Component
                 [
                     with(capacity: 2),
                     emptyIcon,
-                    new Text("在编辑器中将光标放在函数或类型上，按 Shift+Alt+H 查看调用层次结构，或执行“显示类型层次结构”。")
+                    new Text(owner.L("hierarchy.empty"))
                     {
                         Style = "font-size:12px;line-height:1.5;",
                     },
@@ -288,7 +288,7 @@ internal sealed class HierarchyView(Workbench owner) : Component
         };
         tree.Attributes["data-slot"] = "hierarchy-tree";
         tree.Attributes["role"] = "tree";
-        tree.Attributes["aria-label"] = kind == HierarchyKind.CallHierarchy ? "调用层次结构树" : "类型层次结构树";
+        tree.Attributes["aria-label"] = kind == HierarchyKind.CallHierarchy ? owner.L("hierarchy.callTreeAria") : owner.L("hierarchy.typeTreeAria");
         return tree;
     }
 
@@ -343,10 +343,10 @@ internal sealed class HierarchyView(Workbench owner) : Component
         {
             var noResultsMsg = (kind, direction) switch
             {
-                (HierarchyKind.CallHierarchy, HierarchyDirection.Incoming) => "未找到传入调用。",
-                (HierarchyKind.CallHierarchy, HierarchyDirection.Outgoing) => "未找到工作区内的传出调用。",
-                (HierarchyKind.TypeHierarchy, HierarchyDirection.Supertypes) => "未找到超类型。",
-                _ => "未找到子类型。",
+                (HierarchyKind.CallHierarchy, HierarchyDirection.Incoming) => owner.L("hierarchy.noIncoming"),
+                (HierarchyKind.CallHierarchy, HierarchyDirection.Outgoing) => owner.L("hierarchy.noOutgoing"),
+                (HierarchyKind.TypeHierarchy, HierarchyDirection.Supertypes) => owner.L("hierarchy.noSupertypes"),
+                _ => owner.L("hierarchy.noSubtypes"),
             };
 
             var emptyHint = new Div
@@ -439,7 +439,7 @@ internal sealed class HierarchyView(Workbench owner) : Component
                 Children = [with(capacity: 1), chevron],
             };
             toggleBtn.Attributes["type"] = "button";
-            toggleBtn.Attributes["aria-label"] = isExpanded ? $"折叠 {item.Name}" : $"展开 {item.Name}";
+            toggleBtn.Attributes["aria-label"] = isExpanded ? owner.L("hierarchy.collapse", item.Name) : owner.L("hierarchy.expand", item.Name);
             toggleBtn.Attributes["data-slot"] = "hierarchy-node-toggle";
             leadingToggle = toggleBtn;
         }
@@ -480,7 +480,7 @@ internal sealed class HierarchyView(Workbench owner) : Component
 
         if (isCycleLeaf)
         {
-            var cycleBadge = new Text("循环")
+            var cycleBadge = new Text(owner.L("hierarchy.cycle"))
             {
                 Style = $"font-size:10px;line-height:15px;padding:0 5px;border-radius:4px;background:{palette.CycleBadgeBg};color:{palette.CycleBadgeFg};flex-shrink:0;white-space:nowrap;",
             };
@@ -489,7 +489,7 @@ internal sealed class HierarchyView(Workbench owner) : Component
         }
         else if (kind == HierarchyKind.CallHierarchy && edge is { CallSites.Count: > 0 })
         {
-            var pillText = string.Create(CultureInfo.InvariantCulture, $"{edge.CallSites.Count} 处调用");
+            var pillText = owner.L("hierarchy.callSites", edge.CallSites.Count);
             var pill = new Text(pillText)
             {
                 Style = $"font-size:10px;line-height:15px;padding:0 5px;border-radius:4px;background:{palette.PillBg};color:{palette.MutedForeground};font-variant-numeric:tabular-nums;flex-shrink:0;white-space:nowrap;",
@@ -538,7 +538,7 @@ internal sealed class HierarchyView(Workbench owner) : Component
 
         var displayLine = navigationCallSite?.LineNumber ?? item.LineNumber;
         row.Attributes["title"] = string.IsNullOrWhiteSpace(item.FilePath)
-            ? $"{item.Name} ({item.Detail ?? "外部类型"})"
+            ? owner.L("hierarchy.externalWithName", item.Name)
             : string.Create(CultureInfo.InvariantCulture, $"{item.Name} — {item.FilePath}:{displayLine}");
 
         return row;
@@ -547,7 +547,7 @@ internal sealed class HierarchyView(Workbench owner) : Component
     private string BuildRowDetailLabel(HierarchyItem item, HierarchyLocation? callSite)
     {
         if (string.IsNullOrWhiteSpace(item.FilePath))
-            return string.IsNullOrWhiteSpace(item.Detail) ? "外部类型" : item.Detail!;
+            return string.IsNullOrWhiteSpace(item.Detail) ? owner.L("hierarchy.external") : item.Detail!;
 
         var relPath = owner.FormatHierarchyRelativePathOnUi(item.FilePath);
         int displayLine = callSite?.LineNumber ?? item.LineNumber;

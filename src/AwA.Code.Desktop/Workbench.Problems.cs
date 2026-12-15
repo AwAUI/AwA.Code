@@ -29,13 +29,13 @@ public sealed partial class Workbench
     internal const double MinBottomPanelHeight = 110;
     internal const double MaxBottomPanelHeight = 560;
 
-    private static readonly BottomPanelTabDescriptor[] defaultBottomPanelTabs =
+    internal IReadOnlyList<BottomPanelTabDescriptor> BottomPanelTabs =>
     [
-        new BottomPanelTabDescriptor(ProblemsBottomPanelTabId, "问题", "问题面板"),
-        new BottomPanelTabDescriptor(OutputBottomPanelTabId, "输出", "输出面板"),
-        new BottomPanelTabDescriptor(DebugConsoleBottomPanelTabId, "调试控制台", "调试控制台面板"),
-        new BottomPanelTabDescriptor(ReferencesBottomPanelTabId, "引用", "引用面板"),
-        new BottomPanelTabDescriptor(TerminalBottomPanelTabId, "终端", "终端面板"),
+        new BottomPanelTabDescriptor(ProblemsBottomPanelTabId, L("panel.problems"), L("panel.problemsPanel")),
+        new BottomPanelTabDescriptor(OutputBottomPanelTabId, L("panel.output"), L("panel.outputPanel")),
+        new BottomPanelTabDescriptor(DebugConsoleBottomPanelTabId, L("panel.debugConsole"), L("panel.debugConsolePanel")),
+        new BottomPanelTabDescriptor(ReferencesBottomPanelTabId, L("panel.references"), L("panel.referencesPanel")),
+        new BottomPanelTabDescriptor(TerminalBottomPanelTabId, L("panel.terminal"), L("panel.terminalPanel")),
     ];
 
     internal static readonly SvgDocument PanelBottomIcon = SvgDocument.Parse(
@@ -89,7 +89,6 @@ public sealed partial class Workbench
     private int problemsPanelDetached;
     private int diagnosticUiSyncScheduled;
 
-    internal IReadOnlyList<BottomPanelTabDescriptor> BottomPanelTabs => defaultBottomPanelTabs;
     internal State<string> ActiveBottomPanelTabState => activeBottomPanelTab;
     internal State<double> BottomPanelHeightState => bottomPanelHeight;
     internal State<bool> BottomPanelMaximizedState => bottomPanelMaximized;
@@ -462,8 +461,8 @@ public sealed partial class Workbench
 
         ShowNotificationOnUi(
             NotificationSeverity.Info,
-            "已复制问题消息",
-            source: "问题");
+            L("problems.copied"),
+            source: L("panel.problems"));
         return formatted;
     }
 

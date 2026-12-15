@@ -49,6 +49,13 @@ public sealed class Wave28DesktopPerfAndMemoryTests : IDisposable
         RunOnSingleUiThreadAsync(async ui =>
         {
             var (_, wsDir) = CreateWorkspace("img-preview");
+            var previewOwner = new Workbench(new WorkbenchOptions
+            {
+                InitialPath = wsDir,
+                ProfileDirectory = Path.Combine(tempRoot.FullName, "image-preview-profile"),
+                DisableExtensionHost = true,
+                DisableConfigurationWatching = true,
+            });
             const string svgXml = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\"><rect width=\"32\" height=\"32\" fill=\"#0078d4\"/></svg>";
             var svgPath = WriteFile(wsDir, "icon.svg", svgXml);
             var pngPath = Path.Combine(wsDir, "pixel.png");
@@ -68,12 +75,14 @@ public sealed class Wave28DesktopPerfAndMemoryTests : IDisposable
 
             // Constructor MUST perform 0 SVG parses!
             var view1 = new ImagePreviewView(
+                previewOwner,
                 svgDesc,
                 isDarkTheme: true,
                 onOpenSvgSource: () => actionCallsA++,
                 onRevealInOs: () => actionCallsA++,
                 onOpenInSystem: () => actionCallsA++);
             var view2 = new ImagePreviewView(
+                previewOwner,
                 svgDesc,
                 isDarkTheme: true,
                 onOpenSvgSource: () => actionCallsB++,
@@ -88,8 +97,8 @@ public sealed class Wave28DesktopPerfAndMemoryTests : IDisposable
 
             // BinaryFilePlaceholderView PropsEqual MUST also ignore delegate identity!
             var binDesc = new BinaryPlaceholderDescriptor(pngPath, "pixel.png", MinimalPngBytes.Length, "binary");
-            var bin1 = new BinaryFilePlaceholderView(binDesc, isDarkTheme: true, onOpenInSystem: () => actionCallsA++, onRevealInOs: () => actionCallsA++);
-            var bin2 = new BinaryFilePlaceholderView(binDesc, isDarkTheme: true, onOpenInSystem: () => actionCallsB++, onRevealInOs: () => actionCallsB++);
+            var bin1 = new BinaryFilePlaceholderView(previewOwner, binDesc, isDarkTheme: true, onOpenInSystem: () => actionCallsA++, onRevealInOs: () => actionCallsA++);
+            var bin2 = new BinaryFilePlaceholderView(previewOwner, binDesc, isDarkTheme: true, onOpenInSystem: () => actionCallsB++, onRevealInOs: () => actionCallsB++);
             Assert.True(bin1.CheckPropsEqualForTesting(bin2));
 
             // Mounting SVG parses lazily ONCE.
@@ -112,7 +121,7 @@ public sealed class Wave28DesktopPerfAndMemoryTests : IDisposable
                 FormatLabel: "PNG",
                 IsSvg: false,
                 SvgSourceText: null);
-            var pngView = new ImagePreviewView(pngDesc, isDarkTheme: true);
+            var pngView = new ImagePreviewView(previewOwner, pngDesc, isDarkTheme: true);
 
             using (var pngHost = new ArcTestHost(800, 600))
             {

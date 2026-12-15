@@ -12,13 +12,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFileCallback);
-const [rootArg, dllArg, outArg, rowsText = '2048', cyclesText = '8', verify] = process.argv.slice(2);
-assert.ok(rootArg && dllArg && outArg && (!verify || verify === '--verify-windowed'), 'Usage: node benchmark.mjs <prepared-root> <probe AwA Code.dll> <new-report.json> [rows] [cycles] [--verify-windowed]');
+const [rootArg, desktopArg, outArg, rowsText = '2048', cyclesText = '8', ...flags] = process.argv.slice(2);
+assert.ok(rootArg && desktopArg && outArg && flags.every(flag => ['--verify-windowed', '--desktop-memory'].includes(flag)),
+  'Usage: node benchmark.mjs <prepared-root> <probe desktop> <new-report.json> [rows] [cycles] [--verify-windowed] [--desktop-memory]');
+const verify = flags.includes('--verify-windowed');
+const profileMemory = flags.includes('--desktop-memory');
 const root = resolve(rootArg);
-const dll = resolve(dllArg);
+const desktop = resolve(desktopArg);
 const rows = Number(rowsText);
 const cycles = Number(cyclesText);
-assert.ok(Number.isInteger(rows) && rows >= 100 && rows <= 3000 && Number.isInteger(cycles) && cycles >= 2 && cycles <= 24);
+assert.ok(Number.isInteger(rows) && rows >= 100 && rows <= 3000 && Number.isInteger(cycles) && cycles >= 2 && cycles <= 64);
 assert.ok(process.platform === 'darwin' && process.arch === 'arm64' && basename(root).startsWith('awa-chat-stage-b-'));
 const lock = JSON.parse(await readFile(new URL('../codex.lock.json', import.meta.url), 'utf8'));
 const archiveSha256 = (await readFile(join(root, 'isolated-chat-stage-b'), 'utf8')).trim();
@@ -27,13 +30,13 @@ const prior = await processes();
 const webkitBefore = new Set(prior.filter(isWebKit).map(x => x.pid));
 const manifest = JSON.parse(await readFile(join(root, 'bundle', 'manifest.json'), 'utf8'));
 const report = { arch: process.arch, platform: process.platform, os: (await exec('/usr/bin/sw_vers', ['-productVersion'])).stdout.trim(), archiveSha256, rows, cycles,
-  bridgeSha256: await sha256(join(root, 'bundle', 'bridge.mjs')), desktopSha256: await sha256(dll),
+  bridgeSha256: await sha256(join(root, 'bundle', 'bridge.mjs')), desktopSha256: await sha256(desktop),
   referenceCommit: manifest.source.commit, samples: [], list: [] };
 assert.equal(manifest.experimentalProbe, 'chat-stage-b');
 assert.equal(manifest.source.commit, lock.reference.commit);
 const marker = join(root, 'extensions', 'fixture', 'benchmark-rows');
 await writeFile(marker, String(rows), { flag: 'wx' });
-const child = spawn(process.execPath, [fileURLToPath(new URL('./launch.mjs', import.meta.url)), root, dll, '--agent', '--fixture-controls'],
+const child = spawn(process.execPath, [fileURLToPath(new URL('./launch.mjs', import.meta.url)), root, desktop, '--agent', '--fixture-controls'],
   { stdio: ['ignore', 'pipe', 'pipe'] });
 const closed = once(child, 'close');
 let appPid;
@@ -62,6 +65,8 @@ try {
   const newSession = '[aria-label="New session"]';
   const codexClose = '[aria-label="关闭 Codex"]';
   await until(() => present(test), 45_000, 'probe catalog');
+  // Let the normal five-second post-startup trim run before measuring the idle floor.
+  if (profileMemory) await delay(6500);
   const initial = await cli(['metrics', '--session', session]);
   report.initialMetrics = initial.metrics;
   await sample('idle-before-webview');
@@ -77,6 +82,10 @@ try {
   }
   await delay(4000);
   await sample('closed-quiescent', cycles);
+  if (profileMemory) {
+    await delay(26000);
+    await sample('closed-30s', cycles);
+  }
   await replay([{ op: 'click', target: test }]);
   const tree = '.wb-secondary-view-sessions .wb-tree';
   for (let i = 1; i <= 3; i++) {
@@ -183,6 +192,17 @@ async function sample(phase, cycle) {
   const sample = { phase, cycle, desktopRssKiB: tree.find(p => p.pid === appPid)?.rssKiB ?? null,
     desktopTreeRssKiB: tree.reduce((sum, p) => sum + p.rssKiB, 0), children: tree.filter(p => p.pid !== appPid).map(({ name, rssKiB }) => ({ name, rssKiB })),
     webkitCandidates: all.filter(p => isWebKit(p) && !webkitBefore.has(p.pid) && !descendants.has(p.pid)).map(({ pid, name, rssKiB }) => ({ pid, name, rssKiB })) };
+  if (profileMemory && phase !== 'large-list' && (phase !== 'open' || cycle === 1)) {
+    assert.ok(sample.desktopRssKiB, 'Desktop no longer running');
+    sample.desktopMemory = (await cli(['metrics', '--session', session])).metrics.memory;
+    if (phase !== 'closed' || cycle === cycles || (cycle & (cycle - 1)) === 0) {
+      // Query our desktop PID only. Do not persist vmmap output (paths, addresses, module names).
+      const { stdout } = await exec('/usr/bin/vmmap', ['-summary', String(appPid)], { timeout: 8000 });
+      const match = /^Physical footprint:\s*([\d.]+)([KMGT])\b/m.exec(stdout);
+      assert.ok(match, 'vmmap did not return a physical footprint for the Stage B desktop');
+      sample.desktopFootprintKiB = Math.round(Number(match[1]) * 1024 ** 'KMGT'.indexOf(match[2]));
+    }
+  }
   report.samples.push(sample);
   return sample;
 }

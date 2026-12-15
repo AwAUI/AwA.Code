@@ -63,7 +63,7 @@ internal static partial class ExtensionDetailEditorView
             ?? detail?.DisplayName
             ?? summary?.DisplayName
             ?? installed?.Name
-            ?? (string.IsNullOrWhiteSpace(targetId) ? "扩展详情" : targetId);
+            ?? (string.IsNullOrWhiteSpace(targetId) ? owner.L("extensionDetail.detailsFallback") : targetId);
 
         // ---- 1. Editor Tab Strip (code tabs + active "扩展: <Name>" tab) ----
         var tabStrip = BuildTabStrip(owner, displayName, targetId);
@@ -117,7 +117,7 @@ internal static partial class ExtensionDetailEditorView
             });
         }
 
-        var tabTitle = $"扩展: {displayName}";
+        var tabTitle = owner.L("extensionDetail.title", displayName);
         var tabLabel = Workbench.ActionButton(
             tabTitle,
             "wb-tab-name",
@@ -126,7 +126,7 @@ internal static partial class ExtensionDetailEditorView
             new Text(tabTitle) { Class = "wb-truncate" });
 
         var closeBtn = Workbench.ActionButton(
-            "关闭扩展详情标签页",
+            owner.L("extensionDetail.closeTab"),
             "wb-close",
             owner.CloseExtensionDetailTabOnUi,
             Workbench.Glyph(ArcIcons.X, 14));
@@ -218,9 +218,9 @@ internal static partial class ExtensionDetailEditorView
         // ---- Left Content Column (Details / Features / Changelog) ----
         var mainContent = activeSubTab switch
         {
-            ExtensionDetailSubTab.Features => BuildFeaturesTab(installed, detail, localMeta),
+            ExtensionDetailSubTab.Features => BuildFeaturesTab(owner, installed, detail, localMeta),
             ExtensionDetailSubTab.Changelog => BuildChangelogTab(owner, ns, name, detail, remoteChangelog ?? localMeta?.ChangelogMarkdown, detailLoading),
-            _ => BuildDetailsTab(remoteReadme ?? localMeta?.ReadmeMarkdown, description, detailLoading, installed),
+            _ => BuildDetailsTab(owner, remoteReadme ?? localMeta?.ReadmeMarkdown, description, detailLoading, installed),
         };
 
         // ---- Right Metadata Rail ----
@@ -287,9 +287,9 @@ internal static partial class ExtensionDetailEditorView
         if (!string.IsNullOrWhiteSpace(version))
             titleChildren.Add(new Text($"v{version}") { Class = "wb-ext-detail-ver-pill" });
         if (preRelease)
-            titleChildren.Add(new Text("预发布") { Class = "wb-ext-badge wb-ext-badge-warn" });
+            titleChildren.Add(new Text(owner.L("extensionDetail.prerelease")) { Class = "wb-ext-badge wb-ext-badge-warn" });
         if (deprecated)
-            titleChildren.Add(new Text("已弃用") { Class = "wb-ext-badge wb-ext-badge-err" });
+            titleChildren.Add(new Text(owner.L("extensionDetail.deprecated")) { Class = "wb-ext-badge wb-ext-badge-err" });
 
         // Meta line: Publisher + Verified + | + Downloads + | + 5 Stars
         var metaChildren = new NodeList();
@@ -376,10 +376,10 @@ internal static partial class ExtensionDetailEditorView
             {
                 var capturedExt = installed;
                 var trustBtn = Workbench.ActionButton(
-                    installed.IsLanguagePack ? owner.L("languagePack.enableNamed", installed.ExtensionId) : $"信任并启用 {installed.ExtensionId}",
+                    installed.IsLanguagePack ? owner.L("languagePack.enableNamed", installed.ExtensionId) : owner.L("extensions.trustEnableNamed", installed.ExtensionId),
                     "wb-ext-detail-btn wb-ext-detail-btn-primary",
                     () => owner.RequestEnableInstalledExtensionOnUi(capturedExt),
-                    new Text(installed.IsLanguagePack ? owner.L("languagePack.enable") : installed.IsEnabled ? "信任并启用" : "启用"));
+                    new Text(installed.IsLanguagePack ? owner.L("languagePack.enable") : installed.IsEnabled ? owner.L("extensionDetail.trustEnable") : owner.L("extensions.enable")));
                 trustBtn.Attributes["data-slot"] = installed.IsLanguagePack ? "enable-language-pack" : "ext-detail-action-trust";
                 actionButtons.Add(trustBtn);
             }
@@ -387,10 +387,10 @@ internal static partial class ExtensionDetailEditorView
             {
                 var capturedId = installed.ExtensionId;
                 var disableBtn = Workbench.ActionButton(
-                    $"禁用 {capturedId}",
+                    owner.L("extensions.disableNamed", capturedId),
                     "wb-ext-detail-btn",
                     () => owner.TriggerDisableInstalledExtensionFromUi(capturedId),
-                    new Text("禁用"));
+                    new Text(owner.L("extensionDetail.disable")));
                 disableBtn.Attributes["data-slot"] = "ext-detail-action-disable";
                 actionButtons.Add(disableBtn);
             }
@@ -399,10 +399,10 @@ internal static partial class ExtensionDetailEditorView
             {
                 var updId = unifiedUpdate.ExtensionId;
                 var updBtn = Workbench.ActionButton(
-                    $"更新至 v{unifiedUpdate.AvailableVersion}",
+                    owner.L("extensionDetail.updateTo", unifiedUpdate.AvailableVersion),
                     "wb-ext-detail-btn wb-ext-detail-btn-primary",
                     () => owner.TriggerUpdateSingleExtensionFromUi(updId),
-                    new Text($"更新至 v{unifiedUpdate.AvailableVersion}"));
+                    new Text(owner.L("extensionDetail.updateTo", unifiedUpdate.AvailableVersion)));
                 updBtn.Attributes["data-slot"] = "ext-detail-action-update";
                 actionButtons.Add(updBtn);
             }
@@ -412,10 +412,10 @@ internal static partial class ExtensionDetailEditorView
                 var capturedName = name;
                 var targetVer = openVsxUpdate.Version;
                 var updBtn = Workbench.ActionButton(
-                    $"更新至 v{targetVer}",
+                    owner.L("extensionDetail.updateTo", targetVer),
                     "wb-ext-detail-btn wb-ext-detail-btn-primary",
                     () => owner.TriggerInstallFromOpenVsxUi(capturedNs, capturedName, targetVer),
-                    new Text($"更新至 v{targetVer}"));
+                    new Text(owner.L("extensionDetail.updateTo", targetVer)));
                 updBtn.Attributes["data-slot"] = "ext-detail-action-update";
                 actionButtons.Add(updBtn);
             }
@@ -423,10 +423,10 @@ internal static partial class ExtensionDetailEditorView
             {
                 var capturedId = installed.ExtensionId;
                 var uninstallBtn = Workbench.ActionButton(
-                    $"卸载 {capturedId}",
+                    owner.L("extensions.uninstallNamed", capturedId),
                     "wb-ext-detail-btn",
                     () => owner.TriggerUninstallInstalledExtensionFromUi(capturedId),
-                    new Text("卸载"));
+                    new Text(owner.L("extensionDetail.uninstall")));
                 uninstallBtn.Attributes["data-slot"] = "ext-detail-action-uninstall";
                 actionButtons.Add(uninstallBtn);
             }
@@ -435,15 +435,15 @@ internal static partial class ExtensionDetailEditorView
             {
                 var capturedId = installed.ExtensionId;
                 var rbBtn = Workbench.ActionButton(
-                    $"回退至 v{rb.Version}",
+                    owner.L("extensionDetail.rollbackTo", rb.Version),
                     "wb-ext-detail-btn",
                     () => owner.TriggerRollbackInstalledExtensionFromUi(capturedId),
-                    new Text($"回退至 v{rb.Version}"));
+                    new Text(owner.L("extensionDetail.rollbackTo", rb.Version)));
                 actionButtons.Add(rbBtn);
             }
 
             var settingsGear = Workbench.ActionButton(
-                "打开扩展设置",
+                owner.L("extensionDetail.openSettings"),
                 "wb-tool wb-ext-detail-gear",
                 owner.OpenSettingsOnUi,
                 Workbench.Glyph(ArcIcons.Settings, 14));
@@ -456,10 +456,10 @@ internal static partial class ExtensionDetailEditorView
             var capturedVer = languagePackOffer && summary?.AdvertisesWorkbenchLanguagePack == true
                 ? summary.Version : detail?.Version ?? summary?.Version;
             var installBtn = Workbench.ActionButton(
-                languagePackOffer ? owner.L("languagePack.marketplaceInstallNamed", targetId) : $"安装 {targetId}",
+                languagePackOffer ? owner.L("languagePack.marketplaceInstallNamed", targetId) : owner.L("extensions.installNamed", targetId),
                 "wb-ext-detail-btn wb-ext-detail-btn-primary",
                 () => owner.TriggerInstallFromOpenVsxUi(capturedNs, capturedName, capturedVer, languagePackOffer),
-                new Text(languagePackOffer ? owner.L("languagePack.marketplaceInstall") : "安装"));
+                new Text(languagePackOffer ? owner.L("languagePack.marketplaceInstall") : owner.L("extensionDetail.installShort")));
             installBtn.Attributes["data-slot"] = "ext-detail-action-install";
             actionButtons.Add(installBtn);
         }
@@ -499,9 +499,9 @@ internal static partial class ExtensionDetailEditorView
             Class = "wb-ext-detail-tabs",
             Children =
             [
-                BuildSubTabButton(owner, "细节", ExtensionDetailSubTab.Details, activeSubTab, "ext-detail-tab-details"),
-                BuildSubTabButton(owner, "功能", ExtensionDetailSubTab.Features, activeSubTab, "ext-detail-tab-features"),
-                BuildSubTabButton(owner, "更改日志", ExtensionDetailSubTab.Changelog, activeSubTab, "ext-detail-tab-changelog"),
+                BuildSubTabButton(owner, "details", ExtensionDetailSubTab.Details, activeSubTab, "ext-detail-tab-details"),
+                BuildSubTabButton(owner, "features", ExtensionDetailSubTab.Features, activeSubTab, "ext-detail-tab-features"),
+                BuildSubTabButton(owner, "changelog", ExtensionDetailSubTab.Changelog, activeSubTab, "ext-detail-tab-changelog"),
             ],
         };
 
@@ -531,6 +531,7 @@ internal static partial class ExtensionDetailEditorView
     }
 
     private static Node BuildDetailsTab(
+        Workbench owner,
         string? markdown,
         string fallbackDescription,
         bool loading,
@@ -565,7 +566,7 @@ internal static partial class ExtensionDetailEditorView
                 Children =
                 [
                     Workbench.Glyph(ArcIcons.RefreshCw, 14),
-                    new Text("正在加载扩展说明文档…"),
+                    new Text(owner.L("extensionDetail.loadingReadme")),
                 ],
             });
         }
@@ -579,7 +580,7 @@ internal static partial class ExtensionDetailEditorView
         }
         else
         {
-            children.Add(new Text("该扩展未提供 README 详细说明。") { Class = "wb-ext-detail-muted" });
+            children.Add(new Text(owner.L("extensionDetail.noReadme")) { Class = "wb-ext-detail-muted" });
         }
 
         var container = new Div
@@ -592,6 +593,7 @@ internal static partial class ExtensionDetailEditorView
     }
 
     private static Node BuildFeaturesTab(
+        Workbench owner,
         InstalledExtensionDescriptor? installed,
         OpenVsxExtensionDetail? detail,
         LocalExtensionPackageMetadata? localMeta)
@@ -601,21 +603,21 @@ internal static partial class ExtensionDetailEditorView
         if (installed is not null)
         {
             var m = installed.Manifest;
-            children.Add(new Text("功能贡献") { Class = "wb-ext-md-h2" });
+            children.Add(new Text(owner.L("extensionDetail.features")) { Class = "wb-ext-md-h2" });
 
-            AddContributionCountRow(children, "命令 (Commands)", m.Commands.Count);
-            AddContributionCountRow(children, "快捷键 (Keybindings)", m.Keybindings.Count);
-            AddContributionCountRow(children, "菜单 (Menus)", m.Menus.Count);
-            AddContributionCountRow(children, "视图 (Views)", m.Views.Count);
-            AddContributionCountRow(children, "视图容器 (View Containers)", m.ViewContainers.Count);
-            AddContributionCountRow(children, "语言服务器 (Language Servers)", m.LanguageServers.Count);
-            AddContributionCountRow(children, "激活事件 (Activation Events)", m.ActivationEvents.Count);
+            AddContributionCountRow(children, owner.L("extensionDetail.commands"), m.Commands.Count);
+            AddContributionCountRow(children, owner.L("extensionDetail.keybindings"), m.Keybindings.Count);
+            AddContributionCountRow(children, owner.L("extensionDetail.menus"), m.Menus.Count);
+            AddContributionCountRow(children, owner.L("extensionDetail.views"), m.Views.Count);
+            AddContributionCountRow(children, owner.L("extensionDetail.viewContainers"), m.ViewContainers.Count);
+            AddContributionCountRow(children, owner.L("extensionDetail.languageServers"), m.LanguageServers.Count);
+            AddContributionCountRow(children, owner.L("extensionDetail.activationEvents"), m.ActivationEvents.Count);
             if (m.ContributedSections.Count > 0)
-                AddContributionTextRow(children, "贡献节点", string.Join(", ", m.ContributedSections));
+                AddContributionTextRow(children, owner.L("extensionDetail.contributedSections"), string.Join(", ", m.ContributedSections));
 
             if (m.Commands.Count > 0)
             {
-                children.Add(new Text("命令列表") { Class = "wb-ext-md-h3" });
+                children.Add(new Text(owner.L("extensionDetail.commandList")) { Class = "wb-ext-md-h3" });
                 int limit = Math.Min(m.Commands.Count, 40);
                 for (int i = 0; i < limit; i++)
                 {
@@ -634,7 +636,7 @@ internal static partial class ExtensionDetailEditorView
 
             if (m.Keybindings.Count > 0)
             {
-                children.Add(new Text("快捷键绑定") { Class = "wb-ext-md-h3" });
+                children.Add(new Text(owner.L("extensionDetail.keybindingList")) { Class = "wb-ext-md-h3" });
                 int limit = Math.Min(m.Keybindings.Count, 30);
                 for (int i = 0; i < limit; i++)
                 {
@@ -653,7 +655,7 @@ internal static partial class ExtensionDetailEditorView
 
             if (m.Views.Count > 0)
             {
-                children.Add(new Text("贡献视图") { Class = "wb-ext-md-h3" });
+                children.Add(new Text(owner.L("extensionDetail.viewList")) { Class = "wb-ext-md-h3" });
                 int limit = Math.Min(m.Views.Count, 30);
                 for (int i = 0; i < limit; i++)
                 {
@@ -672,19 +674,19 @@ internal static partial class ExtensionDetailEditorView
         }
         else if (detail is not null)
         {
-            children.Add(new Text("扩展能力概览") { Class = "wb-ext-md-h2" });
-            AddContributionTextRow(children, "引擎要求", string.IsNullOrWhiteSpace(detail.EnginesVscode) ? "通用" : $"vscode {detail.EnginesVscode}");
-            AddContributionTextRow(children, "目标平台", detail.TargetPlatform);
+            children.Add(new Text(owner.L("extensionDetail.capabilities")) { Class = "wb-ext-md-h2" });
+            AddContributionTextRow(children, owner.L("extensionDetail.engineRequirement"), string.IsNullOrWhiteSpace(detail.EnginesVscode) ? owner.L("extensionDetail.generic") : $"vscode {detail.EnginesVscode}");
+            AddContributionTextRow(children, owner.L("extensionDetail.targetPlatform"), detail.TargetPlatform);
             if (detail.Dependencies.Count > 0)
-                AddContributionTextRow(children, "依赖扩展", string.Join(", ", detail.Dependencies));
+                AddContributionTextRow(children, owner.L("extensionDetail.dependencies"), string.Join(", ", detail.Dependencies));
             if (detail.BundledExtensions.Count > 0)
-                AddContributionTextRow(children, "捆绑扩展包", string.Join(", ", detail.BundledExtensions));
-            children.Add(new Text("安装扩展后可查看完整的命令、语言、语法、视图与配置贡献清单。") { Class = "wb-ext-detail-muted" });
+                AddContributionTextRow(children, owner.L("extensionDetail.bundledExtensions"), string.Join(", ", detail.BundledExtensions));
+            children.Add(new Text(owner.L("extensionDetail.installToView")) { Class = "wb-ext-detail-muted" });
         }
         else
         {
             _ = localMeta;
-            children.Add(new Text("暂无功能贡献信息。") { Class = "wb-ext-detail-muted" });
+            children.Add(new Text(owner.L("extensionDetail.noContributions")) { Class = "wb-ext-detail-muted" });
         }
 
         return new Div
@@ -710,26 +712,26 @@ internal static partial class ExtensionDetailEditorView
         }
         else if (loading)
         {
-            children.Add(new Text("正在加载更改日志…") { Class = "wb-ext-detail-muted" });
+            children.Add(new Text(owner.L("extensionDetail.loadingChangelog")) { Class = "wb-ext-detail-muted" });
         }
         else
         {
-            children.Add(new Text("更改日志") { Class = "wb-ext-md-h2" });
-            children.Add(new Text("该扩展未提供独立的 CHANGELOG.md 文件。") { Class = "wb-ext-detail-muted" });
+            children.Add(new Text("changelog") { Class = "wb-ext-md-h2" });
+            children.Add(new Text(owner.L("extensionDetail.noChangelog")) { Class = "wb-ext-detail-muted" });
         }
 
         if (detail is not null && detail.AllVersions.Count > 0)
         {
-            children.Add(new Text("历史发布版本") { Class = "wb-ext-md-h3" });
+            children.Add(new Text(owner.L("extensionDetail.previousVersions")) { Class = "wb-ext-md-h3" });
             var versionList = new NodeList();
             foreach (var ver in detail.AllVersions.Keys.Take(20))
             {
                 var capturedVer = ver;
                 var rowBtn = Workbench.ActionButton(
-                    $"安装版本 v{capturedVer}",
+                    owner.L("extensionDetail.installVersion", capturedVer),
                     "wb-ext-detail-btn",
                     () => owner.TriggerInstallFromOpenVsxUi(ns, name, capturedVer),
-                    new Text($"安装 v{capturedVer}"));
+                    new Text(owner.L("extensionDetail.installShortVersion", capturedVer)));
                 versionList.Add(new Div
                 {
                     Class = "wb-ext-feature-row",
@@ -768,29 +770,29 @@ internal static partial class ExtensionDetailEditorView
         // ---- 安装 / Installation section ----
         var installRows = new NodeList();
         if (!string.IsNullOrWhiteSpace(targetId))
-            installRows.Add(BuildMetaKeyValue("标识符", targetId));
+            installRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.identifier"), targetId));
         if (!string.IsNullOrWhiteSpace(version))
-            installRows.Add(BuildMetaKeyValue("版本", version));
+            installRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.version"), version));
 
         if (installed is not null)
         {
-            string statusText = !installed.IsEnabled ? "已禁用" : (isTrusted ? "已启用" : "未信任");
-            installRows.Add(BuildMetaKeyValue("状态", statusText));
+            string statusText = !installed.IsEnabled ? owner.L("extensions.statusDisabled") : (isTrusted ? owner.L("extensionDetail.enabled") : owner.L("extensionDetail.untrusted"));
+            installRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.status"), statusText));
         }
 
         var engineReq = detail?.EnginesVscode ?? installed?.Manifest.EngineVscodeRange;
         if (!string.IsNullOrWhiteSpace(engineReq))
-            installRows.Add(BuildMetaKeyValue("引擎", $"vscode {engineReq}"));
+            installRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.engine"), $"vscode {engineReq}"));
 
         var platform = detail?.TargetPlatform ?? summary?.TargetPlatform ?? installed?.Manifest.TargetPlatform;
         if (!string.IsNullOrWhiteSpace(platform))
-            installRows.Add(BuildMetaKeyValue("平台", platform));
+            installRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.platform"), platform));
 
         long? pkgSize = ResolveExpectedPackageSize(detail, owner.OpenVsxHostTargetPlatform);
         if (pkgSize is > 0)
-            installRows.Add(BuildMetaKeyValue("大小", FormatByteSize(pkgSize.Value)));
+            installRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.size"), FormatByteSize(pkgSize.Value)));
 
-        sections.Add(BuildAsideSection(installed is not null ? "安装" : "详细信息", installRows));
+        sections.Add(BuildAsideSection(installed is not null ? owner.L("extensionDetail.installSection") : owner.L("extensionDetail.detailsSection"), installRows));
 
         // ---- 市场 / Marketplace section ----
         var timestamp = detail?.Timestamp ?? summary?.Timestamp;
@@ -800,13 +802,13 @@ internal static partial class ExtensionDetailEditorView
         {
             var marketRows = new NodeList();
             if (timestamp is { } ts)
-                marketRows.Add(BuildMetaKeyValue("上次更新", FormatRelativeOrDate(ts)));
+                marketRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.lastUpdated"), FormatRelativeOrDate(owner, ts)));
             if (downloads > 0)
-                marketRows.Add(BuildMetaKeyValue("下载量", OpenVsxMarketplaceView.FormatDownloadCount(downloads)));
+                marketRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.downloads"), OpenVsxMarketplaceView.FormatDownloadCount(downloads)));
             if (rating is > 0)
-                marketRows.Add(BuildMetaKeyValue("评分", $"{rating.Value:0.0} / 5.0"));
-            marketRows.Add(BuildMetaKeyValue("来源", Workbench.FormatOpenVsxSourceHost(owner.OpenVsxRegistryBaseUrl)));
-            sections.Add(BuildAsideSection("市场", marketRows));
+                marketRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.rating"), $"{rating.Value:0.0} / 5.0"));
+            marketRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.source"), Workbench.FormatOpenVsxSourceHost(owner.OpenVsxRegistryBaseUrl)));
+            sections.Add(BuildAsideSection(owner.L("extensionDetail.marketplace"), marketRows));
         }
 
         // ---- 类别 / Categories section ----
@@ -818,7 +820,7 @@ internal static partial class ExtensionDetailEditorView
             var chips = new NodeList();
             for (int i = 0; i < categories.Count; i++)
                 chips.Add(new Div { Class = "wb-ext-detail-cat-chip", Children = [new Text(categories[i])] });
-            sections.Add(BuildAsideSection("类别", [new Div { Class = "wb-ext-detail-chip-wrap", Children = chips }]));
+            sections.Add(BuildAsideSection(owner.L("extensionDetail.categories"), [new Div { Class = "wb-ext-detail-chip-wrap", Children = chips }]));
         }
 
         // ---- 依赖项 / Dependencies section ----
@@ -830,7 +832,7 @@ internal static partial class ExtensionDetailEditorView
             var depNodes = new NodeList();
             for (int i = 0; i < deps.Count; i++)
                 depNodes.Add(new Text(deps[i]) { Class = "wb-ext-detail-dep-item" });
-            sections.Add(BuildAsideSection("依赖项", depNodes));
+            sections.Add(BuildAsideSection(owner.L("extensionDetail.dependenciesSection"), depNodes));
         }
 
         // ---- 可用版本 / Available Versions chips (kept with data-slot="openvsx-version-chip") ----
@@ -841,7 +843,7 @@ internal static partial class ExtensionDetailEditorView
             {
                 var capturedVer = verKey;
                 var chip = Workbench.ActionButton(
-                    $"安装 {targetId} v{capturedVer}",
+                    owner.L("extensionDetail.installVersion", capturedVer),
                     "wb-ext-detail-ver-chip",
                     () => owner.TriggerInstallFromOpenVsxUi(ns, name, capturedVer),
                     new Text($"v{capturedVer}"));
@@ -849,7 +851,7 @@ internal static partial class ExtensionDetailEditorView
                 chip.Attributes["data-version"] = capturedVer;
                 verChips.Add(chip);
             }
-            sections.Add(BuildAsideSection("可用版本", [new Div { Class = "wb-ext-detail-chip-wrap", Children = verChips }]));
+            sections.Add(BuildAsideSection(owner.L("extensionDetail.availableVersions"), [new Div { Class = "wb-ext-detail-chip-wrap", Children = verChips }]));
         }
 
         // ---- 资源 / Resources section ----
@@ -861,23 +863,23 @@ internal static partial class ExtensionDetailEditorView
 
         var resRows = new NodeList();
         if (!string.IsNullOrWhiteSpace(repoUrl))
-            resRows.Add(BuildResourceLink(owner, "仓库", repoUrl!, ArcIcons.GitBranch));
+            resRows.Add(BuildResourceLink(owner, owner.L("extensionDetail.repository"), repoUrl!, ArcIcons.GitBranch));
         if (!string.IsNullOrWhiteSpace(bugsUrl))
-            resRows.Add(BuildResourceLink(owner, "问题", bugsUrl!, ArcIcons.Bug));
+            resRows.Add(BuildResourceLink(owner, owner.L("extensionDetail.issues"), bugsUrl!, ArcIcons.Bug));
         if (!string.IsNullOrWhiteSpace(homeUrl))
-            resRows.Add(BuildResourceLink(owner, "主页", homeUrl!, ArcIcons.Globe));
+            resRows.Add(BuildResourceLink(owner, owner.L("extensionDetail.homepage"), homeUrl!, ArcIcons.Globe));
         if (!string.IsNullOrWhiteSpace(license))
         {
             if (Uri.TryCreate(license, UriKind.Absolute, out _))
-                resRows.Add(BuildResourceLink(owner, "许可证", license!, ArcIcons.FileText));
+                resRows.Add(BuildResourceLink(owner, owner.L("extensionDetail.license"), license!, ArcIcons.FileText));
             else
-                resRows.Add(BuildMetaKeyValue("许可证", license!));
+                resRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.license"), license!));
         }
         if (!string.IsNullOrWhiteSpace(marketUrl))
-            resRows.Add(BuildResourceLink(owner, "市场页面", marketUrl!, ArcIcons.ExternalLink));
+            resRows.Add(BuildResourceLink(owner, owner.L("extensionDetail.marketplacePage"), marketUrl!, ArcIcons.ExternalLink));
 
         if (resRows.Count > 0)
-            sections.Add(BuildAsideSection("资源", resRows));
+            sections.Add(BuildAsideSection(owner.L("extensionDetail.resources"), resRows));
 
         return new Div
         {
@@ -1139,17 +1141,17 @@ internal static partial class ExtensionDetailEditorView
         return string.Create(CultureInfo.InvariantCulture, $"{bytes} B");
     }
 
-    private static string FormatRelativeOrDate(DateTimeOffset timestamp)
+    private static string FormatRelativeOrDate(Workbench owner, DateTimeOffset timestamp)
     {
         var elapsed = DateTimeOffset.UtcNow - timestamp.ToUniversalTime();
         if (elapsed.TotalDays >= 365)
-            return $"{(int)(elapsed.TotalDays / 365)} 年前";
+            return owner.L("extensionDetail.yearsAgo", (int)(elapsed.TotalDays / 365));
         if (elapsed.TotalDays >= 30)
-            return $"{(int)(elapsed.TotalDays / 30)} 个月前";
+            return owner.L("extensionDetail.monthsAgo", (int)(elapsed.TotalDays / 30));
         if (elapsed.TotalDays >= 1)
-            return $"{(int)elapsed.TotalDays} 天前";
+            return owner.L("extensionDetail.daysAgo", (int)elapsed.TotalDays);
         if (elapsed.TotalHours >= 1)
-            return $"{(int)elapsed.TotalHours} 小时前";
+            return owner.L("extensionDetail.hoursAgo", (int)elapsed.TotalHours);
         return timestamp.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     }
 }

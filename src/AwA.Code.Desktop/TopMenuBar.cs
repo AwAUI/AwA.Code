@@ -459,7 +459,7 @@ public sealed partial class Workbench
             Children = triggerNodes,
         };
         bar.Attributes["role"] = "menubar";
-        bar.Attributes["aria-label"] = "主菜单";
+        bar.Attributes["aria-label"] = L("topMenu.aria");
         bar.Attributes["data-slot"] = "top-menubar";
         return bar;
     }
@@ -723,7 +723,7 @@ public sealed partial class Workbench
     private void ToggleAutoSaveFromTopMenuOnUi()
     {
         var nextValue = IsAutoSaveEnabledOnUi() ? "off" : "afterDelay";
-        var msg = nextValue == "afterDelay" ? "已开启自动保存（延迟保存）" : "已关闭自动保存";
+        var msg = nextValue == "afterDelay" ? L("topMenu.autosaveOn") : L("topMenu.autosaveOff");
         PersistUserSettingFromShellOnUi("files.autoSave", nextValue, msg);
     }
 
@@ -748,8 +748,8 @@ public sealed partial class Workbench
                         {
                             ShowNotificationOnUi(
                                 NotificationSeverity.Error,
-                                result.ErrorMessage ?? $"更新设置 {key} 失败。",
-                                source: "设置");
+                                result.ErrorMessage ?? L("topMenu.updateSettingFailed", key),
+                                source: L("settings.title"));
                             return;
                         }
                         appearanceRevision.Value = appearanceRevision.Peek() + 1;
@@ -765,12 +765,12 @@ public sealed partial class Workbench
     {
         ShowNotificationOnUi(
             NotificationSeverity.Info,
-            "请通过“打开工作区文件 (.code-workspace)”或工作区管理器添加多根文件夹。",
-            source: "工作区",
+            L("topMenu.addMultiRoot"),
+            source: L("workbench.workspace"),
             actions:
             [
                 new WorkbenchNotificationAction(
-                    Label: "打开工作区文件",
+                    Label: L("topMenu.openWorkspaceFile"),
                     IsPrimary: true,
                     OnInvoke: () => DispatchUiCommand("workbench.action.openWorkspaceFile", CommandOrigin.Menu)),
             ]);
@@ -780,8 +780,8 @@ public sealed partial class Workbench
     {
         ShowNotificationOnUi(
             NotificationSeverity.Info,
-            "可使用 .code-workspace 清单保存和管理多根工作区配置。",
-            source: "工作区");
+            L("topMenu.workspaceConfigHelp"),
+            source: L("workbench.workspace"));
     }
 
     private void OpenViewQuickPickFromTopMenuOnUi()
@@ -798,23 +798,23 @@ public sealed partial class Workbench
                 {
                     IReadOnlyList<ExtensionQuickPickItem> items =
                     [
-                        new ExtensionQuickPickItem(1, "资源管理器", Description: "主侧栏"),
-                        new ExtensionQuickPickItem(2, "搜索", Description: "主侧栏"),
-                        new ExtensionQuickPickItem(3, "源代码管理", Description: "主侧栏"),
-                        new ExtensionQuickPickItem(4, "运行和调试", Description: "主侧栏"),
-                        new ExtensionQuickPickItem(5, "扩展", Description: "主侧栏"),
-                        new ExtensionQuickPickItem(6, "大纲", Description: "辅助侧栏"),
-                        new ExtensionQuickPickItem(7, "时间线", Description: "辅助侧栏"),
-                        new ExtensionQuickPickItem(8, "问题", Description: "面板"),
-                        new ExtensionQuickPickItem(9, "输出", Description: "面板"),
-                        new ExtensionQuickPickItem(10, "调试控制台", Description: "面板"),
-                        new ExtensionQuickPickItem(11, "终端", Description: "面板"),
+                        new ExtensionQuickPickItem(1, L("topMenu.explorer"), Description: L("topMenu.primarySidebar")),
+                        new ExtensionQuickPickItem(2, L("workbench.search"), Description: L("topMenu.primarySidebar")),
+                        new ExtensionQuickPickItem(3, L("workbench.scm"), Description: L("topMenu.primarySidebar")),
+                        new ExtensionQuickPickItem(4, L("workbench.debug"), Description: L("topMenu.primarySidebar")),
+                        new ExtensionQuickPickItem(5, L("workbench.extensions"), Description: L("topMenu.primarySidebar")),
+                        new ExtensionQuickPickItem(6, L("secondary.outline"), Description: L("topMenu.secondarySidebar")),
+                        new ExtensionQuickPickItem(7, L("secondary.timeline"), Description: L("topMenu.secondarySidebar")),
+                        new ExtensionQuickPickItem(8, L("panel.problems"), Description: L("topMenu.panel")),
+                        new ExtensionQuickPickItem(9, L("panel.output"), Description: L("topMenu.panel")),
+                        new ExtensionQuickPickItem(10, L("panel.debugConsole"), Description: L("topMenu.panel")),
+                        new ExtensionQuickPickItem(11, L("panel.terminal"), Description: L("topMenu.panel")),
                     ];
 
                     var pick = await ShowQuickPickAsync(
                         new ExtensionQuickPickOptions(
-                            Title: "打开视图",
-                            PlaceHolder: "选择要聚焦的视图"),
+                            Title: L("topMenu.openView"),
+                            PlaceHolder: L("topMenu.chooseView")),
                         Task.FromResult(items),
                         ct).ConfigureAwait(false);
 
@@ -884,12 +884,12 @@ public sealed partial class Workbench
         {
             ShowNotificationOnUi(
                 NotificationSeverity.Info,
-                "欢迎使用 AwA.Code（关闭全部编辑器可返回欢迎页）。",
-                source: "欢迎",
+                L("topMenu.welcome"),
+                source: L("topMenu.welcomeSource"),
                 actions:
                 [
                     new WorkbenchNotificationAction(
-                        Label: "关闭所有编辑器",
+                        Label: L("topMenu.closeAllEditors"),
                         IsPrimary: false,
                         OnInvoke: CloseAllOpenEditorsOnUi),
                 ]);

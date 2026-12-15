@@ -1,0 +1,386 @@
+{
+  "system": "Apple M5, 32 GiB, macOS 27.2.1 arm64",
+  "source": "2f0adc5247e4e3630899f0bb0080f9ec5f077682",
+  "framework": "f55664328f89284358560378fc9c0b763b7dd84c",
+  "description": "Isolated Stage B, 16 original Codex editor cycles. Desktop PID only. RSS from ps, physical footprint from vmmap -summary, managed heap and window elements from AwAUI metrics. Approximate samples; not additive.",
+  "runs": {
+    "control": {
+      "archiveSha256": "f95c1c685ef7e7da4c02750257cd98f1356872a0d9db346f6465c06451dec31e",
+      "bridgeSha256": "ae6b85080b4639f27d01e3222038e9234d4971cd273d8528aa2cdb982a5a70ad",
+      "desktopSha256": "dcc3ce3413434b175f22993cb597fb3018f9d36b99b72784fff340b8e734a6ae",
+      "cycles": 16,
+      "referenceCommit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
+      "samples": [
+        {
+          "phase": "idle-before-webview",
+          "cycle": 0,
+          "rssMiB": 223.1,
+          "footprintMiB": 163.6,
+          "managedMiB": 16.6,
+          "elementCount": 291,
+          "cumulativeAllocatedMiB": 37.5
+        },
+        {
+          "phase": "open",
+          "cycle": 1,
+          "rssMiB": 253.9,
+          "footprintMiB": 278.0,
+          "managedMiB": 25.3,
+          "elementCount": 243,
+          "cumulativeAllocatedMiB": 53.7
+        },
+        {
+          "phase": "closed",
+          "cycle": 1,
+          "rssMiB": 270.0,
+          "footprintMiB": 291.5,
+          "managedMiB": 32.1,
+          "elementCount": 301,
+          "cumulativeAllocatedMiB": 64.2
+        },
+        {
+          "phase": "closed",
+          "cycle": 2,
+          "rssMiB": 283.6,
+          "footprintMiB": 218.5,
+          "managedMiB": 37.0,
+          "elementCount": 310,
+          "cumulativeAllocatedMiB": 85.3
+        },
+        {
+          "phase": "closed",
+          "cycle": 3,
+          "rssMiB": 289.2,
+          "footprintMiB": null,
+          "managedMiB": 38.2,
+          "elementCount": 319,
+          "cumulativeAllocatedMiB": 108.3
+        },
+        {
+          "phase": "closed",
+          "cycle": 4,
+          "rssMiB": 291.8,
+          "footprintMiB": 274.9,
+          "managedMiB": 34.8,
+          "elementCount": 328,
+          "cumulativeAllocatedMiB": 131.9
+        },
+        {
+          "phase": "closed",
+          "cycle": 5,
+          "rssMiB": 287.3,
+          "footprintMiB": null,
+          "managedMiB": 33.2,
+          "elementCount": 337,
+          "cumulativeAllocatedMiB": 153.2
+        },
+        {
+          "phase": "closed",
+          "cycle": 6,
+          "rssMiB": 295.3,
+          "footprintMiB": null,
+          "managedMiB": 33.9,
+          "elementCount": 346,
+          "cumulativeAllocatedMiB": 177.4
+        },
+        {
+          "phase": "closed",
+          "cycle": 7,
+          "rssMiB": 297.1,
+          "footprintMiB": null,
+          "managedMiB": 36.3,
+          "elementCount": 355,
+          "cumulativeAllocatedMiB": 200.6
+        },
+        {
+          "phase": "closed",
+          "cycle": 8,
+          "rssMiB": 299.5,
+          "footprintMiB": 233.0,
+          "managedMiB": 37.4,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 223.9
+        },
+        {
+          "phase": "closed",
+          "cycle": 9,
+          "rssMiB": 299.5,
+          "footprintMiB": null,
+          "managedMiB": 33.9,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 249.2
+        },
+        {
+          "phase": "closed",
+          "cycle": 10,
+          "rssMiB": 296.1,
+          "footprintMiB": null,
+          "managedMiB": 39.1,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 270.5
+        },
+        {
+          "phase": "closed",
+          "cycle": 11,
+          "rssMiB": 299.3,
+          "footprintMiB": null,
+          "managedMiB": 34.3,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 294.5
+        },
+        {
+          "phase": "closed",
+          "cycle": 12,
+          "rssMiB": 297.0,
+          "footprintMiB": null,
+          "managedMiB": 38.0,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 317.0
+        },
+        {
+          "phase": "closed",
+          "cycle": 13,
+          "rssMiB": 301.4,
+          "footprintMiB": null,
+          "managedMiB": 36.9,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 340.3
+        },
+        {
+          "phase": "closed",
+          "cycle": 14,
+          "rssMiB": 307.1,
+          "footprintMiB": null,
+          "managedMiB": 39.1,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 365.8
+        },
+        {
+          "phase": "closed",
+          "cycle": 15,
+          "rssMiB": 301.5,
+          "footprintMiB": null,
+          "managedMiB": 42.3,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 388.0
+        },
+        {
+          "phase": "closed",
+          "cycle": 16,
+          "rssMiB": 307.0,
+          "footprintMiB": 322.1,
+          "managedMiB": 38.2,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 411.3
+        },
+        {
+          "phase": "closed-quiescent",
+          "cycle": 16,
+          "rssMiB": 306.9,
+          "footprintMiB": 237.7,
+          "managedMiB": 38.2,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 411.3
+        },
+        {
+          "phase": "closed-30s",
+          "cycle": 16,
+          "rssMiB": 306.7,
+          "footprintMiB": 232.3,
+          "managedMiB": 38.3,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 411.4
+        }
+      ]
+    },
+    "native": {
+      "archiveSha256": "f95c1c685ef7e7da4c02750257cd98f1356872a0d9db346f6465c06451dec31e",
+      "bridgeSha256": "ae6b85080b4639f27d01e3222038e9234d4971cd273d8528aa2cdb982a5a70ad",
+      "desktopSha256": "8aedb97fea7ebcc8d44651e0d02b7fdbc95f7dcf5165f2fc39bc1e8322578e3e",
+      "cycles": 16,
+      "referenceCommit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
+      "samples": [
+        {
+          "phase": "idle-before-webview",
+          "cycle": 0,
+          "rssMiB": 166.1,
+          "footprintMiB": 120.7,
+          "managedMiB": 18.5,
+          "elementCount": 291,
+          "cumulativeAllocatedMiB": 39.7
+        },
+        {
+          "phase": "open",
+          "cycle": 1,
+          "rssMiB": 191.1,
+          "footprintMiB": 223.8,
+          "managedMiB": 29.8,
+          "elementCount": 243,
+          "cumulativeAllocatedMiB": 60.8
+        },
+        {
+          "phase": "closed",
+          "cycle": 1,
+          "rssMiB": 195.5,
+          "footprintMiB": 220.7,
+          "managedMiB": 34.0,
+          "elementCount": 301,
+          "cumulativeAllocatedMiB": 72.6
+        },
+        {
+          "phase": "closed",
+          "cycle": 2,
+          "rssMiB": 202.7,
+          "footprintMiB": 147.4,
+          "managedMiB": 38.0,
+          "elementCount": 310,
+          "cumulativeAllocatedMiB": 95.4
+        },
+        {
+          "phase": "closed",
+          "cycle": 3,
+          "rssMiB": 203.9,
+          "footprintMiB": null,
+          "managedMiB": 34.1,
+          "elementCount": 319,
+          "cumulativeAllocatedMiB": 121.5
+        },
+        {
+          "phase": "closed",
+          "cycle": 4,
+          "rssMiB": 208.1,
+          "footprintMiB": 232.4,
+          "managedMiB": 36.7,
+          "elementCount": 328,
+          "cumulativeAllocatedMiB": 145.1
+        },
+        {
+          "phase": "closed",
+          "cycle": 5,
+          "rssMiB": 207.1,
+          "footprintMiB": null,
+          "managedMiB": 41.8,
+          "elementCount": 337,
+          "cumulativeAllocatedMiB": 167.7
+        },
+        {
+          "phase": "closed",
+          "cycle": 6,
+          "rssMiB": 207.1,
+          "footprintMiB": null,
+          "managedMiB": 36.6,
+          "elementCount": 346,
+          "cumulativeAllocatedMiB": 189.8
+        },
+        {
+          "phase": "closed",
+          "cycle": 7,
+          "rssMiB": 207.6,
+          "footprintMiB": null,
+          "managedMiB": 37.8,
+          "elementCount": 355,
+          "cumulativeAllocatedMiB": 213.1
+        },
+        {
+          "phase": "closed",
+          "cycle": 8,
+          "rssMiB": 213.4,
+          "footprintMiB": 239.5,
+          "managedMiB": 39.4,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 236.6
+        },
+        {
+          "phase": "closed",
+          "cycle": 9,
+          "rssMiB": 205.8,
+          "footprintMiB": null,
+          "managedMiB": 36.8,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 257.8
+        },
+        {
+          "phase": "closed",
+          "cycle": 10,
+          "rssMiB": 211.9,
+          "footprintMiB": null,
+          "managedMiB": 38.5,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 280.7
+        },
+        {
+          "phase": "closed",
+          "cycle": 11,
+          "rssMiB": 213.9,
+          "footprintMiB": null,
+          "managedMiB": 37.5,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 304.7
+        },
+        {
+          "phase": "closed",
+          "cycle": 12,
+          "rssMiB": 212.1,
+          "footprintMiB": null,
+          "managedMiB": 39.5,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 326.5
+        },
+        {
+          "phase": "closed",
+          "cycle": 13,
+          "rssMiB": 205.1,
+          "footprintMiB": null,
+          "managedMiB": 36.2,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 347.2
+        },
+        {
+          "phase": "closed",
+          "cycle": 14,
+          "rssMiB": 206.6,
+          "footprintMiB": null,
+          "managedMiB": 38.3,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 368.6
+        },
+        {
+          "phase": "closed",
+          "cycle": 15,
+          "rssMiB": 210.1,
+          "footprintMiB": null,
+          "managedMiB": 42.2,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 390.0
+        },
+        {
+          "phase": "closed",
+          "cycle": 16,
+          "rssMiB": 214.9,
+          "footprintMiB": 206.8,
+          "managedMiB": 39.1,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 414.7
+        },
+        {
+          "phase": "closed-quiescent",
+          "cycle": 16,
+          "rssMiB": 214.7,
+          "footprintMiB": 156.4,
+          "managedMiB": 39.2,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 414.7
+        },
+        {
+          "phase": "closed-30s",
+          "cycle": 16,
+          "rssMiB": 214.5,
+          "footprintMiB": 151.3,
+          "managedMiB": 39.2,
+          "elementCount": 364,
+          "cumulativeAllocatedMiB": 414.8
+        }
+      ]
+    }
+  }
+}

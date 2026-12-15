@@ -99,17 +99,17 @@ internal sealed class QuickOpenOverlay(Workbench owner, Workbench.QuickOpenSessi
 
         var placeholder = mode switch
         {
-            QuickOpenMode.GoToLine => "输入行号或 行号:列号 以跳转",
-            QuickOpenMode.DocumentSymbol => "输入符号名（@: 按种类分组）",
-            QuickOpenMode.WorkspaceSymbol => "输入工作区符号名称（#）",
-            QuickOpenMode.CommandPalette => "搜索命令或命令 ID",
-            _ => "搜索工作区文件（支持 :行号、@符号、#工作区符号、>命令）",
+            QuickOpenMode.GoToLine => owner.L("quickOpen.goToLinePlaceholder"),
+            QuickOpenMode.DocumentSymbol => owner.L("quickOpen.documentSymbolPlaceholder"),
+            QuickOpenMode.WorkspaceSymbol => owner.L("quickOpen.workspaceSymbolPlaceholder"),
+            QuickOpenMode.CommandPalette => owner.L("quickOpen.commandPlaceholder"),
+            _ => owner.L("quickOpen.filePlaceholder"),
         };
 
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "quickopen-input",
-            ["aria-label"] = "快速打开",
+            ["aria-label"] = owner.L("quickOpen.aria"),
         };
 
         var inputControl = new AwA.Arc.Input
@@ -129,7 +129,7 @@ internal sealed class QuickOpenOverlay(Workbench owner, Workbench.QuickOpenSessi
             var loadingRow = new Div
             {
                 Class = "wb-qp-loading",
-                Children = [Workbench.Glyph(ArcIcons.LoaderCircle, 14), new Text("正在加载…")],
+                Children = [Workbench.Glyph(ArcIcons.LoaderCircle, 14), new Text(owner.L("quickOpen.loading"))],
             };
             loadingRow.Attributes["data-slot"] = "quickopen-loading";
             rows.Add(loadingRow);
@@ -140,11 +140,11 @@ internal sealed class QuickOpenOverlay(Workbench owner, Workbench.QuickOpenSessi
                 ? statusMessage!
                 : mode switch
                 {
-                    QuickOpenMode.DocumentSymbol => "未找到匹配的符号",
-                    QuickOpenMode.WorkspaceSymbol => "未找到匹配的工作区符号",
-                    QuickOpenMode.CommandPalette => "没有匹配的命令",
-                    QuickOpenMode.GoToLine => "无可用编辑器",
-                    _ => "未找到匹配的文件",
+                    QuickOpenMode.DocumentSymbol => owner.L("quickOpen.noSymbols"),
+                    QuickOpenMode.WorkspaceSymbol => owner.L("quickOpen.noWorkspaceSymbols"),
+                    QuickOpenMode.CommandPalette => owner.L("quickOpen.noCommands"),
+                    QuickOpenMode.GoToLine => owner.L("quickOpen.noEditor"),
+                    _ => owner.L("quickOpen.noFiles"),
                 };
             var emptyNode = new Text(emptyText) { Class = "wb-hint" };
             emptyNode.Attributes["data-slot"] = "quickopen-empty";
@@ -195,7 +195,7 @@ internal sealed class QuickOpenOverlay(Workbench owner, Workbench.QuickOpenSessi
         panel.Attributes["data-slot"] = "quickopen-panel";
         panel.Attributes["data-mode"] = mode.ToString().ToLowerInvariant();
         panel.Attributes["role"] = "dialog";
-        panel.Attributes["aria-label"] = "快速打开";
+        panel.Attributes["aria-label"] = owner.L("quickOpen.aria");
 
         var shade = new Div
         {

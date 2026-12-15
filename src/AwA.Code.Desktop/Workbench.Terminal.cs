@@ -2763,14 +2763,14 @@ public sealed partial class Workbench
                 items[i] = new ExtensionQuickPickItem(
                     Handle: i,
                     Label: p.Name,
-                    Description: p.IsDefault ? "默认 Shell" : null,
+                    Description: p.IsDefault ? L("terminal.defaultShell") : null,
                     Detail: p.ShellPath);
             }
 
             var pickResult = await ShowQuickPickAsync(
                 new ExtensionQuickPickOptions(
-                    Title: "选择终端配置文件",
-                    PlaceHolder: "选择要启动的 Shell",
+                    Title: L("terminal.chooseProfile"),
+                    PlaceHolder: L("terminal.chooseShell"),
                     MatchOnDescription: true,
                     MatchOnDetail: true),
                 Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(items),
@@ -2804,7 +2804,7 @@ public sealed partial class Workbench
                 ex,
                 scopeId: WindowId.Value,
                 epoch: WorkspaceEpoch);
-            Post(() => error.Value = $"启动所选 Shell 失败: {ex.Message}");
+            Post(() => error.Value = L("terminal.startSelectedFailed", ex.Message));
         }
     }
 
@@ -3142,7 +3142,7 @@ public sealed partial class Workbench
                 ex,
                 scopeId: WindowId.Value,
                 epoch: WorkspaceEpoch);
-            Post(() => error.Value = $"无法启动终端: {ex.Message}");
+            Post(() => error.Value = L("terminal.startFailedWithReason", ex.Message));
         }
         finally
         {
@@ -3182,7 +3182,7 @@ public sealed partial class Workbench
                 "terminal.kill.ui_failed",
                 ex,
                 scopeId: terminalId);
-            Post(() => error.Value = $"终止终端失败: {ex.Message}");
+            Post(() => error.Value = L("terminal.killFailed", ex.Message));
         }
     }
 
@@ -3206,7 +3206,7 @@ public sealed partial class Workbench
                 ex,
                 scopeId: sourceTerminalId,
                 epoch: WorkspaceEpoch);
-            Post(() => error.Value = $"拆分终端失败: {ex.Message}");
+            Post(() => error.Value = L("terminal.splitFailed", ex.Message));
         }
     }
 
@@ -3278,7 +3278,7 @@ public sealed partial class Workbench
                 "terminal.restart.failed",
                 ex,
                 scopeId: terminalId);
-            Post(() => error.Value = $"重启终端失败: {ex.Message}");
+            Post(() => error.Value = L("terminal.restartFailed", ex.Message));
         }
     }
 

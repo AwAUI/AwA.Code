@@ -250,22 +250,22 @@ public sealed partial class Workbench
 
             var items = new List<ExtensionQuickPickItem>(12)
             {
-                new(IndentHandleUseSpaces, "使用空格缩进", Description: currentInsertSpaces ? "当前" : null),
-                new(IndentHandleUseTabs, "使用制表符缩进", Description: !currentInsertSpaces ? "当前" : null),
-                new(-1, "更改缩进大小", IsSeparator: true),
-                new(IndentHandleSize2, "更改缩进大小: 2", Description: currentTabSize == 2 ? "当前" : null),
-                new(IndentHandleSize4, "更改缩进大小: 4", Description: currentTabSize == 4 ? "当前" : null),
-                new(IndentHandleSize8, "更改缩进大小: 8", Description: currentTabSize == 8 ? "当前" : null),
-                new(-2, "转换与检测", IsSeparator: true),
-                new(IndentHandleConvertToSpaces, "将缩进转换为空格", Description: isReadOnly ? "只读文件" : $"1 Tab → {currentTabSize} 个空格"),
-                new(IndentHandleConvertToTabs, "将缩进转换为制表符", Description: isReadOnly ? "只读文件" : $"{currentTabSize} 个空格 → 1 Tab"),
-                new(IndentHandleDetectFromContent, "从内容检测缩进", Description: "分析当前文件内容自动设置缩进"),
+                new(IndentHandleUseSpaces, L("indent.useSpaces"), Description: currentInsertSpaces ? L("indent.current") : null),
+                new(IndentHandleUseTabs, L("indent.useTabs"), Description: !currentInsertSpaces ? L("indent.current") : null),
+                new(-1, L("indent.changeSize"), IsSeparator: true),
+                new(IndentHandleSize2, L("indent.size", 2), Description: currentTabSize == 2 ? L("indent.current") : null),
+                new(IndentHandleSize4, L("indent.size", 4), Description: currentTabSize == 4 ? L("indent.current") : null),
+                new(IndentHandleSize8, L("indent.size", 8), Description: currentTabSize == 8 ? L("indent.current") : null),
+                new(-2, L("indent.convertDetect"), IsSeparator: true),
+                new(IndentHandleConvertToSpaces, L("indent.convertToSpaces"), Description: isReadOnly ? L("indent.readOnly") : $"1 Tab → {currentTabSize} spaces"),
+                new(IndentHandleConvertToTabs, L("indent.convertToTabs"), Description: isReadOnly ? L("indent.readOnly") : $"{currentTabSize} spaces → 1 Tab"),
+                new(IndentHandleDetectFromContent, L("indent.detect"), Description: L("indent.detectDescription")),
             };
 
             var pick = await ShowQuickPickAsync(
                 new ExtensionQuickPickOptions(
-                    Title: "缩进",
-                    PlaceHolder: $"当前: {currentSummary} — 选择缩进操作",
+                    Title: L("indent.title"),
+                    PlaceHolder: L("indent.placeholder", currentSummary),
                     MatchOnDescription: true),
                 Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(items),
                 ct).ConfigureAwait(false);
@@ -314,7 +314,7 @@ public sealed partial class Workbench
         catch (Exception ex)
         {
             Diagnostics.RecordException(DiagnosticCategories.Window, "statusbar.indentation_picker.failed", ex, WindowId.Value, WorkspaceEpoch);
-            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Error, $"缩进操作失败：{ex.Message}", source: "编辑器"));
+            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Error, L("indent.failed", ex.Message), source: L("panel.problems")));
         }
     }
 
@@ -368,7 +368,7 @@ public sealed partial class Workbench
 
         if (tab.IsReadOnly)
         {
-            ShowNotificationOnUi(NotificationSeverity.Warning, "当前文件为只读，无法转换缩进。", source: "编辑器");
+            ShowNotificationOnUi(NotificationSeverity.Warning, L("indent.readOnlyConvert"), source: L("panel.problems"));
             return false;
         }
 
@@ -499,7 +499,7 @@ public sealed partial class Workbench
                 out bool detectedInsertSpaces,
                 out int detectedTabSize))
         {
-            ShowNotificationOnUi(NotificationSeverity.Info, "未能从当前文件内容检测到明显的缩进风格。", source: "编辑器");
+            ShowNotificationOnUi(NotificationSeverity.Info, L("indent.detectFailed"), source: L("panel.problems"));
             return false;
         }
 
@@ -547,14 +547,14 @@ public sealed partial class Workbench
 
             var actionItems = new List<ExtensionQuickPickItem>(2)
             {
-                new(EncodingActionReopen, "通过编码重新打开", Description: "使用其他字符编码重新读取当前文件"),
-                new(EncodingActionSave, "通过编码保存", Description: "使用指定字符编码重新写入当前文件"),
+                new(EncodingActionReopen, L("encoding.reopen"), Description: L("encoding.reopenDescription")),
+                new(EncodingActionSave, L("encoding.save"), Description: L("encoding.saveDescription")),
             };
 
             var actionPick = await ShowQuickPickAsync(
                 new ExtensionQuickPickOptions(
-                    Title: $"文件编码 (当前: {currentLabel})",
-                    PlaceHolder: "选择编码操作",
+                    Title: L("encoding.title", currentLabel),
+                    PlaceHolder: L("encoding.chooseAction"),
                     MatchOnDescription: true),
                 Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(actionItems),
                 ct).ConfigureAwait(false);
@@ -572,14 +572,14 @@ public sealed partial class Workbench
                 encodingItems.Add(new ExtensionQuickPickItem(
                     Handle: i + 1,
                     Label: enc.Label,
-                    Description: isCurrent ? $"{enc.Description} (当前)" : enc.Description,
+                    Description: isCurrent ? L("encoding.currentSuffix", enc.Description) : enc.Description,
                     Detail: enc.Id));
             }
 
             var encPick = await ShowQuickPickAsync(
                 new ExtensionQuickPickOptions(
-                    Title: isSave ? "通过编码保存" : "通过编码重新打开",
-                    PlaceHolder: $"当前编码: {currentLabel} — 选择目标文件编码",
+                    Title: isSave ? L("encoding.save") : L("encoding.reopen"),
+                    PlaceHolder: L("encoding.chooseTarget", currentLabel),
                     MatchOnDescription: true,
                     MatchOnDetail: true),
                 Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(encodingItems),
@@ -603,7 +603,7 @@ public sealed partial class Workbench
         catch (Exception ex)
         {
             Diagnostics.RecordException(DiagnosticCategories.Window, "statusbar.encoding_picker.failed", ex, WindowId.Value, WorkspaceEpoch);
-            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Error, $"文件编码操作失败：{ex.Message}", source: "编辑器"));
+            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Error, L("encoding.failed", ex.Message), source: L("panel.problems")));
         }
     }
 
@@ -672,8 +672,8 @@ public sealed partial class Workbench
         {
             UpdateOnUiOrInline(() => ShowNotificationOnUi(
                 NotificationSeverity.Error,
-                $"无法使用 {choice.Label} 解码文件：{ex.Message}",
-                source: "编辑器"));
+                L("encoding.decodeFailed", choice.Label, ex.Message),
+                source: L("panel.problems")));
             return false;
         }
 
@@ -717,7 +717,7 @@ public sealed partial class Workbench
 
             sessionEncodingLabelOverrides[tab.Session.SessionId] = choice.Label;
             BumpStatusPickerRevisionOnUi();
-            ShowNotificationOnUi(NotificationSeverity.Info, $"已按 {choice.Label} 重新打开 {tab.Document.Name}。", source: "编辑器");
+            ShowNotificationOnUi(NotificationSeverity.Info, L("encoding.reopened", choice.Label, tab.Document.Name), source: L("panel.problems"));
             return true;
         }, ct).ConfigureAwait(false);
     }
@@ -778,7 +778,7 @@ public sealed partial class Workbench
 
         if (snapshot.ReadOnly)
         {
-            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Warning, "当前文件为只读，无法更改编码并保存。", source: "编辑器"));
+            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Warning, L("encoding.readOnlySave"), source: L("panel.problems")));
             return false;
         }
 
@@ -790,7 +790,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Error, $"按 {choice.Label} 保存失败：{ex.Message}", source: "编辑器"));
+            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Error, L("encoding.saveFailed", choice.Label, ex.Message), source: L("panel.problems")));
             return false;
         }
 
@@ -913,7 +913,7 @@ public sealed partial class Workbench
                         Activate(tabToActivate);
                     pendingEncodingReopen.Value = null;
                     BumpStatusPickerRevisionOnUi();
-                    ShowNotificationOnUi(NotificationSeverity.Info, $"已按 {choice.Label} 保存 {Path.GetFileName(snapshot.Path)}。", source: "编辑器");
+                    ShowNotificationOnUi(NotificationSeverity.Info, L("encoding.saved", choice.Label, Path.GetFileName(snapshot.Path)), source: L("panel.problems"));
                     return true;
                 }, ct).ConfigureAwait(false);
             }
@@ -930,16 +930,16 @@ public sealed partial class Workbench
         return true;
     }
 
-    private static void WriteTextFileWithEncodingAtomic(string fullPath, string lfText, string eol, Encoding encoding)
+    private void WriteTextFileWithEncodingAtomic(string fullPath, string lfText, string eol, Encoding encoding)
     {
         if (lfText.Contains('\0'))
-            throw new InvalidDataException("文本含有空字符，未写入文件。");
+            throw new InvalidDataException(L("encoding.nullChars"));
 
         var output = eol == "\r\n" ? lfText.Replace("\n", "\r\n", StringComparison.Ordinal) : lfText;
         var preamble = encoding.Preamble;
         int byteCount = checked(preamble.Length + encoding.GetByteCount(output));
         if (byteCount > LocalTextFiles.MaxBytes)
-            throw new InvalidDataException("当前仅支持不超过 4 MiB 的文本文件。");
+            throw new InvalidDataException(L("encoding.tooLarge"));
 
         var bytes = new byte[byteCount];
         preamble.CopyTo(bytes);
@@ -969,7 +969,7 @@ public sealed partial class Workbench
             if (File.Exists(fullPath))
             {
                 if ((File.GetAttributes(fullPath) & FileAttributes.ReadOnly) != 0)
-                    throw new UnauthorizedAccessException("文件是只读的。");
+                    throw new UnauthorizedAccessException(L("encoding.fileReadOnly"));
                 if (!OperatingSystem.IsWindows())
                     File.SetUnixFileMode(tempPath, File.GetUnixFileMode(fullPath));
                 File.Replace(tempPath, fullPath, null);
@@ -1016,14 +1016,14 @@ public sealed partial class Workbench
 
             var items = new List<ExtensionQuickPickItem>(2)
             {
-                new(EolHandleLf, "LF", Description: !isCrlf ? "Unix / macOS (\\n) · 当前" : "Unix / macOS (\\n)"),
-                new(EolHandleCrlf, "CRLF", Description: isCrlf ? "Windows (\\r\\n) · 当前" : "Windows (\\r\\n)"),
+                new(EolHandleLf, "LF", Description: !isCrlf ? $"Unix / macOS (\\n) · {L("indent.current")}" : "Unix / macOS (\\n)"),
+                new(EolHandleCrlf, "CRLF", Description: isCrlf ? $"Windows (\\r\\n) · {L("indent.current")}" : "Windows (\\r\\n)"),
             };
 
             var pick = await ShowQuickPickAsync(
                 new ExtensionQuickPickOptions(
-                    Title: "选择行尾序列",
-                    PlaceHolder: $"当前行尾序列: {(isCrlf ? "CRLF (\\r\\n)" : "LF (\\n)")}",
+                    Title: L("eol.title"),
+                    PlaceHolder: L("eol.placeholder", isCrlf ? "CRLF (\\r\\n)" : "LF (\\n)"),
                     MatchOnDescription: true),
                 Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(items),
                 ct).ConfigureAwait(false);
@@ -1039,7 +1039,7 @@ public sealed partial class Workbench
         catch (Exception ex)
         {
             Diagnostics.RecordException(DiagnosticCategories.Window, "statusbar.eol_picker.failed", ex, WindowId.Value, WorkspaceEpoch);
-            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Error, $"更改行尾序列失败：{ex.Message}", source: "编辑器"));
+            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Error, L("eol.failed", ex.Message), source: L("panel.problems")));
         }
     }
 
@@ -1059,7 +1059,7 @@ public sealed partial class Workbench
 
         if (tab.IsReadOnly)
         {
-            ShowNotificationOnUi(NotificationSeverity.Warning, "当前文件为只读，无法更改行尾序列。", source: "编辑器");
+            ShowNotificationOnUi(NotificationSeverity.Warning, L("eol.readOnly"), source: L("panel.problems"));
             return false;
         }
 
@@ -1132,7 +1132,7 @@ public sealed partial class Workbench
                     languageByHandle[itemHandle] = d.Id;
                     var extHint = d.Extensions.Count > 0 ? string.Join(" ", d.Extensions.Take(4)) : string.Empty;
                     var desc = isCurrent
-                        ? (string.IsNullOrEmpty(extHint) ? "当前语言" : $"当前语言 · {extHint}")
+                        ? (string.IsNullOrEmpty(extHint) ? L("language.current") : L("language.currentWithHint", extHint))
                         : extHint;
                     items.Add(new ExtensionQuickPickItem(
                         Handle: itemHandle,
@@ -1144,8 +1144,8 @@ public sealed partial class Workbench
 
             var pick = await ShowQuickPickAsync(
                 new ExtensionQuickPickOptions(
-                    Title: "选择语言模式",
-                    PlaceHolder: $"当前语言: {FormatStatusBarLanguage(currentLang)} ({currentLang}) — 输入语言名称或 ID 筛选",
+                    Title: L("language.title"),
+                    PlaceHolder: L("language.placeholder", FormatStatusBarLanguage(currentLang), currentLang),
                     MatchOnDescription: true,
                     MatchOnDetail: true),
                 Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(items),
@@ -1164,7 +1164,7 @@ public sealed partial class Workbench
         catch (Exception ex)
         {
             Diagnostics.RecordException(DiagnosticCategories.Window, "statusbar.language_mode_picker.failed", ex, WindowId.Value, WorkspaceEpoch);
-            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Error, $"切换语言模式失败：{ex.Message}", source: "编辑器"));
+            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Error, L("language.failed", ex.Message), source: L("panel.problems")));
         }
     }
 
@@ -1249,7 +1249,7 @@ public sealed partial class Workbench
                 items.Add(new ExtensionQuickPickItem(
                     Handle: handle,
                     Label: label,
-                    Description: entry.IsDirectory ? "文件夹" : null,
+                    Description: entry.IsDirectory ? L("browse.folder") : null,
                     Detail: relDetail));
             }
 
@@ -1273,8 +1273,8 @@ public sealed partial class Workbench
 
             var pick = await ShowQuickPickAsync(
                 new ExtensionQuickPickOptions(
-                    Title: $"浏览目录: {displayFolderTitle}",
-                    PlaceHolder: entries.Count > 0 ? "选择文件打开，或选择子文件夹继续浏览" : "该目录为空",
+                    Title: L("browse.title", displayFolderTitle),
+                    PlaceHolder: entries.Count > 0 ? L("browse.placeholder") : L("browse.empty"),
                     MatchOnDescription: true,
                     MatchOnDetail: true),
                 Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(items),
@@ -1304,7 +1304,7 @@ public sealed partial class Workbench
         catch (Exception ex)
         {
             Diagnostics.RecordException(DiagnosticCategories.Window, "breadcrumbs.folder_picker.failed", ex, WindowId.Value, WorkspaceEpoch);
-            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Error, $"浏览目录失败：{ex.Message}", source: "导航痕迹"));
+            UpdateOnUiOrInline(() => ShowNotificationOnUi(NotificationSeverity.Error, L("browse.failed", ex.Message), source: L("workbench.recent")));
         }
     }
 

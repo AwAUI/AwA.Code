@@ -11,6 +11,7 @@ public sealed partial class Workbench
     internal sealed class ImperativeQuickPickController
     {
         private readonly Workbench owner;
+        internal Workbench Owner => owner;
         private readonly QuickInputPickCallbacks callbacks;
         private readonly CancellationTokenSource lifetimeCts = new();
         private readonly Lock eventLock = new();
@@ -806,12 +807,12 @@ public sealed partial class Workbench
                 ? placeholder!
                 : !string.IsNullOrWhiteSpace(prompt)
                     ? prompt!
-                    : canSelectMany ? "筛选并勾选项目（Enter 确认）" : "输入关键词筛选项目";
+                    : canSelectMany ? controller.Owner.L("quickPick.filterMany") : controller.Owner.L("quickPick.filter");
 
             var inputAttrs = new AttributeDictionary
             {
                 ["data-slot"] = "quickpick-input",
-                ["aria-label"] = !string.IsNullOrWhiteSpace(title) ? title! : "快速选择筛选",
+                ["aria-label"] = !string.IsNullOrWhiteSpace(title) ? title! : controller.Owner.L("quickPick.filterAria"),
             };
 
             var filterInput = new AwA.Arc.Input
@@ -865,14 +866,14 @@ public sealed partial class Workbench
                 var loadingNode = new Div
                 {
                     Class = "wb-qp-loading",
-                    Children = [Glyph(ArcIcons.LoaderCircle, 14), new Text("正在加载选项…")],
+                    Children = [Glyph(ArcIcons.LoaderCircle, 14), new Text(controller.Owner.L("quickPick.loading"))],
                 };
                 loadingNode.Attributes["data-slot"] = "quickpick-loading";
                 rows.Add(loadingNode);
             }
             else if (selectableItems.Count == 0)
             {
-                rows.Add(new Text("没有匹配的选项") { Class = "wb-hint" });
+                rows.Add(new Text(controller.Owner.L("quickPick.noMatches")) { Class = "wb-hint" });
             }
             else
             {
@@ -966,25 +967,25 @@ public sealed partial class Workbench
             if (canSelectMany)
             {
                 var confirmBtn = ActionButton(
-                    "确认选择",
+                    controller.Owner.L("quickPick.confirm"),
                     "wb-ext-btn wb-ext-btn-primary",
                     () => controller.AcceptOnUi(),
-                    new Text("确认选择"));
+                    new Text(controller.Owner.L("quickPick.confirm")));
                 confirmBtn.Disabled = !enabled;
                 confirmBtn.Attributes["data-slot"] = "quickpick-confirm";
 
                 var cancelBtn = ActionButton(
-                    "取消选择",
+                    controller.Owner.L("quickPick.cancel"),
                     "wb-ext-btn",
                     () => controller.HideOnUi(notifyHost: true, restoreFocus: true),
-                    new Text("取消"));
+                    new Text(controller.Owner.L("quickPick.cancelShort")));
 
                 panelChildren.Add(new Div
                 {
                     Class = "wb-qp-footer",
                     Children =
                     [
-                        new Text($"已选 {selectedSet.Count} 项") { Class = "wb-qp-count" },
+                        new Text(controller.Owner.L("quickPick.selectedCount", selectedSet.Count)) { Class = "wb-qp-count" },
                         new Div { Class = "wb-fill" },
                         cancelBtn,
                         confirmBtn,
@@ -1000,7 +1001,7 @@ public sealed partial class Workbench
             };
             panel.Attributes["data-slot"] = "quickpick";
             panel.Attributes["role"] = "dialog";
-            panel.Attributes["aria-label"] = !string.IsNullOrWhiteSpace(title) ? title! : "快速选择";
+            panel.Attributes["aria-label"] = !string.IsNullOrWhiteSpace(title) ? title! : controller.Owner.L("quickPick.aria");
             panel.Attributes["data-quickinput-mode"] = "imperative";
             panel.Attributes["data-quickinput-id"] = controller.Id.ToString();
             panel.Attributes["data-busy"] = busy ? "true" : "false";
