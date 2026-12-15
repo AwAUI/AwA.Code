@@ -43,7 +43,7 @@ internal sealed class StatusBarGitBranchButton(Workbench owner) : Component
             : $"当前分支: {branchText} · 上游: {status.UpstreamBranch}（点击切换或创建分支）";
 
         var syncGlyph = Workbench.Glyph(ArcIcons.RefreshCw, 11);
-        syncGlyph.Style = "width:11px;height:11px;flex-shrink:0;pointer-events:none;opacity:0.85;";
+        syncGlyph.Style = "width:11px;height:11px;flex-shrink:0;pointer-events:none;";
 
         var button = Workbench.ActionButton(
             tooltip,
@@ -104,6 +104,13 @@ internal static class SourceControlView
 
         if (gitEnabled && status.IsGitAvailable && status.IsRepository)
         {
+            heading.Add(ScmTool(
+                "查看 Git 提交历史图 (Git Graph)",
+                ArcIcons.GitBranch,
+                owner.OpenGitGraphOnUi,
+                "scm-open-git-graph",
+                disabled: isBusy));
+
             int workingTotal = status.WorkingTreeChanges.Count + status.UntrackedFiles.Count;
             bool stageAllDisabled = isBusy || status.HasConflicts || workingTotal == 0;
             var stageAllLabel = status.HasConflicts

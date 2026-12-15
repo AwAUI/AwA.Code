@@ -6,7 +6,43 @@ using AwA.Code.Core.Configuration;
 namespace AwA.Code.Core.Workspace;
 
 /// <summary>
-/// Dry-run inspection summary of a VS Code User configuration directory against an AwA.Code profile.
+/// Supported VS Code-family editor products for automatic configuration discovery and migration.
+/// </summary>
+public enum EditorImportSourceKind
+{
+    VsCode = 0,
+    Cursor = 1,
+    Windsurf = 2,
+    Trae = 3,
+    Antigravity = 4,
+    Kiro = 5,
+    VsCodeInsiders = 6,
+    VsCodium = 7,
+    Positron = 8,
+    Custom = 99,
+}
+
+/// <summary>
+/// Metadata describing a detected local VS Code / Cursor / Windsurf / Trae / Antigravity / Kiro
+/// (or custom) User configuration profile directory.
+/// </summary>
+public sealed record DetectedEditorProfile(
+    EditorImportSourceKind Kind,
+    string Id,
+    string DisplayName,
+    string ShortBadge,
+    string AccentHex,
+    string UserDirectory,
+    bool HasSettingsFile,
+    bool HasKeybindingsFile,
+    int SnippetFileCount,
+    DateTimeOffset? LastModifiedUtc)
+{
+    public bool HasAnyImportableFile => HasSettingsFile || HasKeybindingsFile || SnippetFileCount > 0;
+}
+
+/// <summary>
+/// Dry-run inspection summary of an external editor User configuration directory against an AwA.Code profile.
 /// </summary>
 public sealed record VsCodeImportPreview(
     string SourceDirectory,
@@ -17,18 +53,23 @@ public sealed record VsCodeImportPreview(
     bool HasKeybindingsFile,
     int ImportableKeybindingsCount,
     int DuplicateKeybindingsCount,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    int ImportableSnippetFilesCount = 0,
+    int ExistingSnippetFilesCount = 0,
+    IReadOnlyList<string>? PreviewSnippetFiles = null,
+    string? SourceDisplayName = null);
 
 /// <summary>
-/// User-selected options controlling what gets merged during a VS Code profile import.
+/// User-selected options controlling what gets merged during an external editor profile import.
 /// </summary>
 public sealed record VsCodeImportOptions(
     bool ImportSettings = true,
     bool ImportKeybindings = true,
-    bool OverwriteExistingSettings = false);
+    bool OverwriteExistingSettings = false,
+    bool ImportSnippets = true);
 
 /// <summary>
-/// Result of executing a VS Code profile import into an AwA.Code profile directory.
+/// Result of executing an external editor profile import into an AwA.Code profile directory.
 /// </summary>
 public sealed record VsCodeImportResult(
     bool Succeeded,
@@ -36,21 +77,49 @@ public sealed record VsCodeImportResult(
     int SkippedSettingsCount,
     int ImportedKeybindingsCount,
     int SkippedKeybindingsCount,
-    string? ErrorMessage);
+    string? ErrorMessage,
+    int ImportedSnippetFilesCount = 0,
+    int SkippedSnippetFilesCount = 0);
 
 /// <summary>
-/// 100% Native AOT &amp; trimming-safe VS Code User configuration importer.
-/// Inspects and atomically merges <c>settings.json</c> and <c>keybindings.json</c> (JSONC with comments
-/// and trailing commas) from a VS Code (or VS Code Insiders) User directory into an AwA.Code profile.
+/// 100% Native AOT &amp; trimming-safe multi-editor User configuration importer.
+/// Detects, inspects, and atomically merges <c>settings.json</c>, <c>keybindings.json</c> (JSONC with comments
+/// and trailing commas), and <c>snippets/*.json|*.code-snippets</c> from VS Code, Cursor, Windsurf, Trae,
+/// Antigravity, Kiro, VS Code Insiders, VSCodium, Positron, or a custom directory into an AwA.Code profile.
 /// </summary>
 public static class VsCodeProfileImporter
 {
     private const string SettingsFileName = "settings.json";
     private const string KeybindingsFileName = "keybindings.json";
+    private const string SnippetsDirectoryName = "snippets";
     private const int MaxSettingsBytes = 16 * 1024 * 1024;
     private const int MaxKeybindingsBytes = 8 * 1024 * 1024;
+    private const int MaxSnippetFileBytes = 4 * 1024 * 1024;
+    private const int MaxSnippetFiles = 64;
     private const int MaxPreviewKeys = 16;
+    private const int MaxPreviewSnippets = 12;
     private static readonly byte[] NewlineBytes = "\n"u8.ToArray();
+
+    private readonly record struct KnownEditorProduct(
+        EditorImportSourceKind Kind,
+        string Id,
+        string DisplayName,
+        string ShortBadge,
+        string AccentHex,
+        string AppFolderName);
+
+    private static readonly KnownEditorProduct[] KnownProducts =
+    [
+        new(EditorImportSourceKind.VsCode, "vscode", "VS Code", "VS", "#007acc", "Code"),
+        new(EditorImportSourceKind.Cursor, "cursor", "Cursor", "CR", "#a855f7", "Cursor"),
+        new(EditorImportSourceKind.Windsurf, "windsurf", "Windsurf", "WS", "#06b6d4", "Windsurf"),
+        new(EditorImportSourceKind.Trae, "trae", "Trae", "TR", "#10b981", "Trae"),
+        new(EditorImportSourceKind.Antigravity, "antigravity", "Antigravity", "AG", "#3b82f6", "Antigravity"),
+        new(EditorImportSourceKind.Kiro, "kiro", "Kiro", "KR", "#f59e0b", "Kiro"),
+        new(EditorImportSourceKind.VsCodeInsiders, "vscode-insiders", "VS Code Insiders", "VI", "#16a34a", "Code - Insiders"),
+        new(EditorImportSourceKind.VsCodium, "vscodium", "VSCodium", "VC", "#2563eb", "VSCodium"),
+        new(EditorImportSourceKind.Positron, "positron", "Positron", "PS", "#ec4899", "Positron"),
+    ];
 
     private static readonly JsonWriterOptions IndentedWriterOptions = new()
     {
@@ -77,24 +146,84 @@ public static class VsCodeProfileImporter
     }
 
     /// <summary>
-    /// Detects the platform-standard VS Code User directory (Stable first, then Insiders fallback),
-    /// or resolves <paramref name="explicitOverride"/> when supplied. Returns <c>null</c> if none exists.
+    /// Detects all locally installed VS Code-family editor profiles (VS Code, Cursor, Windsurf, Trae,
+    /// Antigravity, Kiro, VS Code Insiders, VSCodium, Positron) under the platform config root.
+    /// </summary>
+    public static IReadOnlyList<DetectedEditorProfile> DetectInstalledEditorProfiles(
+        string? customDirectory = null,
+        string? platformConfigRootOverride = null)
+    {
+        List<DetectedEditorProfile> results = [with(capacity: KnownProducts.Length + 1)];
+        var pathCmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        HashSet<string> seenPaths = [with(pathCmp)];
+
+        if (!string.IsNullOrWhiteSpace(customDirectory))
+        {
+            var resolvedCustom = ResolveCandidateUserDirectory(customDirectory);
+            if (resolvedCustom is not null && seenPaths.Add(resolvedCustom))
+            {
+                var inferred = TryMatchKnownProductFromPath(resolvedCustom);
+                results.Add(BuildDetectedProfile(
+                    inferred?.Kind ?? EditorImportSourceKind.Custom,
+                    inferred?.Id ?? "custom",
+                    inferred?.DisplayName ?? "自定义目录",
+                    inferred?.ShortBadge ?? "DIR",
+                    inferred?.AccentHex ?? "#3794ff",
+                    resolvedCustom));
+            }
+        }
+
+        var configRoot = !string.IsNullOrWhiteSpace(platformConfigRootOverride)
+            ? platformConfigRootOverride.Trim()
+            : GetPlatformEditorConfigRoot();
+
+        if (!string.IsNullOrWhiteSpace(configRoot) && Directory.Exists(configRoot))
+        {
+            for (int i = 0; i < KnownProducts.Length; i++)
+            {
+                var product = KnownProducts[i];
+                try
+                {
+                    var candidate = Path.Combine(configRoot, product.AppFolderName, "User");
+                    if (!Directory.Exists(candidate))
+                        continue;
+
+                    var full = Path.GetFullPath(candidate);
+                    if (!seenPaths.Add(full))
+                        continue;
+
+                    var profile = BuildDetectedProfile(
+                        product.Kind,
+                        product.Id,
+                        product.DisplayName,
+                        product.ShortBadge,
+                        product.AccentHex,
+                        full);
+
+                    if (profile.HasAnyImportableFile)
+                        results.Add(profile);
+                }
+                catch
+                {
+                    // Ignore inaccessible directories.
+                }
+            }
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Detects the platform-standard VS Code User directory (Stable first, then Insiders, then other detected
+    /// VS Code-family IDEs such as Cursor), or resolves <paramref name="explicitOverride"/> when supplied.
+    /// Returns <c>null</c> if none exists.
     /// </summary>
     public static string? TryDetectVsCodeUserDirectory(string? explicitOverride = null)
     {
         if (!string.IsNullOrWhiteSpace(explicitOverride))
-        {
-            var expanded = ExpandHomePath(explicitOverride.Trim());
-            try
-            {
-                var full = Path.GetFullPath(expanded);
-                return Directory.Exists(full) ? full : null;
-            }
-            catch
-            {
-                return null;
-            }
-        }
+            return ResolveCandidateUserDirectory(explicitOverride);
 
         foreach (var candidate in GetDefaultCandidateUserDirectories())
         {
@@ -109,7 +238,19 @@ public static class VsCodeProfileImporter
             }
         }
 
-        return null;
+        var detected = DetectInstalledEditorProfiles();
+        return detected.Count > 0 ? detected[0].UserDirectory : null;
+    }
+
+    /// <summary>
+    /// Infers a friendly product name (e.g. <c>"Cursor"</c>, <c>"VS Code"</c>, <c>"Windsurf"</c>) from a User directory path.
+    /// </summary>
+    public static string InferSourceDisplayName(string? sourceUserDir)
+    {
+        if (string.IsNullOrWhiteSpace(sourceUserDir))
+            return "VS Code";
+
+        return TryMatchKnownProductFromPath(sourceUserDir)?.DisplayName ?? "VS Code";
     }
 
     /// <summary>
@@ -243,6 +384,9 @@ public static class VsCodeProfileImporter
             }
         }
 
+        // ---- Inspect snippets/ ----
+        var snippetScan = ScanSourceSnippetFiles(fullSource, fullTarget);
+
         return new VsCodeImportPreview(
             SourceDirectory: fullSource,
             HasSettingsFile: hasSettingsFile,
@@ -252,7 +396,11 @@ public static class VsCodeProfileImporter
             HasKeybindingsFile: hasKeybindingsFile,
             ImportableKeybindingsCount: importableKeybindingsCount,
             DuplicateKeybindingsCount: duplicateKeybindingsCount,
-            Warnings: warnings);
+            Warnings: warnings,
+            ImportableSnippetFilesCount: snippetScan.TotalCount,
+            ExistingSnippetFilesCount: snippetScan.ExistingCount,
+            PreviewSnippetFiles: snippetScan.PreviewFileNames,
+            SourceDisplayName: InferSourceDisplayName(fullSource));
     }
 
     /// <summary>
@@ -463,13 +611,290 @@ public static class VsCodeProfileImporter
             }
         }
 
+        // ---- 3. Copy user snippets/ (*.json & *.code-snippets) ----
+        int importedSnippets = 0;
+        int skippedSnippets = 0;
+        if (options.ImportSnippets)
+        {
+            var snippetCopy = await ImportSnippetFilesAsync(
+                fullSource,
+                fullTarget,
+                options.OverwriteExistingSettings,
+                ct).ConfigureAwait(false);
+            importedSnippets = snippetCopy.ImportedCount;
+            skippedSnippets = snippetCopy.SkippedCount;
+        }
+
         return new VsCodeImportResult(
             Succeeded: true,
             ImportedSettingsCount: importedSettings,
             SkippedSettingsCount: skippedSettings,
             ImportedKeybindingsCount: importedKeybindings,
             SkippedKeybindingsCount: skippedKeybindings,
-            ErrorMessage: null);
+            ErrorMessage: null,
+            ImportedSnippetFilesCount: importedSnippets,
+            SkippedSnippetFilesCount: skippedSnippets);
+    }
+
+    private static string? GetPlatformEditorConfigRoot()
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return string.IsNullOrWhiteSpace(home)
+                ? null
+                : Path.Combine(home, "Library", "Application Support");
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return string.IsNullOrWhiteSpace(appData) ? null : appData;
+        }
+
+        var xdgConfig = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        if (!string.IsNullOrWhiteSpace(xdgConfig))
+            return xdgConfig;
+
+        var unixHome = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return string.IsNullOrWhiteSpace(unixHome) ? null : Path.Combine(unixHome, ".config");
+    }
+
+    private static string? ResolveCandidateUserDirectory(string rawPath)
+    {
+        var expanded = ExpandHomePath(rawPath.Trim());
+        try
+        {
+            var full = Path.GetFullPath(expanded);
+            if (!Directory.Exists(full))
+                return null;
+
+            // If the user picked the app root (e.g. `.../Cursor` or `.../Code`) instead of `.../User`,
+            // automatically descend into `User/` when it exists and contains config files.
+            var nestedUser = Path.Combine(full, "User");
+            if (!File.Exists(Path.Combine(full, SettingsFileName))
+                && !File.Exists(Path.Combine(full, KeybindingsFileName))
+                && Directory.Exists(nestedUser))
+            {
+                return Path.GetFullPath(nestedUser);
+            }
+
+            return full;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static KnownEditorProduct? TryMatchKnownProductFromPath(string userDirectory)
+    {
+        try
+        {
+            var trimmed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(userDirectory));
+            var dirName = Path.GetFileName(trimmed);
+            var parentPath = string.Equals(dirName, "User", StringComparison.OrdinalIgnoreCase)
+                ? Path.GetDirectoryName(trimmed)
+                : trimmed;
+            var appFolder = string.IsNullOrWhiteSpace(parentPath) ? null : Path.GetFileName(parentPath);
+            if (string.IsNullOrWhiteSpace(appFolder))
+                return null;
+
+            for (int i = 0; i < KnownProducts.Length; i++)
+            {
+                if (string.Equals(KnownProducts[i].AppFolderName, appFolder, StringComparison.OrdinalIgnoreCase))
+                    return KnownProducts[i];
+            }
+        }
+        catch
+        {
+            // Ignore malformed paths.
+        }
+
+        return null;
+    }
+
+    private static DetectedEditorProfile BuildDetectedProfile(
+        EditorImportSourceKind kind,
+        string id,
+        string displayName,
+        string shortBadge,
+        string accentHex,
+        string fullUserDir)
+    {
+        var settingsPath = Path.Combine(fullUserDir, SettingsFileName);
+        var keybindingsPath = Path.Combine(fullUserDir, KeybindingsFileName);
+        bool hasSettings = File.Exists(settingsPath);
+        bool hasKeybindings = File.Exists(keybindingsPath);
+        var snippetFiles = EnumerateSafeSnippetFiles(fullUserDir);
+
+        DateTimeOffset? lastMod = null;
+        UpdateLatestWriteUtc(settingsPath, ref lastMod);
+        UpdateLatestWriteUtc(keybindingsPath, ref lastMod);
+        for (int i = 0; i < snippetFiles.Count; i++)
+            UpdateLatestWriteUtc(snippetFiles[i], ref lastMod);
+
+        return new DetectedEditorProfile(
+            Kind: kind,
+            Id: id,
+            DisplayName: displayName,
+            ShortBadge: shortBadge,
+            AccentHex: accentHex,
+            UserDirectory: fullUserDir,
+            HasSettingsFile: hasSettings,
+            HasKeybindingsFile: hasKeybindings,
+            SnippetFileCount: snippetFiles.Count,
+            LastModifiedUtc: lastMod);
+    }
+
+    private static void UpdateLatestWriteUtc(string path, ref DateTimeOffset? latest)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists)
+                return;
+            var writeUtc = new DateTimeOffset(info.LastWriteTimeUtc, TimeSpan.Zero);
+            if (latest is null || writeUtc > latest.Value)
+                latest = writeUtc;
+        }
+        catch
+        {
+            // Ignore inaccessible metadata.
+        }
+    }
+
+    private static List<string> EnumerateSafeSnippetFiles(string sourceUserDir)
+    {
+        List<string> files = [];
+        try
+        {
+            var snippetsDir = Path.Combine(sourceUserDir, SnippetsDirectoryName);
+            if (!Directory.Exists(snippetsDir))
+                return files;
+
+            var fullSnippetsRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(snippetsDir));
+            foreach (var file in Directory.EnumerateFiles(fullSnippetsRoot, "*", SearchOption.TopDirectoryOnly))
+            {
+                if (files.Count >= MaxSnippetFiles)
+                    break;
+
+                if (!file.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
+                    !file.EndsWith(".code-snippets", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var info = new FileInfo(file);
+                if (!info.Exists || info.Length == 0 || info.Length > MaxSnippetFileBytes)
+                    continue;
+
+                // Reject symlinks escaping the snippets directory.
+                if (info.LinkTarget is not null)
+                    continue;
+
+                files.Add(info.FullName);
+            }
+
+            files.Sort(StringComparer.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            // Ignore unreadable snippet folders.
+        }
+
+        return files;
+    }
+
+    private static (int TotalCount, int ExistingCount, List<string> PreviewFileNames) ScanSourceSnippetFiles(
+        string fullSource,
+        string fullTarget)
+    {
+        var sourceFiles = EnumerateSafeSnippetFiles(fullSource);
+        if (sourceFiles.Count == 0)
+            return (0, 0, []);
+
+        var targetSnippetsDir = Path.Combine(fullTarget, SnippetsDirectoryName);
+        int existingCount = 0;
+        List<string> preview = [with(capacity: Math.Min(sourceFiles.Count, MaxPreviewSnippets))];
+
+        for (int i = 0; i < sourceFiles.Count; i++)
+        {
+            var fileName = Path.GetFileName(sourceFiles[i]);
+            if (File.Exists(Path.Combine(targetSnippetsDir, fileName)))
+                existingCount++;
+            if (preview.Count < MaxPreviewSnippets)
+                preview.Add(fileName);
+        }
+
+        return (sourceFiles.Count, existingCount, preview);
+    }
+
+    private static async Task<(int ImportedCount, int SkippedCount)> ImportSnippetFilesAsync(
+        string fullSource,
+        string fullTarget,
+        bool overwriteExisting,
+        CancellationToken ct)
+    {
+        var sourceFiles = EnumerateSafeSnippetFiles(fullSource);
+        if (sourceFiles.Count == 0)
+            return (0, 0);
+
+        var targetSnippetsDir = Path.Combine(fullTarget, SnippetsDirectoryName);
+        Directory.CreateDirectory(targetSnippetsDir);
+
+        int imported = 0;
+        int skipped = 0;
+
+        for (int i = 0; i < sourceFiles.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var srcPath = sourceFiles[i];
+            var fileName = Path.GetFileName(srcPath);
+            var dstPath = Path.Combine(targetSnippetsDir, fileName);
+
+            if (File.Exists(dstPath) && !overwriteExisting)
+            {
+                skipped++;
+                continue;
+            }
+
+            string? tempPath = null;
+            try
+            {
+                var bytes = await File.ReadAllBytesAsync(srcPath, ct).ConfigureAwait(false);
+                tempPath = Path.Combine(targetSnippetsDir, $".{fileName}.{Guid.NewGuid():N}.tmp");
+                await File.WriteAllBytesAsync(tempPath, bytes, ct).ConfigureAwait(false);
+                File.Move(tempPath, dstPath, overwrite: true);
+                tempPath = null;
+                imported++;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                skipped++;
+            }
+            finally
+            {
+                if (tempPath is not null)
+                {
+                    try
+                    {
+                        if (File.Exists(tempPath))
+                            File.Delete(tempPath);
+                    }
+                    catch
+                    {
+                        // Ignore temp cleanup failure.
+                    }
+                }
+            }
+        }
+
+        return (imported, skipped);
     }
 
     private static IReadOnlyList<string> GetDefaultCandidateUserDirectories()

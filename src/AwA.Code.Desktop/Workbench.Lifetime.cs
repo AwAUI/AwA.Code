@@ -391,6 +391,8 @@ public sealed partial class Workbench : IAsyncDisposable
             CancelAllAutoSaveTimers();
             CloseSettingsModalOnUi();
             CloseKeybindingsEditorTabOnUi();
+            CloseGitGraphOnUi();
+            CloseHierarchyViewOnUi();
             CloseWorkspaceTrustPromptOnUi();
             CloseVsCodeImportDialogOnUi();
             ClearTransientPreviewColorThemeOnUi();
@@ -432,6 +434,8 @@ public sealed partial class Workbench : IAsyncDisposable
         DetachLanguageServicesForTeardown();
         DetachDebugServiceOnTeardown();
         DisposeTestingOnTeardown();
+        DisposeHierarchyOnTeardown();
+        DisposeGitGraphOnTeardown();
         UnregisterMemoryTrimmerOnTeardown();
         DetachTaskServiceOnTeardown();
         DetachLayoutTreeAndRecoveryOnTeardown();
@@ -472,6 +476,8 @@ public sealed partial class Workbench : IAsyncDisposable
         timelineEntries.Value = Array.Empty<UnifiedTimelineEntry>();
         CloseMarkdownPreviewOnUi();
         ResetTestingStateForWorkspaceSwitchOnUi();
+        CloseHierarchyViewOnUi();
+        CloseGitGraphOnUi();
         CloseGitGutterPeekOnUi(restoreEditorFocus: false);
         CloseGutterBreakpointEditorOnUi(restoreEditorFocus: false);
         ClosePeekViewOnUi(restoreEditorFocus: false);

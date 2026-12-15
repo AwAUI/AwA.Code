@@ -493,6 +493,8 @@ public static class BuiltInConfigurationDefinitions
         // ---- Text Editor: Formatting (editor.formatting) ----
         new("editor.formatOnSave", ConfigurationValueType.Boolean, JsonValue(false), ConfigurationScopeKind.LanguageOverridable,
             Description: "保存文件时自动格式化。格式化程序必须可用，且编辑器不能正在关闭。"),
+        new("emmet.triggerExpansionOnTab", ConfigurationValueType.Boolean, JsonValue(true), ConfigurationScopeKind.LanguageOverridable,
+            Description: "启用后，在 HTML/JSX/TSX/XML/CSS 文件中按 Tab 键展开 Emmet 缩写。"),
         new("editor.formatOnPaste", ConfigurationValueType.Boolean, JsonValue(false), ConfigurationScopeKind.LanguageOverridable,
             Description: "控制编辑器是否自动格式化粘贴的内容。"),
         new("editor.tabSize", ConfigurationValueType.Integer, JsonValue(4), ConfigurationScopeKind.LanguageOverridable,
@@ -679,8 +681,15 @@ public static class BuiltInConfigurationDefinitions
 
         // ---- Application (application) ----
         new("update.mode", ConfigurationValueType.String, JsonValue("default"), ConfigurationScopeKind.Application,
-            EnumValues: [JsonValue("default"), JsonValue("none"), JsonValue("manual")],
-            Description: "配置是否接收自动更新。更改后需要重新启动。"),
+            EnumValues: [JsonValue("default"), JsonValue("start"), JsonValue("manual"), JsonValue("none")],
+            Description: "配置是否接收自动更新（default：自动检查并后台下载；start：仅启动时检查；manual：仅手动检查；none：禁用）。"),
+        new("update.channel", ConfigurationValueType.String, JsonValue("stable"), ConfigurationScopeKind.Application,
+            EnumValues: [JsonValue("stable"), JsonValue("prerelease")],
+            Description: "选择更新发布通道（stable：正式版；prerelease：包含预览版）。"),
+        new("update.showReleaseNotes", ConfigurationValueType.Boolean, JsonValue(true), ConfigurationScopeKind.Application,
+            Description: "更新到新版本后自动提示查看发行说明。"),
+        new("update.feedUrl", ConfigurationValueType.String, JsonValue(""), ConfigurationScopeKind.Application,
+            Description: "可选的自定义更新源 URL（GitHub Releases API 或 update-manifest.json 地址，仅支持 HTTPS 或本地环回地址）。"),
         new("telemetry.telemetryLevel", ConfigurationValueType.String, JsonValue("off"), ConfigurationScopeKind.Application,
             EnumValues: [JsonValue("off"), JsonValue("error"), JsonValue("crash"), JsonValue("all")],
             Description: "控制发送给应用程序维护者的遥测数据级别。"),

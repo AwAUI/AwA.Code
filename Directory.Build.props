@@ -1,0 +1,24 @@
+<Project>
+  <!--
+    Unified version and build metadata for AwA.Code projects only.
+    Use -p:AwACodeVersion=x.y.z instead of -p:Version=... when building or publishing
+    so sibling AwAUI ProjectReferences keep their own declared package versions.
+  -->
+  <PropertyGroup>
+    <AwACodeVersion Condition="'$(AwACodeVersion)' == ''">0.1.0</AwACodeVersion>
+    <AwACodeChannel Condition="'$(AwACodeChannel)' == '' and $([System.String]::Copy('$(AwACodeVersion)').Contains('-'))">prerelease</AwACodeChannel>
+    <AwACodeChannel Condition="'$(AwACodeChannel)' == ''">stable</AwACodeChannel>
+    <AwACodeCommit Condition="'$(AwACodeCommit)' == ''">dev</AwACodeCommit>
+    <AwACodeRepository Condition="'$(AwACodeRepository)' == ''">AwAUI/AwA.Code</AwACodeRepository>
+    <AwACodeBuildTimeUtc Condition="'$(AwACodeBuildTimeUtc)' == ''"></AwACodeBuildTimeUtc>
+
+    <Version>$(AwACodeVersion)</Version>
+    <InformationalVersion Condition="'$(AwACodeCommit)' != '' and '$(AwACodeCommit)' != 'dev'">$(AwACodeVersion)+$(AwACodeCommit)</InformationalVersion>
+    <InformationalVersion Condition="'$(AwACodeCommit)' == '' or '$(AwACodeCommit)' == 'dev'">$(AwACodeVersion)</InformationalVersion>
+    <Company>AwAUI</Company>
+    <Authors>AwAUI Contributors</Authors>
+    <RepositoryUrl>https://github.com/$(AwACodeRepository)</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+</Project>

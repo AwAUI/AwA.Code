@@ -332,4 +332,5 @@ public static class AotJson
 [JsonSerializable(typeof(WorkspaceRecoveryManifest))]
 [JsonSerializable(typeof(DraftBackupRecord))]
 [JsonSerializable(typeof(WorkspaceChromeSnapshot))]
+[JsonSerializable(typeof(AwA.Code.Core.Updates.PersistedUpdateState))]
 internal sealed partial class AwACodeCoreJsonContext : JsonSerializerContext;

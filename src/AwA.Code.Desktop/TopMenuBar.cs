@@ -874,6 +874,7 @@ public sealed partial class Workbench
         CloseSettingsModalOnUi();
         CloseSettingsEditorTabOnUi();
         CloseKeybindingsEditorTabOnUi();
+        CloseGitGraphOnUi();
         if (gitDiff.Peek() is not null)
             CloseGitDiff();
 
@@ -939,7 +940,7 @@ public sealed partial class Workbench
                         IsChecked: static w => w.IsAutoSaveEnabledOnUi()),
                     new TopMenuActionItem("file.settings", "首选项: 设置", Mod("⌘,", "Ctrl+,"), "workbench.action.openSettings"),
                     new TopMenuActionItem("file.keybindings", "键盘快捷方式", Mod("⌘K ⌘S", "Ctrl+K Ctrl+S"), "workbench.action.openGlobalKeybindings"),
-                    new TopMenuActionItem("file.importVsCode", "从 VS Code 导入设置和快捷键...", null, "workbench.action.importVsCodeConfig",
+                    new TopMenuActionItem("file.importVsCode", "从 VS Code / Cursor 等导入配置...", null, "workbench.action.importVsCodeConfig",
                         DirectAction: static w => w.OpenVsCodeImportDialogOnUi()),
                     sep,
                     new TopMenuActionItem("file.closeEditor", "关闭编辑器", Mod("⌘W", "Ctrl+W"), "workbench.action.closeActiveEditor",
@@ -978,6 +979,10 @@ public sealed partial class Workbench
                     new TopMenuActionItem("edit.toggleLineComment", "切换行注释", Mod("⌘/", "Ctrl+/"), "editor.action.commentLine",
                         IsEnabled: HasWritable),
                     new TopMenuActionItem("edit.formatDocument", "格式化文档", Mod("⇧⌥F", "Shift+Alt+F"), "editor.action.formatDocument",
+                        IsEnabled: HasWritable),
+                    new TopMenuActionItem("edit.emmetExpand", "Emmet: 展开缩写", "Tab", "editor.emmet.action.expandAbbreviation",
+                        IsEnabled: HasWritable),
+                    new TopMenuActionItem("edit.emmetWrap", "Emmet: 使用缩写包裹...", null, "editor.emmet.action.wrapWithAbbreviation",
                         IsEnabled: HasWritable),
                     sep,
                     new TopMenuActionItem("edit.sortLinesAsc", "按升序排列行", null, "editor.action.sortLinesAscending",
@@ -1069,6 +1074,7 @@ public sealed partial class Workbench
                         }),
                     new TopMenuActionItem("view.search", "搜索", Mod("⇧⌘F", "Ctrl+Shift+F"), "workbench.action.findInFiles"),
                     new TopMenuActionItem("view.scm", "源代码管理", Mod("⌃⇧G", "Ctrl+Shift+G"), "workbench.view.scm"),
+                    new TopMenuActionItem("view.gitGraph", "Git 提交历史图 (Git Graph)", null, "git.viewGraph"),
                     new TopMenuActionItem("view.debug", "运行和调试", Mod("⇧⌘D", "Ctrl+Shift+D"), "workbench.view.debug"),
                     new TopMenuActionItem("view.testing", "测试", null, "workbench.view.testing"),
                     new TopMenuActionItem("view.extensions", "扩展", Mod("⇧⌘X", "Ctrl+Shift+X"), "workbench.view.extensions"),
@@ -1097,6 +1103,8 @@ public sealed partial class Workbench
                     new TopMenuActionItem("go.typeDefinition", "转到类型定义", null, "editor.action.goToTypeDefinition", IsEnabled: HasActive),
                     new TopMenuActionItem("go.implementation", "转到实现", Mod("⌘F12", "Ctrl+F12"), "editor.action.goToImplementation", IsEnabled: HasActive),
                     new TopMenuActionItem("go.references", "查看引用", Mod("⇧F12", "Shift+F12"), "editor.action.referenceSearch.trigger", IsEnabled: HasActive),
+                    new TopMenuActionItem("go.callHierarchy", "查看调用层次结构", Mod("⇧⌥H", "Shift+Alt+H"), "editor.showCallHierarchy", IsEnabled: HasActive),
+                    new TopMenuActionItem("go.typeHierarchy", "查看类型层次结构", null, "editor.showTypeHierarchy", IsEnabled: HasActive),
                     sep,
                     new TopMenuActionItem("go.nextProblem", "下一个问题", "F8", "editor.action.marker.next"),
                     new TopMenuActionItem("go.prevProblem", "上一个问题", Mod("⇧F8", "Shift+F8"), "editor.action.marker.prev"),
@@ -1157,6 +1165,14 @@ public sealed partial class Workbench
                     new TopMenuActionItem("help.memoryStatus", "开发者: 内存使用情况", null, "workbench.action.developer.showMemoryStatus"),
                     new TopMenuActionItem("help.trimMemory", "开发者: 回收内存缓存", null, "workbench.action.developer.trimMemory"),
                     new TopMenuActionItem("help.manageTrust", "管理工作区信任", null, "workbench.action.manageTrust"),
+                    new TopMenuActionItem("help.checkExtUpdates", "检查扩展更新...", null, "workbench.extensions.action.checkForUpdates"),
+                    sep,
+                    new TopMenuActionItem("help.checkForUpdates", "检查更新...", null, "update.checkForUpdates",
+                        DirectAction: static w => w.TriggerPrimaryUpdateActionFromUi()),
+                    new TopMenuActionItem("help.releaseNotes", "发行说明", null, "update.showCurrentReleaseNotes",
+                        DirectAction: static w => w.ShowReleaseNotesOnUi()),
+                    new TopMenuActionItem("help.about", "关于 AwA Code", null, "workbench.action.showAboutDialog",
+                        DirectAction: static w => w.OpenAboutDialogOnUi()),
                 ]),
         ];
     }
@@ -1198,6 +1214,7 @@ internal sealed class TopMenuDropdownOverlay(Workbench owner) : Component
         _ = owner.ActiveTabState.Value;
         _ = owner.NavHistoryRevisionState.Value;
         _ = owner.DebugSessionState.Value;
+        _ = owner.AppUpdateStateState.Value;
         _ = owner.SecondarySideBarVisibleState.Value;
 
         UseEffect(() =>

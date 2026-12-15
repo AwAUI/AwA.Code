@@ -652,6 +652,21 @@ public sealed partial class Workbench
             return;
         }
 
+        if (focusedSuggestTab is not null &&
+            !e.IsRepeat &&
+            (e.PhysicalKey == PhysicalKey.Tab || string.Equals(e.Key, KeyValues.Tab, StringComparison.Ordinal)) &&
+            e.Modifiers == KeyModifiers.None &&
+            HasRealEditorTextFocusOnUi(focusedSuggestTab) &&
+            focusedSuggestTab.View?.IsSuggestOpen != true &&
+            focusedSuggestTab.View?.IsInSnippetMode != true &&
+            CommandService.Keybindings.CurrentPendingChord is null &&
+            TryExpandEmmetAtActiveEditorOnUi(fromTabKey: true))
+        {
+            e.PreventDefault();
+            e.StopPropagation();
+            return;
+        }
+
         if (IsExplorerFilterOpen &&
             e.PhysicalKey == PhysicalKey.Escape &&
             !IsQuickOpenOpenOnUi &&
@@ -1793,6 +1808,11 @@ public sealed partial class Workbench
             "workbench.action.developer.showMemoryStatus" or
             "workbench.action.developer.trimMemory" or
             "workbench.action.manageTrust" or
+            "update.checkForUpdates" or
+            "update.downloadUpdate" or
+            "update.restartToUpdate" or
+            "update.showCurrentReleaseNotes" or
+            "workbench.action.showAboutDialog" or
             "git.checkout" or
             "git.stash" or
             "git.fetch" or
@@ -1865,7 +1885,19 @@ public sealed partial class Workbench
             "editor.action.transformToLowercase" or
             "editor.action.transformToTitleCase" or
             "editor.action.transformToSnakeCase" or
-            "editor.action.transformToCamelCase";
+            "editor.action.transformToCamelCase" or
+            "editor.emmet.action.expandAbbreviation" or
+            "editor.emmet.action.wrapWithAbbreviation" or
+            "editor.showCallHierarchy" or
+            "editor.showIncomingCalls" or
+            "editor.showOutgoingCalls" or
+            "editor.showTypeHierarchy" or
+            "editor.showSupertypes" or
+            "editor.showSubtypes" or
+            "git.viewGraph" or
+            "workbench.extensions.action.checkForUpdates" or
+            "workbench.extensions.action.updateAllExtensions" or
+            "workbench.extensions.action.showOutdatedExtensions";
 
         private void Close(PaletteItem? chosen = null)
         {

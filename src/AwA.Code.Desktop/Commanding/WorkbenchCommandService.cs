@@ -1351,6 +1351,31 @@ internal sealed class WorkbenchCommandService :
             "通知: 清除所有通知",
             _ => owner.ClearAllNotificationsOnUi());
 
+        RegisterUi(
+            "update.checkForUpdates",
+            "检查更新...",
+            _ => owner.TriggerCheckForUpdatesFromUi());
+
+        RegisterUi(
+            "update.downloadUpdate",
+            "下载更新",
+            _ => owner.DownloadUpdateFromUi());
+
+        RegisterUi(
+            "update.restartToUpdate",
+            "重启以更新",
+            _ => owner.RestartToUpdateFromUi());
+
+        RegisterUi(
+            "update.showCurrentReleaseNotes",
+            "显示发行说明",
+            _ => owner.ShowReleaseNotesOnUi());
+
+        RegisterUi(
+            "workbench.action.showAboutDialog",
+            "帮助: 关于 AwA Code",
+            _ => owner.OpenAboutDialogOnUi());
+
         Commands.Register(
             new CoreCommandDescriptor
             {
@@ -2688,7 +2713,7 @@ internal sealed class WorkbenchCommandService :
 
         RegisterUi(
             "workbench.action.importVsCodeConfig",
-            "文件: 从 VS Code 导入设置和快捷键...",
+            "文件: 从 VS Code / Cursor 等导入配置...",
             _ => owner.OpenVsCodeImportDialogOnUi());
 
         // Wave 29: Zen Mode, Centered Layout, 9-Theme Live Color Picker, Native Testing Explorer, Text Transforms & Clipboard Diff.
@@ -2807,6 +2832,85 @@ internal sealed class WorkbenchCommandService :
             enablement: editorWriteEnablement,
             requiresWrite: true);
 
+        // Wave 30: Emmet Expansion, Call & Type Hierarchy, Git Graph Visual History, Extensions One-Click Update Check.
+        RegisterUi(
+            "editor.emmet.action.expandAbbreviation",
+            "Emmet: 展开缩写",
+            ctx => owner.TryExpandEmmetAtActiveEditorOnUi(ctx.Invocation.Target, fromTabKey: false),
+            enablement: editorWriteEnablement,
+            requiresWrite: true);
+
+        RegisterUi(
+            "editor.emmet.action.wrapWithAbbreviation",
+            "Emmet: 使用缩写包裹...",
+            ctx =>
+            {
+                if (ctx.Invocation.Arguments is { Count: > 0 } args && args[0] is string abbr && !string.IsNullOrWhiteSpace(abbr))
+                    owner.WrapSelectionWithEmmetOnUi(abbr, ctx.Invocation.Target);
+                else
+                    owner.OpenEmmetWrapWithAbbreviationPromptOnUi(ctx.Invocation.Target);
+            },
+            enablement: editorWriteEnablement,
+            requiresWrite: true);
+
+        RegisterUi(
+            "editor.showCallHierarchy",
+            "调用层次结构: 显示调用层次结构",
+            ctx => owner.TriggerShowCallHierarchyFromUi(AwA.Code.Core.LanguageServices.HierarchyDirection.Incoming, ctx.Invocation.Target),
+            enablement: editorReadEnablement,
+            keybinding: "shift+alt+h",
+            keyWhen: $"{noOverlay} && activeEditor && !activeEditorIsDiff");
+
+        RegisterUi(
+            "editor.showIncomingCalls",
+            "调用层次结构: 显示传入调用",
+            ctx => owner.TriggerShowCallHierarchyFromUi(AwA.Code.Core.LanguageServices.HierarchyDirection.Incoming, ctx.Invocation.Target),
+            enablement: editorReadEnablement);
+
+        RegisterUi(
+            "editor.showOutgoingCalls",
+            "调用层次结构: 显示传出调用",
+            ctx => owner.TriggerShowCallHierarchyFromUi(AwA.Code.Core.LanguageServices.HierarchyDirection.Outgoing, ctx.Invocation.Target),
+            enablement: editorReadEnablement);
+
+        RegisterUi(
+            "editor.showTypeHierarchy",
+            "类型层次结构: 显示类型层次结构",
+            ctx => owner.TriggerShowTypeHierarchyFromUi(AwA.Code.Core.LanguageServices.HierarchyDirection.Subtypes, ctx.Invocation.Target),
+            enablement: editorReadEnablement);
+
+        RegisterUi(
+            "editor.showSupertypes",
+            "类型层次结构: 显示超类型",
+            ctx => owner.TriggerShowTypeHierarchyFromUi(AwA.Code.Core.LanguageServices.HierarchyDirection.Supertypes, ctx.Invocation.Target),
+            enablement: editorReadEnablement);
+
+        RegisterUi(
+            "editor.showSubtypes",
+            "类型层次结构: 显示子类型",
+            ctx => owner.TriggerShowTypeHierarchyFromUi(AwA.Code.Core.LanguageServices.HierarchyDirection.Subtypes, ctx.Invocation.Target),
+            enablement: editorReadEnablement);
+
+        RegisterUi(
+            "git.viewGraph",
+            "Git: 查看提交历史图 (Git Graph)",
+            _ => owner.OpenGitGraphOnUi());
+
+        RegisterUi(
+            "workbench.extensions.action.checkForUpdates",
+            "扩展: 检查扩展更新",
+            _ => owner.TriggerCheckAllExtensionUpdatesFromUi(notifyUser: true));
+
+        RegisterUi(
+            "workbench.extensions.action.updateAllExtensions",
+            "扩展: 更新所有扩展",
+            _ => owner.TriggerUpdateAllExtensionsFromUi());
+
+        RegisterUi(
+            "workbench.extensions.action.showOutdatedExtensions",
+            "扩展: 显示过时的扩展 (@outdated)",
+            _ => owner.ShowOutdatedExtensionsOnUi());
+
         // Built-in editor/context menu items (grouped cleanly alongside any extension-contributed menus).
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "undo",
@@ -2847,6 +2951,12 @@ internal sealed class WorkbenchCommandService :
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.action.goToReferences",
             group: "2_navigation@8", when: "editorTextFocus", labelOverride: "查找所有引用"));
+        Menus.RegisterItem(MenuContribution.ForCommand(
+            builtinOwner, MenuIds.EditorContext, "editor.showCallHierarchy",
+            group: "2_navigation@9", when: "editorTextFocus", labelOverride: "查看调用层次结构"));
+        Menus.RegisterItem(MenuContribution.ForCommand(
+            builtinOwner, MenuIds.EditorContext, "editor.showTypeHierarchy",
+            group: "2_navigation@10", when: "editorTextFocus", labelOverride: "查看类型层次结构"));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "workbench.action.files.save",
             group: "8_file@1", when: "editorTextFocus && !editorReadonly", labelOverride: "保存"));

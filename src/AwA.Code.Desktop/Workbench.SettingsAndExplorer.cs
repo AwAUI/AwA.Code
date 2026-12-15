@@ -4596,11 +4596,20 @@ public sealed partial class Workbench
         new(
             Key: "editor.formatOnSave",
             Title: "保存时格式化",
-            Description: "在保存文件前自动调用可用的语言服务器格式化文档。",
+            Description: "在保存文件前自动调用可用的语言服务器或本地格式化器格式化文档。",
             Category: "文本编辑器 › 格式化",
             ControlKind: SettingControlKind.Boolean,
             FallbackDefaultValue: AotJson.Element(false),
             CategoryId: "editor.formatting", EnglishTitle: "Format On Save", CategoryPrefix: "Editor", IsCommonlyUsed: true),
+
+        new(
+            Key: "emmet.triggerExpansionOnTab",
+            Title: "按 Tab 键展开 Emmet 缩写",
+            Description: "启用后，在 HTML/JSX/TSX/XML/CSS 文件中按 Tab 键自动展开 Emmet 缩写。",
+            Category: "文本编辑器 › 格式化",
+            ControlKind: SettingControlKind.Boolean,
+            FallbackDefaultValue: AotJson.Element(true),
+            CategoryId: "editor.formatting", EnglishTitle: "Emmet: Trigger Expansion On Tab", CategoryPrefix: "Emmet"),
 
         new(
             Key: "editor.formatOnPaste",
@@ -5071,13 +5080,44 @@ public sealed partial class Workbench
         new(
             Key: "update.mode",
             Title: "更新模式",
-            Description: "配置是否接收自动更新。更改后需要重新启动。",
+            Description: "配置是否接收自动更新（default：自动检查并后台下载；start：仅启动时检查；manual：仅手动检查；none：禁用）。",
             Category: "应用程序",
             ControlKind: SettingControlKind.Enum,
-            Options: [new("default", "default"), new("none", "none"), new("manual", "manual")],
+            Options: [new("default", "default"), new("start", "start"), new("manual", "manual"), new("none", "none")],
             FallbackDefaultValue: AotJson.Element("default"),
             AllowsWorkspaceScope: false,
             CategoryId: "application", EnglishTitle: "Mode", CategoryPrefix: "Update"),
+
+        new(
+            Key: "update.channel",
+            Title: "更新通道",
+            Description: "选择更新发布通道（stable：正式版；prerelease：包含预览版）。",
+            Category: "应用程序",
+            ControlKind: SettingControlKind.Enum,
+            Options: [new("stable", "stable"), new("prerelease", "prerelease")],
+            FallbackDefaultValue: AotJson.Element("stable"),
+            AllowsWorkspaceScope: false,
+            CategoryId: "application", EnglishTitle: "Channel", CategoryPrefix: "Update"),
+
+        new(
+            Key: "update.showReleaseNotes",
+            Title: "显示发行说明",
+            Description: "更新到新版本后自动提示查看发行说明。",
+            Category: "应用程序",
+            ControlKind: SettingControlKind.Boolean,
+            FallbackDefaultValue: AotJson.Element(true),
+            AllowsWorkspaceScope: false,
+            CategoryId: "application", EnglishTitle: "Show Release Notes", CategoryPrefix: "Update"),
+
+        new(
+            Key: "update.feedUrl",
+            Title: "自定义更新源 URL",
+            Description: "可选的自定义更新源 URL（GitHub Releases API 或 update-manifest.json 地址，留空则使用官方 GitHub Releases）。",
+            Category: "应用程序",
+            ControlKind: SettingControlKind.String,
+            FallbackDefaultValue: AotJson.Element(""),
+            AllowsWorkspaceScope: false,
+            CategoryId: "application", EnglishTitle: "Feed URL", CategoryPrefix: "Update"),
 
         new(
             Key: "telemetry.telemetryLevel",

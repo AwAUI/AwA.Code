@@ -1702,8 +1702,16 @@ public sealed class DapDebugEngineTests : IDisposable
         var stop1 = await session1.WaitForStoppedAsync(afterPauseGeneration: 0, ct);
         Assert.Equal("breakpoint", stop1.Reason);
 
-        var output1 = string.Concat(session1.OutputLog.Select(o => o.Output));
-        int? debuggeePid1 = TryExtractPid(output1, "DEBUGGEE_PID=");
+        int? debuggeePid1 = null;
+        var pidDeadline1 = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTimeOffset.UtcNow < pidDeadline1)
+        {
+            var output1 = string.Concat(session1.OutputLog.Select(o => o.Output));
+            debuggeePid1 = TryExtractPid(output1, "DEBUGGEE_PID=");
+            if (debuggeePid1 is not null)
+                break;
+            await Task.Delay(25, ct);
+        }
         Assert.NotNull(debuggeePid1);
 
         // Restart session cleanly (debugpy does not support native restart -> clean stop & relaunch).

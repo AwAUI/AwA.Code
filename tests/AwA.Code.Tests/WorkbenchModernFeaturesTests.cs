@@ -1,9 +1,11 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using AwA.Arc;
 using AwA.Arc.Tests;
 using AwA.Code.Core.Commands;
+using AwA.Code.Core.Updates;
 using AwA.Code.Desktop;
 using AwA.Code.Desktop.LanguageFeatures;
 using AwAUI;
@@ -29,8 +31,13 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
 
             try
             {
+                await using var stubUpdateService = new AppUpdateService(
+                    profileDir,
+                    client: new GitHubReleaseUpdateClient(
+                        new StubUpToDateHttpHandler(),
+                        disposeHandler: true));
                 using var host = new ArcTestHost(1360, 840);
-                var shell = CreateWorkbench(profileDir, wsDir, initialPath: csFile);
+                var shell = CreateWorkbench(profileDir, wsDir, initialPath: csFile, updateService: stubUpdateService);
                 host.Mount(shell);
                 await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null);
                 await ui.DrainUiAsync(host, shell);
@@ -146,6 +153,7 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
                 host.Click(Assert.Single(host.FindAllBySlot("activity-manage")));
                 await ui.DrainUiAsync(host, shell);
                 host.Click(host.FindAll(e => e.GetAttribute("data-slot") == "manage-menu-item" && e.GetAttribute("data-action-id") == "check-updates").Single());
+                await ui.WaitUntilAsync(host, () => host.FindAllBySlot("notification-toast").Count == 1);
                 await ui.DrainUiAsync(host, shell);
 
                 var updateToast = Assert.Single(host.FindAllBySlot("notification-toast"));
@@ -371,8 +379,13 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
 
             try
             {
+                await using var stubUpdateService = new AppUpdateService(
+                    profileDir,
+                    client: new GitHubReleaseUpdateClient(
+                        new StubUpToDateHttpHandler(),
+                        disposeHandler: true));
                 using var host = new ArcTestHost(1360, 840);
-                var shell = CreateWorkbench(profileDir, wsDir, initialPath: csFile);
+                var shell = CreateWorkbench(profileDir, wsDir, initialPath: csFile, updateService: stubUpdateService);
                 host.Mount(shell);
                 await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null);
                 await ui.DrainUiAsync(host, shell);
@@ -645,7 +658,8 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
         string profileDir,
         string workspaceDir,
         string? initialPath = null,
-        string? initialSidebarView = null)
+        string? initialSidebarView = null,
+        AppUpdateService? updateService = null)
     {
         return new Workbench(new WorkbenchOptions
         {
@@ -654,8 +668,21 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
             InitialSidebarView = initialSidebarView,
             DisableExtensionHost = true,
             IsWorkspaceTrusted = true,
+            UpdateService = updateService,
             ConfigurationDebounceDelay = TimeSpan.FromMilliseconds(20),
         });
+    }
+
+    private sealed class StubUpToDateHttpHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var payload = $"{{\"tag_name\":\"v{AppVersionInfo.Current.VersionString}\",\"name\":\"AwA Code\",\"body\":\"\",\"html_url\":\"https://github.com/AwAUI/AwA.Code/releases\",\"prerelease\":false,\"draft\":false,\"assets\":[]}}";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+            });
+        }
     }
 
     private static string CollectText(Element root)

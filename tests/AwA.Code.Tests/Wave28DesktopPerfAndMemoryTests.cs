@@ -375,6 +375,31 @@ public sealed class Wave28DesktopPerfAndMemoryTests : IDisposable
         Assert.NotEmpty(localLenses!);
         Assert.Equal(1, Volatile.Read(ref codeLensContextCalls));
 
+        // Huge documents (> 12,000 lines) bypass local heuristic full-document scan (preventing 6MB GetText + regex storms),
+        // while external LSP CodeLens still works cleanly at any file size.
+        var hugeSb = new System.Text.StringBuilder(350 * 1024);
+        for (int line = 0; line < 12_500; line++)
+            hugeSb.Append("public void Method").Append(line).Append("() { }\n");
+        var hugeFile = WriteFile(wsDir, "Huge.cs", hugeSb.ToString());
+        using var hugeDoc = new EditorDocument(CanonicalUri(hugeFile), hugeSb.ToString(), "csharp");
+
+        int hugeContextCalls = 0;
+        var hugeLocalProvider = new WorkspaceReferenceCodeLensProvider(
+            contextProvider: () =>
+            {
+                Interlocked.Increment(ref hugeContextCalls);
+                return (wsDir, null);
+            },
+            lspCodeLensFetcher: (_, _) => Task.FromResult<IReadOnlyList<LspCodeLens>>([]));
+        var hugeLocalLenses = await hugeLocalProvider.ProvideCodeLensesAsync(hugeDoc, CancellationToken.None);
+        Assert.NotNull(hugeLocalLenses);
+        Assert.Empty(hugeLocalLenses!);
+        Assert.Equal(0, Volatile.Read(ref hugeContextCalls));
+
+        var hugeLspLenses = await lspCodeLensProvider.ProvideCodeLensesAsync(hugeDoc, CancellationToken.None);
+        Assert.NotNull(hugeLspLenses);
+        Assert.Single(hugeLspLenses!);
+
         // WorkspaceSymbolNavigationAnalyzer.FileCache registers lazily & clears on MemoryTrimCoordinator.Shared.TrimNow()!
         WorkspaceSymbolNavigationAnalyzer.TrimFileCache();
         Assert.Equal(0, WorkspaceSymbolNavigationAnalyzer.CachedFileCount);

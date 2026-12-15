@@ -93,9 +93,12 @@ public sealed class WorkspaceWatcherAndEncodingTests : IDisposable
             "/Users/dev/target/project/src/.awacode-abcdef012345.tmp",
         ];
 
-        // Warm up JIT and static initializers before measuring allocations.
-        for (int i = 0; i < samples.Length; i++)
-            _ = WorkspaceFileWatcher.ShouldIgnorePath(root, samples[i], out _);
+        // Warm up tiered JIT and static initializers past promotion threshold before measuring allocations.
+        for (int warm = 0; warm < 64; warm++)
+        {
+            for (int i = 0; i < samples.Length; i++)
+                _ = WorkspaceFileWatcher.ShouldIgnorePath(root, samples[i], out _);
+        }
 
         long before = GC.GetAllocatedBytesForCurrentThread();
         int nonIgnored = 0;

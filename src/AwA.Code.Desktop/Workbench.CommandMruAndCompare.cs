@@ -245,6 +245,8 @@ public sealed partial class Workbench
                 settingsEditorTabOpen.Value = false;
             if (KeybindingsEditorTabOpenState.Peek())
                 CloseKeybindingsEditorTabOnUi();
+            if (GitGraphOpenState.Peek())
+                CloseGitGraphOnUi();
 
             comparison.Value = null;
             ResetGitDiffDraftStateOnUi(0);

@@ -176,8 +176,9 @@ public sealed class Wave26CSharp15PerfTests(ITestOutputHelper output) : IDisposa
 
         Assert.False(WorkspaceSymbolNavigationAnalyzer.TryLookupBuiltInQuickHint("MyCustomDomainSymbol".AsSpan(), out _));
 
-        // Warmup JIT
-        _ = RunBuiltInQuickHintsLookupLoop(iterations: 32);
+        // Warmup tiered JIT past call-count (30 calls) and loop OSR thresholds before measuring allocations.
+        for (int w = 0; w < 40; w++)
+            _ = RunBuiltInQuickHintsLookupLoop(iterations: 16);
 
         long before = GC.GetAllocatedBytesForCurrentThread();
         int checksum = RunBuiltInQuickHintsLookupLoop(iterations: 10_000);

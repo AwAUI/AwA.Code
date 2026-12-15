@@ -123,6 +123,7 @@ public sealed partial class Workbench : Component
         InitializeExtensionUiBridge();
         InitializeTaskService();
         InitializeLayoutTreeAndRecovery();
+        InitializeUpdates();
     }
 
     public CodeEditor? ActiveEditor => comparison.Peek() is null ? current.Peek()?.View : null;
@@ -205,6 +206,7 @@ public sealed partial class Workbench : Component
         StartLanguageServicesOnMount();
         InitializeDebugService();
         InitializeMemoryTrimCoordinatorOnMount();
+        StartUpdatesOnMount();
         if (!options.StartEmptyWindow)
         {
             if (!string.IsNullOrWhiteSpace(initialPath) &&
@@ -421,6 +423,10 @@ public sealed partial class Workbench : Component
         if (!tabs.Peek().Contains(tab)) return;
         if (SettingsEditorTabOpenState.Peek())
             CloseSettingsEditorTabOnUi();
+        if (KeybindingsEditorTabOpenState.Peek())
+            CloseKeybindingsEditorTabOnUi();
+        if (GitGraphOpenState.Peek())
+            CloseGitGraphOnUi();
         var previous = current.Peek();
         bool changed = previous != tab;
         if (changed && previous is { Session.IsDisposed: false })

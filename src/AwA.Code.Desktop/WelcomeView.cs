@@ -71,9 +71,9 @@ internal sealed class WelcomeView(Workbench owner) : Component
                 onClick: owner.OpenSettingsOnUi),
             BuildStartLink(
                 slot: "welcome-import-vscode",
-                ariaLabel: "从 VS Code 导入设置和快捷键",
+                ariaLabel: "从 VS Code / Cursor 等导入设置和快捷键",
                 icon: ArcIcons.Download,
-                text: "从 VS Code 导入设置...",
+                text: "从 VS Code / Cursor 等导入配置...",
                 onClick: () => owner.OpenVsCodeImportDialogOnUi()),
         };
 

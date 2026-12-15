@@ -2028,6 +2028,14 @@ public sealed class WorkspaceReferenceCodeLensProvider : ICodeEditorCodeLensProv
             return lspDeduped ?? [];
 
         // 2. Local reference fallback runs when LSP is unavailable or only returned non-reference action lenses.
+        // Skip local heuristic full-document regex/token scans on very large files (>512 KiB or >12,000 lines)
+        // so opening and editing huge files never allocates multi-megabyte snapshots or stalls background CPUs
+        // (external LSP CodeLens above continues to work at any file size).
+        const int MaxLocalAnalysisDocumentChars = 512 * 1024;
+        const int MaxLocalAnalysisLineCount = 12_000;
+        if (document.Length > MaxLocalAnalysisDocumentChars || document.LineCount > MaxLocalAnalysisLineCount)
+            return lspDeduped ?? [];
+
         var documentText = document.GetText();
         if (string.IsNullOrEmpty(documentText))
             return lspDeduped ?? [];

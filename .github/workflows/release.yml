@@ -1,0 +1,439 @@
+name: Release
+
+# Builds cross-platform Native AOT desktop packages for AwA.Code, generates SHA256SUMS.txt
+# and update-manifest.json (consumed by the built-in auto-updater), and publishes a GitHub Release.
+#
+# Triggers:
+# - Push a version tag like v0.1.0 or v0.2.0-beta.1
+# - Manual workflow_dispatch (supports dry_run=true to verify packaging without publishing a Release)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 0.1.0 or 0.2.0-beta.1)"
+        required: true
+        type: string
+      awaui_ref:
+        description: "Optional AwAUI git ref (tag/branch/sha; empty = vars.AWAUI_REF or main)"
+        required: false
+        default: ""
+        type: string
+      include_extension_host:
+        description: "Bundle the locked MIT Code OSS Extension Host into release archives"
+        required: false
+        default: true
+        type: boolean
+      dry_run:
+        description: "Build & package all platforms and upload artifacts without creating a GitHub Release"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  prepare:
+    name: Prepare Release Metadata & Extension Host
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      channel: ${{ steps.meta.outputs.channel }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      build_time_utc: ${{ steps.meta.outputs.build_time_utc }}
+      commit: ${{ steps.meta.outputs.commit }}
+      awaui_ref: ${{ steps.meta.outputs.awaui_ref }}
+      include_extension_host: ${{ steps.meta.outputs.include_extension_host }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+
+    steps:
+      - name: Checkout AwA.Code
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_AWAUI_REF: ${{ inputs.awaui_ref }}
+          VAR_AWAUI_REF: ${{ vars.AWAUI_REF }}
+          INPUT_INCLUDE_EXTHOST: ${{ inputs.include_extension_host }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            raw="$REF_NAME"
+            include_exthost="true"
+            should_publish="true"
+          else
+            raw="$INPUT_VERSION"
+            include_exthost="${INPUT_INCLUDE_EXTHOST:-true}"
+            if [ "${INPUT_DRY_RUN:-true}" = "true" ]; then
+              should_publish="false"
+            else
+              should_publish="true"
+            fi
+          fi
+
+          version="${raw#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid SemVer release version '$version' (expected e.g. 0.1.0 or 0.2.0-beta.1)"
+            exit 1
+          fi
+
+          tag="v$version"
+          if [[ "$version" == *-* ]]; then
+            channel="prerelease"
+            is_prerelease="true"
+          else
+            channel="stable"
+            is_prerelease="false"
+          fi
+
+          awaui_ref="${INPUT_AWAUI_REF:-$VAR_AWAUI_REF}"
+          build_time_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
+          echo "build_time_utc=$build_time_utc" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "awaui_ref=$awaui_ref" >> "$GITHUB_OUTPUT"
+          echo "include_extension_host=$include_exthost" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$should_publish" >> "$GITHUB_OUTPUT"
+          echo "Prepared release $tag (channel=$channel, publish=$should_publish, exthost=$include_exthost)"
+
+      - name: Setup Node.js 24
+        if: steps.meta.outputs.include_extension_host == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Cache locked Code OSS sources & runtime
+        if: steps.meta.outputs.include_extension_host == 'true'
+        uses: actions/cache@v4
+        with:
+          path: /tmp/awacode-exthost-cache
+          key: exthost-release-${{ hashFiles('src/AwA.Code.ExtensionHost/baseline.json', 'src/AwA.Code.ExtensionHost/package.json') }}
+
+      - name: Build Extension Host bundle
+        if: steps.meta.outputs.include_extension_host == 'true'
+        run: |
+          node src/AwA.Code.ExtensionHost/build.mjs \
+            --cache /tmp/awacode-exthost-cache \
+            --out artifacts/extension-host
+
+      - name: Upload Extension Host bundle artifact
+        if: steps.meta.outputs.include_extension_host == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: extension-host-bundle
+          path: artifacts/extension-host
+          if-no-files-found: error
+          retention-days: 3
+
+  build-and-package:
+    name: Native AOT Package (${{ matrix.rid }})
+    needs: [prepare]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            runner: windows-latest
+            target_os: Windows
+          - rid: win-arm64
+            runner: windows-11-arm
+            target_os: Windows
+          - rid: osx-arm64
+            runner: macos-15
+            target_os: macOS
+          - rid: osx-x64
+            runner: macos-15-intel
+            target_os: macOS
+          - rid: linux-x64
+            runner: ubuntu-24.04
+            target_os: Linux
+          - rid: linux-arm64
+            runner: ubuntu-24.04-arm
+            target_os: Linux
+
+    steps:
+      - name: Checkout AwA.Code
+        uses: actions/checkout@v4
+
+      - name: Checkout sibling AwAUI repository
+        shell: bash
+        env:
+          AWAUI_REF: ${{ needs.prepare.outputs.awaui_ref }}
+        run: |
+          set -euo pipefail
+          rm -rf ../AwAUI
+          if [ -n "$AWAUI_REF" ]; then
+            git clone https://github.com/AwAUI/AwAUI.git ../AwAUI
+            git -C ../AwAUI checkout "$AWAUI_REF"
+          else
+            git clone --depth 1 https://github.com/AwAUI/AwAUI.git ../AwAUI
+          fi
+
+      - name: Setup .NET 11 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            11.0.x
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Linux Native AOT toolchain dependencies
+        if: matrix.target_os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev libx11-dev
+
+      - name: Download Extension Host bundle
+        if: needs.prepare.outputs.include_extension_host == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: extension-host-bundle
+          path: artifacts/extension-host
+
+      - name: Restore platform backends & Desktop for Native AOT (${{ matrix.rid }})
+        shell: bash
+        env:
+          RID: ${{ matrix.rid }}
+          TARGET_OS: ${{ matrix.target_os }}
+        run: |
+          set -euo pipefail
+          if [ "$TARGET_OS" = "Windows" ]; then
+            dotnet restore ../AwAUI/src/Windows/AwAUI.Win32/AwAUI.Win32.csproj -r "$RID"
+            dotnet restore ../AwAUI/src/Rhi/AwAUI.Rhi.D3D11/AwAUI.Rhi.D3D11.csproj -r "$RID"
+          elif [ "$TARGET_OS" = "macOS" ]; then
+            dotnet restore ../AwAUI/src/MacOS/AwAUI.MacOS/AwAUI.MacOS.csproj -r "$RID"
+            dotnet restore ../AwAUI/src/Rhi/AwAUI.Rhi.Metal/AwAUI.Rhi.Metal.csproj -r "$RID"
+          elif [ "$TARGET_OS" = "Linux" ]; then
+            dotnet restore ../AwAUI/src/Linux/AwAUI.X11/AwAUI.X11.csproj -r "$RID"
+            dotnet restore ../AwAUI/src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj -r "$RID"
+          fi
+
+          dotnet restore src/AwA.Code.Desktop/AwA.Code.Desktop.csproj \
+            -r "$RID" \
+            -p:AwAUIDesktopTargetOS="$TARGET_OS" \
+            -p:PublishAot=true
+
+      - name: Publish Native AOT binary (${{ matrix.rid }})
+        shell: bash
+        env:
+          RID: ${{ matrix.rid }}
+          TARGET_OS: ${{ matrix.target_os }}
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+          APP_COMMIT: ${{ needs.prepare.outputs.commit }}
+          APP_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          APP_BUILD_TIME: ${{ needs.prepare.outputs.build_time_utc }}
+        run: |
+          set -euo pipefail
+          dotnet publish src/AwA.Code.Desktop/AwA.Code.Desktop.csproj \
+            -c Release \
+            -r "$RID" \
+            --no-restore \
+            -m:1 \
+            -p:AwAUIDesktopTargetOS="$TARGET_OS" \
+            -p:PublishAot=true \
+            -p:AwACodeVersion="$APP_VERSION" \
+            -p:AwACodeCommit="$APP_COMMIT" \
+            -p:AwACodeChannel="$APP_CHANNEL" \
+            -p:AwACodeBuildTimeUtc="$APP_BUILD_TIME" \
+            -p:AwACodeRepository="${{ github.repository }}" \
+            -p:ServerGarbageCollection=false \
+            -p:RetainVMGarbageCollection=false \
+            -p:StripSymbols=true \
+            -o "artifacts/publish/$RID"
+
+      - name: Import macOS Developer ID certificate (if configured)
+        id: macos_sign
+        if: matrix.target_os == 'macOS'
+        shell: bash
+        env:
+          CERT_B64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          CERT_PASS: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          EXPLICIT_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CERT_B64" ] || [ -z "$CERT_PASS" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "identity=-" >> "$GITHUB_OUTPUT"
+            echo "macOS Developer ID certificate secret not configured; falling back to ad-hoc signing."
+            exit 0
+          fi
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/awacode-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+
+          printf '%s' "$CERT_B64" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$CERT_PASS" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          rm -f "$CERT_PATH"
+
+          if [ -n "$EXPLICIT_IDENTITY" ]; then
+            IDENTITY="$EXPLICIT_IDENTITY"
+          else
+            IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
+          fi
+
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::Imported .p12 does not contain a valid 'Developer ID Application' signing identity."
+            exit 1
+          fi
+
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "identity=$IDENTITY" >> "$GITHUB_OUTPUT"
+          echo "keychain_path=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
+          echo "Loaded macOS Developer ID identity: $IDENTITY"
+
+      - name: Package release archive (${{ matrix.rid }})
+        shell: bash
+        env:
+          RID: ${{ matrix.rid }}
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+          INCLUDE_EXTHOST: ${{ needs.prepare.outputs.include_extension_host }}
+          MACOS_CODESIGN_IDENTITY: ${{ steps.macos_sign.outputs.identity }}
+          MACOS_NOTARIZE: ${{ steps.macos_sign.outputs.enabled }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          extra_args=()
+          if [ "$INCLUDE_EXTHOST" = "true" ] && [ -d "artifacts/extension-host" ]; then
+            extra_args+=(--ext-host-dir artifacts/extension-host)
+          fi
+          node scripts/package-release.mjs package \
+            --rid "$RID" \
+            --version "$APP_VERSION" \
+            --publish-dir "artifacts/publish/$RID" \
+            --out-dir artifacts/release-out \
+            "${extra_args[@]}"
+          ls -lh artifacts/release-out
+
+      - name: Clean up temporary macOS signing keychain
+        if: always() && matrix.target_os == 'macOS' && steps.macos_sign.outputs.keychain_path != ''
+        shell: bash
+        env:
+          KEYCHAIN_PATH: ${{ steps.macos_sign.outputs.keychain_path }}
+        run: |
+          security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/developer-id.p12" 2>/dev/null || true
+
+      - name: Upload platform release asset (${{ matrix.rid }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-asset-${{ matrix.rid }}
+          path: artifacts/release-out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    name: Generate Manifest & Publish GitHub Release
+    needs: [prepare, build-and-package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout AwA.Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Download all platform release assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-asset-*
+          path: artifacts/final-release
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt & update-manifest.json
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+          APP_TAG: ${{ needs.prepare.outputs.tag }}
+          APP_CHANNEL: ${{ needs.prepare.outputs.channel }}
+          APP_BUILD_TIME: ${{ needs.prepare.outputs.build_time_utc }}
+        run: |
+          node scripts/package-release.mjs manifest \
+            --assets-dir artifacts/final-release \
+            --out-dir artifacts/final-release \
+            --version "$APP_VERSION" \
+            --tag "$APP_TAG" \
+            --channel "$APP_CHANNEL" \
+            --repo "${{ github.repository }}" \
+            --published-at "$APP_BUILD_TIME"
+          rm -f artifacts/final-release/asset-*.json artifacts/final-release/*.sha256
+          echo "--- SHA256SUMS.txt ---"
+          cat artifacts/final-release/SHA256SUMS.txt
+          echo "--- update-manifest.json ---"
+          cat artifacts/final-release/update-manifest.json
+
+      - name: Upload consolidated release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: awacode-release-${{ needs.prepare.outputs.tag }}
+          path: artifacts/final-release/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Create or update GitHub Release
+        if: needs.prepare.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_TAG: ${{ needs.prepare.outputs.tag }}
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(artifacts/final-release/*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::No release files found to publish."
+            exit 1
+          fi
+
+          if gh release view "$APP_TAG" >/dev/null 2>&1; then
+            echo "Release $APP_TAG already exists; uploading assets with --clobber..."
+            gh release upload "$APP_TAG" "${files[@]}" --clobber
+          else
+            flags=(--title "AwA Code v${APP_VERSION}" --target "${{ github.sha }}" --generate-notes)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$APP_TAG" "${files[@]}" "${flags[@]}"
+          fi

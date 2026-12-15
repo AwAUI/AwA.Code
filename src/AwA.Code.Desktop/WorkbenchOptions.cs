@@ -2,6 +2,7 @@ using AwA.Code.Core;
 using AwA.Code.Core.Configuration;
 using AwA.Code.Core.Extensions;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Updates;
 
 namespace AwA.Code.Desktop;
 
@@ -36,6 +37,22 @@ public sealed record WorkbenchOptions
     /// and <see langword="true"/> for desktop CLI launches via <see cref="FromArgs"/>.
     /// </summary>
     public bool EnableWorkspaceTrustStartupPrompt { get; init; }
+    /// <summary>
+    /// Enables automatic first-run onboarding modal offering one-click configuration import from
+    /// detected VS Code, Cursor, Windsurf, Trae, Antigravity, Kiro, or other compatible editors.
+    /// Defaults to <see langword="false"/> for headless tests and <see langword="true"/> for desktop CLI
+    /// launches via <see cref="FromArgs"/> unless <c>--no-first-run-import</c> or
+    /// <c>AWACODE_DISABLE_FIRST_RUN_IMPORT=1</c> is set.
+    /// </summary>
+    public bool EnableFirstRunImportPrompt { get; init; }
+    internal string? FirstRunImportConfigRootOverrideForTesting { get; init; }
+    /// <summary>
+    /// Enables automatic startup &amp; periodic background update checks according to <c>update.mode</c>.
+    /// Defaults to <see langword="false"/> for headless tests and <see langword="true"/> for desktop CLI
+    /// launches via <see cref="FromArgs"/> unless <c>--disable-updates</c> or <c>AWACODE_DISABLE_UPDATES=1</c> is set.
+    /// </summary>
+    public bool EnableAutoUpdateChecks { get; init; }
+    public AppUpdateService? UpdateService { get; init; }
     public IConfigurationService? ConfigurationService { get; init; }
     public TimeSpan? ConfigurationDebounceDelay { get; init; }
     public bool DisableConfigurationWatching { get; init; }
@@ -65,6 +82,8 @@ public sealed record WorkbenchOptions
         bool disableExtHost = IsTruthy(Environment.GetEnvironmentVariable("AWACODE_DISABLE_EXTHOST"));
         bool isWorkspaceTrusted = IsTruthy(Environment.GetEnvironmentVariable("AWACODE_TRUST_WORKSPACE"));
         bool disableTrustPrompt = IsTruthy(Environment.GetEnvironmentVariable("AWACODE_DISABLE_TRUST_PROMPT"));
+        bool disableFirstRunImport = IsTruthy(Environment.GetEnvironmentVariable("AWACODE_DISABLE_FIRST_RUN_IMPORT"));
+        bool disableAutoUpdate = IsTruthy(Environment.GetEnvironmentVariable("AWACODE_DISABLE_UPDATES"));
         bool useNativeFrame = IsTruthy(Environment.GetEnvironmentVariable("AWACODE_NATIVE_FRAME"));
 
         for (int i = 0; i < args.Length; i++)
@@ -114,6 +133,14 @@ public sealed record WorkbenchOptions
             {
                 disableTrustPrompt = true;
             }
+            else if (arg is "--no-first-run-import" or "--skip-import-prompt")
+            {
+                disableFirstRunImport = true;
+            }
+            else if (arg is "--disable-updates" or "--no-updates")
+            {
+                disableAutoUpdate = true;
+            }
             else if (arg == "--software")
             {
                 continue;
@@ -144,6 +171,8 @@ public sealed record WorkbenchOptions
             NodeExecutable = string.IsNullOrWhiteSpace(nodeExe) ? null : nodeExe.Trim(),
             IsWorkspaceTrusted = isWorkspaceTrusted,
             EnableWorkspaceTrustStartupPrompt = !disableTrustPrompt,
+            EnableFirstRunImportPrompt = !disableFirstRunImport,
+            EnableAutoUpdateChecks = !disableAutoUpdate,
             UseCustomWindowChrome = !useNativeFrame,
         };
     }

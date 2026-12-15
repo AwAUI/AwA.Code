@@ -98,6 +98,7 @@ public sealed partial class Workbench
         CloseEditorContextMenu(restoreFocus: false);
         CloseExplorerOrTabContextMenuOnUi();
         CloseKeybindingsEditorTabOnUi();
+        CloseGitGraphOnUi();
         if (string.Equals(CurrentSettingsEditor, "json", StringComparison.OrdinalIgnoreCase))
         {
             OpenSettingsJsonInEditorOnUi(workspaceScope: false);
@@ -115,6 +116,7 @@ public sealed partial class Workbench
         CloseEditorContextMenu(restoreFocus: false);
         CloseExplorerOrTabContextMenuOnUi();
         CloseKeybindingsEditorTabOnUi();
+        CloseGitGraphOnUi();
         PopOutSettingsToEditorTabOnUi();
     }
 
@@ -214,18 +216,7 @@ public sealed partial class Workbench
 
     internal void CheckForUpdatesFromManageMenuOnUi()
     {
-        CloseManageMenuOnUi();
-        ShowNotificationOnUi(
-            NotificationSeverity.Info,
-            "当前已是最新版本 AwA.Code (VS Code 1.150.0 兼容基准)",
-            source: "更新检查",
-            actions:
-            [
-                new WorkbenchNotificationAction(
-                    Label: "打开设置",
-                    IsPrimary: true,
-                    OnInvoke: OpenSettingsOnUi),
-            ]);
+        TriggerPrimaryUpdateActionFromUi();
     }
 
     internal void RunTasksFromManageMenuOnUi()
@@ -386,7 +377,9 @@ internal sealed class ManageMenuOverlay(Workbench owner) : Component
     protected override Node Build()
     {
         _ = owner.SettingsUiRevisionState.Value;
+        _ = owner.AppUpdateStateState.Value;
         var activeSubmenu = owner.ManageMenuActiveSubmenuState.Value;
+        var updateMenuLabel = owner.GetUpdateMenuActionLabelOnUi();
         var currentTheme = owner.EffectiveColorThemeIdOnUi;
         var currentDensity = owner.EffectiveLayoutDensityOnUi;
 
@@ -413,9 +406,9 @@ internal sealed class ManageMenuOverlay(Workbench owner) : Component
             BuildSubmenuRow("density", "布局密度", activeSubmenu == "density"),
             BuildDivider(),
             BuildActionRow("backup", "备份和同步设置...", null, owner.TriggerBackupFromManageMenuOnUi),
-            BuildActionRow("import-vscode", "从 VS Code 导入配置...", null, owner.OpenVsCodeImportFromManageMenuOnUi),
+            BuildActionRow("import-vscode", "从 VS Code / Cursor 等导入配置...", null, owner.OpenVsCodeImportFromManageMenuOnUi),
             BuildDivider(),
-            BuildActionRow("check-updates", "检查更新...", null, owner.CheckForUpdatesFromManageMenuOnUi),
+            BuildActionRow("check-updates", updateMenuLabel, null, owner.CheckForUpdatesFromManageMenuOnUi),
         };
 
         var mainMenu = new Div

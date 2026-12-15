@@ -17,6 +17,7 @@ public enum SecondarySideBarView
     Timeline = 1,
     Problems = 2,
     Extensions = 3,
+    Hierarchy = 4,
 }
 
 public sealed partial class Workbench
@@ -153,6 +154,7 @@ public sealed partial class Workbench
         var problemCountsSnapshot = problemCounts.Value;
         var extensionViews = CollectSecondarySideBarExtensionViewsOnUi();
         bool showExtensionsTab = extensionViews.Count > 0 || activeView == SecondarySideBarView.Extensions;
+        bool showHierarchyTab = HierarchyOpenState.Value || ActiveHierarchyRoot is not null || activeView == SecondarySideBarView.Hierarchy;
 
         // CRITICAL: NEVER set role="separator" on the Secondary Side Bar sash so editor split sash queries remain unique.
         var sash = new Div
@@ -170,7 +172,7 @@ public sealed partial class Workbench
         sash.Attributes["aria-label"] = "调整辅助侧栏宽度（双击重置）";
         sash.Attributes["title"] = "拖动调整辅助侧栏宽度，双击重置为默认宽度";
 
-        NodeList tabs = [with(capacity: showExtensionsTab ? 4 : 3)];
+        NodeList tabs = [with(capacity: 5)];
         tabs.Add(BuildSecondarySideBarTabOnUi(
             SecondarySideBarView.Outline,
             "outline",
@@ -189,6 +191,15 @@ public sealed partial class Workbench
             "问题",
             activeView == SecondarySideBarView.Problems,
             badgeCount: problemCountsSnapshot.Total));
+        if (showHierarchyTab)
+        {
+            tabs.Add(BuildSecondarySideBarTabOnUi(
+                SecondarySideBarView.Hierarchy,
+                "hierarchy",
+                "层次结构",
+                activeView == SecondarySideBarView.Hierarchy,
+                badgeCount: 0));
+        }
         if (showExtensionsTab)
         {
             tabs.Add(BuildSecondarySideBarTabOnUi(
@@ -345,6 +356,18 @@ public sealed partial class Workbench
                 wrap.Attributes["data-slot"] = "secondary-sidebar-problems";
                 return wrap;
             }
+            case SecondarySideBarView.Hierarchy:
+            {
+                var wrap = new Div
+                {
+                    Key = "secondary-content-hierarchy",
+                    Class = "wb-secondary-view wb-secondary-view-hierarchy",
+                    Style = "display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;",
+                    Children = [with(capacity: 1), BuildHierarchyViewOnUi()],
+                };
+                wrap.Attributes["data-slot"] = "secondary-sidebar-hierarchy";
+                return wrap;
+            }
             case SecondarySideBarView.Extensions:
             {
                 NodeList extNodes = [with(capacity: Math.Max(1, extensionViews.Count))];
@@ -431,6 +454,7 @@ public sealed partial class Workbench
         SecondarySideBarView.Outline => "outline",
         SecondarySideBarView.Timeline => "timeline",
         SecondarySideBarView.Problems => "problems",
+        SecondarySideBarView.Hierarchy => "hierarchy",
         SecondarySideBarView.Extensions => "extensions",
         _ => "outline",
     };

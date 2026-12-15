@@ -24,6 +24,7 @@ public static class DiagnosticCategories
     public const string Document = "document";
     public const string ExtensionHost = "extension.host";
     public const string Commands = "commands";
+    public const string Updates = "updates";
 }
 
 /// <summary>

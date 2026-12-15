@@ -643,6 +643,26 @@ public sealed partial class Workbench
             var streamedBuffer = new List<WorkspaceSearchFileResult>();
             var streamedLock = new Lock();
             int streamUiScheduled = 0;
+            long lastStreamFlushTicks = 0;
+            long streamThrottleTicks = (long)(Stopwatch.Frequency * 0.035); // 35ms coalescing after immediate first result
+
+            void FlushStreamedToUi()
+            {
+                Interlocked.Exchange(ref streamUiScheduled, 0);
+                Volatile.Write(ref lastStreamFlushTicks, Stopwatch.GetTimestamp());
+                if (linkedCts.IsCancellationRequested ||
+                    !WindowScope.IsActive ||
+                    WorkspaceEpoch != expectedEpoch ||
+                    Volatile.Read(ref latestWorkspaceSearchQueryId) != queryId)
+                {
+                    return;
+                }
+
+                WorkspaceSearchFileResult[] snapshot;
+                lock (streamedLock)
+                    snapshot = [.. streamedBuffer];
+                workspaceSearchStreamingFiles.Value = snapshot;
+            }
 
             void OnFileMatched(WorkspaceSearchFileResult fileResult)
             {
@@ -656,27 +676,21 @@ public sealed partial class Workbench
                 if (openTabScopeForRun is not null && !IsFileInOpenEditorScope(fileResult, openTabScopeForRun.PathSet))
                     return;
 
+                int count;
                 lock (streamedLock)
-                    streamedBuffer.Add(fileResult);
-
-                if (Interlocked.Exchange(ref streamUiScheduled, 1) == 0)
                 {
-                    Post(() =>
-                    {
-                        Interlocked.Exchange(ref streamUiScheduled, 0);
-                        if (linkedCts.IsCancellationRequested ||
-                            !WindowScope.IsActive ||
-                            WorkspaceEpoch != expectedEpoch ||
-                            Volatile.Read(ref latestWorkspaceSearchQueryId) != queryId)
-                        {
-                            return;
-                        }
+                    streamedBuffer.Add(fileResult);
+                    count = streamedBuffer.Count;
+                }
 
-                        WorkspaceSearchFileResult[] snapshot;
-                        lock (streamedLock)
-                            snapshot = [.. streamedBuffer];
-                        workspaceSearchStreamingFiles.Value = snapshot;
-                    });
+                // Flush the first match immediately for 0ms time-to-first-visual-result, then coalesce rapid matches
+                // to avoid rebuilding the SearchPanel DOM dozens of times within a single 50ms burst.
+                long now = Stopwatch.GetTimestamp();
+                long prev = Volatile.Read(ref lastStreamFlushTicks);
+                if (count == 1 || prev == 0 || (now - prev) >= streamThrottleTicks)
+                {
+                    if (Interlocked.Exchange(ref streamUiScheduled, 1) == 0)
+                        Post(FlushStreamedToUi);
                 }
             }
 

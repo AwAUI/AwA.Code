@@ -4,4 +4,36 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
+
+  <!--
+    Generate zero-reflection compile-time build metadata constants so AwA.Code.Core and
+    AwA.Code.Desktop remain 100% Native AOT / Trimming safe when reading version info.
+  -->
+  <Target Name="GenerateAwACodeBuildInfo" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <_BuildInfoFile>$(IntermediateOutputPath)AwACodeBuildInfo.g.cs</_BuildInfoFile>
+      <_EscapedVersion>$([System.String]::Copy('$(AwACodeVersion)').Replace('\', '\\').Replace('"', '\"'))</_EscapedVersion>
+      <_EscapedCommit>$([System.String]::Copy('$(AwACodeCommit)').Replace('\', '\\').Replace('"', '\"'))</_EscapedCommit>
+      <_EscapedChannel>$([System.String]::Copy('$(AwACodeChannel)').Replace('\', '\\').Replace('"', '\"'))</_EscapedChannel>
+      <_EscapedRepository>$([System.String]::Copy('$(AwACodeRepository)').Replace('\', '\\').Replace('"', '\"'))</_EscapedRepository>
+      <_EscapedBuildTimeUtc>$([System.String]::Copy('$(AwACodeBuildTimeUtc)').Replace('\', '\\').Replace('"', '\"'))</_EscapedBuildTimeUtc>
+    </PropertyGroup>
+    <ItemGroup>
+      <_BuildInfoLines Include="// &lt;auto-generated /&gt;" />
+      <_BuildInfoLines Include="namespace AwA.Code.Core.Updates%3B" />
+      <_BuildInfoLines Include="internal static class GeneratedAppBuildInfo" />
+      <_BuildInfoLines Include="{" />
+      <_BuildInfoLines Include="    public const string Version = &quot;$(_EscapedVersion)&quot;%3B" />
+      <_BuildInfoLines Include="    public const string Commit = &quot;$(_EscapedCommit)&quot;%3B" />
+      <_BuildInfoLines Include="    public const string Channel = &quot;$(_EscapedChannel)&quot;%3B" />
+      <_BuildInfoLines Include="    public const string Repository = &quot;$(_EscapedRepository)&quot;%3B" />
+      <_BuildInfoLines Include="    public const string BuildTimeUtc = &quot;$(_EscapedBuildTimeUtc)&quot;%3B" />
+      <_BuildInfoLines Include="}" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_BuildInfoFile)" Lines="@(_BuildInfoLines)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(_BuildInfoFile)" />
+      <FileWrites Include="$(_BuildInfoFile)" />
+    </ItemGroup>
+  </Target>
 </Project>

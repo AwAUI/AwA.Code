@@ -126,6 +126,88 @@ public sealed class CorePerformanceAndMemoryTests : IDisposable
     }
 
     [Fact]
+    public async Task SimdRareBytePrefilter_HandlesNonLetterAnchor_AllLetterAnchor_SingleChar_MixedEol_ChunkBoundary_AndInvalidUtf8()
+    {
+        // 1. Mixed EOL (CRLF, LF, standalone CR) + multi-byte UTF-8 prefix before ASCII matches.
+        WriteTextFile(
+            "src/mixed_eol.ts",
+            "const header = 1;\r\nconst 中文😀 = 'bench_token_123';\nconst q = 'QuAnTuMfLuX';\rconst single = 'z';\n");
+
+        // 2. Large file (> 256 KiB whole-buffer threshold) with matches right across the 64 KiB chunk boundary.
+        var largeSb = new StringBuilder(320 * 1024);
+        int expectedBoundaryLine = 0;
+        for (int line = 1; line <= 5000; line++)
+        {
+            if (largeSb.Length >= 65528 && expectedBoundaryLine == 0)
+            {
+                // Pad so "BENCH_TOKEN_123" straddles 65536 bytes!
+                int pad = Math.Max(0, 65532 - largeSb.Length);
+                largeSb.Append(new string('a', pad));
+                largeSb.Append("BENCH_TOKEN_123");
+                largeSb.Append('\n');
+                expectedBoundaryLine = line;
+            }
+            else if (line == 4990)
+            {
+                largeSb.Append("export const tail = 'quantumflux_tail';\n");
+            }
+            else
+            {
+                largeSb.Append("export const filler_line_content_padding_0123456789abcdef = ");
+                largeSb.Append(line);
+                largeSb.Append(";\n");
+            }
+        }
+        WriteTextFile("src/large_chunk_boundary.ts", largeSb.ToString());
+
+        // 3. Non-matching file (exercises zero-alloc whole-buffer rejection).
+        WriteTextFile("src/no_match.ts", "export const nothingInterestingHere = 42;\n");
+
+        // 4. Invalid UTF-8 file (must be counted as SkippedBinaryFileCount, never matched).
+        WriteBinaryFile("src/invalid_utf8.ts", [0xFF, 0xFE, (byte)'b', (byte)'e', (byte)'n', (byte)'c', (byte)'h', (byte)'_', (byte)'t', (byte)'o', (byte)'k', (byte)'e', (byte)'n', (byte)'_', (byte)'1', (byte)'2', (byte)'3']);
+
+        var service = new WorkspaceSearchService();
+
+        // A. Case-insensitive non-letter rare-byte anchor ('_' / '1') across whole-buffer AND >256 KiB chunk boundary.
+        var nonLetterRes = await service.SearchAsync(
+            [tempRoot.FullName],
+            new WorkspaceSearchQuery(Pattern: "bench_token_123", MatchCase: false));
+        Assert.False(nonLetterRes.HasError);
+        Assert.Equal(2, nonLetterRes.MatchedFileCount);
+        Assert.Equal(2, nonLetterRes.TotalMatchCount);
+        Assert.Equal(1, nonLetterRes.SkippedBinaryFileCount);
+
+        var mixedHit = Assert.Single(nonLetterRes.Files, static f => f.RelativePath == "src/mixed_eol.ts");
+        var mixedMatch = Assert.Single(mixedHit.Matches);
+        Assert.Equal(2, mixedMatch.StartLineNumber);
+        // "const 中文😀 = '" -> 6 + 2 + 2 + 4 = 14 UTF-16 code units -> 1-based col 15
+        Assert.Equal(15, mixedMatch.StartColumn);
+
+        var largeHit = Assert.Single(nonLetterRes.Files, static f => f.RelativePath == "src/large_chunk_boundary.ts");
+        var largeMatch = Assert.Single(largeHit.Matches);
+        Assert.Equal(expectedBoundaryLine, largeMatch.StartLineNumber);
+        Assert.Equal("BENCH_TOKEN_123", largeMatch.MatchedText);
+
+        // B. Case-insensitive all-letter rare-byte 2-byte anchor ('q'/'Q' or 'x'/'X').
+        var allLetterRes = await service.SearchAsync(
+            [tempRoot.FullName],
+            new WorkspaceSearchQuery(Pattern: "QuantumFlux", MatchCase: false));
+        Assert.Equal(2, allLetterRes.MatchedFileCount);
+        Assert.Equal(2, allLetterRes.TotalMatchCount);
+        var mixedLetterHit = Assert.Single(allLetterRes.Files, static f => f.RelativePath == "src/mixed_eol.ts");
+        Assert.Equal(3, Assert.Single(mixedLetterHit.Matches).StartLineNumber);
+        var largeLetterHit = Assert.Single(allLetterRes.Files, static f => f.RelativePath == "src/large_chunk_boundary.ts");
+        Assert.Equal(4990, Assert.Single(largeLetterHit.Matches).StartLineNumber);
+
+        // C. Single-character case-insensitive ASCII search (standalone '\r' line counting).
+        var singleCharRes = await service.SearchAsync(
+            [tempRoot.FullName],
+            new WorkspaceSearchQuery(Pattern: "Z", MatchCase: false));
+        var singleCharHit = Assert.Single(singleCharRes.Files, static f => f.RelativePath == "src/mixed_eol.ts");
+        Assert.Equal(4, Assert.Single(singleCharHit.Matches).StartLineNumber);
+    }
+
+    [Fact]
     public async Task StreamingSearch_CatastrophicRegex_TimesOutSafelyWithoutHanging()
     {
         // Classic catastrophic backtracking input (2^45 paths for "(a+)+$").

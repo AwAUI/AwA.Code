@@ -2,6 +2,9 @@
   <PropertyGroup>
     <AwAUIRoot Condition="'$(AwAUIRoot)' == ''">$(MSBuildThisFileDirectory)../../../AwAUI/</AwAUIRoot>
     <OutputType>WinExe</OutputType>
+    <AssemblyName>AwA Code</AssemblyName>
+    <Product>AwA Code</Product>
+    <Description>AwA Code</Description>
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -30,6 +33,12 @@
     <EmbeddedResource Include="Workbench.css" LogicalName="Workbench.css" />
     <EmbeddedResource Include="../../assets/app-icon-256.png" LogicalName="AwA.Code.app-icon.png" />
     <EmbeddedResource Include="../../assets/logo-128.png" LogicalName="AwA.Code.logo.png" />
+    <EmbeddedResource Include="../../assets/editor-logos/vscode.png" LogicalName="AwA.Code.editor-logo.vscode.png" />
+    <EmbeddedResource Include="../../assets/editor-logos/cursor.png" LogicalName="AwA.Code.editor-logo.cursor.png" />
+    <EmbeddedResource Include="../../assets/editor-logos/windsurf.png" LogicalName="AwA.Code.editor-logo.windsurf.png" />
+    <EmbeddedResource Include="../../assets/editor-logos/trae.png" LogicalName="AwA.Code.editor-logo.trae.png" />
+    <EmbeddedResource Include="../../assets/editor-logos/antigravity.png" LogicalName="AwA.Code.editor-logo.antigravity.png" />
+    <EmbeddedResource Include="../../assets/editor-logos/kiro.png" LogicalName="AwA.Code.editor-logo.kiro.png" />
     <InternalsVisibleTo Include="AwA.Code.Tests" />
   </ItemGroup>
 </Project>

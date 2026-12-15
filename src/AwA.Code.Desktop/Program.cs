@@ -3,6 +3,7 @@ using System.Globalization;
 using AwA.Arc;
 using AwA.Arc.Themes.Corners;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Updates;
 using AwA.Code.Desktop.Foundation;
 using AwAUI;
 using AwAUI.Desktop;
@@ -101,9 +102,23 @@ public sealed class CodeApplication : Application
         if (Lifetime is not DesktopApplicationLifetime desktop) return;
 
         applicationScope ??= WorkbenchCompositionRoot.CreateApplicationScope(options.Diagnostics);
-        var windowOptions = options.ApplicationScope is null
-            ? options with { ApplicationScope = applicationScope }
-            : options;
+        var effectiveProfileDir = string.IsNullOrWhiteSpace(options.ProfileDirectory)
+            ? WorkbenchOptions.DefaultApplicationProfileDirectory
+            : options.ProfileDirectory;
+        var sharedUpdateService = options.UpdateService;
+        if (sharedUpdateService is null)
+        {
+            sharedUpdateService = new AppUpdateService(
+                effectiveProfileDir,
+                diagnostics: applicationScope.Diagnostics);
+            applicationScope.RegisterAsyncDisposable(sharedUpdateService, "app_update_service");
+        }
+
+        var windowOptions = options with
+        {
+            ApplicationScope = options.ApplicationScope ?? applicationScope,
+            UpdateService = sharedUpdateService,
+        };
 
         windowIcon ??= AppBranding.CreateWindowIconBitmap();
         multiWindowCoordinator = new MultiWindowCoordinator(

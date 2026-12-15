@@ -471,6 +471,9 @@ public sealed partial class Workbench
                 commandService?.SyncContributions();
             })));
 
+        // One-click update check & batch updater section (Open VSX + local AwA.Extensions catalog).
+        RenderExtensionUpdatesBannerOnUi(body);
+
         // Online Open VSX marketplace section (search, detail/README, install/update, explicit trust).
         RenderOpenVsxMarketplaceSectionOnUi(body);
 
@@ -585,8 +588,13 @@ public sealed partial class Workbench
             return;
         }
 
+        bool outdatedOnly = ExtensionOutdatedFilterActiveState.Value;
+        int renderedInstalledCount = 0;
         foreach (var ext in catalog.Extensions)
         {
+            if (outdatedOnly && !ShouldIncludeInstalledExtensionInCurrentFilterOnUi(ext))
+                continue;
+            renderedInstalledCount++;
             bool trusted = extensions.IsTrusted(ext);
             bool healthyEnabled = ext.IsEnabled && trusted && ext.Availability == ExtensionAvailabilityStatus.Available;
             var (statusText, statusCls) = DescribeStatus(ext, trusted);
@@ -704,6 +712,13 @@ public sealed partial class Workbench
             card.Attributes["data-extension-id"] = ext.ExtensionId;
             card.Attributes["title"] = string.Join("\n", tooltipLines);
             body.Add(card);
+        }
+
+        if (outdatedOnly && renderedInstalledCount == 0)
+        {
+            var hint = new Text("当前没有可更新的已安装扩展。") { Class = "wb-hint" };
+            hint.Attributes["data-slot"] = "extensions-outdated-empty";
+            body.Add(hint);
         }
     }
 

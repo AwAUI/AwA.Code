@@ -265,12 +265,21 @@ public sealed partial class Workbench
                     DiagnosticCategories.Workspace,
                     "configuration.mount_apply");
 
-                await EvaluateWorkspaceTrustPolicyAfterConfigLoadAsync(
+                bool deferredTrustForFirstRunImport = await TryScheduleFirstRunImportOnboardingAsync(
                     snapshot,
                     capturedWorkspaceEpoch,
                     capturedUiEpoch,
-                    isInteractiveFolderSwitch: false,
                     ct).ConfigureAwait(false);
+
+                if (!deferredTrustForFirstRunImport)
+                {
+                    await EvaluateWorkspaceTrustPolicyAfterConfigLoadAsync(
+                        snapshot,
+                        capturedWorkspaceEpoch,
+                        capturedUiEpoch,
+                        isInteractiveFolderSwitch: false,
+                        ct).ConfigureAwait(false);
+                }
 
                 NotifyLanguageServicesConfigurationOrTrustChanged();
             },

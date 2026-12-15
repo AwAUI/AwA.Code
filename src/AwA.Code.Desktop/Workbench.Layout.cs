@@ -494,7 +494,7 @@ public sealed partial class Workbench
             : (FolderName is { Length: > 0 } workspaceTitle ? workspaceTitle : "搜索");
         var searchShortcutLabel = OperatingSystem.IsMacOS() ? "⌘P" : "Ctrl+P";
         var searchGlyph = Glyph(ArcIcons.Search, 13);
-        searchGlyph.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;color:currentColor;opacity:0.78;";
+        searchGlyph.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;color:var(--wb-muted);";
         var quickOpenButton = ActionButton(
             "搜索文件",
             "wb-command",
@@ -690,11 +690,23 @@ public sealed partial class Workbench
             Children = [accountBtn],
         };
 
+        var manageChildren = new NodeList { Glyph(ArcIcons.Settings, 22) };
+        if (HasPendingUpdateBadgeOnUi)
+        {
+            var updateBadge = new Div
+            {
+                Class = "wb-activity-badge",
+                Children = [new Text("1")],
+            };
+            updateBadge.Attributes["data-slot"] = "activity-manage-badge";
+            manageChildren.Add(updateBadge);
+        }
+
         var manageBtn = ActionButton(
             "管理",
             "wb-activity wb-activity-utility" + (manageMenuOpen.Value ? " wb-activity-manage-open" : ""),
             ToggleManageMenuOnUi,
-            Glyph(ArcIcons.Settings, 22));
+            [.. manageChildren]);
         manageBtn.Attributes["data-slot"] = "activity-manage";
         manageBtn.Attributes["aria-haspopup"] = "menu";
         manageBtn.Attributes["aria-expanded"] = manageMenuOpen.Value ? "true" : "false";
@@ -726,7 +738,12 @@ public sealed partial class Workbench
                     if (NativeTestSnapshot.Roots.Count == 0 && !IsTestingDiscovering)
                         TriggerRefreshWorkspaceTestsFromUi();
                 }),
-            Activity(View.Extensions, ArcIcons.Package, "扩展"),
+            Activity(
+                View.Extensions,
+                ArcIcons.Package,
+                "扩展",
+                badgeCount: GetExtensionsUpdateBadgeCountOnUi(),
+                badgeSlot: "activity-extensions-badge"),
         };
         AppendCustomActivityBarContainersOnUi(railChildren);
         railChildren.Add(new Div { Class = "wb-fill" });
@@ -1164,6 +1181,8 @@ public sealed partial class Workbench
         AppendExtensionProgressItemsOnUi(statusChildren);
         statusChildren.Add(BuildStatusBarDebugIndicator());
         statusChildren.Add(BuildStatusBarTaskIndicator());
+        if (BuildStatusBarUpdateIndicatorOnUi() is { } updateIndicator)
+            statusChildren.Add(updateIndicator);
 
         if (dirtyCount > 0)
         {
@@ -1421,6 +1440,7 @@ public sealed partial class Workbench
                 !SettingsModalOpenState.Peek() &&
                 !SettingsEditorTabOpenState.Peek() &&
                 !KeybindingsEditorTabOpenState.Peek() &&
+                !GitGraphOpenState.Peek() &&
                 !IsExplorerOrTabContextMenuOpen &&
                 !IsExplorerFilterOpen &&
                 !IsVsCodeImportDialogOpenOnUi &&
@@ -1435,7 +1455,17 @@ public sealed partial class Workbench
                 ActiveEditor?.FocusEditor();
             }
             return null;
-        }, current.Value, comparison.Value, prompt.Value, trustPrompt.Value, workspaceTrustPrompt.Value, quickPick.Value, contextMenu.Value, KeybindingsEditorTabOpenState.Value);
+        }, current.Value, comparison.Value, prompt.Value, trustPrompt.Value, workspaceTrustPrompt.Value, quickPick.Value, contextMenu.Value, KeybindingsEditorTabOpenState.Value, GitGraphOpenState.Value);
+
+        UseEffect(() =>
+        {
+            if (HierarchyOpenState.Peek())
+            {
+                SelectSecondarySideBarViewOnUi(SecondarySideBarView.Hierarchy);
+                SetSecondarySideBarVisibleOnUi(true);
+            }
+            return null;
+        }, HierarchyOpenState.Value);
 
         UseEffect(() =>
         {
@@ -1462,14 +1492,19 @@ public sealed partial class Workbench
         }, folder.Value);
 
         var gitDiffView = BuildGitDiffViewOnUi();
+        bool showGitGraphTab = !wrappedByExternalSettingsHarness &&
+            gitDiffView is null &&
+            GitGraphOpenState.Value;
         bool showKeybindingsEditorTab = !wrappedByExternalSettingsHarness &&
             gitDiffView is null &&
+            !showGitGraphTab &&
             KeybindingsEditorTabOpenState.Value;
         bool showSettingsEditorTab = !wrappedByExternalSettingsHarness &&
             gitDiffView is null &&
+            !showGitGraphTab &&
             !showKeybindingsEditorTab &&
             SettingsEditorTabOpenState.Value;
-        bool showEditorStage = gitDiffView is null && !showKeybindingsEditorTab && !showSettingsEditorTab;
+        bool showEditorStage = gitDiffView is null && !showGitGraphTab && !showKeybindingsEditorTab && !showSettingsEditorTab;
         var mdPreview = !wrappedByExternalSettingsHarness && showEditorStage
             ? MarkdownPreviewState.Value
             : null;
@@ -1510,6 +1545,8 @@ public sealed partial class Workbench
         });
         if (gitDiffView is not null)
             centerChildren.Add(gitDiffView);
+        else if (showGitGraphTab)
+            centerChildren.Add(BuildGitGraphTabHostOnUi());
         else if (showKeybindingsEditorTab)
             centerChildren.Add(BuildKeybindingsEditorTabHostOnUi());
         else if (showSettingsEditorTab)
@@ -1572,6 +1609,7 @@ public sealed partial class Workbench
         if (trustPrompt.Value is { } trust) children.Add(TrustDialog(trust));
         if (RenderWorkspaceTrustDialogOnUi() is { } wsTrustDialog) children.Add(wsTrustDialog);
         if (RenderVsCodeImportDialogOnUi() is { } vsCodeImportDialog) children.Add(vsCodeImportDialog);
+        if (RenderAboutDialogOverlayOnUi() is { } aboutDialog) children.Add(aboutDialog);
         children.Add(BuildChordGuideOverlayOnUi());
         if (RenderNotificationCenterOverlayOnUi() is { } notifOverlay) children.Add(notifOverlay);
         if (RenderExternalFileDropOverlayOnUi() is { } externalDropOverlay) children.Add(externalDropOverlay);
@@ -1654,7 +1692,6 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
 
     protected override Node Build()
     {
-        int cursorLine = Math.Max(1, tab.CursorLine.Value);
         var workspaceRoot = owner.WorkspaceFolderState.Value;
         var symbols = owner.OutlineSymbolsState.Value;
 
@@ -1721,8 +1758,11 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
                 WorkspaceEditTransactionCoordinator.CanonicalUriKey(tab.Session.CanonicalUri),
                 StringComparison.Ordinal);
 
+        // Subscribe to tab.CursorLine ONLY when there is an active outline symbol tree or Markdown headings,
+        // avoiding full BreadcrumbsBar DOM rebuild + layout on every PageDown/cursor move in plain/large files.
         if (hasMatchingOutline && symbols.Count > 0)
         {
+            int cursorLine = Math.Max(1, tab.CursorLine.Value);
             var chain = ResolveEnclosingSymbolChain(symbols, cursorLine);
             for (int i = 0; i < chain.Count; i++)
             {
@@ -1750,6 +1790,7 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
         }
         else if (!tab.Session.IsDisposed && string.Equals(tab.Language, "markdown", StringComparison.OrdinalIgnoreCase))
         {
+            int cursorLine = Math.Max(1, tab.CursorLine.Value);
             var heading = FindNearestMarkdownHeading(tab.Session.Buffer, cursorLine);
             if (!string.IsNullOrWhiteSpace(heading))
             {
@@ -1796,7 +1837,7 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
         var sep = new Svg(ArcIcons.ChevronRight)
         {
             Class = "wb-crumb-sep",
-            Style = "width:12px;height:12px;flex-shrink:0;pointer-events:none;color:currentColor;opacity:0.65;",
+            Style = "width:12px;height:12px;flex-shrink:0;pointer-events:none;color:var(--wb-muted);",
         };
         return sep;
     }
@@ -1830,17 +1871,23 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
         CollectEnclosing(roots, lineNumber, chain);
         if (chain.Count == 0 && roots.Count > 0)
         {
-            // Fallback to nearest preceding symbol when cursor is between declarations.
-            LanguageClientDocumentSymbol? best = null;
-            for (int i = 0; i < roots.Count; i++)
+            // Fallback to nearest preceding symbol using O(log N) binary search when sorted by StartLineNumber.
+            int lo = 0, hi = roots.Count - 1, bestIdx = -1;
+            while (lo <= hi)
             {
-                if (roots[i].StartLineNumber <= lineNumber)
-                    best = roots[i];
+                int mid = lo + ((hi - lo) >> 1);
+                if (roots[mid].StartLineNumber <= lineNumber)
+                {
+                    bestIdx = mid;
+                    lo = mid + 1;
+                }
                 else
-                    break;
+                {
+                    hi = mid - 1;
+                }
             }
-            if (best is not null)
-                chain.Add(best);
+            if (bestIdx >= 0)
+                chain.Add(roots[bestIdx]);
         }
         return chain;
 
@@ -1849,7 +1896,44 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
             int line,
             List<LanguageClientDocumentSymbol> result)
         {
-            for (int i = 0; i < list.Count; i++)
+            int count = list.Count;
+            if (count == 0)
+                return;
+
+            // O(log N) binary search for the last symbol starting at or before `line`, then verify range.
+            if (count >= 16)
+            {
+                int lo = 0, hi = count - 1, cand = -1;
+                while (lo <= hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    if (Math.Max(1, list[mid].StartLineNumber) <= line)
+                    {
+                        cand = mid;
+                        lo = mid + 1;
+                    }
+                    else
+                    {
+                        hi = mid - 1;
+                    }
+                }
+
+                if (cand >= 0)
+                {
+                    var s = list[cand];
+                    int start = Math.Max(1, s.StartLineNumber);
+                    int end = Math.Max(start, s.EndLineNumber);
+                    if (line >= start && line <= end)
+                    {
+                        result.Add(s);
+                        if (s.Children.Count > 0)
+                            CollectEnclosing(s.Children, line, result);
+                        return;
+                    }
+                }
+            }
+
+            for (int i = 0; i < count; i++)
             {
                 var s = list[i];
                 int start = Math.Max(1, s.StartLineNumber);

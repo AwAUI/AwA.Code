@@ -79,6 +79,30 @@ public sealed class MultiWindowCoordinator
     }
 
     /// <summary>
+    /// Requests every tracked native window (and any headless workbench without a window) to close cleanly.
+    /// Used when applying a staged application update so the host process exits before file handoff.
+    /// </summary>
+    internal void CloseAllWindowsForUpdateRestartOnUi()
+    {
+        TrackedWindowEntry[] snapshot;
+        lock (gate)
+            snapshot = entries.ToArray();
+
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            var entry = snapshot[i];
+            if (entry.Window is { } nativeWindow)
+            {
+                nativeWindow.Close();
+            }
+            else
+            {
+                _ = entry.Workbench.RequestCloseAsync(force: true);
+            }
+        }
+    }
+
+    /// <summary>
     /// Registers an existing <see cref="Workbench"/> (and optional native <see cref="Window"/>) with this coordinator,
     /// attaches this coordinator back onto the workbench, and hooks automatic unregistration &amp; teardown on close.
     /// </summary>
@@ -171,7 +195,10 @@ public sealed class MultiWindowCoordinator
             CloseParticipants = baseOptions.CloseParticipants,
             IsWorkspaceTrusted = baseOptions.IsWorkspaceTrusted,
             EnableWorkspaceTrustStartupPrompt = string.IsNullOrWhiteSpace(requestedPath) ? false : baseOptions.EnableWorkspaceTrustStartupPrompt,
+            EnableFirstRunImportPrompt = false,
             StartEmptyWindow = string.IsNullOrWhiteSpace(requestedPath),
+            EnableAutoUpdateChecks = false,
+            UpdateService = baseOptions.UpdateService,
             ConfigurationService = null,
             ConfigurationDebounceDelay = baseOptions.ConfigurationDebounceDelay,
             DisableConfigurationWatching = baseOptions.DisableConfigurationWatching,

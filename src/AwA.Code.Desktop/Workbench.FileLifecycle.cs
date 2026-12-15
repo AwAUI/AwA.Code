@@ -2022,6 +2022,10 @@ public sealed partial class Workbench
 
         if (gitDiff.Peek() is not null)
             CloseGitDiff();
+        if (GitGraphOpenState.Peek())
+            CloseGitGraphOnUi();
+        if (KeybindingsEditorTabOpenState.Peek())
+            CloseKeybindingsEditorTabOnUi();
         if (SettingsEditorTabOpenState.Peek())
             CloseSettingsEditorTabOnUi();
 

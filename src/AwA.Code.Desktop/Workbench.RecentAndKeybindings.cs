@@ -338,6 +338,8 @@ public sealed partial class Workbench
                 keybindingsEditorTabOpen.Value = false;
             if (settingsEditorTabOpen.Peek())
                 settingsEditorTabOpen.Value = false;
+            if (GitGraphOpenState.Peek())
+                CloseGitGraphOnUi();
             if (gitDiff.Peek() is not null)
                 CloseGitDiff();
 
@@ -558,6 +560,8 @@ public sealed partial class Workbench
                 settingsModalOpen.Value = false;
             if (settingsEditorTabOpen.Peek())
                 settingsEditorTabOpen.Value = false;
+            if (GitGraphOpenState.Peek())
+                CloseGitGraphOnUi();
             if (gitDiff.Peek() is not null)
                 CloseGitDiff();
 
