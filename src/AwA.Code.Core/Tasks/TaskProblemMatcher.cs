@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -34,10 +35,17 @@ public sealed class TaskIncrementalLineBuffer
             return;
 
         int maxCharCount = Encoding.UTF8.GetMaxCharCount(bytes.Length);
-        char[] rented = new char[maxCharCount];
-        int decoded = utf8Decoder.GetChars(bytes, rented, flush: false);
-        if (decoded > 0)
-            FeedChars(rented.AsSpan(0, decoded), onLine);
+        char[] rented = ArrayPool<char>.Shared.Rent(maxCharCount);
+        try
+        {
+            int decoded = utf8Decoder.GetChars(bytes, rented, flush: false);
+            if (decoded > 0)
+                FeedChars(rented.AsSpan(0, decoded), onLine);
+        }
+        finally
+        {
+            ArrayPool<char>.Shared.Return(rented);
+        }
     }
 
     public void FeedChars(ReadOnlySpan<char> chars, Action<string> onLine)
@@ -74,10 +82,10 @@ public sealed class TaskIncrementalLineBuffer
     public void Flush(Action<string> onLine)
     {
         ArgumentNullException.ThrowIfNull(onLine);
-        char[] tail = new char[4];
-        int flushed = utf8Decoder.GetChars([], tail, flush: true);
+        Span<char> tail = stackalloc char[4];
+        int flushed = utf8Decoder.GetChars(ReadOnlySpan<byte>.Empty, tail, flush: true);
         if (flushed > 0)
-            FeedChars(tail.AsSpan(0, flushed), onLine);
+            FeedChars(tail[..flushed], onLine);
 
         pendingCarriageReturn = false;
         if (buffer.Length > 0)
@@ -87,6 +95,8 @@ public sealed class TaskIncrementalLineBuffer
     public void Reset()
     {
         buffer.Clear();
+        if (buffer.Capacity > 8192)
+            buffer.Capacity = 256;
         utf8Decoder.Reset();
         pendingCarriageReturn = false;
     }
@@ -95,6 +105,8 @@ public sealed class TaskIncrementalLineBuffer
     {
         var line = buffer.ToString();
         buffer.Clear();
+        if (buffer.Capacity > 8192)
+            buffer.Capacity = 256;
         onLine(line);
     }
 }
@@ -149,61 +161,44 @@ public static class TaskProblemMatcherCatalog
 /// matches built-in VS Code and custom regex patterns, resolves relative paths against the workspace root,
 /// and normalizes 1-based line and column coordinates.
 /// </summary>
-public sealed class TaskProblemMatcher
+public sealed partial class TaskProblemMatcher
 {
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+    private const int RegexTimeoutMs = 250;
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(RegexTimeoutMs);
 
-    private static readonly Regex AnsiEscapeRegex = new(
-        @"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        RegexTimeout);
+    [GeneratedRegex(@"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex AnsiEscapeRegex();
 
     // $tsc classic: file.ts(10,5): error TS2322: message  (and optional endLine,endCol)
-    private static readonly Regex TscClassicRegex = new(
-        @"^\s*(.+?)\((\d+)(?:,(\d+))?(?:,(\d+),(\d+))?\)\s*:\s*(error|warning|info|message)\s+(TS\d+)\s*:\s*(.+?)\s*$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
-        RegexTimeout);
+    [GeneratedRegex(@"^\s*(.+?)\((\d+)(?:,(\d+))?(?:,(\d+),(\d+))?\)\s*:\s*(error|warning|info|message)\s+(TS\d+)\s*:\s*(.+?)\s*$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, RegexTimeoutMs)]
+    private static partial Regex TscClassicRegex();
 
     // $tsc pretty: file.ts:10:5 - error TS2322: message
-    private static readonly Regex TscPrettyRegex = new(
-        @"^\s*(.+?):(\d+):(\d+)\s*-\s*(error|warning|info|message)\s+(TS\d+)\s*:\s*(.+?)\s*$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
-        RegexTimeout);
+    [GeneratedRegex(@"^\s*(.+?):(\d+):(\d+)\s*-\s*(error|warning|info|message)\s+(TS\d+)\s*:\s*(.+?)\s*$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, RegexTimeoutMs)]
+    private static partial Regex TscPrettyRegex();
 
     // $msCompile: Program.cs(12,9): error CS0103: message [App.csproj]
-    private static readonly Regex MsCompileRegex = new(
-        @"^\s*(?:\d+>)?([^\r\n(]+?)\((\d+)(?:,(\d+))?(?:,(\d+),(\d+))?\)\s*:\s*(error|warning|info)(?:\s+([A-Za-z][A-Za-z0-9]*))?\s*:\s*(.+?)\s*$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
-        RegexTimeout);
+    [GeneratedRegex(@"^\s*(?:\d+>)?([^\r\n(]+?)\((\d+)(?:,(\d+))?(?:,(\d+),(\d+))?\)\s*:\s*(error|warning|info)(?:\s+([A-Za-z][A-Za-z0-9]*))?\s*:\s*(.+?)\s*$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, RegexTimeoutMs)]
+    private static partial Regex MsCompileRegex();
 
     // $gcc / clang: main.cpp:8:12: error: message [-Wflag]
-    private static readonly Regex GccRegex = new(
-        @"^\s*(.+?):(\d+)(?::(\d+))?:\s+(fatal error|error|warning|note):\s+(.+?)\s*$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
-        RegexTimeout);
+    [GeneratedRegex(@"^\s*(.+?):(\d+)(?::(\d+))?:\s+(fatal error|error|warning|note):\s+(.+?)\s*$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, RegexTimeoutMs)]
+    private static partial Regex GccRegex();
 
-    private static readonly Regex GccTrailingFlagRegex = new(
-        @"\s+\[(-W[^\]]+)\]\s*$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        RegexTimeout);
+    [GeneratedRegex(@"\s+\[(-W[^\]]+)\]\s*$", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex GccTrailingFlagRegex();
 
     // $eslint-compact: file.js: line 3, col 5, Error - message (rule)
-    private static readonly Regex EslintCompactRegex = new(
-        @"^\s*(.+?):\s*line\s+(\d+),\s*col\s+(\d+),\s*(Error|Warning)\s*-\s*(.+?)(?:\s+\(([^()]+)\))?\s*$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
-        RegexTimeout);
+    [GeneratedRegex(@"^\s*(.+?):\s*line\s+(\d+),\s*col\s+(\d+),\s*(Error|Warning)\s*-\s*(.+?)(?:\s+\(([^()]+)\))?\s*$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, RegexTimeoutMs)]
+    private static partial Regex EslintCompactRegex();
 
     // $python typecheck/linter: path.py:10:5 - error: message (rule)  OR  path.py:10:5: error: message
-    private static readonly Regex PythonDiagnosticRegex = new(
-        @"^\s*(.+?):(\d+)(?::(\d+))?\s*(?:-\s*|:\s*)(error|warning|information|info|note)\s*:\s*(.+?)(?:\s+\(([^()]+)\))?\s*$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
-        RegexTimeout);
+    [GeneratedRegex(@"^\s*(.+?):(\d+)(?::(\d+))?\s*(?:-\s*|:\s*)(error|warning|information|info|note)\s*:\s*(.+?)(?:\s+\(([^()]+)\))?\s*$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, RegexTimeoutMs)]
+    private static partial Regex PythonDiagnosticRegex();
 
     // $python traceback: File "path.py", line 10[, in func]
-    private static readonly Regex PythonTracebackRegex = new(
-        @"^\s*File\s+""([^""]+)"",\s+line\s+(\d+)(?:,\s+in\s+(.+?))?\s*$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        RegexTimeout);
+    [GeneratedRegex(@"^\s*File\s+""([^""]+)"",\s+line\s+(\d+)(?:,\s+in\s+(.+?))?\s*$", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex PythonTracebackRegex();
 
     private readonly string workspaceRoot;
     private readonly TaskFileLocationKind fileLocationKind;
@@ -240,7 +235,7 @@ public sealed class TaskProblemMatcher
 
         try
         {
-            return AnsiEscapeRegex.Replace(text, string.Empty);
+            return AnsiEscapeRegex().Replace(text, string.Empty);
         }
         catch (RegexMatchTimeoutException)
         {
@@ -369,6 +364,12 @@ public sealed class TaskProblemMatcher
             return false;
 
         var cleanLine = StripAnsi(rawLine);
+        return TryMatchLine(rawLine, cleanLine, out problem);
+    }
+
+    internal bool TryMatchLine(string rawLine, string cleanLine, out TaskMatchedProblem? problem)
+    {
+        problem = null;
         if (string.IsNullOrWhiteSpace(cleanLine))
             return false;
 
@@ -620,7 +621,7 @@ public sealed class TaskProblemMatcher
     {
         public RawProblemMatch? TryMatch(string cleanLine, WorkspaceDiagnosticSeverity defaultSeverity, string? defaultSource)
         {
-            var m = TscClassicRegex.Match(cleanLine);
+            var m = TscClassicRegex().Match(cleanLine);
             if (m.Success)
             {
                 return new RawProblemMatch(
@@ -635,7 +636,7 @@ public sealed class TaskProblemMatcher
                     Code: m.Groups[7].Value.Trim());
             }
 
-            m = TscPrettyRegex.Match(cleanLine);
+            m = TscPrettyRegex().Match(cleanLine);
             if (m.Success)
             {
                 return new RawProblemMatch(
@@ -658,7 +659,7 @@ public sealed class TaskProblemMatcher
     {
         public RawProblemMatch? TryMatch(string cleanLine, WorkspaceDiagnosticSeverity defaultSeverity, string? defaultSource)
         {
-            var m = MsCompileRegex.Match(cleanLine);
+            var m = MsCompileRegex().Match(cleanLine);
             if (!m.Success)
                 return null;
 
@@ -683,13 +684,13 @@ public sealed class TaskProblemMatcher
     {
         public RawProblemMatch? TryMatch(string cleanLine, WorkspaceDiagnosticSeverity defaultSeverity, string? defaultSource)
         {
-            var m = GccRegex.Match(cleanLine);
+            var m = GccRegex().Match(cleanLine);
             if (!m.Success)
                 return null;
 
             var message = m.Groups[5].Value.Trim();
             string? code = null;
-            var flagMatch = GccTrailingFlagRegex.Match(message);
+            var flagMatch = GccTrailingFlagRegex().Match(message);
             if (flagMatch.Success)
                 code = flagMatch.Groups[1].Value;
 
@@ -710,7 +711,7 @@ public sealed class TaskProblemMatcher
     {
         public RawProblemMatch? TryMatch(string cleanLine, WorkspaceDiagnosticSeverity defaultSeverity, string? defaultSource)
         {
-            var m = EslintCompactRegex.Match(cleanLine);
+            var m = EslintCompactRegex().Match(cleanLine);
             if (!m.Success)
                 return null;
 
@@ -735,7 +736,7 @@ public sealed class TaskProblemMatcher
     {
         public RawProblemMatch? TryMatch(string cleanLine, WorkspaceDiagnosticSeverity defaultSeverity, string? defaultSource)
         {
-            var m = PythonDiagnosticRegex.Match(cleanLine);
+            var m = PythonDiagnosticRegex().Match(cleanLine);
             if (m.Success)
             {
                 var code = m.Groups[6].Success && !string.IsNullOrWhiteSpace(m.Groups[6].Value)
@@ -754,7 +755,7 @@ public sealed class TaskProblemMatcher
                     Code: code);
             }
 
-            m = PythonTracebackRegex.Match(cleanLine);
+            m = PythonTracebackRegex().Match(cleanLine);
             if (m.Success)
             {
                 var func = m.Groups[3].Success ? m.Groups[3].Value.Trim() : null;
@@ -891,10 +892,18 @@ public sealed class TaskProblemMatcher
 /// </summary>
 public sealed class TaskProblemDiagnosticPublisher
 {
+    private sealed class FileDiagnosticBucket(Uri uri)
+    {
+        public Uri Uri { get; } = uri;
+        public List<WorkspaceDiagnosticEntry> Entries { get; } = [];
+        public HashSet<WorkspaceDiagnosticEntry> EntrySet { get; } = [];
+        public bool Dirty { get; set; }
+    }
+
     private readonly Lock gate = new();
     private readonly WorkspaceDiagnosticStore? store;
     private readonly IReadOnlyList<TaskProblemMatcher> matchers;
-    private readonly Dictionary<string, (Uri Uri, List<WorkspaceDiagnosticEntry> Entries)> entriesByUriKey = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, FileDiagnosticBucket> entriesByUriKey = new(StringComparer.Ordinal);
     private readonly TaskIncrementalLineBuffer chunkBuffer = new();
 
     private long currentGeneration;
@@ -984,7 +993,8 @@ public sealed class TaskProblemDiagnosticPublisher
     }
 
     /// <summary>
-    /// Feeds raw char chunks incrementally (handling chunk-split line endings) and publishes matched problems.
+    /// Feeds raw char chunks incrementally (handling chunk-split line endings) and publishes matched problems
+    /// in a single per-file batch at the end of the chunk.
     /// </summary>
     public int FeedChunk(ReadOnlySpan<char> chunk)
     {
@@ -996,13 +1006,16 @@ public sealed class TaskProblemDiagnosticPublisher
         }
 
         for (int i = 0; i < completedLines.Count; i++)
-            matchedTotal += ProcessLine(completedLines[i]);
+            matchedTotal += ProcessLineInternal(completedLines[i], preStrippedCleanLine: null, publishImmediately: false);
+
+        if (matchedTotal > 0)
+            Flush();
 
         return matchedTotal;
     }
 
     /// <summary>
-    /// Flushes any trailing partial line buffered in <see cref="FeedChunk"/>.
+    /// Flushes any trailing partial line buffered in <see cref="FeedChunk"/> and publishes pending diagnostics.
     /// </summary>
     public int FlushChunks()
     {
@@ -1014,24 +1027,75 @@ public sealed class TaskProblemDiagnosticPublisher
 
         int matchedTotal = 0;
         for (int i = 0; i < remaining.Count; i++)
-            matchedTotal += ProcessLine(remaining[i]);
+            matchedTotal += ProcessLineInternal(remaining[i], preStrippedCleanLine: null, publishImmediately: false);
 
+        Flush();
         return matchedTotal;
+    }
+
+    /// <summary>
+    /// Publishes all accumulated dirty per-file diagnostic buckets to <see cref="WorkspaceDiagnosticStore"/>.
+    /// </summary>
+    public void Flush()
+    {
+        if (store is null)
+            return;
+
+        List<(Uri Uri, WorkspaceDiagnosticEntry[] Entries)>? toPublish = null;
+        long publishGeneration;
+
+        lock (gate)
+        {
+            publishGeneration = currentGeneration;
+            foreach (var bucket in entriesByUriKey.Values)
+            {
+                if (!bucket.Dirty)
+                    continue;
+
+                bucket.Dirty = false;
+                toPublish ??= [];
+                toPublish.Add((bucket.Uri, bucket.Entries.ToArray()));
+            }
+        }
+
+        if (toPublish is null)
+            return;
+
+        for (int i = 0; i < toPublish.Count; i++)
+        {
+            var (uri, entries) = toPublish[i];
+            store.Publish(
+                providerId: ProviderId,
+                sessionGeneration: publishGeneration,
+                documentUri: uri,
+                documentVersion: null,
+                diagnostics: entries);
+        }
     }
 
     /// <summary>
     /// Processes a single complete line across all configured matchers (first matching matcher wins per line)
     /// and incrementally publishes newly matched diagnostics to <see cref="WorkspaceDiagnosticStore"/>.
     /// </summary>
-    public int ProcessLine(string rawLine)
+    public int ProcessLine(string rawLine) =>
+        ProcessLineInternal(rawLine, preStrippedCleanLine: null, publishImmediately: true);
+
+    internal int ProcessLine(string rawLine, string preStrippedCleanLine) =>
+        ProcessLineInternal(rawLine, preStrippedCleanLine, publishImmediately: true);
+
+    private int ProcessLineInternal(string rawLine, string? preStrippedCleanLine, bool publishImmediately)
     {
         if (matchers.Count == 0 || string.IsNullOrWhiteSpace(rawLine))
+            return 0;
+
+        string cleanLine = preStrippedCleanLine ?? TaskProblemMatcher.StripAnsi(rawLine);
+        if (string.IsNullOrWhiteSpace(cleanLine))
             return 0;
 
         TaskMatchedProblem? matched = null;
         for (int i = 0; i < matchers.Count; i++)
         {
-            if (matchers[i].TryMatchLine(rawLine, out var candidate) && candidate is not null)
+            if (matchers[i].TryMatchLine(rawLine, cleanLine, out var candidate) && candidate is not null)
             {
                 matched = candidate;
                 break;
@@ -1042,7 +1106,7 @@ public sealed class TaskProblemDiagnosticPublisher
             return 0;
 
         Uri publishUri;
-        WorkspaceDiagnosticEntry[] publishEntries;
+        WorkspaceDiagnosticEntry[]? publishEntries = null;
         long publishGeneration;
 
         lock (gate)
@@ -1051,25 +1115,37 @@ public sealed class TaskProblemDiagnosticPublisher
             var uriKey = WorkspaceDiagnosticStore.NormalizeUriKey(matched.DocumentUri);
             if (!entriesByUriKey.TryGetValue(uriKey, out var bucket))
             {
-                bucket = (matched.DocumentUri, []);
+                bucket = new FileDiagnosticBucket(matched.DocumentUri);
                 entriesByUriKey[uriKey] = bucket;
             }
 
-            if (bucket.Entries.Contains(matched.Entry))
+            if (!bucket.EntrySet.Add(matched.Entry))
                 return 0;
 
             bucket.Entries.Add(matched.Entry);
             problemCount++;
             publishUri = bucket.Uri;
-            publishEntries = bucket.Entries.ToArray();
+
+            if (publishImmediately && store is not null)
+            {
+                bucket.Dirty = false;
+                publishEntries = bucket.Entries.ToArray();
+            }
+            else
+            {
+                bucket.Dirty = true;
+            }
         }
 
-        store?.Publish(
-            providerId: ProviderId,
-            sessionGeneration: publishGeneration,
-            documentUri: publishUri,
-            documentVersion: null,
-            diagnostics: publishEntries);
+        if (publishEntries is not null && store is not null)
+        {
+            store.Publish(
+                providerId: ProviderId,
+                sessionGeneration: publishGeneration,
+                documentUri: publishUri,
+                documentVersion: null,
+                diagnostics: publishEntries);
+        }
 
         return 1;
     }

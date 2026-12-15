@@ -29,6 +29,12 @@ public static class ExtensionHostCapabilities
     public const string Messages = "messages";
     public const string Progress = "progress";
     public const string OutputChannels = "outputChannels";
+    public const string Diagnostics = "diagnostics";
+    public const string LanguageFeatures = "languageFeatures";
+    public const string Decorations = "decorations";
+    public const string TerminalService = "terminalService";
+    public const string Testing = "testing";
+    public const string DebugService = "debugService";
 
     public static readonly IReadOnlyList<string> CoreV2 =
     [
@@ -756,6 +762,289 @@ public sealed record ExtensionOutputChannelUpdate(
     string Label,
     string Kind,
     string? Content = null);
+
+/// <summary>
+/// Matches upstream Code OSS MarkerSeverity numeric values (Hint=1, Info=2, Warning=4, Error=8).
+/// </summary>
+public enum ExtensionDiagnosticSeverity
+{
+    Hint = 1,
+    Info = 2,
+    Warning = 4,
+    Error = 8,
+}
+
+public sealed record ExtensionDiagnosticMarker(
+    ExtensionDiagnosticSeverity Severity,
+    string Message,
+    int StartLineNumber,
+    int StartColumn,
+    int EndLineNumber,
+    int EndColumn,
+    string? Code = null,
+    string? Source = null,
+    string? CodeTarget = null);
+
+public sealed record ExtensionDocumentDiagnostics(
+    Uri Uri,
+    IReadOnlyList<ExtensionDiagnosticMarker> Markers);
+
+public sealed record ExtensionDiagnosticsBatch(
+    string Owner,
+    IReadOnlyList<ExtensionDocumentDiagnostics> Entries);
+
+public enum ExtensionLanguageFeatureKind
+{
+    Hover = 0,
+    DocumentFormatting = 1,
+    RangeFormatting = 2,
+    CodeActions = 3,
+    Completion = 4,
+    Definition = 5,
+    CodeLens = 6,
+    InlayHints = 7,
+    Other = 8,
+}
+
+public sealed record ExtensionDocumentSelectorFilter(
+    string? Language = null,
+    string? Scheme = null,
+    string? Pattern = null);
+
+public sealed record ExtensionLanguageFeatureRegistration(
+    int Handle,
+    ExtensionLanguageFeatureKind Kind,
+    IReadOnlyList<ExtensionDocumentSelectorFilter> Selectors,
+    IReadOnlyList<string> TriggerCharacters,
+    string? DisplayName = null,
+    bool SupportsResolve = false);
+
+public sealed record ExtensionHoverResult(
+    IReadOnlyList<string> Contents,
+    TextRange? Range = null);
+
+public sealed record ExtensionTextEdit(
+    int StartLineNumber,
+    int StartColumn,
+    int EndLineNumber,
+    int EndColumn,
+    string Text,
+    Uri? Uri = null);
+
+public sealed record ExtensionCodeActionItem(
+    string Title,
+    string? Kind = null,
+    bool IsPreferred = false,
+    string? CommandId = null,
+    string? CommandTitle = null,
+    string? CommandArgumentsJson = null,
+    IReadOnlyList<ExtensionTextEdit>? Edits = null,
+    string? DisabledReason = null);
+
+public sealed record ExtensionCompletionItem(
+    string Label,
+    int Kind = 18,
+    string? Detail = null,
+    string? Documentation = null,
+    string? InsertText = null,
+    string? FilterText = null,
+    string? SortText = null,
+    bool Preselect = false);
+
+public sealed record ExtensionLocationItem(
+    Uri Uri,
+    int StartLineNumber,
+    int StartColumn,
+    int EndLineNumber,
+    int EndColumn);
+
+public sealed record ExtensionCodeLensItem(
+    int StartLineNumber,
+    int StartColumn,
+    int EndLineNumber,
+    int EndColumn,
+    string? CommandId = null,
+    string? CommandTitle = null,
+    string? CommandArgumentsJson = null);
+
+public enum ExtensionInlayHintKind
+{
+    Other = 0,
+    Type = 1,
+    Parameter = 2,
+}
+
+public sealed record ExtensionInlayHintItem(
+    int LineNumber,
+    int Column,
+    string Label,
+    ExtensionInlayHintKind Kind = ExtensionInlayHintKind.Other,
+    string? Tooltip = null,
+    bool PaddingLeft = false,
+    bool PaddingRight = false);
+
+public sealed record ExtensionDecorationAttachment(
+    string? ContentText = null,
+    string? Color = null,
+    string? BackgroundColor = null,
+    string? Margin = null);
+
+public sealed record ExtensionDecorationTypeOptions(
+    string Key,
+    string? Color = null,
+    string? BackgroundColor = null,
+    bool IsWholeLine = false,
+    ExtensionDecorationAttachment? Before = null,
+    ExtensionDecorationAttachment? After = null,
+    string? Border = null,
+    string? OverviewRulerColor = null);
+
+public sealed record ExtensionDecorationRange(
+    int StartLineNumber,
+    int StartColumn,
+    int EndLineNumber,
+    int EndColumn,
+    string? HoverMessage = null,
+    ExtensionDecorationAttachment? Before = null,
+    ExtensionDecorationAttachment? After = null);
+
+public sealed record ExtensionEditorDecorationsEvent(
+    string EditorId,
+    Uri DocumentUri,
+    string DecorationKey,
+    IReadOnlyList<ExtensionDecorationRange> Ranges);
+
+// ---- TerminalService (MainThreadTerminalService / ExtHostTerminalService) ----
+
+public sealed record ExtensionTerminalCreatedEvent(
+    string Id,
+    string Name,
+    string? Cwd = null,
+    string? ShellPath = null,
+    IReadOnlyList<string>? ShellArgs = null,
+    IReadOnlyDictionary<string, string?>? Env = null);
+
+public sealed record ExtensionTerminalSendTextEvent(
+    string Id,
+    string Text,
+    bool AddNewLine = true);
+
+public sealed record ExtensionTerminalShowEvent(
+    string Id,
+    bool PreserveFocus = false);
+
+public sealed record ExtensionTerminalHideEvent(string Id);
+
+public sealed record ExtensionTerminalDisposedEvent(string Id);
+
+public sealed record ExtensionTerminalRenamedEvent(string Id, string Name);
+
+// ---- Testing (MainThreadTesting / ExtHostTesting) ----
+
+/// <summary>
+/// Matches upstream Code OSS TestResultState numeric values.
+/// </summary>
+public enum ExtensionTestResultState
+{
+    Unset = 0,
+    Queued = 1,
+    Running = 2,
+    Passed = 3,
+    Failed = 4,
+    Skipped = 5,
+    Errored = 6,
+}
+
+/// <summary>
+/// Matches vscode.TestRunProfileKind (Run = 1, Debug = 2, Coverage = 3).
+/// </summary>
+public enum ExtensionTestRunProfileKind
+{
+    Run = 1,
+    Debug = 2,
+    Coverage = 3,
+}
+
+public sealed record ExtensionTestControllerRegistration(
+    string ControllerId,
+    string Label,
+    bool CanRefresh = false);
+
+public sealed record ExtensionTestRunProfile(
+    string ControllerId,
+    int ProfileId,
+    string Label,
+    ExtensionTestRunProfileKind Kind = ExtensionTestRunProfileKind.Run,
+    bool IsDefault = false,
+    string? Tag = null,
+    bool SupportsContinuousRun = false);
+
+public sealed record ExtensionTestItemData(
+    string Id,
+    string ControllerId,
+    string LocalId,
+    string Label,
+    string? ParentId = null,
+    Uri? Uri = null,
+    TextRange? Range = null,
+    string? Description = null,
+    bool Busy = false,
+    string? Error = null,
+    string? SortText = null,
+    IReadOnlyList<string>? Tags = null);
+
+public sealed record ExtensionTestItemsChangedEvent(
+    string ControllerId,
+    IReadOnlyList<ExtensionTestItemData> AddedOrUpdated,
+    IReadOnlyList<string> RemovedIds);
+
+public sealed record ExtensionTestRunStartedEvent(
+    string RunId,
+    string ControllerId,
+    int? ProfileId,
+    IReadOnlyList<string> IncludeIds,
+    IReadOnlyList<string> ExcludeIds);
+
+public sealed record ExtensionTestStateUpdatedEvent(
+    string RunId,
+    string TaskId,
+    string TestId,
+    ExtensionTestResultState State,
+    double? DurationMs = null,
+    string? Message = null);
+
+public sealed record ExtensionTestRunOutputEvent(
+    string RunId,
+    string TaskId,
+    string Output,
+    string? TestId = null,
+    Uri? LocationUri = null,
+    TextRange? LocationRange = null);
+
+public sealed record ExtensionTestRunFinishedEvent(
+    string RunId,
+    string? ControllerId = null,
+    IReadOnlyList<string>? Errors = null);
+
+public sealed record ExtensionTestRunResult(
+    string RunId,
+    string ControllerId,
+    int ProfileId,
+    IReadOnlyList<string> Errors);
+
+// ---- DebugService (MainThreadDebugService / ExtHostDebugService) ----
+
+public sealed record ExtensionDebugTypesRegisteredEvent(
+    IReadOnlyList<string> DebugTypes);
+
+public sealed record ExtensionDebugStartRequestedEvent(
+    Uri? FolderUri,
+    string? Name,
+    string? ConfigJson);
+
+public sealed record ExtensionDebugStopRequestedEvent(string? SessionId);
+
+public sealed record ExtensionDebugConsoleAppendEvent(string Value);
 
 /// <summary>
 /// Reverse callback handlers invoked asynchronously on background thread-pool threads (never blocking the bridge read loop).

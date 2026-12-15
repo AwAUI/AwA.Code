@@ -124,80 +124,101 @@ public sealed class LocalHistoryStore : IDisposable
         ArgumentNullException.ThrowIfNull(content);
         ct.ThrowIfCancellationRequested();
 
-        var utf8Bytes = Utf8NoBom.GetBytes(content);
-        if (utf8Bytes.LongLength > MaxFileSizeBytes)
+        // Reject oversized content BEFORE allocating or encoding UTF-8 bytes.
+        // Every UTF-16 char encodes to >= 1 UTF-8 byte, so char length > MaxFileSizeBytes is guaranteed oversized.
+        if (content.Length > MaxFileSizeBytes)
             return null;
 
-        var contentSha256 = Convert.ToHexStringLower(SHA256.HashData(utf8Bytes));
-        var canonicalPath = CodeWorkspaceFile.CanonicalizePath(filePath);
-        var fileName = Path.GetFileName(canonicalPath);
-        if (string.IsNullOrEmpty(fileName))
-            fileName = canonicalPath;
+        int byteCount = Utf8NoBom.GetByteCount(content);
+        if (byteCount > MaxFileSizeBytes)
+            return null;
 
-        var normalizedSource = string.IsNullOrWhiteSpace(source) ? "save" : source.Trim();
-        var normalizedLabel = string.IsNullOrWhiteSpace(label) ? null : label.Trim();
-        var effectiveTimestamp = (timestampUtc ?? DateTimeOffset.UtcNow).ToUniversalTime();
-        var bucketDir = GetBucketDirectoryForCanonicalPath(canonicalPath);
-        var indexPath = Path.Combine(bucketDir, EntriesFileName);
-
-        await ioLock.WaitAsync(ct).ConfigureAwait(false);
+        byte[]? rentedBytes = byteCount > 0 ? ArrayPool<byte>.Shared.Rent(byteCount) : null;
         try
         {
-            ThrowIfDisposed();
+            if (rentedBytes is not null)
+                Utf8NoBom.GetBytes(content.AsSpan(), rentedBytes.AsSpan(0, byteCount));
 
-            var existing = await ReadEntriesSafeAsync(bucketDir, indexPath, canonicalPath, ct).ConfigureAwait(false);
-            var surviving = FilterExistingSnapshotsAndSortNewestFirst(existing);
+            var contentSha256 = ComputeSha256HexLower(
+                rentedBytes is not null ? rentedBytes.AsSpan(0, byteCount) : ReadOnlySpan<byte>.Empty);
+            var canonicalPath = CodeWorkspaceFile.CanonicalizePath(filePath);
+            var fileName = Path.GetFileName(canonicalPath);
+            if (string.IsNullOrEmpty(fileName))
+                fileName = canonicalPath;
 
-            // Deduplicate consecutive identical content against the latest surviving snapshot.
-            if (surviving.Count > 0 &&
-                string.Equals(surviving[0].ContentSha256, contentSha256, StringComparison.OrdinalIgnoreCase))
+            var normalizedSource = string.IsNullOrWhiteSpace(source) ? "save" : source.Trim();
+            var normalizedLabel = string.IsNullOrWhiteSpace(label) ? null : label.Trim();
+            var effectiveTimestamp = (timestampUtc ?? DateTimeOffset.UtcNow).ToUniversalTime();
+            var bucketDir = GetBucketDirectoryForCanonicalPath(canonicalPath);
+            var indexPath = Path.Combine(bucketDir, EntriesFileName);
+
+            await ioLock.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                return surviving[0];
+                ThrowIfDisposed();
+
+                var existing = await ReadEntriesSafeAsync(bucketDir, indexPath, canonicalPath, ct).ConfigureAwait(false);
+                var surviving = FilterExistingSnapshotsAndSortNewestFirst(existing);
+
+                // Deduplicate consecutive identical content against the latest surviving snapshot.
+                if (surviving.Count > 0 &&
+                    string.Equals(surviving[0].ContentSha256, contentSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    return surviving[0];
+                }
+
+                Directory.CreateDirectory(bucketDir);
+
+                var entryId = GenerateEntryId(effectiveTimestamp);
+                var snapshotPath = Path.Combine(bucketDir, $"{entryId}.snap");
+                ReadOnlyMemory<byte> payloadMemory = rentedBytes is not null
+                    ? rentedBytes.AsMemory(0, byteCount)
+                    : ReadOnlyMemory<byte>.Empty;
+                await WriteBytesAtomicallyAsync(snapshotPath, payloadMemory, ct).ConfigureAwait(false);
+
+                var created = new LocalHistoryEntry(
+                    Id: entryId,
+                    FilePath: canonicalPath,
+                    FileName: fileName,
+                    SnapshotPath: snapshotPath,
+                    TimestampUtc: effectiveTimestamp,
+                    Source: normalizedSource,
+                    ContentSha256: contentSha256,
+                    ByteLength: byteCount,
+                    Label: normalizedLabel);
+
+                var updated = new List<LocalHistoryEntry>(surviving.Count + 1) { created };
+                updated.AddRange(surviving);
+                SortNewestFirstInPlace(updated);
+
+                List<LocalHistoryEntry>? evicted = null;
+                if (updated.Count > MaxEntriesPerFile)
+                {
+                    evicted = updated.GetRange(MaxEntriesPerFile, updated.Count - MaxEntriesPerFile);
+                    updated.RemoveRange(MaxEntriesPerFile, updated.Count - MaxEntriesPerFile);
+                }
+
+                var indexPayload = SerializeIndexUtf8(canonicalPath, updated);
+                await WriteBytesAtomicallyAsync(indexPath, indexPayload, ct).ConfigureAwait(false);
+
+                if (evicted is not null)
+                {
+                    for (int i = 0; i < evicted.Count; i++)
+                        TryDeleteFileQuietly(evicted[i].SnapshotPath);
+                }
+
+                CleanupOrphanedSnapshots(bucketDir, updated);
+                return created;
             }
-
-            Directory.CreateDirectory(bucketDir);
-
-            var entryId = GenerateEntryId(effectiveTimestamp);
-            var snapshotPath = Path.Combine(bucketDir, $"{entryId}.snap");
-            await WriteBytesAtomicallyAsync(snapshotPath, utf8Bytes, ct).ConfigureAwait(false);
-
-            var created = new LocalHistoryEntry(
-                Id: entryId,
-                FilePath: canonicalPath,
-                FileName: fileName,
-                SnapshotPath: snapshotPath,
-                TimestampUtc: effectiveTimestamp,
-                Source: normalizedSource,
-                ContentSha256: contentSha256,
-                ByteLength: utf8Bytes.LongLength,
-                Label: normalizedLabel);
-
-            var updated = new List<LocalHistoryEntry>(surviving.Count + 1) { created };
-            updated.AddRange(surviving);
-            SortNewestFirstInPlace(updated);
-
-            List<LocalHistoryEntry>? evicted = null;
-            if (updated.Count > MaxEntriesPerFile)
+            finally
             {
-                evicted = updated.GetRange(MaxEntriesPerFile, updated.Count - MaxEntriesPerFile);
-                updated.RemoveRange(MaxEntriesPerFile, updated.Count - MaxEntriesPerFile);
+                ioLock.Release();
             }
-
-            var indexPayload = SerializeIndexUtf8(canonicalPath, updated);
-            await WriteBytesAtomicallyAsync(indexPath, indexPayload, ct).ConfigureAwait(false);
-
-            if (evicted is not null)
-            {
-                for (int i = 0; i < evicted.Count; i++)
-                    TryDeleteFileQuietly(evicted[i].SnapshotPath);
-            }
-
-            CleanupOrphanedSnapshots(bucketDir, updated);
-            return created;
         }
         finally
         {
-            ioLock.Release();
+            if (rentedBytes is not null)
+                ArrayPool<byte>.Shared.Return(rentedBytes);
         }
     }
 
@@ -369,13 +390,43 @@ public sealed class LocalHistoryStore : IDisposable
     private void ThrowIfDisposed() =>
         ObjectDisposedException.ThrowIf(Volatile.Read(ref disposed) != 0, this);
 
+    private static string ComputeSha256HexLower(ReadOnlySpan<byte> data)
+    {
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(data, hash);
+        return Convert.ToHexStringLower(hash);
+    }
+
     private string GetBucketDirectoryForCanonicalPath(string canonicalPath)
     {
         var hashInput = OperatingSystem.IsLinux()
             ? canonicalPath
             : canonicalPath.ToLowerInvariant();
-        var hashHex = Convert.ToHexStringLower(SHA256.HashData(Utf8NoBom.GetBytes(hashInput)));
-        return Path.Combine(RootDirectory, hashHex[..16]);
+        int maxUtf8Bytes = Utf8NoBom.GetMaxByteCount(hashInput.Length);
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        if (maxUtf8Bytes <= 512)
+        {
+            Span<byte> stackBuf = stackalloc byte[maxUtf8Bytes];
+            int written = Utf8NoBom.GetBytes(hashInput.AsSpan(), stackBuf);
+            SHA256.HashData(stackBuf.Slice(0, written), hash);
+        }
+        else
+        {
+            byte[] rented = ArrayPool<byte>.Shared.Rent(maxUtf8Bytes);
+            try
+            {
+                int written = Utf8NoBom.GetBytes(hashInput.AsSpan(), rented);
+                SHA256.HashData(rented.AsSpan(0, written), hash);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        // First 8 bytes of SHA-256 = 16 lowercase hex chars.
+        string hashHex16 = Convert.ToHexStringLower(hash.Slice(0, 8));
+        return Path.Combine(RootDirectory, hashHex16);
     }
 
     private static string GenerateEntryId(DateTimeOffset utc)
@@ -631,7 +682,7 @@ public sealed class LocalHistoryStore : IDisposable
         }
     }
 
-    private static async Task WriteBytesAtomicallyAsync(string destinationPath, byte[] payload, CancellationToken ct)
+    private static async Task WriteBytesAtomicallyAsync(string destinationPath, ReadOnlyMemory<byte> payload, CancellationToken ct)
     {
         var directory = Path.GetDirectoryName(destinationPath);
         if (!string.IsNullOrEmpty(directory))

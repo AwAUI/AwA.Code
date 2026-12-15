@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Buffers.Text;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -185,13 +186,27 @@ public static class DapProtocolFramer
         return buffer.WrittenSpan.ToArray();
     }
 
+    private static ReadOnlySpan<byte> ContentLengthPrefix => "Content-Length: "u8;
+    private static ReadOnlySpan<byte> HeaderTerminator => "\r\n\r\n"u8;
+
+    private static int FormatHeader(int contentLength, Span<byte> destination)
+    {
+        ContentLengthPrefix.CopyTo(destination);
+        int offset = ContentLengthPrefix.Length;
+        if (!Utf8Formatter.TryFormat(contentLength, destination[offset..], out int digitsWritten))
+            throw new InvalidOperationException("Failed to format DAP Content-Length header.");
+        offset += digitsWritten;
+        HeaderTerminator.CopyTo(destination[offset..]);
+        return offset + HeaderTerminator.Length;
+    }
+
     public static byte[] EncodeFrame(ReadOnlySpan<byte> utf8Payload)
     {
-        var header = Encoding.ASCII.GetBytes(
-            $"Content-Length: {utf8Payload.Length.ToString(CultureInfo.InvariantCulture)}\r\n\r\n");
-        var frame = new byte[header.Length + utf8Payload.Length];
-        Buffer.BlockCopy(header, 0, frame, 0, header.Length);
-        utf8Payload.CopyTo(frame.AsSpan(header.Length));
+        Span<byte> header = stackalloc byte[64];
+        int headerLen = FormatHeader(utf8Payload.Length, header);
+        var frame = new byte[headerLen + utf8Payload.Length];
+        header[..headerLen].CopyTo(frame);
+        utf8Payload.CopyTo(frame.AsSpan(headerLen));
         return frame;
     }
 
@@ -204,9 +219,17 @@ public static class DapProtocolFramer
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(output);
-        var header = Encoding.ASCII.GetBytes(
-            $"Content-Length: {utf8Payload.Length.ToString(CultureInfo.InvariantCulture)}\r\n\r\n");
-        await output.WriteAsync(header, cancellationToken).ConfigureAwait(false);
+        byte[] headerBuffer = ArrayPool<byte>.Shared.Rent(64);
+        try
+        {
+            int headerLen = FormatHeader(utf8Payload.Length, headerBuffer);
+            await output.WriteAsync(headerBuffer.AsMemory(0, headerLen), cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(headerBuffer);
+        }
+
         if (utf8Payload.Length > 0)
             await output.WriteAsync(utf8Payload, cancellationToken).ConfigureAwait(false);
         await output.FlushAsync(cancellationToken).ConfigureAwait(false);
@@ -324,55 +347,91 @@ public sealed class DapFrameReader
 
     private static bool TryFindHeaderTerminator(ReadOnlySpan<byte> span, out int headerEndIndex)
     {
-        for (int i = 0; i <= span.Length - 4; i++)
-        {
-            if (span[i] == (byte)'\r' &&
-                span[i + 1] == (byte)'\n' &&
-                span[i + 2] == (byte)'\r' &&
-                span[i + 3] == (byte)'\n')
-            {
-                headerEndIndex = i;
-                return true;
-            }
-        }
-
-        headerEndIndex = -1;
-        return false;
+        headerEndIndex = span.IndexOf("\r\n\r\n"u8);
+        return headerEndIndex >= 0;
     }
 
     private static int ParseContentLength(ReadOnlySpan<byte> headerBytes)
     {
-        var headerText = Encoding.ASCII.GetString(headerBytes);
         int contentLength = -1;
-        int pos = 0;
-        while (pos < headerText.Length)
-        {
-            int lineEnd = headerText.IndexOf("\r\n", pos, StringComparison.Ordinal);
-            var line = lineEnd >= 0
-                ? headerText.AsSpan(pos, lineEnd - pos)
-                : headerText.AsSpan(pos);
-            pos = lineEnd >= 0 ? lineEnd + 2 : headerText.Length;
+        ReadOnlySpan<byte> remaining = headerBytes;
 
-            int colon = line.IndexOf(':');
+        while (!remaining.IsEmpty)
+        {
+            int lineEnd = remaining.IndexOf("\r\n"u8);
+            ReadOnlySpan<byte> line;
+            if (lineEnd >= 0)
+            {
+                line = remaining[..lineEnd];
+                remaining = remaining[(lineEnd + 2)..];
+            }
+            else
+            {
+                line = remaining;
+                remaining = ReadOnlySpan<byte>.Empty;
+            }
+
+            int colon = line.IndexOf((byte)':');
             if (colon <= 0)
                 continue;
 
-            var name = line[..colon].Trim();
-            if (!name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+            var name = TrimAsciiWhitespace(line[..colon]);
+            if (!EqualsAsciiIgnoreCase(name, "Content-Length"u8))
                 continue;
 
-            var valueSpan = line[(colon + 1)..].Trim();
-            if (!int.TryParse(valueSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out contentLength) ||
-                contentLength < 0)
+            var valueSpan = TrimAsciiWhitespace(line[(colon + 1)..]);
+            if (valueSpan.IsEmpty ||
+                !Utf8Parser.TryParse(valueSpan, out int parsed, out int consumed) ||
+                consumed != valueSpan.Length ||
+                parsed < 0)
             {
                 throw new InvalidDataException("Malformed DAP Content-Length header.");
             }
+
+            contentLength = parsed;
         }
 
         if (contentLength < 0)
             throw new InvalidDataException("Missing required DAP Content-Length header.");
 
         return contentLength;
+    }
+
+    private static ReadOnlySpan<byte> TrimAsciiWhitespace(ReadOnlySpan<byte> span)
+    {
+        int start = 0;
+        while (start < span.Length && IsAsciiWhitespace(span[start]))
+            start++;
+
+        int end = span.Length - 1;
+        while (end >= start && IsAsciiWhitespace(span[end]))
+            end--;
+
+        return start <= end ? span.Slice(start, end - start + 1) : ReadOnlySpan<byte>.Empty;
+    }
+
+    private static bool IsAsciiWhitespace(byte b) => b is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n';
+
+    private static bool EqualsAsciiIgnoreCase(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
+    {
+        if (a.Length != b.Length)
+            return false;
+
+        for (int i = 0; i < a.Length; i++)
+        {
+            byte ca = a[i];
+            byte cb = b[i];
+            if (ca == cb)
+                continue;
+            if ((uint)(ca - 'A') <= ('Z' - 'A'))
+                ca = (byte)(ca + 32);
+            if ((uint)(cb - 'A') <= ('Z' - 'A'))
+                cb = (byte)(cb + 32);
+            if (ca != cb)
+                return false;
+        }
+
+        return true;
     }
 }
 

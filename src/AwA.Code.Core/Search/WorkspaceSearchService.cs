@@ -1,9 +1,9 @@
 using System.Buffers;
 using System.IO.Enumeration;
-using System.Runtime.CompilerServices;
 using System.Security;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Text.Unicode;
 using AwA.Code.Core.Editing;
 
 namespace AwA.Code.Core.Search;
@@ -29,6 +29,7 @@ public sealed class WorkspaceSearchService
 
     private static readonly TimeSpan RegexMatchTimeout = TimeSpan.FromMilliseconds(250);
     private static readonly SearchValues<char> LineBreakChars = SearchValues.Create("\r\n");
+    private static readonly SearchValues<byte> LineBreakBytes = SearchValues.Create("\r\n"u8);
     private static readonly SearchValues<char> GlobMetaChars = SearchValues.Create("*?[]{}");
     private static readonly SearchValues<char> MultilineEscapeChars = SearchValues.Create("nrsWDvfxuc0pPAZz");
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -689,10 +690,9 @@ public sealed class WorkspaceSearchService
                 return CandidateSearchOutcome.EmptySearched;
 
             // Fast 4KB binary probe before committing to streaming the rest of the file.
+            // Keep probeBuffer rented so we reuse the already-read prefix with zero stream rewind.
             int targetProbe = (int)Math.Min(BinaryProbeBytes, length);
             byte[] probeBuffer = ArrayPool<byte>.Shared.Rent(BinaryProbeBytes);
-            Encoding encoding;
-            int preambleLen;
             try
             {
                 int probeRead = 0;
@@ -705,57 +705,77 @@ public sealed class WorkspaceSearchService
                     probeRead += n;
                 }
 
-                if (!TryDetectEncodingAndProbeBinary(probeBuffer.AsSpan(0, probeRead), out encoding, out preambleLen))
+                if (!TryDetectEncodingAndProbeBinary(probeBuffer.AsSpan(0, probeRead), out var encoding, out int preambleLen))
                     return CandidateSearchOutcome.SkippedBinary;
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(probeBuffer);
-            }
 
-            if (stream.CanSeek)
-                stream.Position = preambleLen;
+                bool probeExhausted = probeRead < targetProbe || probeRead == length;
+                bool isUtf8 = ReferenceEquals(encoding, StrictUtf8) || ReferenceEquals(encoding, StrictUtf8Bom);
 
-            using var reader = new StreamReader(
-                stream,
-                encoding,
-                detectEncodingFromByteOrderMarks: false,
-                bufferSize: StreamReaderBufferBytes,
-                leaveOpen: true);
+                if (isUtf8 && !pattern.RequiresMultilineText && pattern.Regex is null)
+                {
+                    return SearchUtf8LiteralStream(
+                        stream,
+                        probeBuffer,
+                        preambleLen,
+                        probeRead,
+                        probeExhausted,
+                        candidate.RelativePath,
+                        pattern,
+                        query,
+                        fileMatchCap,
+                        previewMaxLength,
+                        cancellation);
+                }
 
-            if (!pattern.RequiresMultilineText)
-            {
-                return SearchStreamLineByLine(
-                    reader,
+                using Stream inputStream = probeExhausted
+                    ? new MemoryStream(probeBuffer, preambleLen, probeRead - preambleLen, writable: false)
+                    : new PrebufferedStream(probeBuffer, preambleLen, probeRead - preambleLen, stream);
+
+                using var reader = new StreamReader(
+                    inputStream,
+                    encoding,
+                    detectEncodingFromByteOrderMarks: false,
+                    bufferSize: probeExhausted ? Math.Max(128, probeRead - preambleLen) : StreamReaderBufferBytes,
+                    leaveOpen: true);
+
+                if (!pattern.RequiresMultilineText)
+                {
+                    return SearchStreamLineByLine(
+                        reader,
+                        candidate.RelativePath,
+                        pattern,
+                        query,
+                        fileMatchCap,
+                        previewMaxLength,
+                        ref regexTimeoutCount,
+                        cancellation);
+                }
+
+                var decodedText = reader.ReadToEnd();
+                if (decodedText.Contains('\0'))
+                    return CandidateSearchOutcome.SkippedBinary;
+
+                var normalizedText = NormalizeLineEndings(decodedText);
+                var matches = FindMatchesInText(
+                    normalizedText,
                     candidate.RelativePath,
                     pattern,
                     query,
                     fileMatchCap,
                     previewMaxLength,
-                    ref regexTimeoutCount,
+                    out bool hasMoreMatches,
+                    out bool timedOut,
                     cancellation);
+
+                if (timedOut)
+                    Interlocked.Increment(ref regexTimeoutCount);
+
+                return CandidateSearchOutcome.FromSearched(matches, hasMoreMatches, timedOut);
             }
-
-            var decodedText = reader.ReadToEnd();
-            if (decodedText.Contains('\0'))
-                return CandidateSearchOutcome.SkippedBinary;
-
-            var normalizedText = NormalizeLineEndings(decodedText);
-            var matches = FindMatchesInText(
-                normalizedText,
-                candidate.RelativePath,
-                pattern,
-                query,
-                fileMatchCap,
-                previewMaxLength,
-                out bool hasMoreMatches,
-                out bool timedOut,
-                cancellation);
-
-            if (timedOut)
-                Interlocked.Increment(ref regexTimeoutCount);
-
-            return CandidateSearchOutcome.FromSearched(matches, hasMoreMatches, timedOut);
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(probeBuffer);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -829,6 +849,272 @@ public sealed class WorkspaceSearchService
         }
 
         return true;
+    }
+
+    private enum Utf8LineOutcome : byte
+    {
+        Continue = 0,
+        HitCap = 1,
+        Binary = 2,
+    }
+
+    private static CandidateSearchOutcome SearchUtf8LiteralStream(
+        Stream stream,
+        byte[] probeBuffer,
+        int preambleLen,
+        int probeRead,
+        bool probeExhausted,
+        string relativePath,
+        CompiledPattern pattern,
+        WorkspaceSearchQuery query,
+        int fileMatchCap,
+        int previewMaxLength,
+        CancellationToken cancellation)
+    {
+        byte[] workBuf;
+        bool ownsWorkBuf;
+        int pos;
+        int buffered;
+        bool eof;
+
+        if (probeExhausted)
+        {
+            workBuf = probeBuffer;
+            ownsWorkBuf = false;
+            pos = preambleLen;
+            buffered = probeRead;
+            eof = true;
+        }
+        else
+        {
+            int initialLen = probeRead - preambleLen;
+            workBuf = ArrayPool<byte>.Shared.Rent(Math.Max(StreamReaderBufferBytes, initialLen));
+            ownsWorkBuf = true;
+            if (initialLen > 0)
+                Buffer.BlockCopy(probeBuffer, preambleLen, workBuf, 0, initialLen);
+            pos = 0;
+            buffered = initialLen;
+            eof = false;
+        }
+
+        char[]? decodeCharBuf = null;
+        List<WorkspaceSearchMatch>? matches = null;
+        bool hasMoreMatches = false;
+        int matchOrdinal = 0;
+        int lineNumber = 0;
+
+        try
+        {
+            while (true)
+            {
+                ReadOnlySpan<byte> remaining = workBuf.AsSpan(pos, buffered - pos);
+                int relBreak = remaining.IndexOfAny(LineBreakBytes);
+
+                if (relBreak >= 0)
+                {
+                    // If '\r' is the final byte in the current buffer and more data may follow,
+                    // refill before finalizing so a split '\r\n' is consumed as a single line break.
+                    if (remaining[relBreak] == (byte)'\r' && relBreak == remaining.Length - 1 && !eof)
+                    {
+                        // Fall through to compact & refill.
+                    }
+                    else
+                    {
+                        ReadOnlySpan<byte> lineBytes = remaining.Slice(0, relBreak);
+                        int advance = remaining[relBreak] == (byte)'\r' &&
+                                      relBreak + 1 < remaining.Length &&
+                                      remaining[relBreak + 1] == (byte)'\n'
+                            ? relBreak + 2
+                            : relBreak + 1;
+                        pos += advance;
+
+                        var outcome = ProcessUtf8LiteralLine(
+                            lineBytes,
+                            ref lineNumber,
+                            relativePath,
+                            pattern,
+                            query,
+                            fileMatchCap,
+                            previewMaxLength,
+                            ref matches,
+                            ref matchOrdinal,
+                            ref decodeCharBuf,
+                            cancellation);
+
+                        if (outcome == Utf8LineOutcome.Binary)
+                            return CandidateSearchOutcome.SkippedBinary;
+
+                        if (outcome == Utf8LineOutcome.HitCap)
+                        {
+                            hasMoreMatches = true;
+                            break;
+                        }
+
+                        continue;
+                    }
+                }
+                else if (eof)
+                {
+                    if (remaining.Length > 0)
+                    {
+                        var outcome = ProcessUtf8LiteralLine(
+                            remaining,
+                            ref lineNumber,
+                            relativePath,
+                            pattern,
+                            query,
+                            fileMatchCap,
+                            previewMaxLength,
+                            ref matches,
+                            ref matchOrdinal,
+                            ref decodeCharBuf,
+                            cancellation);
+
+                        if (outcome == Utf8LineOutcome.Binary)
+                            return CandidateSearchOutcome.SkippedBinary;
+
+                        if (outcome == Utf8LineOutcome.HitCap)
+                            hasMoreMatches = true;
+                    }
+
+                    break;
+                }
+
+                int unread = buffered - pos;
+                if (unread > 0 && pos > 0)
+                    Buffer.BlockCopy(workBuf, pos, workBuf, 0, unread);
+                pos = 0;
+                buffered = unread;
+
+                if (buffered == workBuf.Length)
+                {
+                    int nextSize = workBuf.Length * 2;
+                    byte[] grown = ArrayPool<byte>.Shared.Rent(nextSize);
+                    Buffer.BlockCopy(workBuf, 0, grown, 0, buffered);
+                    if (ownsWorkBuf)
+                        ArrayPool<byte>.Shared.Return(workBuf);
+                    workBuf = grown;
+                    ownsWorkBuf = true;
+                }
+
+                cancellation.ThrowIfCancellationRequested();
+                int read = stream.Read(workBuf, buffered, workBuf.Length - buffered);
+                if (read == 0)
+                    eof = true;
+                else
+                    buffered += read;
+            }
+
+            return CandidateSearchOutcome.FromSearched(matches, hasMoreMatches, timedOut: false);
+        }
+        finally
+        {
+            if (ownsWorkBuf)
+                ArrayPool<byte>.Shared.Return(workBuf);
+            if (decodeCharBuf is not null)
+                ArrayPool<char>.Shared.Return(decodeCharBuf);
+        }
+    }
+
+    private static Utf8LineOutcome ProcessUtf8LiteralLine(
+        ReadOnlySpan<byte> lineBytes,
+        ref int lineNumber,
+        string relativePath,
+        CompiledPattern pattern,
+        WorkspaceSearchQuery query,
+        int fileMatchCap,
+        int previewMaxLength,
+        ref List<WorkspaceSearchMatch>? matches,
+        ref int matchOrdinal,
+        ref char[]? decodeCharBuf,
+        CancellationToken cancellation)
+    {
+        lineNumber++;
+        if ((lineNumber & 63) == 0)
+            cancellation.ThrowIfCancellationRequested();
+
+        if (lineBytes.IndexOf((byte)0) >= 0 || !Utf8.IsValid(lineBytes))
+            return Utf8LineOutcome.Binary;
+
+        string line;
+        if (pattern.Utf8ExactBytes is { } exactBytes)
+        {
+            if (lineBytes.Length < exactBytes.Length || lineBytes.IndexOf(exactBytes) < 0)
+                return Utf8LineOutcome.Continue;
+
+            line = StrictUtf8.GetString(lineBytes);
+        }
+        else if (pattern.Utf8AsciiLowerBytes is { } lowerBytes)
+        {
+            if (lineBytes.Length < lowerBytes.Length ||
+                !ContainsAsciiIgnoreCase(lineBytes, lowerBytes, pattern.Utf8AsciiFirstByteValues!))
+            {
+                return Utf8LineOutcome.Continue;
+            }
+
+            line = StrictUtf8.GetString(lineBytes);
+        }
+        else
+        {
+            if (lineBytes.IsEmpty)
+                return Utf8LineOutcome.Continue;
+
+            int maxChars = StrictUtf8.GetMaxCharCount(lineBytes.Length);
+            if (decodeCharBuf is null || decodeCharBuf.Length < maxChars)
+            {
+                if (decodeCharBuf is not null)
+                    ArrayPool<char>.Shared.Return(decodeCharBuf);
+                decodeCharBuf = ArrayPool<char>.Shared.Rent(maxChars);
+            }
+
+            int charCount = StrictUtf8.GetChars(lineBytes, decodeCharBuf);
+            if (decodeCharBuf.AsSpan(0, charCount).IndexOf(pattern.Literal, StringComparison.OrdinalIgnoreCase) < 0)
+                return Utf8LineOutcome.Continue;
+
+            line = new string(decodeCharBuf, 0, charCount);
+        }
+
+        FindLiteralMatchesInLine(
+            line,
+            lineNumber,
+            relativePath,
+            pattern,
+            query,
+            fileMatchCap,
+            previewMaxLength,
+            ref matches,
+            ref matchOrdinal,
+            out bool hitCap,
+            cancellation);
+
+        return hitCap ? Utf8LineOutcome.HitCap : Utf8LineOutcome.Continue;
+    }
+
+    private static bool ContainsAsciiIgnoreCase(
+        ReadOnlySpan<byte> haystack,
+        ReadOnlySpan<byte> lowerNeedle,
+        SearchValues<byte> firstByteValues)
+    {
+        int needleLen = lowerNeedle.Length;
+        int maxStart = haystack.Length - needleLen;
+        int pos = 0;
+        while (pos <= maxStart)
+        {
+            int rel = haystack.Slice(pos, maxStart - pos + 1).IndexOfAny(firstByteValues);
+            if (rel < 0)
+                return false;
+
+            if (needleLen == 1)
+                return true;
+
+            int idx = pos + rel;
+            if (Ascii.EqualsIgnoreCase(haystack.Slice(idx, needleLen), lowerNeedle))
+                return true;
+
+            pos = idx + 1;
+        }
+
+        return false;
     }
 
     private static CandidateSearchOutcome SearchStreamLineByLine(
@@ -1659,6 +1945,52 @@ public sealed class WorkspaceSearchService
             bool checkStart = IsWordChar(normalizedNeedle[0]);
             bool checkEnd = IsWordChar(normalizedNeedle[^1]);
             bool requiresMultiline = normalizedNeedle.Contains('\n');
+
+            byte[]? utf8ExactBytes = null;
+            byte[]? utf8AsciiLowerBytes = null;
+            SearchValues<byte>? utf8AsciiFirstByteValues = null;
+
+            if (!requiresMultiline)
+            {
+                if (query.MatchCase)
+                {
+                    utf8ExactBytes = StrictUtf8.GetBytes(normalizedNeedle);
+                }
+                else if (Ascii.IsValid(normalizedNeedle))
+                {
+                    var lower = new byte[normalizedNeedle.Length];
+                    bool hasAsciiLetter = false;
+                    for (int i = 0; i < normalizedNeedle.Length; i++)
+                    {
+                        byte b = (byte)normalizedNeedle[i];
+                        if (b is >= (byte)'A' and <= (byte)'Z')
+                        {
+                            lower[i] = (byte)(b + 32);
+                            hasAsciiLetter = true;
+                        }
+                        else
+                        {
+                            lower[i] = b;
+                            if (b is >= (byte)'a' and <= (byte)'z')
+                                hasAsciiLetter = true;
+                        }
+                    }
+
+                    if (!hasAsciiLetter)
+                    {
+                        utf8ExactBytes = lower;
+                    }
+                    else
+                    {
+                        utf8AsciiLowerBytes = lower;
+                        byte first = lower[0];
+                        utf8AsciiFirstByteValues = first is >= (byte)'a' and <= (byte)'z'
+                            ? SearchValues.Create([first, (byte)(first - 32)])
+                            : SearchValues.Create([first]);
+                    }
+                }
+            }
+
             compiled = new CompiledPattern(
                 Literal: normalizedNeedle,
                 LiteralComparison: comparison,
@@ -1667,7 +1999,10 @@ public sealed class WorkspaceSearchService
                 Regex: null,
                 PostFilterWholeWord: false,
                 RequiresMultilineText: requiresMultiline,
-                NamedGroupNames: []);
+                NamedGroupNames: [],
+                Utf8ExactBytes: utf8ExactBytes,
+                Utf8AsciiLowerBytes: utf8AsciiLowerBytes,
+                Utf8AsciiFirstByteValues: utf8AsciiFirstByteValues);
             error = null;
             return true;
         }
@@ -1675,8 +2010,6 @@ public sealed class WorkspaceSearchService
         var options = RegexOptions.Multiline | RegexOptions.CultureInvariant;
         if (!query.MatchCase)
             options |= RegexOptions.IgnoreCase;
-        if (RuntimeFeature.IsDynamicCodeCompiled)
-            options |= RegexOptions.Compiled;
 
         // Always validate the raw user pattern first so invalid-regex error messages reflect user input directly.
         Regex rawRegex;
@@ -1720,7 +2053,10 @@ public sealed class WorkspaceSearchService
             Regex: effectiveRegex,
             PostFilterWholeWord: postFilterWholeWord,
             RequiresMultilineText: PatternMayMatchNewline(query.Pattern),
-            NamedGroupNames: namedGroups);
+            NamedGroupNames: namedGroups,
+            Utf8ExactBytes: null,
+            Utf8AsciiLowerBytes: null,
+            Utf8AsciiFirstByteValues: null);
         error = null;
         return true;
     }
@@ -2100,6 +2436,44 @@ public sealed class WorkspaceSearchService
             new(CandidateOutcomeKind.Searched, matches is { Count: > 0 } ? matches : null, hasMoreMatches, timedOut);
     }
 
+    private sealed class PrebufferedStream(byte[] prefix, int offset, int count, Stream inner) : Stream
+    {
+        private int prefixPos = offset;
+        private readonly int prefixEnd = offset + count;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            int available = prefixEnd - prefixPos;
+            if (available > 0)
+            {
+                int copy = Math.Min(available, buffer.Length);
+                prefix.AsSpan(prefixPos, copy).CopyTo(buffer);
+                prefixPos += copy;
+                return copy;
+            }
+
+            return inner.Read(buffer);
+        }
+    }
+
     private sealed record CompiledPattern(
         string? Literal,
         StringComparison LiteralComparison,
@@ -2108,5 +2482,8 @@ public sealed class WorkspaceSearchService
         Regex? Regex,
         bool PostFilterWholeWord,
         bool RequiresMultilineText,
-        string[] NamedGroupNames);
+        string[] NamedGroupNames,
+        byte[]? Utf8ExactBytes,
+        byte[]? Utf8AsciiLowerBytes,
+        SearchValues<byte>? Utf8AsciiFirstByteValues);
 }

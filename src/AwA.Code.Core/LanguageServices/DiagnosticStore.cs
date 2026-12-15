@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using AwA.Code.Core.Editing;
 
 namespace AwA.Code.Core.LanguageServices;
@@ -93,6 +94,7 @@ public sealed class WorkspaceDiagnosticStore
 {
     private readonly Lock gate = new();
     private readonly Dictionary<SlotKey, DiagnosticSlot> slots = [];
+    private readonly Dictionary<string, List<DiagnosticSlot>> slotsByUri = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> providerClearedMaxGeneration = new(StringComparer.OrdinalIgnoreCase);
 
     private long revision;
@@ -100,8 +102,20 @@ public sealed class WorkspaceDiagnosticStore
     private int totalWarnings;
     private int totalInformation;
     private int totalHints;
+    private WorkspaceDiagnosticSnapshot? cachedUnfilteredSnapshot;
+    private FrozenDictionary<string, (int Errors, int Warnings)>? cachedPerFileCounts;
+    private long cachedPerFileCountsRevision = -1;
 
     public event Action<WorkspaceDiagnosticChangeEvent>? Changed;
+
+    internal int SlotCount
+    {
+        get
+        {
+            lock (gate)
+                return slots.Count;
+        }
+    }
 
     public long Revision
     {
@@ -210,14 +224,25 @@ public sealed class WorkspaceDiagnosticStore
             var previousItems = existing?.Items ?? [];
             bool itemsChanged = !ItemsSequenceEqual(previousItems, newItems);
 
-            if (existing is null)
+            // Evict empty versionless slots so clean workspace files never leak DiagnosticSlot instances.
+            if (newItems.Length == 0 && nextLatestVersion is null)
             {
-                slots[slotKey] = new DiagnosticSlot(
+                if (existing is not null)
+                {
+                    slots.Remove(slotKey);
+                    RemoveSlotFromUriIndexLocked(uriKey, existing);
+                }
+            }
+            else if (existing is null)
+            {
+                var created = new DiagnosticSlot(
                     canonicalUri,
                     trimmedProvider,
                     sessionGeneration,
                     nextLatestVersion,
                     newItems);
+                slots[slotKey] = created;
+                AddSlotToUriIndexLocked(uriKey, created);
             }
             else
             {
@@ -233,6 +258,7 @@ public sealed class WorkspaceDiagnosticStore
                 AdjustTotals(previousItems, delta: -1);
                 AdjustTotals(newItems, delta: +1);
                 revision++;
+                InvalidateCachesLocked();
                 changeEvent = new WorkspaceDiagnosticChangeEvent(
                     Revision: revision,
                     Kind: WorkspaceDiagnosticChangeKind.Published,
@@ -266,7 +292,6 @@ public sealed class WorkspaceDiagnosticStore
 
         lock (gate)
         {
-            List<SlotKey>? toRemove = null;
             bool removedActiveItems = false;
 
             if (normalizedProvider is not null)
@@ -275,6 +300,7 @@ public sealed class WorkspaceDiagnosticStore
                 if (slots.TryGetValue(key, out var slot))
                 {
                     slots.Remove(key);
+                    RemoveSlotFromUriIndexLocked(uriKey, slot);
                     if (slot.Items.Length > 0)
                     {
                         AdjustTotals(slot.Items, delta: -1);
@@ -282,32 +308,24 @@ public sealed class WorkspaceDiagnosticStore
                     }
                 }
             }
-            else
+            else if (slotsByUri.Remove(uriKey, out var uriSlots))
             {
-                foreach (var (key, slot) in slots)
+                for (int i = 0; i < uriSlots.Count; i++)
                 {
-                    if (!string.Equals(key.CanonicalUriKey, uriKey, StringComparison.Ordinal))
-                        continue;
-
-                    toRemove ??= [];
-                    toRemove.Add(key);
+                    var slot = uriSlots[i];
+                    slots.Remove(new SlotKey(slot.ProviderId, uriKey));
                     if (slot.Items.Length > 0)
                     {
                         AdjustTotals(slot.Items, delta: -1);
                         removedActiveItems = true;
                     }
-                }
-
-                if (toRemove is not null)
-                {
-                    for (int i = 0; i < toRemove.Count; i++)
-                        slots.Remove(toRemove[i]);
                 }
             }
 
             if (removedActiveItems)
             {
                 revision++;
+                InvalidateCachesLocked();
                 changeEvent = new WorkspaceDiagnosticChangeEvent(
                     Revision: revision,
                     Kind: WorkspaceDiagnosticChangeKind.DocumentCleared,
@@ -383,12 +401,17 @@ public sealed class WorkspaceDiagnosticStore
             if (toRemove is not null)
             {
                 for (int i = 0; i < toRemove.Count; i++)
-                    slots.Remove(toRemove[i]);
+                {
+                    var key = toRemove[i];
+                    if (slots.Remove(key, out var removedSlot))
+                        RemoveSlotFromUriIndexLocked(key.CanonicalUriKey, removedSlot);
+                }
             }
 
             if (removedActiveItems)
             {
                 revision++;
+                InvalidateCachesLocked();
                 changeEvent = new WorkspaceDiagnosticChangeEvent(
                     Revision: revision,
                     Kind: WorkspaceDiagnosticChangeKind.ProviderCleared,
@@ -432,11 +455,13 @@ public sealed class WorkspaceDiagnosticStore
             }
 
             slots.Clear();
+            slotsByUri.Clear();
             providerClearedMaxGeneration.Clear();
             totalErrors = 0;
             totalWarnings = 0;
             totalInformation = 0;
             totalHints = 0;
+            InvalidateCachesLocked();
 
             if (hadActiveItems)
             {
@@ -466,31 +491,99 @@ public sealed class WorkspaceDiagnosticStore
             return BuildCountsLocked();
     }
 
+    /// <summary>
+    /// Returns a revision-cached immutable map from canonical document URI key (<see cref="NormalizeUriKey"/>)
+    /// to aggregate <c>(Errors, Warnings)</c> counts across all providers for O(1) UI badge lookups.
+    /// </summary>
+    public FrozenDictionary<string, (int Errors, int Warnings)> GetPerFileCountsSnapshot()
+    {
+        lock (gate)
+        {
+            if (cachedPerFileCounts is not null && cachedPerFileCountsRevision == revision)
+                return cachedPerFileCounts;
+
+            if (slotsByUri.Count == 0 || (totalErrors == 0 && totalWarnings == 0))
+            {
+                cachedPerFileCounts = FrozenDictionary<string, (int Errors, int Warnings)>.Empty;
+                cachedPerFileCountsRevision = revision;
+                return cachedPerFileCounts;
+            }
+
+            var counts = new Dictionary<string, (int Errors, int Warnings)>(slotsByUri.Count, StringComparer.Ordinal);
+            foreach (var (uriKey, uriSlots) in slotsByUri)
+            {
+                int errs = 0;
+                int warns = 0;
+                for (int s = 0; s < uriSlots.Count; s++)
+                {
+                    var items = uriSlots[s].Items;
+                    for (int i = 0; i < items.Length; i++)
+                    {
+                        switch (items[i].Severity)
+                        {
+                            case WorkspaceDiagnosticSeverity.Error: errs++; break;
+                            case WorkspaceDiagnosticSeverity.Warning: warns++; break;
+                        }
+                    }
+                }
+
+                if (errs > 0 || warns > 0)
+                    counts[uriKey] = (errs, warns);
+            }
+
+            cachedPerFileCounts = counts.Count > 0
+                ? counts.ToFrozenDictionary(StringComparer.Ordinal)
+                : FrozenDictionary<string, (int Errors, int Warnings)>.Empty;
+            cachedPerFileCountsRevision = revision;
+            return cachedPerFileCounts;
+        }
+    }
+
     public IReadOnlyList<WorkspaceDiagnosticItem> GetDocumentDiagnostics(Uri documentUri, string? providerId = null)
     {
         ArgumentNullException.ThrowIfNull(documentUri);
         var uriKey = NormalizeUriKey(documentUri);
         string? normalizedProvider = string.IsNullOrWhiteSpace(providerId) ? null : providerId.Trim();
 
+        WorkspaceDiagnosticItem[]? singleSlotItems = null;
         List<WorkspaceDiagnosticItem>? collected = null;
         lock (gate)
         {
-            foreach (var (key, slot) in slots)
+            if (normalizedProvider is not null)
             {
-                if (slot.Items.Length == 0)
-                    continue;
-                if (!string.Equals(key.CanonicalUriKey, uriKey, StringComparison.Ordinal))
-                    continue;
-                if (normalizedProvider is not null &&
-                    !string.Equals(key.ProviderId, normalizedProvider, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
+                if (slots.TryGetValue(new SlotKey(normalizedProvider, uriKey), out var slot) && slot.Items.Length > 0)
+                    return slot.Items;
+                return [];
+            }
 
-                collected ??= [];
-                collected.AddRange(slot.Items);
+            if (!slotsByUri.TryGetValue(uriKey, out var uriSlots) || uriSlots.Count == 0)
+                return [];
+
+            for (int i = 0; i < uriSlots.Count; i++)
+            {
+                var items = uriSlots[i].Items;
+                if (items.Length == 0)
+                    continue;
+
+                if (singleSlotItems is null && collected is null)
+                {
+                    singleSlotItems = items;
+                }
+                else
+                {
+                    if (collected is null)
+                    {
+                        collected = new List<WorkspaceDiagnosticItem>(singleSlotItems!.Length + items.Length);
+                        collected.AddRange(singleSlotItems);
+                        singleSlotItems = null;
+                    }
+                    collected.AddRange(items);
+                }
             }
         }
+
+        if (singleSlotItems is not null)
+            return singleSlotItems;
 
         if (collected is null || collected.Count == 0)
             return [];
@@ -502,12 +595,14 @@ public sealed class WorkspaceDiagnosticStore
     /// <summary>
     /// Returns an immutable, deterministically ordered snapshot sorted by
     /// <c>CanonicalUriKey -&gt; StartLineNumber -&gt; StartColumn -&gt; Severity -&gt; Message</c>.
+    /// Unfiltered snapshots are cached by <see cref="Revision"/> for O(1) repeated queries.
     /// </summary>
     public WorkspaceDiagnosticSnapshot GetSnapshot(WorkspaceDiagnosticFilter? filter = null)
     {
+        bool isUnfiltered = IsUnfiltered(filter);
         long snapRevision;
         WorkspaceDiagnosticCounts totalCounts;
-        var groupedByUri = new Dictionary<string, (Uri Uri, List<WorkspaceDiagnosticItem> Items)>(StringComparer.Ordinal);
+        Dictionary<string, (Uri Uri, List<WorkspaceDiagnosticItem> Items)>? groupedByUri = null;
 
         string? currentFileOnlyKey = filter?.CurrentFileOnlyUri is not null
             ? NormalizeUriKey(filter.CurrentFileOnlyUri)
@@ -518,91 +613,98 @@ public sealed class WorkspaceDiagnosticStore
 
         lock (gate)
         {
+            if (isUnfiltered && cachedUnfilteredSnapshot is { } cached && cached.Revision == revision)
+                return cached;
+
             snapRevision = revision;
             totalCounts = BuildCountsLocked();
 
-            foreach (var (key, slot) in slots)
+            if (currentFileOnlyKey is not null)
             {
-                if (slot.Items.Length == 0)
-                    continue;
-
-                if (currentFileOnlyKey is not null &&
-                    !string.Equals(key.CanonicalUriKey, currentFileOnlyKey, StringComparison.Ordinal))
+                if (slotsByUri.TryGetValue(currentFileOnlyKey, out var uriSlots))
                 {
-                    continue;
+                    for (int s = 0; s < uriSlots.Count; s++)
+                        CollectFilteredSlotItems(currentFileOnlyKey, uriSlots[s], filter, searchQuery, ref groupedByUri);
                 }
-
-                for (int i = 0; i < slot.Items.Length; i++)
+            }
+            else
+            {
+                foreach (var (uriKey, uriSlots) in slotsByUri)
                 {
-                    var item = slot.Items[i];
-                    if (filter is not null && !MatchesFilter(item, filter, searchQuery))
-                        continue;
-
-                    if (!groupedByUri.TryGetValue(key.CanonicalUriKey, out var bucket))
-                    {
-                        bucket = (slot.DocumentUri, []);
-                        groupedByUri[key.CanonicalUriKey] = bucket;
-                    }
-
-                    bucket.Items.Add(item);
+                    for (int s = 0; s < uriSlots.Count; s++)
+                        CollectFilteredSlotItems(uriKey, uriSlots[s], filter, searchQuery, ref groupedByUri);
                 }
             }
         }
 
-        if (groupedByUri.Count == 0)
+        WorkspaceDiagnosticSnapshot snapshot;
+        if (groupedByUri is null || groupedByUri.Count == 0)
         {
-            return new WorkspaceDiagnosticSnapshot(
+            snapshot = new WorkspaceDiagnosticSnapshot(
                 Revision: snapRevision,
                 TotalCounts: totalCounts,
                 FilteredCounts: WorkspaceDiagnosticCounts.Empty,
                 FileGroups: [],
                 FlatItems: []);
         }
-
-        var orderedKeys = groupedByUri.Keys.ToArray();
-        Array.Sort(orderedKeys, StringComparer.Ordinal);
-
-        var fileGroups = new WorkspaceDiagnosticFileGroup[orderedKeys.Length];
-        var flatItems = new List<WorkspaceDiagnosticItem>();
-        int filteredErrors = 0;
-        int filteredWarnings = 0;
-        int filteredInfo = 0;
-        int filteredHints = 0;
-
-        for (int g = 0; g < orderedKeys.Length; g++)
+        else
         {
-            var uriKey = orderedKeys[g];
-            var (uri, items) = groupedByUri[uriKey];
-            items.Sort(CompareItemsWithinDocument);
+            var orderedKeys = groupedByUri.Keys.ToArray();
+            Array.Sort(orderedKeys, StringComparer.Ordinal);
 
-            int fErr = 0, fWarn = 0, fInfo = 0, fHint = 0;
-            for (int i = 0; i < items.Count; i++)
+            var fileGroups = new WorkspaceDiagnosticFileGroup[orderedKeys.Length];
+            var flatItems = new List<WorkspaceDiagnosticItem>();
+            int filteredErrors = 0;
+            int filteredWarnings = 0;
+            int filteredInfo = 0;
+            int filteredHints = 0;
+
+            for (int g = 0; g < orderedKeys.Length; g++)
             {
-                switch (items[i].Severity)
+                var uriKey = orderedKeys[g];
+                var (uri, items) = groupedByUri[uriKey];
+                items.Sort(CompareItemsWithinDocument);
+
+                int fErr = 0, fWarn = 0, fInfo = 0, fHint = 0;
+                for (int i = 0; i < items.Count; i++)
                 {
-                    case WorkspaceDiagnosticSeverity.Error: fErr++; break;
-                    case WorkspaceDiagnosticSeverity.Warning: fWarn++; break;
-                    case WorkspaceDiagnosticSeverity.Information: fInfo++; break;
-                    case WorkspaceDiagnosticSeverity.Hint: fHint++; break;
+                    switch (items[i].Severity)
+                    {
+                        case WorkspaceDiagnosticSeverity.Error: fErr++; break;
+                        case WorkspaceDiagnosticSeverity.Warning: fWarn++; break;
+                        case WorkspaceDiagnosticSeverity.Information: fInfo++; break;
+                        case WorkspaceDiagnosticSeverity.Hint: fHint++; break;
+                    }
                 }
+
+                filteredErrors += fErr;
+                filteredWarnings += fWarn;
+                filteredInfo += fInfo;
+                filteredHints += fHint;
+
+                var groupCounts = new WorkspaceDiagnosticCounts(fErr, fWarn, fInfo, fHint);
+                fileGroups[g] = new WorkspaceDiagnosticFileGroup(uri, uriKey, items, groupCounts);
+                flatItems.AddRange(items);
             }
 
-            filteredErrors += fErr;
-            filteredWarnings += fWarn;
-            filteredInfo += fInfo;
-            filteredHints += fHint;
-
-            var groupCounts = new WorkspaceDiagnosticCounts(fErr, fWarn, fInfo, fHint);
-            fileGroups[g] = new WorkspaceDiagnosticFileGroup(uri, uriKey, items, groupCounts);
-            flatItems.AddRange(items);
+            snapshot = new WorkspaceDiagnosticSnapshot(
+                Revision: snapRevision,
+                TotalCounts: totalCounts,
+                FilteredCounts: new WorkspaceDiagnosticCounts(filteredErrors, filteredWarnings, filteredInfo, filteredHints),
+                FileGroups: fileGroups,
+                FlatItems: flatItems);
         }
 
-        return new WorkspaceDiagnosticSnapshot(
-            Revision: snapRevision,
-            TotalCounts: totalCounts,
-            FilteredCounts: new WorkspaceDiagnosticCounts(filteredErrors, filteredWarnings, filteredInfo, filteredHints),
-            FileGroups: fileGroups,
-            FlatItems: flatItems);
+        if (isUnfiltered)
+        {
+            lock (gate)
+            {
+                if (revision == snapRevision)
+                    cachedUnfilteredSnapshot = snapshot;
+            }
+        }
+
+        return snapshot;
     }
 
     /// <summary>
@@ -694,6 +796,78 @@ public sealed class WorkspaceDiagnosticStore
                     return groups[i].Items[^1];
             }
             return groups[^1].Items[^1];
+        }
+    }
+
+    private void AddSlotToUriIndexLocked(string uriKey, DiagnosticSlot slot)
+    {
+        if (!slotsByUri.TryGetValue(uriKey, out var list))
+        {
+            list = [with(capacity: 2)];
+            slotsByUri[uriKey] = list;
+        }
+        list.Add(slot);
+    }
+
+    private void RemoveSlotFromUriIndexLocked(string uriKey, DiagnosticSlot slot)
+    {
+        if (!slotsByUri.TryGetValue(uriKey, out var list))
+            return;
+
+        for (int i = list.Count - 1; i >= 0; i--)
+        {
+            if (ReferenceEquals(list[i], slot))
+            {
+                list.RemoveAt(i);
+                break;
+            }
+        }
+
+        if (list.Count == 0)
+            slotsByUri.Remove(uriKey);
+    }
+
+    private void InvalidateCachesLocked()
+    {
+        cachedUnfilteredSnapshot = null;
+        cachedPerFileCounts = null;
+        cachedPerFileCountsRevision = -1;
+    }
+
+    private static bool IsUnfiltered(WorkspaceDiagnosticFilter? filter) =>
+        filter is null ||
+        (string.IsNullOrWhiteSpace(filter.SearchText) &&
+         filter.IncludeErrors &&
+         filter.IncludeWarnings &&
+         filter.IncludeInformation &&
+         filter.IncludeHints &&
+         filter.CurrentFileOnlyUri is null);
+
+    private static void CollectFilteredSlotItems(
+        string uriKey,
+        DiagnosticSlot slot,
+        WorkspaceDiagnosticFilter? filter,
+        string? searchQuery,
+        ref Dictionary<string, (Uri Uri, List<WorkspaceDiagnosticItem> Items)>? groupedByUri)
+    {
+        var items = slot.Items;
+        if (items.Length == 0)
+            return;
+
+        for (int i = 0; i < items.Length; i++)
+        {
+            var item = items[i];
+            if (filter is not null && !MatchesFilter(item, filter, searchQuery))
+                continue;
+
+            groupedByUri ??= new Dictionary<string, (Uri Uri, List<WorkspaceDiagnosticItem> Items)>(StringComparer.Ordinal);
+            if (!groupedByUri.TryGetValue(uriKey, out var bucket))
+            {
+                bucket = (slot.DocumentUri, [with(capacity: items.Length)]);
+                groupedByUri[uriKey] = bucket;
+            }
+
+            bucket.Items.Add(item);
         }
     }
 

@@ -63,6 +63,7 @@ public sealed class WorkingCopy
 {
     private static long s_nextDocumentId;
     private readonly ITextFiles files;
+    private readonly string? displayName;
     private readonly SemaphoreSlim saves = new(1, 1);
     private readonly Lock sync = new();
     private TextFile saved;
@@ -75,17 +76,61 @@ public sealed class WorkingCopy
     private string? preferredEol;
 
     internal WorkingCopy(string path, TextFile initial, ITextFiles files)
+        : this(path, initial, files, displayName: null, isUntitled: false, isLargeFileReadOnly: false)
+    {
+    }
+
+    private WorkingCopy(
+        string path,
+        TextFile initial,
+        ITextFiles files,
+        string? displayName,
+        bool isUntitled,
+        bool isLargeFileReadOnly)
     {
         DocumentId = Interlocked.Increment(ref s_nextDocumentId);
         Path = path;
+        this.displayName = displayName;
+        IsUntitled = isUntitled;
+        IsLargeFileReadOnly = isLargeFileReadOnly;
         saved = initial;
         text = initial.Text;
         this.files = files;
     }
 
+    public static WorkingCopy CreateUntitled(string virtualPath, string displayName, ITextFiles files)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(virtualPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
+        ArgumentNullException.ThrowIfNull(files);
+
+        var initial = new TextFile(string.Empty, TextFileEncodings.Utf8, "\n", string.Empty);
+        return new WorkingCopy(virtualPath, initial, files, displayName, isUntitled: true, isLargeFileReadOnly: false);
+    }
+
+    public static WorkingCopy CreateFromFile(string path, TextFile file, ITextFiles files)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(files);
+
+        return new WorkingCopy(path, file, files, displayName: null, isUntitled: false, isLargeFileReadOnly: false);
+    }
+
+    public static WorkingCopy CreateReadOnlyLarge(string path, TextFile file, ITextFiles files)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(files);
+
+        return new WorkingCopy(path, file, files, displayName: null, isUntitled: false, isLargeFileReadOnly: true);
+    }
+
     public long DocumentId { get; }
     public string Path { get; }
-    public string Name => System.IO.Path.GetFileName(Path);
+    public string Name => displayName ?? System.IO.Path.GetFileName(Path);
+    public bool IsUntitled { get; }
+    public bool IsLargeFileReadOnly { get; }
     public TextFile Saved { get { lock (sync) return saved; } }
     public string Text { get { lock (sync) return ReadText(); } }
     public int TextLength { get { lock (sync) return text?.Length ?? deferred?.Length ?? 0; } }
@@ -171,13 +216,57 @@ public sealed class WorkingCopy
             snapshot.ContentEquals(deferred);
     }
 
-    private static string NormalizeLf(string value)
-    {
-        if (!value.Contains('\r'))
-            return value;
+    private static string NormalizeLf(string value) =>
+        LocalTextFiles.NormalizeLineEndings(value).NormalizedLf;
 
-        var lf = value.Replace("\r\n", "\n", StringComparison.Ordinal);
-        return lf.Contains('\r') ? lf.Replace('\r', '\n') : lf;
+    public bool TryReloadFromDisk(TextFile freshDisk)
+    {
+        ArgumentNullException.ThrowIfNull(freshDisk);
+        WorkingCopyChange? change = null;
+        Action<WorkingCopyChange>? handler;
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(released, this);
+            saved = freshDisk;
+            if (dirty)
+                return false;
+
+            handler = Changed;
+            var previous = handler is null ? null : ReadText();
+            text = freshDisk.Text;
+            deferred = null;
+            version++;
+            if (handler is not null)
+                change = new(previous!, text, version, Dirty: false);
+        }
+
+        if (change is not null)
+            handler!(change);
+        return true;
+    }
+
+    public void RevertToDisk(TextFile freshDisk)
+    {
+        ArgumentNullException.ThrowIfNull(freshDisk);
+        WorkingCopyChange? change = null;
+        Action<WorkingCopyChange>? handler;
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(released, this);
+            handler = Changed;
+            var previous = handler is null ? null : ReadText();
+            saved = freshDisk;
+            text = freshDisk.Text;
+            deferred = null;
+            dirty = false;
+            preferredEol = null;
+            version++;
+            if (handler is not null)
+                change = new(previous!, text, version, Dirty: false);
+        }
+
+        if (change is not null)
+            handler!(change);
     }
 
     public void Edit(string value)

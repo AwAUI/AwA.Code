@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text;
 
 namespace AwA.Code.Core.Commands;
@@ -806,6 +807,8 @@ public sealed class KeybindingPlatform : IDisposable
     private long nextToken;
     private long nextDeclarationOrder;
     private long rulesVersion;
+    private CompiledKeybindingIndex? compiledIndex;
+    private long compiledIndexBuildCount;
     private PendingChordState? pendingChord;
     private bool disposed;
 
@@ -828,6 +831,7 @@ public sealed class KeybindingPlatform : IDisposable
     public string ScopeId { get; }
     public KeybindingPlatformKind HostPlatform { get; }
     public long RulesVersion => Volatile.Read(ref rulesVersion);
+    internal long CompiledIndexBuildCount => Interlocked.Read(ref compiledIndexBuildCount);
 
     public event Action<long>? RulesChanged;
 
@@ -898,6 +902,7 @@ public sealed class KeybindingPlatform : IDisposable
 
             var stored = rule with { DeclarationOrder = order };
             rules.Add(new RuleEntry(stored, token));
+            Volatile.Write(ref compiledIndex, null);
             newVersion = Interlocked.Increment(ref rulesVersion);
             pendingChord = null;
             registered = true;
@@ -956,6 +961,7 @@ public sealed class KeybindingPlatform : IDisposable
                 rules.Add(new RuleEntry(stored, batchToken));
             }
 
+            Volatile.Write(ref compiledIndex, null);
             newVersion = Interlocked.Increment(ref rulesVersion);
             pendingChord = null;
             applied = true;
@@ -992,6 +998,7 @@ public sealed class KeybindingPlatform : IDisposable
 
             if (removed > 0)
             {
+                Volatile.Write(ref compiledIndex, null);
                 newVersion = Interlocked.Increment(ref rulesVersion);
                 pendingChord = null;
             }
@@ -1037,67 +1044,79 @@ public sealed class KeybindingPlatform : IDisposable
             return [];
 
         var normalizedCommand = commandId.Trim();
-        List<KeybindingRule> orderedRules;
-        lock (gate)
+        var index = GetOrBuildCompiledIndex();
+        if (!index.EffectiveByCommand.TryGetValue(normalizedCommand, out var cmdRules) || cmdRules.Length == 0)
+            return [];
+
+        HashSet<KeyChordSequence>? emittedSequences = null;
+        KeyChordSequence? singleEmittedSeq = null;
+        List<KeybindingRule>? result = null;
+
+        for (int i = 0; i < cmdRules.Length; i++)
         {
-            orderedRules = GetSortedRulesLocked();
-        }
+            var candidate = cmdRules[i];
+            var rule = candidate.Rule;
+            var seq = rule.Sequence!.Value;
 
-        var effectiveContext = context ?? ContextKeySnapshot.Empty;
-        var activeRemovals = new List<KeybindingRule>();
-        var claimedSequences = new HashSet<KeyChordSequence>();
-        var result = new List<KeybindingRule>();
-
-        foreach (var rule in orderedRules)
-        {
-            if (!rule.IsValid || !KeybindingPlatforms.Matches(rule.Platform, HostPlatform))
+            if (context is not null && !rule.When.Evaluate(context, whenOptions).IsMatch)
                 continue;
 
-            if (rule.IsRemoval)
+            if (singleEmittedSeq.HasValue)
             {
-                activeRemovals.Add(rule);
-                continue;
+                if (emittedSequences is not null)
+                {
+                    if (emittedSequences.Contains(seq))
+                        continue;
+                }
+                else if (singleEmittedSeq.Value == seq)
+                {
+                    continue;
+                }
             }
 
-            if (!rule.Sequence.HasValue)
-                continue;
-
-            if (IsSuppressedByRemoval(rule, activeRemovals))
-                continue;
-
-            bool ruleMatchesContext = context is null
-                ? rule.When.IsAlways
-                : rule.When.Evaluate(effectiveContext, whenOptions).IsMatch;
-
-            if (rule.IsUnbind)
+            bool shadowed = false;
+            if (index.ActiveBySequence.TryGetValue(seq, out var seqRules))
             {
-                if (ruleMatchesContext)
-                    claimedSequences.Add(rule.Sequence.Value);
-                continue;
+                for (int j = 0; j < seqRules.Length; j++)
+                {
+                    var other = seqRules[j];
+                    if (other.PrecedenceRank >= candidate.PrecedenceRank)
+                        break;
+
+                    var otherRule = other.Rule;
+                    if (!otherRule.IsUnbind && string.Equals(otherRule.CommandId, normalizedCommand, StringComparison.Ordinal))
+                        continue;
+
+                    bool otherMatches = context is null
+                        ? otherRule.When.IsAlways
+                        : otherRule.When.Evaluate(context, whenOptions).IsMatch;
+
+                    if (otherMatches)
+                    {
+                        shadowed = true;
+                        break;
+                    }
+                }
             }
 
-            var seq = rule.Sequence.Value;
-            bool isTargetCommand = string.Equals(rule.CommandId, normalizedCommand, StringComparison.Ordinal);
-
-            if (!isTargetCommand)
-            {
-                // A higher-priority active binding for another command shadows this sequence under the current context.
-                if (ruleMatchesContext)
-                    claimedSequences.Add(seq);
+            if (shadowed)
                 continue;
+
+            if (!singleEmittedSeq.HasValue)
+            {
+                singleEmittedSeq = seq;
+            }
+            else
+            {
+                emittedSequences ??= [singleEmittedSeq.Value];
+                emittedSequences.Add(seq);
             }
 
-            if (context is not null && !ruleMatchesContext)
-                continue;
-
-            if (claimedSequences.Contains(seq))
-                continue;
-
-            claimedSequences.Add(seq);
+            result ??= [with(capacity: cmdRules.Length)];
             result.Add(rule);
         }
 
-        return result;
+        return result is null ? [] : result;
     }
 
     /// <summary>
@@ -1127,7 +1146,8 @@ public sealed class KeybindingPlatform : IDisposable
         var now = timeProvider.GetUtcNow();
         PendingChordState? activePending = null;
         ChordClearReason clearedReason = ChordClearReason.None;
-        List<KeybindingRule> orderedRules;
+        CompiledKeybindingIndex? indexSnapshot = null;
+        KeybindingRule[]? rawRulesForBuild = null;
         long currentVersion;
 
         lock (gate)
@@ -1184,7 +1204,15 @@ public sealed class KeybindingPlatform : IDisposable
                 }
             }
 
-            orderedRules = GetSortedRulesLocked();
+            if (compiledIndex is not null && compiledIndex.Version == currentVersion)
+                indexSnapshot = compiledIndex;
+            else
+                rawRulesForBuild = CopyRulesLocked();
+        }
+
+        if (indexSnapshot is null)
+        {
+            indexSnapshot = BuildAndCacheCompiledIndex(currentVersion, rawRulesForBuild!);
         }
 
         // Handle active 2-step chord continuation.
@@ -1205,7 +1233,7 @@ public sealed class KeybindingPlatform : IDisposable
             }
 
             var chordMatch = MatchRules(
-                orderedRules,
+                indexSnapshot,
                 input,
                 context,
                 firstStroke: activePending.FirstStroke,
@@ -1234,7 +1262,7 @@ public sealed class KeybindingPlatform : IDisposable
 
         // Resolve fresh 1-step match vs 2-step chord prefix.
         var winner = MatchRules(
-            orderedRules,
+            indexSnapshot,
             input,
             context,
             firstStroke: input.Stroke,
@@ -1331,77 +1359,71 @@ public sealed class KeybindingPlatform : IDisposable
                 return;
             disposed = true;
             rules.Clear();
+            Volatile.Write(ref compiledIndex, null);
             pendingChord = null;
             Interlocked.Increment(ref rulesVersion);
         }
     }
 
     private KeybindingRule? MatchRules(
-        List<KeybindingRule> orderedRules,
+        CompiledKeybindingIndex index,
         KeyInputEvent input,
         IContextKeyLookup context,
         KeyStroke firstStroke,
         KeyStroke? secondStroke,
-        out List<KeybindingCandidateTrace> candidates)
+        out IReadOnlyList<KeybindingCandidateTrace> candidates)
     {
-        candidates = [];
-        var activeRemovals = new List<KeybindingRule>();
+        if (!index.ByFirstStroke.TryGetValue(firstStroke, out var entries) || entries.Length == 0)
+        {
+            candidates = Array.Empty<KeybindingCandidateTrace>();
+            return null;
+        }
+
+        List<KeybindingCandidateTrace>? traceList = null;
         HashSet<KeyChordSequence>? unboundTwoStepChords = null;
         KeybindingRule? winner = null;
 
-        foreach (var rule in orderedRules)
+        for (int i = 0; i < entries.Length; i++)
         {
-            if (!rule.IsValid)
-            {
-                if (RuleTouchesStroke(rule, firstStroke, secondStroke))
-                {
-                    candidates.Add(new KeybindingCandidateTrace(
-                        rule.RuleId,
-                        rule.CommandId,
-                        rule.Owner,
-                        rule.Source,
-                        KeybindingMatchDisposition.RuleInvalid,
-                        "Rule has parse diagnostics.",
-                        rule.ParseDiagnostics));
-                }
-                continue;
-            }
-
-            if (!KeybindingPlatforms.Matches(rule.Platform, HostPlatform))
-            {
-                if (RuleTouchesStroke(rule, firstStroke, secondStroke))
-                {
-                    candidates.Add(new KeybindingCandidateTrace(
-                        rule.RuleId,
-                        rule.CommandId,
-                        rule.Owner,
-                        rule.Source,
-                        KeybindingMatchDisposition.PlatformMismatch,
-                        $"Rule platform {rule.Platform} does not match host {HostPlatform}."));
-                }
-                continue;
-            }
-
-            if (rule.IsRemoval)
-            {
-                // Per Code OSS keybindingResolver.ts:92-118, removal rules apply statically against default/extension
-                // rules via commandId, sequence prefix match, and defaultWhen => removalWhen implication.
-                activeRemovals.Add(rule);
-                continue;
-            }
-
+            ref readonly var entry = ref entries[i];
+            var rule = entry.Rule;
             var seq = rule.Sequence!.Value;
-            bool strokeMatches = secondStroke.HasValue
-                ? seq.IsChord && seq.First == firstStroke && seq.Second == secondStroke.Value
-                : seq.First == firstStroke;
 
-            if (!strokeMatches)
+            if (secondStroke.HasValue && (!seq.IsChord || seq.Second != secondStroke.Value))
                 continue;
+
+            if (entry.IsInvalid)
+            {
+                traceList ??= [with(capacity: entries.Length)];
+                traceList.Add(new KeybindingCandidateTrace(
+                    rule.RuleId,
+                    rule.CommandId,
+                    rule.Owner,
+                    rule.Source,
+                    KeybindingMatchDisposition.RuleInvalid,
+                    "Rule has parse diagnostics.",
+                    rule.ParseDiagnostics));
+                continue;
+            }
+
+            if (entry.IsPlatformMismatch)
+            {
+                traceList ??= [with(capacity: entries.Length)];
+                traceList.Add(new KeybindingCandidateTrace(
+                    rule.RuleId,
+                    rule.CommandId,
+                    rule.Owner,
+                    rule.Source,
+                    KeybindingMatchDisposition.PlatformMismatch,
+                    $"Rule platform {rule.Platform} does not match host {HostPlatform}."));
+                continue;
+            }
 
             // Check input domain compatibility.
             if (rule.InputDomain != KeybindingInputDomain.Any && rule.InputDomain != input.InputDomain)
             {
-                candidates.Add(new KeybindingCandidateTrace(
+                traceList ??= [with(capacity: entries.Length)];
+                traceList.Add(new KeybindingCandidateTrace(
                     rule.RuleId,
                     rule.CommandId,
                     rule.Owner,
@@ -1417,7 +1439,8 @@ public sealed class KeybindingPlatform : IDisposable
                 input.InputDomain == KeybindingInputDomain.Editor &&
                 firstStroke.IsPrintableWithoutPrimaryModifier)
             {
-                candidates.Add(new KeybindingCandidateTrace(
+                traceList ??= [with(capacity: entries.Length)];
+                traceList.Add(new KeybindingCandidateTrace(
                     rule.RuleId,
                     rule.CommandId,
                     rule.Owner,
@@ -1430,7 +1453,8 @@ public sealed class KeybindingPlatform : IDisposable
             // Check repeat gate.
             if (input.IsRepeat && !rule.AllowRepeat)
             {
-                candidates.Add(new KeybindingCandidateTrace(
+                traceList ??= [with(capacity: entries.Length)];
+                traceList.Add(new KeybindingCandidateTrace(
                     rule.RuleId,
                     rule.CommandId,
                     rule.Owner,
@@ -1440,27 +1464,25 @@ public sealed class KeybindingPlatform : IDisposable
                 continue;
             }
 
-            // Check removal suppression from higher-precedence removal rules.
-            if (!rule.IsUnbind)
+            // Static '-commandId' removal suppression was pre-evaluated once when building the compiled index.
+            if (entry.SuppressingRemoval is { } removingRule)
             {
-                var removingRule = FindSuppressingRemoval(rule, activeRemovals);
-                if (removingRule is not null)
-                {
-                    candidates.Add(new KeybindingCandidateTrace(
-                        rule.RuleId,
-                        rule.CommandId,
-                        rule.Owner,
-                        rule.Source,
-                        KeybindingMatchDisposition.RemovedByRule,
-                        $"Removed by rule '{removingRule.RuleId}'."));
-                    continue;
-                }
+                traceList ??= [with(capacity: entries.Length)];
+                traceList.Add(new KeybindingCandidateTrace(
+                    rule.RuleId,
+                    rule.CommandId,
+                    rule.Owner,
+                    rule.Source,
+                    KeybindingMatchDisposition.RemovedByRule,
+                    $"Removed by rule '{removingRule.RuleId}'."));
+                continue;
             }
 
             // If a higher-priority 2-step empty-command unbind already blocked this exact 2-step chord, suppress it.
             if (!secondStroke.HasValue && seq.IsChord && unboundTwoStepChords is not null && unboundTwoStepChords.Contains(seq))
             {
-                candidates.Add(new KeybindingCandidateTrace(
+                traceList ??= [with(capacity: entries.Length)];
+                traceList.Add(new KeybindingCandidateTrace(
                     rule.RuleId,
                     rule.CommandId,
                     rule.Owner,
@@ -1474,7 +1496,8 @@ public sealed class KeybindingPlatform : IDisposable
             var whenResult = rule.When.Evaluate(context, whenOptions);
             if (whenResult.HasErrors)
             {
-                candidates.Add(new KeybindingCandidateTrace(
+                traceList ??= [with(capacity: entries.Length)];
+                traceList.Add(new KeybindingCandidateTrace(
                     rule.RuleId,
                     rule.CommandId,
                     rule.Owner,
@@ -1487,7 +1510,8 @@ public sealed class KeybindingPlatform : IDisposable
 
             if (!whenResult.IsMatch)
             {
-                candidates.Add(new KeybindingCandidateTrace(
+                traceList ??= [with(capacity: entries.Length)];
+                traceList.Add(new KeybindingCandidateTrace(
                     rule.RuleId,
                     rule.CommandId,
                     rule.Owner,
@@ -1503,7 +1527,8 @@ public sealed class KeybindingPlatform : IDisposable
             {
                 unboundTwoStepChords ??= [];
                 unboundTwoStepChords.Add(seq);
-                candidates.Add(new KeybindingCandidateTrace(
+                traceList ??= [with(capacity: entries.Length)];
+                traceList.Add(new KeybindingCandidateTrace(
                     rule.RuleId,
                     rule.CommandId,
                     rule.Owner,
@@ -1513,6 +1538,7 @@ public sealed class KeybindingPlatform : IDisposable
                 continue;
             }
 
+            traceList ??= [with(capacity: entries.Length)];
             if (winner is null)
             {
                 winner = rule;
@@ -1521,7 +1547,7 @@ public sealed class KeybindingPlatform : IDisposable
                     : !secondStroke.HasValue && seq.IsChord
                         ? KeybindingMatchDisposition.ChordPrefixMatched
                         : KeybindingMatchDisposition.Matched;
-                candidates.Add(new KeybindingCandidateTrace(
+                traceList.Add(new KeybindingCandidateTrace(
                     rule.RuleId,
                     rule.CommandId,
                     rule.Owner,
@@ -1530,7 +1556,7 @@ public sealed class KeybindingPlatform : IDisposable
             }
             else
             {
-                candidates.Add(new KeybindingCandidateTrace(
+                traceList.Add(new KeybindingCandidateTrace(
                     rule.RuleId,
                     rule.CommandId,
                     rule.Owner,
@@ -1540,22 +1566,193 @@ public sealed class KeybindingPlatform : IDisposable
             }
         }
 
+        candidates = traceList is null ? Array.Empty<KeybindingCandidateTrace>() : traceList;
         return winner;
     }
 
-    private static bool RuleTouchesStroke(KeybindingRule rule, KeyStroke firstStroke, KeyStroke? secondStroke)
+    private CompiledKeybindingIndex GetOrBuildCompiledIndex()
     {
-        if (!rule.Sequence.HasValue)
-            return false;
+        long version = Volatile.Read(ref rulesVersion);
+        var cached = Volatile.Read(ref compiledIndex);
+        if (cached is not null && cached.Version == version)
+            return cached;
 
-        var seq = rule.Sequence.Value;
-        return secondStroke.HasValue
-            ? seq.IsChord && seq.First == firstStroke && seq.Second == secondStroke.Value
-            : seq.First == firstStroke;
+        KeybindingRule[] snapshot;
+        lock (gate)
+        {
+            version = rulesVersion;
+            if (compiledIndex is not null && compiledIndex.Version == version)
+                return compiledIndex;
+
+            snapshot = CopyRulesLocked();
+        }
+
+        return BuildAndCacheCompiledIndex(version, snapshot);
     }
 
-    private static bool IsSuppressedByRemoval(KeybindingRule candidate, List<KeybindingRule> activeRemovals)
-        => FindSuppressingRemoval(candidate, activeRemovals) is not null;
+    private CompiledKeybindingIndex BuildAndCacheCompiledIndex(long version, KeybindingRule[] snapshot)
+    {
+        var built = CompiledKeybindingIndex.Build(version, snapshot, HostPlatform);
+        Interlocked.Increment(ref compiledIndexBuildCount);
+
+        lock (gate)
+        {
+            if (rulesVersion == version)
+                Volatile.Write(ref compiledIndex, built);
+        }
+
+        return built;
+    }
+
+    private KeybindingRule[] CopyRulesLocked()
+    {
+        if (rules.Count == 0)
+            return [];
+
+        var snapshot = new KeybindingRule[rules.Count];
+        for (int i = 0; i < rules.Count; i++)
+            snapshot[i] = rules[i].Rule;
+        return snapshot;
+    }
+
+    private readonly record struct IndexedStrokeEntry(
+        KeybindingRule Rule,
+        KeybindingRule? SuppressingRemoval,
+        bool IsInvalid,
+        bool IsPlatformMismatch);
+
+    private readonly record struct RankedEffectiveRule(
+        KeybindingRule Rule,
+        int PrecedenceRank);
+
+    private sealed class CompiledKeybindingIndex(
+        long version,
+        FrozenDictionary<KeyStroke, IndexedStrokeEntry[]> byFirstStroke,
+        FrozenDictionary<string, RankedEffectiveRule[]> effectiveByCommand,
+        FrozenDictionary<KeyChordSequence, RankedEffectiveRule[]> activeBySequence)
+    {
+        public long Version { get; } = version;
+        public FrozenDictionary<KeyStroke, IndexedStrokeEntry[]> ByFirstStroke { get; } = byFirstStroke;
+        public FrozenDictionary<string, RankedEffectiveRule[]> EffectiveByCommand { get; } = effectiveByCommand;
+        public FrozenDictionary<KeyChordSequence, RankedEffectiveRule[]> ActiveBySequence { get; } = activeBySequence;
+
+        public static CompiledKeybindingIndex Build(
+            long version,
+            KeybindingRule[] snapshot,
+            KeybindingPlatformKind hostPlatform)
+        {
+            if (snapshot.Length == 0)
+            {
+                return new CompiledKeybindingIndex(
+                    version,
+                    FrozenDictionary<KeyStroke, IndexedStrokeEntry[]>.Empty,
+                    FrozenDictionary<string, RankedEffectiveRule[]>.Empty,
+                    FrozenDictionary<KeyChordSequence, RankedEffectiveRule[]>.Empty);
+            }
+
+            // Precedence: Source descending (User > Extension > Builtin), then DeclarationOrder descending (later wins).
+            Array.Sort(snapshot, static (a, b) =>
+            {
+                var srcCmp = b.Source.CompareTo(a.Source);
+                if (srcCmp != 0)
+                    return srcCmp;
+
+                return b.DeclarationOrder.CompareTo(a.DeclarationOrder);
+            });
+
+            List<KeybindingRule>? activeRemovals = null;
+            var byFirstStroke = new Dictionary<KeyStroke, List<IndexedStrokeEntry>>();
+            var effectiveByCommand = new Dictionary<string, List<RankedEffectiveRule>>(StringComparer.Ordinal);
+            var activeBySequence = new Dictionary<KeyChordSequence, List<RankedEffectiveRule>>();
+
+            for (int rank = 0; rank < snapshot.Length; rank++)
+            {
+                var rule = snapshot[rank];
+                if (!rule.IsValid)
+                {
+                    if (rule.Sequence is { } invalidSeq)
+                    {
+                        AddStrokeEntry(byFirstStroke, invalidSeq.First, new IndexedStrokeEntry(
+                            rule, SuppressingRemoval: null, IsInvalid: true, IsPlatformMismatch: false));
+                    }
+                    continue;
+                }
+
+                if (!KeybindingPlatforms.Matches(rule.Platform, hostPlatform))
+                {
+                    if (rule.Sequence is { } mismatchSeq)
+                    {
+                        AddStrokeEntry(byFirstStroke, mismatchSeq.First, new IndexedStrokeEntry(
+                            rule, SuppressingRemoval: null, IsInvalid: false, IsPlatformMismatch: true));
+                    }
+                    continue;
+                }
+
+                if (rule.IsRemoval)
+                {
+                    activeRemovals ??= [with(capacity: 4)];
+                    activeRemovals.Add(rule);
+                    continue;
+                }
+
+                if (rule.Sequence is not { } seq)
+                    continue;
+
+                KeybindingRule? suppressingRemoval = !rule.IsUnbind && activeRemovals is not null
+                    ? FindSuppressingRemoval(rule, activeRemovals)
+                    : null;
+
+                AddStrokeEntry(byFirstStroke, seq.First, new IndexedStrokeEntry(
+                    rule, suppressingRemoval, IsInvalid: false, IsPlatformMismatch: false));
+
+                if (suppressingRemoval is null)
+                {
+                    var ranked = new RankedEffectiveRule(rule, rank);
+                    if (!activeBySequence.TryGetValue(seq, out var seqBucket))
+                    {
+                        seqBucket = [with(capacity: 2)];
+                        activeBySequence[seq] = seqBucket;
+                    }
+                    seqBucket.Add(ranked);
+
+                    if (!rule.IsUnbind)
+                    {
+                        if (!effectiveByCommand.TryGetValue(rule.CommandId, out var cmdBucket))
+                        {
+                            cmdBucket = [with(capacity: 2)];
+                            effectiveByCommand[rule.CommandId] = cmdBucket;
+                        }
+                        cmdBucket.Add(ranked);
+                    }
+                }
+            }
+
+            return new CompiledKeybindingIndex(
+                version,
+                byFirstStroke.Count > 0
+                    ? byFirstStroke.ToFrozenDictionary(static kv => kv.Key, static kv => kv.Value.ToArray())
+                    : FrozenDictionary<KeyStroke, IndexedStrokeEntry[]>.Empty,
+                effectiveByCommand.Count > 0
+                    ? effectiveByCommand.ToFrozenDictionary(static kv => kv.Key, static kv => kv.Value.ToArray(), StringComparer.Ordinal)
+                    : FrozenDictionary<string, RankedEffectiveRule[]>.Empty,
+                activeBySequence.Count > 0
+                    ? activeBySequence.ToFrozenDictionary(static kv => kv.Key, static kv => kv.Value.ToArray())
+                    : FrozenDictionary<KeyChordSequence, RankedEffectiveRule[]>.Empty);
+        }
+
+        private static void AddStrokeEntry(
+            Dictionary<KeyStroke, List<IndexedStrokeEntry>> map,
+            KeyStroke firstStroke,
+            in IndexedStrokeEntry entry)
+        {
+            if (!map.TryGetValue(firstStroke, out var list))
+            {
+                list = [with(capacity: 2)];
+                map[firstStroke] = list;
+            }
+            list.Add(entry);
+        }
+    }
 
     private static KeybindingRule? FindSuppressingRemoval(KeybindingRule candidate, List<KeybindingRule> activeRemovals)
     {
@@ -1611,25 +1808,6 @@ public sealed class KeybindingPlatform : IDisposable
         return candidate.IsChord && removal.Second == candidate.Second;
     }
 
-    private List<KeybindingRule> GetSortedRulesLocked()
-    {
-        var list = new List<KeybindingRule>(rules.Count);
-        foreach (var entry in rules)
-            list.Add(entry.Rule);
-
-        // Precedence: Source descending (User > Extension > Builtin), then DeclarationOrder descending (later wins).
-        list.Sort(static (a, b) =>
-        {
-            var srcCmp = b.Source.CompareTo(a.Source);
-            if (srcCmp != 0)
-                return srcCmp;
-
-            return b.DeclarationOrder.CompareTo(a.DeclarationOrder);
-        });
-
-        return list;
-    }
-
     private bool TryClaimDispatchId(string? dispatchId)
     {
         if (string.IsNullOrWhiteSpace(dispatchId))
@@ -1660,6 +1838,7 @@ public sealed class KeybindingPlatform : IDisposable
             int removed = rules.RemoveAll(entry => entry.Token == token);
             if (removed > 0)
             {
+                Volatile.Write(ref compiledIndex, null);
                 newVersion = Interlocked.Increment(ref rulesVersion);
                 pendingChord = null;
                 changed = true;

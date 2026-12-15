@@ -54,7 +54,7 @@ public sealed class ConfigurationService : IConfigurationService
     private WorkspaceConfigurationTarget currentTarget;
     private long workspaceEpoch;
     private bool isWorkspaceTrusted;
-    private long snapshotGeneration;
+    private long stateRevision;
     private bool watchingActive;
     private bool disposed;
     private ConfigurationSnapshot currentSnapshot;
@@ -167,6 +167,7 @@ public sealed class ConfigurationService : IConfigurationService
                 currentTarget = target;
                 workspaceEpoch = newWorkspaceEpoch;
                 isWorkspaceTrusted = trusted;
+                stateRevision++;
             }
 
             await ConfigureWorkspaceChannelsLockedAsync(target, watchingActive, cancellation).ConfigureAwait(false);
@@ -191,6 +192,8 @@ public sealed class ConfigurationService : IConfigurationService
         {
             changed = isWorkspaceTrusted != isTrusted;
             isWorkspaceTrusted = isTrusted;
+            if (changed)
+                stateRevision++;
         }
 
         if (changed)
@@ -220,6 +223,7 @@ public sealed class ConfigurationService : IConfigurationService
                     sessionLanguageOverrides[lang] = map = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
                 map[key] = cloned;
             }
+            stateRevision++;
         }
 
         RebuildAndPublishSnapshot();
@@ -244,6 +248,8 @@ public sealed class ConfigurationService : IConfigurationService
                 if (removed && map!.Count == 0)
                     sessionLanguageOverrides.Remove(lang);
             }
+            if (removed)
+                stateRevision++;
         }
 
         if (removed)
@@ -260,6 +266,8 @@ public sealed class ConfigurationService : IConfigurationService
             hadAny = sessionBaseOverrides.Count > 0 || sessionLanguageOverrides.Count > 0;
             sessionBaseOverrides.Clear();
             sessionLanguageOverrides.Clear();
+            if (hadAny)
+                stateRevision++;
         }
 
         if (hadAny)
@@ -287,6 +295,7 @@ public sealed class ConfigurationService : IConfigurationService
                     policyLanguageOverrides[lang] = map = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
                 map[key] = cloned;
             }
+            stateRevision++;
         }
 
         RebuildAndPublishSnapshot();
@@ -311,6 +320,8 @@ public sealed class ConfigurationService : IConfigurationService
                 if (removed && map!.Count == 0)
                     policyLanguageOverrides.Remove(lang);
             }
+            if (removed)
+                stateRevision++;
         }
 
         if (removed)
@@ -327,6 +338,8 @@ public sealed class ConfigurationService : IConfigurationService
             hadAny = policyBaseOverrides.Count > 0 || policyLanguageOverrides.Count > 0;
             policyBaseOverrides.Clear();
             policyLanguageOverrides.Clear();
+            if (hadAny)
+                stateRevision++;
         }
 
         if (hadAny)
@@ -383,6 +396,7 @@ public sealed class ConfigurationService : IConfigurationService
             workspaceFolders = [];
             folderLayers.Clear();
             folderFileDiagnostics.Clear();
+            stateRevision++;
         }
 
         switch (target)
@@ -401,6 +415,7 @@ public sealed class ConfigurationService : IConfigurationService
                 lock (stateGate)
                 {
                     workspaceFolders = [new WorkspaceFolderDescriptor(folderUri, folderFullPath, folderName)];
+                    stateRevision++;
                 }
 
                 var wsSettingsPath = Path.Combine(folderFullPath, ".vscode", "settings.json");
@@ -460,6 +475,7 @@ public sealed class ConfigurationService : IConfigurationService
             {
                 folderLayers.Remove(key);
                 folderFileDiagnostics.Remove(key);
+                stateRevision++;
             }
         }
 
@@ -531,9 +547,11 @@ public sealed class ConfigurationService : IConfigurationService
                 case FileReloadApplied<ConfigurationLayerData> applied:
                     userLayer = applied.Snapshot;
                     userFileDiagnostics = [];
+                    stateRevision++;
                     return true;
                 case FileReloadRetainedPrevious<ConfigurationLayerData> retained:
                     userFileDiagnostics = ConvertDiagnostics(ConfigurationLayer.User, retained.Diagnostics, null);
+                    stateRevision++;
                     return true;
                 case FileReloadUnchanged<ConfigurationLayerData>:
                 case FileReloadCancelled<ConfigurationLayerData>:
@@ -567,9 +585,11 @@ public sealed class ConfigurationService : IConfigurationService
                 case FileReloadApplied<ConfigurationLayerData> applied:
                     workspaceLayer = applied.Snapshot;
                     workspaceFileDiagnostics = [];
+                    stateRevision++;
                     return true;
                 case FileReloadRetainedPrevious<ConfigurationLayerData> retained:
                     workspaceFileDiagnostics = ConvertDiagnostics(ConfigurationLayer.Workspace, retained.Diagnostics, null);
+                    stateRevision++;
                     return true;
                 case FileReloadUnchanged<ConfigurationLayerData>:
                 case FileReloadCancelled<ConfigurationLayerData>:
@@ -636,9 +656,11 @@ public sealed class ConfigurationService : IConfigurationService
                     workspaceLayer = applied.Snapshot.Settings;
                     workspaceFolders = applied.Snapshot.Folders;
                     workspaceFileDiagnostics = [];
+                    stateRevision++;
                     return true;
                 case FileReloadRetainedPrevious<ParsedCodeWorkspace> retained:
                     workspaceFileDiagnostics = ConvertDiagnostics(ConfigurationLayer.Workspace, retained.Diagnostics, null);
+                    stateRevision++;
                     return true;
                 case FileReloadUnchanged<ParsedCodeWorkspace>:
                 case FileReloadCancelled<ParsedCodeWorkspace>:
@@ -672,12 +694,14 @@ public sealed class ConfigurationService : IConfigurationService
                 case FileReloadApplied<ConfigurationLayerData> applied:
                     folderLayers[entry.FolderKey] = applied.Snapshot;
                     folderFileDiagnostics.Remove(entry.FolderKey);
+                    stateRevision++;
                     return true;
                 case FileReloadRetainedPrevious<ConfigurationLayerData> retained:
                     folderFileDiagnostics[entry.FolderKey] = ConvertDiagnostics(
                         ConfigurationLayer.WorkspaceFolder,
                         retained.Diagnostics,
                         entry.AnonymousFolderId);
+                    stateRevision++;
                     return true;
                 case FileReloadUnchanged<ConfigurationLayerData>:
                 case FileReloadCancelled<ConfigurationLayerData>:
@@ -689,56 +713,98 @@ public sealed class ConfigurationService : IConfigurationService
 
     private void OnSchemaChanged()
     {
-        if (!Volatile.Read(ref disposed))
-            RebuildAndPublishSnapshot();
-    }
-
-    private void RebuildAndPublishSnapshot()
-    {
-        ConfigurationSnapshot previous;
-        ConfigurationSnapshot next;
-        ConfigurationChangeEvent change;
-        bool diagnosticsChanged;
-        IReadOnlyList<ConfigurationDiagnostic> allDiagnostics;
+        if (Volatile.Read(ref disposed))
+            return;
 
         lock (stateGate)
         {
             if (disposed)
                 return;
+            stateRevision++;
+        }
 
+        RebuildAndPublishSnapshot();
+    }
+
+    private void RebuildAndPublishSnapshot()
+    {
+        ConfigurationChangeEvent change;
+        bool diagnosticsChanged;
+        IReadOnlyList<ConfigurationDiagnostic> allDiagnostics;
+
+        while (true)
+        {
+            long capturedStateRev;
+            ConfigurationSnapshot previous;
+            long capturedWorkspaceEpoch;
+            bool capturedIsTrusted;
+            ConfigurationLayerData capturedUserLayer;
+            ConfigurationLayerData capturedWorkspaceLayer;
+            IReadOnlyList<ConfigurationDiagnostic> capturedUserFileDiags;
+            IReadOnlyList<ConfigurationDiagnostic> capturedWorkspaceFileDiags;
+            Dictionary<string, ConfigurationLayerData> folderLayersCopy;
+            WorkspaceFolderDescriptor[] foldersCopy;
+            List<IReadOnlyList<ConfigurationDiagnostic>> folderFileDiagsCopy;
+            ConfigurationLayerData sessionLayer;
+            ConfigurationLayerData policyLayer;
+
+            lock (stateGate)
+            {
+                if (disposed)
+                    return;
+
+                capturedStateRev = stateRevision;
+                previous = currentSnapshot;
+                capturedWorkspaceEpoch = workspaceEpoch;
+                capturedIsTrusted = isWorkspaceTrusted;
+                capturedUserLayer = userLayer;
+                capturedWorkspaceLayer = workspaceLayer;
+                capturedUserFileDiags = userFileDiagnostics;
+                capturedWorkspaceFileDiags = workspaceFileDiagnostics;
+                folderLayersCopy = new Dictionary<string, ConfigurationLayerData>(folderLayers, StringComparer.Ordinal);
+                foldersCopy = workspaceFolders.ToArray();
+                folderFileDiagsCopy = new List<IReadOnlyList<ConfigurationDiagnostic>>(folderFileDiagnostics.Count);
+                foreach (var list in folderFileDiagnostics.Values)
+                    folderFileDiagsCopy.Add(list);
+                sessionLayer = BuildInMemoryLayer(sessionBaseOverrides, sessionLanguageOverrides, "layer:session");
+                policyLayer = BuildInMemoryLayer(policyBaseOverrides, policyLanguageOverrides, "layer:policy");
+            }
+
+            // Perform schema capture, validation diagnostics, snapshot construction, and diff OUTSIDE stateGate.
             var schema = SchemaRegistry.CaptureSnapshot();
-            var sessionLayer = BuildInMemoryLayer(sessionBaseOverrides, sessionLanguageOverrides, "layer:session");
-            var policyLayer = BuildInMemoryLayer(policyBaseOverrides, policyLanguageOverrides, "layer:policy");
-
-            var folderLayersCopy = new Dictionary<string, ConfigurationLayerData>(folderLayers, StringComparer.Ordinal);
-            var foldersCopy = workspaceFolders.ToArray();
-
             var diagnosticsList = new List<ConfigurationDiagnostic>();
-            diagnosticsList.AddRange(userFileDiagnostics);
-            diagnosticsList.AddRange(workspaceFileDiagnostics);
-            foreach (var list in folderFileDiagnostics.Values)
-                diagnosticsList.AddRange(list);
+            diagnosticsList.AddRange(capturedUserFileDiags);
+            diagnosticsList.AddRange(capturedWorkspaceFileDiags);
+            for (int i = 0; i < folderFileDiagsCopy.Count; i++)
+                diagnosticsList.AddRange(folderFileDiagsCopy[i]);
 
-            CollectValidationDiagnostics(userLayer, ConfigurationLayer.User, schema, null, diagnosticsList);
-            CollectValidationDiagnostics(workspaceLayer, ConfigurationLayer.Workspace, schema, null, diagnosticsList);
+            CollectValidationDiagnostics(capturedUserLayer, ConfigurationLayer.User, schema, null, diagnosticsList);
+            CollectValidationDiagnostics(capturedWorkspaceLayer, ConfigurationLayer.Workspace, schema, null, diagnosticsList);
             foreach (var (folderKey, fl) in folderLayersCopy)
             {
-                var folderDesc = foldersCopy.FirstOrDefault(f => ConfigurationSnapshot.CanonicalFolderKey(f.FullPath) == folderKey);
+                WorkspaceFolderDescriptor? folderDesc = null;
+                for (int i = 0; i < foldersCopy.Length; i++)
+                {
+                    if (ConfigurationSnapshot.CanonicalFolderKey(foldersCopy[i].FullPath) == folderKey)
+                    {
+                        folderDesc = foldersCopy[i];
+                        break;
+                    }
+                }
                 var anonFolderId = folderDesc is not null ? DiagnosticSanitizer.AnonymizePath(folderDesc.FullPath) : null;
                 CollectValidationDiagnostics(fl, ConfigurationLayer.WorkspaceFolder, schema, anonFolderId, diagnosticsList);
             }
 
             allDiagnostics = diagnosticsList;
-            previous = currentSnapshot;
-            long nextGen = ++snapshotGeneration;
+            long candidateGen = previous.Generation + 1;
 
-            next = new ConfigurationSnapshot(
-                generation: nextGen,
-                workspaceEpoch: workspaceEpoch,
-                isWorkspaceTrusted: isWorkspaceTrusted,
+            var next = new ConfigurationSnapshot(
+                generation: candidateGen,
+                workspaceEpoch: capturedWorkspaceEpoch,
+                isWorkspaceTrusted: capturedIsTrusted,
                 schema: schema,
-                userLayer: userLayer,
-                workspaceLayer: workspaceLayer,
+                userLayer: capturedUserLayer,
+                workspaceLayer: capturedWorkspaceLayer,
                 folderLayers: folderLayersCopy,
                 workspaceFolders: foldersCopy,
                 sessionLayer: sessionLayer,
@@ -746,11 +812,30 @@ public sealed class ConfigurationService : IConfigurationService
                 diagnostics: allDiagnostics);
 
             change = ConfigurationSnapshot.ComputeChangeEvent(previous, next);
-            Volatile.Write(ref currentSnapshot, next);
 
-            diagnosticsChanged = !AreDiagnosticsEqual(lastPublishedDiagnostics, allDiagnostics);
-            if (diagnosticsChanged)
-                lastPublishedDiagnostics = allDiagnostics;
+            if (SchemaRegistry.Version != schema.Version)
+                continue;
+
+            bool committed = false;
+            diagnosticsChanged = false;
+            lock (stateGate)
+            {
+                if (disposed)
+                    return;
+
+                if (stateRevision == capturedStateRev && ReferenceEquals(currentSnapshot, previous))
+                {
+                    Volatile.Write(ref currentSnapshot, next);
+
+                    diagnosticsChanged = !AreDiagnosticsEqual(lastPublishedDiagnostics, allDiagnostics);
+                    if (diagnosticsChanged)
+                        lastPublishedDiagnostics = allDiagnostics;
+                    committed = true;
+                }
+            }
+
+            if (committed)
+                break;
         }
 
         if (change.HasChanges)

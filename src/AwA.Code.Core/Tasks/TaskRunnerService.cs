@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -20,6 +21,7 @@ public sealed class TaskRunnerService : IAsyncDisposable
 {
     private static readonly TimeSpan BackgroundPatternTimeout = TimeSpan.FromMilliseconds(250);
     private const int ReadBufferSize = 4096;
+    internal const int MaxRetainedTerminalRuns = 32;
 
     private readonly WorkspaceDiagnosticStore? diagnosticStore;
     private readonly IDiagnosticSink diagnosticSink;
@@ -27,6 +29,7 @@ public sealed class TaskRunnerService : IAsyncDisposable
 
     private readonly Dictionary<string, ActivePlan> activePlans = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ActiveTaskRun> allRuns = new(StringComparer.Ordinal);
+    private readonly Queue<string> terminalRunOrder = new();
     private readonly Dictionary<string, ActiveTaskRun> activeBackgroundRunsByTaskId = new(StringComparer.Ordinal);
 
     private long generationCounter;
@@ -639,7 +642,7 @@ public sealed class TaskRunnerService : IAsyncDisposable
 
         try
         {
-            if (planToken.IsCancellationRequested || run.RunCts.IsCancellationRequested)
+            if (planToken.IsCancellationRequested || run.IsCancellationRequested)
             {
                 var cancelled = TransitionRun(
                     run,
@@ -804,7 +807,7 @@ public sealed class TaskRunnerService : IAsyncDisposable
                 if (Volatile.Read(ref disposed) != 0 ||
                     Volatile.Read(ref run.TerminationStarted) != 0 ||
                     planToken.IsCancellationRequested ||
-                    run.RunCts.IsCancellationRequested)
+                    run.IsCancellationRequested)
                 {
                     abortedAtStart = true;
                 }
@@ -878,7 +881,7 @@ public sealed class TaskRunnerService : IAsyncDisposable
                         }
                     }
 
-                    publisher.ProcessLine(rawLine);
+                    publisher.ProcessLine(rawLine, cleanLine);
                     newProblemCount = publisher.ProblemCount;
 
                     if (resolved.IsBackground && !hasBecomeReady)
@@ -1061,6 +1064,7 @@ public sealed class TaskRunnerService : IAsyncDisposable
             await AwaitQuietlyAsync(drainTask).ConfigureAwait(false);
         }
 
+        publisher.Flush();
         int finalProblemCount = publisher.ProblemCount;
         bool wasReady = getHasBecomeReady();
 
@@ -1068,6 +1072,7 @@ public sealed class TaskRunnerService : IAsyncDisposable
         lock (stateLock)
         {
             run.Process = null;
+            run.MonitorTask = null;
 
             if (activeBackgroundRunsByTaskId.TryGetValue(run.TaskId, out var currentBg) && ReferenceEquals(currentBg, run))
                 activeBackgroundRunsByTaskId.Remove(run.TaskId);
@@ -1140,6 +1145,7 @@ public sealed class TaskRunnerService : IAsyncDisposable
             }
 
             run.Snapshot = terminalSnapshot;
+            RecordTerminalRunAndPruneLocked(run);
         }
 
         try
@@ -1163,6 +1169,7 @@ public sealed class TaskRunnerService : IAsyncDisposable
 
         run.ReadinessOrCompletionTcs.TrySetResult(terminalSnapshot);
         run.ExitCompletionTcs.TrySetResult(terminalSnapshot);
+        run.DisposeCtsQuietly();
     }
 
     private async Task TerminateRunAsync(
@@ -1235,6 +1242,7 @@ public sealed class TaskRunnerService : IAsyncDisposable
                         ErrorMessage = errorMessage,
                     };
                     run.Snapshot = finalized;
+                    RecordTerminalRunAndPruneLocked(run);
                 }
             }
 
@@ -1243,6 +1251,7 @@ public sealed class TaskRunnerService : IAsyncDisposable
                 EmitState(finalized);
                 run.ReadinessOrCompletionTcs.TrySetResult(finalized);
                 run.ExitCompletionTcs.TrySetResult(finalized);
+                run.DisposeCtsQuietly();
             }
         }
     }
@@ -1287,10 +1296,32 @@ public sealed class TaskRunnerService : IAsyncDisposable
                 }
             }
             run.LeasePlanIds.Clear();
+            run.MonitorTask = null;
+            RecordTerminalRunAndPruneLocked(run);
         }
 
         run.ReadinessOrCompletionTcs.TrySetResult(terminalSnapshot);
         run.ExitCompletionTcs.TrySetResult(terminalSnapshot);
+        run.DisposeCtsQuietly();
+    }
+
+    private void RecordTerminalRunAndPruneLocked(ActiveTaskRun run)
+    {
+        if (!run.TerminalPruneRecorded && allRuns.ContainsKey(run.RunId))
+        {
+            run.TerminalPruneRecorded = true;
+            terminalRunOrder.Enqueue(run.RunId);
+        }
+
+        while (terminalRunOrder.Count > MaxRetainedTerminalRuns)
+        {
+            var oldestRunId = terminalRunOrder.Dequeue();
+            if (allRuns.TryGetValue(oldestRunId, out var oldest) && oldest.Snapshot.IsTerminal)
+            {
+                allRuns.Remove(oldestRunId);
+                oldest.DisposeCtsQuietly();
+            }
+        }
     }
 
     private TaskRunSnapshot CreateDetachedCancelSnapshot(ActiveTaskRun sharedRun)
@@ -1380,13 +1411,13 @@ public sealed class TaskRunnerService : IAsyncDisposable
         bool isStdErr,
         Action<string, bool> onLine)
     {
-        var buffer = new byte[ReadBufferSize];
+        var buffer = ArrayPool<byte>.Shared.Rent(ReadBufferSize);
         var lineBuffer = new TaskIncrementalLineBuffer();
         try
         {
             while (true)
             {
-                int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), CancellationToken.None).ConfigureAwait(false);
+                int read = await stream.ReadAsync(buffer.AsMemory(0, ReadBufferSize), CancellationToken.None).ConfigureAwait(false);
                 if (read <= 0)
                     break;
 
@@ -1402,6 +1433,7 @@ public sealed class TaskRunnerService : IAsyncDisposable
         finally
         {
             lineBuffer.Flush(line => onLine(line, isStdErr));
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
@@ -1905,9 +1937,31 @@ public sealed class TaskRunnerService : IAsyncDisposable
         public TaskFailureKind? RequestedTerminationFailure { get; set; }
         public string? RequestedTerminationMessage { get; set; }
         public int TerminationStarted;
+        public bool TerminalPruneRecorded;
+        private int ctsDisposed;
+
+        public bool IsCancellationRequested
+        {
+            get
+            {
+                if (Volatile.Read(ref ctsDisposed) != 0)
+                    return false;
+                try
+                {
+                    return RunCts.IsCancellationRequested;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return false;
+                }
+            }
+        }
 
         public void DisposeCtsQuietly()
         {
+            if (Interlocked.Exchange(ref ctsDisposed, 1) != 0)
+                return;
+
             try
             {
                 RunCts.Dispose();

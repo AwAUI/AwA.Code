@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -107,8 +108,26 @@ public sealed record LanguageServerConfigResolution(
 /// </summary>
 public static class LanguageServerConfigParser
 {
+    private const int MaxRealPathCacheEntries = 2048;
+
     private static readonly StringComparison PathComparison =
         OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+
+    private static readonly ConcurrentDictionary<string, string> DirectoryRealPathCache =
+        new(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+
+    static LanguageServerConfigParser()
+    {
+        MemoryTrimCoordinator.Shared.RegisterTrimmer("core.realpath_cache", ClearRealPathCache);
+    }
+
+    /// <summary>
+    /// Clears the bounded directory real-path resolution cache. Automatically invoked by
+    /// <see cref="MemoryTrimCoordinator.Shared"/> during memory trim cycles.
+    /// </summary>
+    public static void ClearRealPathCache() => DirectoryRealPathCache.Clear();
+
+    internal static int RealPathCacheCount => DirectoryRealPathCache.Count;
 
     private static readonly HashSet<string> DisallowedShellNames =
     [
@@ -1029,6 +1048,13 @@ public static class LanguageServerConfigParser
         return resolved.Length > 1 ? resolved.TrimEnd(sep) : resolved;
     }
 
+    private static void CacheDirectoryRealPath(string rawDirectoryKey, string resolvedDirectory)
+    {
+        if (DirectoryRealPathCache.Count >= MaxRealPathCacheEntries)
+            DirectoryRealPathCache.Clear();
+        DirectoryRealPathCache[rawDirectoryKey] = resolvedDirectory;
+    }
+
     private static string? TryResolveRealPath(string fullPath, int depth = 0)
     {
         if (depth > 16)
@@ -1040,7 +1066,83 @@ public static class LanguageServerConfigParser
             if (string.IsNullOrEmpty(root))
                 return null;
 
-            var remainder = fullPath[root.Length..];
+            string lookupKey = fullPath.Length > root.Length
+                ? fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                : fullPath;
+
+            if (lookupKey.Length <= root.Length)
+                return root;
+
+            // Fast path 1: exact existing directory hit.
+            if (DirectoryRealPathCache.TryGetValue(lookupKey, out var cachedDir))
+            {
+                if (Directory.Exists(lookupKey) &&
+                    (string.Equals(cachedDir, lookupKey, PathComparison) || Directory.Exists(cachedDir)))
+                {
+                    return cachedDir;
+                }
+
+                DirectoryRealPathCache.TryRemove(lookupKey, out _);
+            }
+
+            // Fast path 2: existing parent directory hit (avoids walking ancestor segments for leaf files/dirs).
+            var parentDir = Path.GetDirectoryName(lookupKey);
+            var leafName = Path.GetFileName(lookupKey);
+            if (!string.IsNullOrEmpty(parentDir) &&
+                !string.IsNullOrEmpty(leafName) &&
+                DirectoryRealPathCache.TryGetValue(parentDir, out var cachedParent))
+            {
+                if (Directory.Exists(cachedParent))
+                {
+                    var candidate = Path.Combine(cachedParent, leafName);
+                    if (File.Exists(candidate))
+                    {
+                        var fileInfo = new FileInfo(candidate);
+                        if (fileInfo.ResolveLinkTarget(returnFinalTarget: true) is { } fileTarget)
+                            return TryResolveRealPath(Path.GetFullPath(fileTarget.FullName), depth + 1);
+                        return ResolveAncestorSymlinks(candidate);
+                    }
+
+                    if (Directory.Exists(candidate))
+                    {
+                        var dirInfo = new DirectoryInfo(candidate);
+                        if (dirInfo.ResolveLinkTarget(returnFinalTarget: true) is { } dirTarget)
+                        {
+                            var resolvedTarget = TryResolveRealPath(Path.GetFullPath(dirTarget.FullName), depth + 1)
+                                ?? Path.GetFullPath(dirTarget.FullName);
+                            CacheDirectoryRealPath(lookupKey, resolvedTarget);
+                            return resolvedTarget;
+                        }
+
+                        var resolvedCandidate = ResolveAncestorSymlinks(candidate);
+                        CacheDirectoryRealPath(lookupKey, resolvedCandidate);
+                        return resolvedCandidate;
+                    }
+
+                    if (Directory.Exists(parentDir))
+                        return ResolveAncestorSymlinks(candidate);
+                }
+
+                DirectoryRealPathCache.TryRemove(parentDir, out _);
+            }
+
+            // If this path is not itself an existing directory, resolve and cache its parent directory first
+            // so sibling files in the same directory get O(1) hits without repeated ancestor walks.
+            if (!Directory.Exists(lookupKey) && !string.IsNullOrEmpty(parentDir) && !string.IsNullOrEmpty(leafName))
+            {
+                var resolvedParent = TryResolveRealPath(parentDir, depth + 1) ?? parentDir;
+                var candidate = Path.Combine(resolvedParent, leafName);
+                if (File.Exists(candidate))
+                {
+                    var fileInfo = new FileInfo(candidate);
+                    if (fileInfo.ResolveLinkTarget(returnFinalTarget: true) is { } fileTarget)
+                        return TryResolveRealPath(Path.GetFullPath(fileTarget.FullName), depth + 1);
+                }
+
+                return ResolveAncestorSymlinks(candidate);
+            }
+
+            var remainder = lookupKey[root.Length..];
             var segments = remainder.Split(
                 [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
                 StringSplitOptions.RemoveEmptyEntries);
@@ -1056,7 +1158,10 @@ public static class LanguageServerConfigParser
                         var rebuilt = i + 1 < segments.Length
                             ? Path.Combine([target.FullName, .. segments[(i + 1)..]])
                             : target.FullName;
-                        return TryResolveRealPath(Path.GetFullPath(rebuilt), depth + 1);
+                        var resolvedViaLink = TryResolveRealPath(Path.GetFullPath(rebuilt), depth + 1);
+                        if (resolvedViaLink is not null && Directory.Exists(lookupKey))
+                            CacheDirectoryRealPath(lookupKey, resolvedViaLink);
+                        return resolvedViaLink;
                     }
                 }
                 else if (i == segments.Length - 1 && File.Exists(current))
@@ -1067,7 +1172,10 @@ public static class LanguageServerConfigParser
                 }
             }
 
-            return ResolveAncestorSymlinks(current);
+            var resolved = ResolveAncestorSymlinks(current);
+            if (Directory.Exists(lookupKey))
+                CacheDirectoryRealPath(lookupKey, resolved);
+            return resolved;
         }
         catch
         {

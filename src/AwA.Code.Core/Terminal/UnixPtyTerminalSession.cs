@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using AwA.Code.Core.Foundation;
 
@@ -705,11 +706,26 @@ public sealed class UnixPtyTerminalSession : ITerminalSession
                     if (shutdownToken.IsCancellationRequested)
                         return;
 
-                    var bytes = payload.ToArray();
-                    var offset = 0;
-                    while (offset < bytes.Length && !shutdownToken.IsCancellationRequested)
+                    byte[] bytes;
+                    int baseOffset;
+                    int length;
+                    if (MemoryMarshal.TryGetArray(payload, out var segment) && segment.Array is not null)
                     {
-                        var written = UnixPtyNative.Write(localMaster, bytes, offset, bytes.Length - offset, out var writeErr);
+                        bytes = segment.Array;
+                        baseOffset = segment.Offset;
+                        length = segment.Count;
+                    }
+                    else
+                    {
+                        bytes = payload.ToArray();
+                        baseOffset = 0;
+                        length = bytes.Length;
+                    }
+
+                    var offset = 0;
+                    while (offset < length && !shutdownToken.IsCancellationRequested)
+                    {
+                        var written = UnixPtyNative.Write(localMaster, bytes, baseOffset + offset, length - offset, out var writeErr);
                         if (written > 0)
                         {
                             offset += checked((int)written);

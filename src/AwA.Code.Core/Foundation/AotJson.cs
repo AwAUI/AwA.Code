@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -15,47 +16,63 @@ namespace AwA.Code.Core.Foundation;
 /// </summary>
 public static class AotJson
 {
+    private const int SmallIntCacheCount = 65;
+    private const int MaxRetainedBufferCapacity = 65_536;
+
     public static readonly JsonElement NullElement = ParseStatic("null");
     private static readonly JsonElement TrueElement = ParseStatic("true");
     private static readonly JsonElement FalseElement = ParseStatic("false");
+    private static readonly JsonElement EmptyStringElement = ParseStatic("\"\"");
+    private static readonly JsonElement[] SmallIntElements = CreateSmallIntElements();
+
+    [ThreadStatic]
+    private static ReusableScratch? threadScratch;
 
     public static JsonElement Element(bool value) => value ? TrueElement : FalseElement;
 
     public static JsonElement Element(int value) =>
-        WriteElement(writer => writer.WriteNumberValue(value));
+        (uint)value < SmallIntCacheCount
+            ? SmallIntElements[value]
+            : WriteElement(value, static (writer, v) => writer.WriteNumberValue(v));
 
     public static JsonElement Element(long value) =>
-        WriteElement(writer => writer.WriteNumberValue(value));
+        (ulong)value < SmallIntCacheCount
+            ? SmallIntElements[(int)value]
+            : WriteElement(value, static (writer, v) => writer.WriteNumberValue(v));
 
     public static JsonElement Element(double value) =>
-        WriteElement(writer => writer.WriteNumberValue(value));
+        WriteElement(value, static (writer, v) => writer.WriteNumberValue(v));
 
     public static JsonElement Element(float value) =>
-        WriteElement(writer => writer.WriteNumberValue(value));
+        WriteElement(value, static (writer, v) => writer.WriteNumberValue(v));
 
     public static JsonElement Element(decimal value) =>
-        WriteElement(writer => writer.WriteNumberValue(value));
+        WriteElement(value, static (writer, v) => writer.WriteNumberValue(v));
 
-    public static JsonElement Element(string? value) =>
-        value is null ? NullElement : WriteElement(writer => writer.WriteStringValue(value));
+    public static JsonElement Element(string? value) => value switch
+    {
+        null => NullElement,
+        { Length: 0 } => EmptyStringElement,
+        _ => WriteElement(value, static (writer, v) => writer.WriteStringValue(v)),
+    };
 
     public static JsonElement Element(JsonElement value) =>
         value.ValueKind == JsonValueKind.Undefined ? NullElement : value.Clone();
 
     public static JsonElement Element(JsonNode? node) =>
-        node is null ? NullElement : WriteElement(writer => node.WriteTo(writer));
+        node is null ? NullElement : WriteElement(node, static (writer, n) => n.WriteTo(writer));
 
     public static JsonElement Element(IReadOnlyList<string>? values)
     {
         if (values is null)
             return NullElement;
 
-        return WriteElement(writer =>
+        return WriteElement(values, static (writer, list) =>
         {
             writer.WriteStartArray();
-            for (int i = 0; i < values.Count; i++)
+            for (int i = 0; i < list.Count; i++)
             {
-                if (values[i] is { } item)
+                if (list[i] is { } item)
                     writer.WriteStringValue(item);
                 else
                     writer.WriteNullValue();
@@ -68,8 +85,11 @@ public static class AotJson
     {
         null => NullElement,
         bool b => Element(b),
+        int i => Element(i),
+        long l => Element(l),
+        string s => Element(s),
         JsonElement el => Element(el),
-        _ => WriteElement(writer => WriteValue(writer, value)),
+        _ => WriteElement(value, static (writer, v) => WriteValue(writer, v)),
     };
 
     public static void WriteValue(Utf8JsonWriter writer, object? value)
@@ -240,19 +260,65 @@ public static class AotJson
     public static JsonElement WriteElement(Action<Utf8JsonWriter> write)
     {
         ArgumentNullException.ThrowIfNull(write);
-        var buffer = new ArrayBufferWriter<byte>(64);
-        using (var writer = new Utf8JsonWriter(buffer))
+        return WriteElement(write, static (writer, action) => action(writer));
+    }
+
+    public static JsonElement WriteElement<TState>(TState state, Action<Utf8JsonWriter, TState> write)
+    {
+        ArgumentNullException.ThrowIfNull(write);
+
+        // Take ownership from [ThreadStatic] so re-entrant callbacks safely allocate their own scratch.
+        var scratch = threadScratch;
+        threadScratch = null;
+        scratch ??= new ReusableScratch();
+
+        try
         {
-            write(writer);
+            scratch.Buffer.ResetWrittenCount();
+            scratch.Writer.Reset(scratch.Buffer);
+            write(scratch.Writer, state);
+            scratch.Writer.Flush();
+            using var doc = JsonDocument.Parse(scratch.Buffer.WrittenMemory);
+            return doc.RootElement.Clone();
         }
-        using var doc = JsonDocument.Parse(buffer.WrittenMemory);
-        return doc.RootElement.Clone();
+        finally
+        {
+            scratch.Buffer.ResetWrittenCount();
+            if (scratch.Buffer.Capacity <= MaxRetainedBufferCapacity)
+            {
+                scratch.Writer.Reset();
+                threadScratch ??= scratch;
+            }
+            else
+            {
+                scratch.Writer.Dispose();
+            }
+        }
+    }
+
+    private static JsonElement[] CreateSmallIntElements()
+    {
+        var elements = new JsonElement[SmallIntCacheCount];
+        for (int i = 0; i < elements.Length; i++)
+            elements[i] = ParseStatic(i.ToString(CultureInfo.InvariantCulture));
+        return elements;
     }
 
     private static JsonElement ParseStatic(string json)
     {
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.Clone();
+    }
+
+    private sealed class ReusableScratch
+    {
+        public readonly ArrayBufferWriter<byte> Buffer = new(256);
+        public readonly Utf8JsonWriter Writer;
+
+        public ReusableScratch()
+        {
+            Writer = new Utf8JsonWriter(Buffer);
+        }
     }
 }
 

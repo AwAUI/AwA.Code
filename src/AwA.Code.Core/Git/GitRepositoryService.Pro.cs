@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using AwA.Code.Core.Foundation;
 
@@ -796,7 +797,7 @@ public sealed partial class GitRepositoryService
                 [
                     "-c", "i18n.logOutputEncoding=utf-8",
                     "blame",
-                    "--line-porcelain",
+                    "--porcelain",
                     "--",
                     normalizedPath,
                 ],
@@ -827,6 +828,251 @@ public sealed partial class GitRepositoryService
             timed.Fail(ex);
             return Array.Empty<GitBlameLine>();
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Per-Hunk Stage / Unstage / Revert (Wave 27)
+    // -------------------------------------------------------------------------
+
+    public Task<GitOperationResult> StageHunkAsync(
+        string repositoryRoot,
+        string relativePath,
+        GitDiffHunk hunk,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(hunk);
+
+        return ExecuteSerializedWriteAsync(
+            repositoryRoot,
+            "git.hunk.stage",
+            async (effectiveRoot, token) =>
+            {
+                if (!TryNormalizeRepoRelativePath(effectiveRoot, relativePath, out var normalizedPath, out var pathError))
+                {
+                    var current = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                    return GitOperationResult.Failure(pathError!, current);
+                }
+
+                if (hunk.RemovedLines.Count == 0 && hunk.AddedLines.Count == 0)
+                {
+                    var current = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                    return GitOperationResult.Failure("Diff hunk contains no changes to stage.", current);
+                }
+
+                bool isUntrackedNewFile = false;
+                if (hunk.OriginalStartLine == 0 && hunk.OriginalLineCount == 0 && hunk.RemovedLines.Count == 0)
+                {
+                    var lsResult = await RunGitAsync(
+                        effectiveRoot,
+                        ["ls-files", "--", normalizedPath],
+                        isReadOnly: true,
+                        timeout: options.ReadTimeout,
+                        maxStdoutBytes: 8192,
+                        stdinBytes: null,
+                        token).ConfigureAwait(false);
+                    isUntrackedNewFile = lsResult.Succeeded && lsResult.StdoutBytes.Length == 0;
+                }
+
+                var patch = isUntrackedNewFile
+                    ? GitHunkPatchBuilder.BuildNewFileUnifiedPatch(normalizedPath, hunk)
+                    : GitHunkPatchBuilder.BuildUnifiedPatch(normalizedPath, hunk, reverse: false);
+                var patchBytes = LenientUtf8NoBom.GetBytes(patch);
+
+                var result = await RunGitAsync(
+                    effectiveRoot,
+                    ["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"],
+                    isReadOnly: false,
+                    timeout: options.WriteTimeout,
+                    maxStdoutBytes: options.MaxCommandOutputBytes,
+                    stdinBytes: patchBytes,
+                    token).ConfigureAwait(false);
+
+                var updated = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                return result.Succeeded
+                    ? GitOperationResult.Success(updated)
+                    : GitOperationResult.Failure(FormatGitFailure("Failed to stage hunk.", result), updated);
+            },
+            ct);
+    }
+
+    public Task<GitOperationResult> UnstageHunkAsync(
+        string repositoryRoot,
+        string relativePath,
+        GitDiffHunk hunk,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(hunk);
+
+        return ExecuteSerializedWriteAsync(
+            repositoryRoot,
+            "git.hunk.unstage",
+            async (effectiveRoot, token) =>
+            {
+                if (!TryNormalizeRepoRelativePath(effectiveRoot, relativePath, out var normalizedPath, out var pathError))
+                {
+                    var current = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                    return GitOperationResult.Failure(pathError!, current);
+                }
+
+                if (hunk.RemovedLines.Count == 0 && hunk.AddedLines.Count == 0)
+                {
+                    var current = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                    return GitOperationResult.Failure("Diff hunk contains no changes to unstage.", current);
+                }
+
+                var patch = GitHunkPatchBuilder.BuildUnifiedPatchForGitReverseFlag(normalizedPath, hunk);
+                var patchBytes = LenientUtf8NoBom.GetBytes(patch);
+
+                var result = await RunGitAsync(
+                    effectiveRoot,
+                    ["apply", "--cached", "--reverse", "--unidiff-zero", "--whitespace=nowarn", "-"],
+                    isReadOnly: false,
+                    timeout: options.WriteTimeout,
+                    maxStdoutBytes: options.MaxCommandOutputBytes,
+                    stdinBytes: patchBytes,
+                    token).ConfigureAwait(false);
+
+                var updated = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                return result.Succeeded
+                    ? GitOperationResult.Success(updated)
+                    : GitOperationResult.Failure(FormatGitFailure("Failed to unstage hunk.", result), updated);
+            },
+            ct);
+    }
+
+    public Task<GitOperationResult> RevertHunkAsync(
+        string repositoryRoot,
+        string relativePath,
+        GitDiffHunk hunk,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(hunk);
+
+        return ExecuteSerializedWriteAsync(
+            repositoryRoot,
+            "git.hunk.revert",
+            async (effectiveRoot, token) =>
+            {
+                if (!TryNormalizeRepoRelativePath(effectiveRoot, relativePath, out var normalizedPath, out var pathError))
+                {
+                    var current = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                    return GitOperationResult.Failure(pathError!, current);
+                }
+
+                if (hunk.RemovedLines.Count == 0 && hunk.AddedLines.Count == 0)
+                {
+                    var current = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                    return GitOperationResult.Failure("Diff hunk contains no changes to revert.", current);
+                }
+
+                var fullPath = GitPorcelainV2Parser.CombineRepositoryPath(effectiveRoot, normalizedPath);
+                if (!IsPathStrictlyWithin(fullPath, effectiveRoot))
+                {
+                    var current = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                    return GitOperationResult.Failure("Target path escapes the repository root.", current);
+                }
+
+                string currentText;
+                byte[]? bomPrefix = null;
+                System.Text.Encoding writeEncoding = StrictUtf8NoBom;
+
+                if (File.Exists(fullPath))
+                {
+                    var info = new FileInfo(fullPath);
+                    if (info.Length > options.MaxBlobBytes)
+                    {
+                        var current = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                        return GitOperationResult.Failure("File exceeds maximum editable size for hunk revert.", current);
+                    }
+
+                    byte[] rawBytes;
+                    try
+                    {
+                        rawBytes = await File.ReadAllBytesAsync(fullPath, token).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        var current = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                        return GitOperationResult.Failure($"Failed to read working tree file: {ex.Message}", current);
+                    }
+
+                    var decoded = DecodeBlobBytes(rawBytes);
+                    if (decoded.IsBinary)
+                    {
+                        var current = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                        return GitOperationResult.Failure("Cannot revert hunk in a binary file.", current);
+                    }
+
+                    currentText = decoded.Text;
+                    var rawSpan = rawBytes.AsSpan();
+                    if (rawSpan.StartsWith(Utf8BomBytes))
+                    {
+                        bomPrefix = Utf8BomBytes;
+                        writeEncoding = StrictUtf8NoBom;
+                    }
+                    else if (rawSpan.StartsWith(Utf16LeBomBytes))
+                    {
+                        bomPrefix = Utf16LeBomBytes;
+                        writeEncoding = StrictUtf16LeNoBom;
+                    }
+                    else if (rawSpan.StartsWith(Utf16BeBomBytes))
+                    {
+                        bomPrefix = Utf16BeBomBytes;
+                        writeEncoding = StrictUtf16BeNoBom;
+                    }
+                }
+                else
+                {
+                    currentText = string.Empty;
+                }
+
+                var revertedText = GitHunkPatchBuilder.ApplyRevertHunkToText(currentText, hunk);
+
+                try
+                {
+                    var parentDir = Path.GetDirectoryName(fullPath);
+                    if (!string.IsNullOrEmpty(parentDir))
+                        Directory.CreateDirectory(parentDir);
+
+                    var encodedBody = writeEncoding.GetBytes(revertedText);
+                    var tempPath = Path.Combine(
+                        parentDir ?? effectiveRoot,
+                        $".awacode-hunk-revert-{Guid.NewGuid():N}.tmp");
+                    try
+                    {
+                        await using (var fs = new FileStream(
+                            tempPath,
+                            FileMode.CreateNew,
+                            FileAccess.Write,
+                            FileShare.None,
+                            bufferSize: 64 * 1024,
+                            FileOptions.Asynchronous | FileOptions.WriteThrough))
+                        {
+                            if (bomPrefix is { Length: > 0 })
+                                await fs.WriteAsync(bomPrefix, token).ConfigureAwait(false);
+                            if (encodedBody.Length > 0)
+                                await fs.WriteAsync(encodedBody, token).ConfigureAwait(false);
+                            await fs.FlushAsync(token).ConfigureAwait(false);
+                        }
+
+                        File.Move(tempPath, fullPath, overwrite: true);
+                    }
+                    catch
+                    {
+                        try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                        throw;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    var current = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                    return GitOperationResult.Failure($"Failed to write reverted working tree file: {ex.Message}", current);
+                }
+
+                var updated = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                return GitOperationResult.Success(updated);
+            },
+            ct);
     }
 
     // -------------------------------------------------------------------------
@@ -1211,18 +1457,25 @@ public sealed partial class GitRepositoryService
                 bufferSize: BinaryProbeBytes,
                 useAsync: true);
 
-            var buffer = new byte[BinaryProbeBytes];
-            int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false);
-            if (read == 0)
-                return false;
+            var buffer = ArrayPool<byte>.Shared.Rent(BinaryProbeBytes);
+            try
+            {
+                int read = await stream.ReadAsync(buffer.AsMemory(0, BinaryProbeBytes), ct).ConfigureAwait(false);
+                if (read == 0)
+                    return false;
 
-            var span = buffer.AsSpan(0, read);
-            if (span.StartsWith(Utf16LeBomBytes) || span.StartsWith(Utf16BeBomBytes))
-                return false;
-            if (span.StartsWith(Utf32LeBomBytes) || span.StartsWith(Utf32BeBomBytes))
-                return true;
+                var span = buffer.AsSpan(0, read);
+                if (span.StartsWith(Utf16LeBomBytes) || span.StartsWith(Utf16BeBomBytes))
+                    return false;
+                if (span.StartsWith(Utf32LeBomBytes) || span.StartsWith(Utf32BeBomBytes))
+                    return true;
 
-            return span.IndexOf((byte)0) >= 0;
+                return span.IndexOf((byte)0) >= 0;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
         }
         catch (IOException)
         {

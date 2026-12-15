@@ -66,13 +66,94 @@ public static class TextDeltaCalculator
     }
 }
 
+internal sealed class CircularCharRing
+{
+    private readonly int capacity;
+    private char[]? buffer;
+    private int head;
+    private int count;
+    private long totalWritten;
+
+    public CircularCharRing(int capacity)
+    {
+        if (capacity <= 0)
+            throw new ArgumentOutOfRangeException(nameof(capacity));
+        this.capacity = capacity;
+    }
+
+    public int Capacity => capacity;
+    public int Length => count;
+    public long TotalCharsWritten => totalWritten;
+
+    public void Append(ReadOnlySpan<char> chars)
+    {
+        if (chars.IsEmpty)
+            return;
+
+        totalWritten += chars.Length;
+        buffer ??= new char[capacity];
+
+        if (chars.Length >= capacity)
+        {
+            chars[^capacity..].CopyTo(buffer);
+            head = 0;
+            count = capacity;
+            return;
+        }
+
+        int writePos = (head + count) % capacity;
+        int first = Math.Min(chars.Length, capacity - writePos);
+        chars[..first].CopyTo(buffer.AsSpan(writePos, first));
+        if (first < chars.Length)
+            chars[first..].CopyTo(buffer.AsSpan(0, chars.Length - first));
+
+        int overflow = count + chars.Length - capacity;
+        if (overflow > 0)
+        {
+            head = (head + overflow) % capacity;
+            count = capacity;
+        }
+        else
+        {
+            count += chars.Length;
+        }
+    }
+
+    public void Clear()
+    {
+        head = 0;
+        count = 0;
+    }
+
+    public override string ToString()
+    {
+        if (count == 0 || buffer is null)
+            return string.Empty;
+
+        return string.Create(count, (Buffer: buffer, Head: head, Count: count, Capacity: capacity), static (dst, state) =>
+        {
+            int first = Math.Min(state.Count, state.Capacity - state.Head);
+            state.Buffer.AsSpan(state.Head, first).CopyTo(dst);
+            if (first < state.Count)
+                state.Buffer.AsSpan(0, state.Count - first).CopyTo(dst[first..]);
+        });
+    }
+}
+
 public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDisposable
 {
+    internal const int MaxStderrBufferChars = 64 * 1024;
+    private const int DefaultWriteBufferCapacity = 4096;
+    private const int MaxRetainedWriteBufferCapacity = 64 * 1024;
+
+    private readonly record struct PendingCall(TaskCompletionSource<JsonElement> Completion, bool NeedsResult);
+
     private static long s_nextGeneration;
 
     private readonly ExtensionHostLaunchOptions options;
     private readonly SemaphoreSlim writeGate = new(1, 1);
-    private readonly ConcurrentDictionary<int, TaskCompletionSource<JsonElement>> pending = new();
+    private ArrayBufferWriter<byte> writeBuffer = new(DefaultWriteBufferCapacity);
+    private readonly ConcurrentDictionary<int, PendingCall> pending = new();
     private readonly ConcurrentDictionary<int, ActiveQuickPick> activeQuickPicks = new();
     private readonly ConcurrentDictionary<int, ActiveInputBox> activeInputBoxes = new();
     private readonly ConcurrentDictionary<int, ActiveQuickInput> activeQuickInputs = new();
@@ -86,7 +167,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     private readonly HashSet<string> registeredCommands = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (Uri Uri, int VersionId)> mirroredDocuments = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ExtensionTextEditorState> publishedEditors = new(StringComparer.Ordinal);
-    private readonly StringBuilder stderrBuffer = new();
+    private readonly CircularCharRing stderrBuffer = new(MaxStderrBufferChars);
     private readonly Lock stderrLock = new();
 
     private Process? process;
@@ -174,6 +255,33 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     public event Action<ExtensionTreeViewRegistration>? TreeViewMetadataChanged;
     public event Action<ExtensionOutputChannelUpdate>? OutputChannelUpdated;
     public event Action<ExtensionProgressUpdate>? ProgressUpdated;
+    public event Action<ExtensionDiagnosticsBatch>? DiagnosticsChanged;
+    public event Action<string>? DiagnosticsCleared;
+    public event Action<ExtensionLanguageFeatureRegistration>? LanguageFeatureRegistered;
+    public event Action<int>? LanguageFeatureUnregistered;
+    public event Action<string, int>? LanguageFeatureEventEmitted;
+    public event Action<ExtensionDecorationTypeOptions>? DecorationTypeRegistered;
+    public event Action<string>? DecorationTypeRemoved;
+    public event Action<ExtensionEditorDecorationsEvent>? EditorDecorationsChanged;
+    public event Action<ExtensionTerminalCreatedEvent>? TerminalCreated;
+    public event Action<ExtensionTerminalSendTextEvent>? TerminalSendText;
+    public event Action<ExtensionTerminalShowEvent>? TerminalShow;
+    public event Action<ExtensionTerminalHideEvent>? TerminalHide;
+    public event Action<ExtensionTerminalDisposedEvent>? TerminalDisposed;
+    public event Action<ExtensionTerminalRenamedEvent>? TerminalRenamed;
+    public event Action<ExtensionTestControllerRegistration>? TestControllerRegistered;
+    public event Action<string>? TestControllerUnregistered;
+    public event Action<ExtensionTestItemsChangedEvent>? TestItemsChanged;
+    public event Action<ExtensionTestRunProfile>? TestProfilePublished;
+    public event Action<string, int>? TestProfileRemoved;
+    public event Action<ExtensionTestRunStartedEvent>? TestRunStarted;
+    public event Action<ExtensionTestStateUpdatedEvent>? TestStateUpdated;
+    public event Action<ExtensionTestRunOutputEvent>? TestRunOutput;
+    public event Action<ExtensionTestRunFinishedEvent>? TestRunFinished;
+    public event Action<ExtensionDebugTypesRegisteredEvent>? DebugTypesRegistered;
+    public event Action<ExtensionDebugStartRequestedEvent>? DebugStartRequested;
+    public event Action<ExtensionDebugStopRequestedEvent>? DebugStopRequested;
+    public event Action<ExtensionDebugConsoleAppendEvent>? DebugConsoleAppended;
 
     /// <summary>
     /// Optional interactive message request handler for vscode.window.showInformationMessage / showWarningMessage / showErrorMessage.
@@ -400,15 +508,14 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         ArgumentNullException.ThrowIfNull(uri);
         EnsureRunning();
 
-        var lines = text.Split('\n');
-        await CallRawAsync(
+        await CallVoidAsync(
             "syncDocumentOpen",
             writer =>
             {
                 writer.WriteString("uri", uri.AbsoluteUri);
                 WriteNullableString(writer, "languageId", languageId);
                 writer.WriteNumber("versionId", versionId);
-                WriteStringArrayProperty(writer, "lines", lines);
+                WriteLinesProperty(writer, "lines", text.AsSpan());
                 WriteNullableString(writer, "eol", eol);
                 writer.WriteBoolean("isDirty", isDirty);
                 WriteNullableString(writer, "encoding", encoding);
@@ -461,7 +568,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         ArgumentNullException.ThrowIfNull(changes);
         EnsureRunning();
 
-        await CallRawAsync(
+        await CallVoidAsync(
             "syncDocumentChange",
             writer =>
             {
@@ -492,7 +599,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     {
         ArgumentNullException.ThrowIfNull(uri);
         EnsureRunning();
-        await CallRawAsync(
+        await CallVoidAsync(
             "syncDocumentSaved",
             writer =>
             {
@@ -507,7 +614,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     {
         ArgumentNullException.ThrowIfNull(uri);
         EnsureRunning();
-        await CallRawAsync(
+        await CallVoidAsync(
             "syncDocumentClose",
             writer =>
             {
@@ -530,7 +637,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         EnsureRunning();
         EnsureCapability(ExtensionHostCapabilities.DocumentsAndEditorsDelta);
 
-        await CallRawAsync(
+        await CallVoidAsync(
             "syncDocumentsAndEditorsDelta",
             writer =>
             {
@@ -558,7 +665,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                         writer.WriteString("uri", d.Uri.AbsoluteUri);
                         WriteNullableString(writer, "languageId", d.LanguageId);
                         writer.WriteNumber("versionId", d.VersionId);
-                        WriteStringArrayProperty(writer, "lines", d.Text.Split('\n'));
+                        WriteLinesProperty(writer, "lines", d.Text.AsSpan());
                         WriteNullableString(writer, "eol", d.Eol);
                         writer.WriteBoolean("isDirty", d.IsDirty);
                         WriteNullableString(writer, "encoding", d.Encoding);
@@ -658,7 +765,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         EnsureRunning();
         EnsureCapability(ExtensionHostCapabilities.DocumentsAndEditorsDelta);
 
-        await CallRawAsync(
+        await CallVoidAsync(
             "syncEditorProperties",
             writer =>
             {
@@ -701,7 +808,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         EnsureRunning();
         EnsureCapability(ExtensionHostCapabilities.DocumentsAndEditorsDelta);
 
-        await CallRawAsync(
+        await CallVoidAsync(
             "syncEditorPositions",
             writer =>
             {
@@ -731,7 +838,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     {
         EnsureRunning();
         EnsureCapability(ExtensionHostCapabilities.QuickPick);
-        await CallRawAsync(
+        await CallVoidAsync(
             "quickPickItemSelected",
             writer =>
             {
@@ -923,7 +1030,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
         try
         {
-            await CallRawAsync(method, writeParams, options.RequestTimeout, cancellation).ConfigureAwait(false);
+            await CallVoidAsync(method, writeParams, options.RequestTimeout, cancellation).ConfigureAwait(false);
         }
         catch (ExtensionHostDisconnectedException)
         {
@@ -961,7 +1068,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         EnsureRunning();
         EnsureCapability(ExtensionHostCapabilities.Progress);
 
-        await CallRawAsync(
+        await CallVoidAsync(
             "progress/cancel",
             writer =>
             {
@@ -969,6 +1076,221 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             },
             options.RequestTimeout,
             cancellation).ConfigureAwait(false);
+    }
+
+    public async Task<ExtensionTestRunResult> RunExtensionTestsAsync(
+        string controllerId,
+        int profileId,
+        IReadOnlyList<string>? includeTestIds = null,
+        IReadOnlyList<string>? excludeTestIds = null,
+        CancellationToken cancellation = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(controllerId);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.Testing);
+
+        var result = await CallRawAsync(
+            "runExtensionTests",
+            writer =>
+            {
+                writer.WriteString("controllerId", controllerId);
+                writer.WriteNumber("profileId", profileId);
+                WriteStringArrayProperty(writer, "includeTestIds", includeTestIds);
+                WriteStringArrayProperty(writer, "excludeTestIds", excludeTestIds);
+            },
+            options.RequestTimeout,
+            cancellation,
+            pauseDuringInteractiveUi: true).ConfigureAwait(false);
+
+        return ParseTestRunResult(result, controllerId, profileId);
+    }
+
+    public async Task<ExtensionHoverResult?> ProvideHoverAsync(
+        int handle,
+        Uri uri,
+        int lineNumber,
+        int column,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            "provideHover",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+                writer.WriteNumber("lineNumber", lineNumber);
+                writer.WriteNumber("column", column);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParseHoverResult(result);
+    }
+
+    public async Task<IReadOnlyList<ExtensionTextEdit>> ProvideDocumentFormattingEditsAsync(
+        int handle,
+        Uri uri,
+        int tabSize,
+        bool insertSpaces,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            "provideDocumentFormattingEdits",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+                writer.WriteNumber("tabSize", tabSize > 0 ? tabSize : 4);
+                writer.WriteBoolean("insertSpaces", insertSpaces);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParseTextEdits(result, "edits");
+    }
+
+    public async Task<IReadOnlyList<ExtensionCodeActionItem>> ProvideCodeActionsAsync(
+        int handle,
+        Uri uri,
+        int startLine,
+        int startCol,
+        int endLine,
+        int endCol,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            "provideCodeActions",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+                writer.WriteNumber("startLineNumber", startLine);
+                writer.WriteNumber("startColumn", startCol);
+                writer.WriteNumber("endLineNumber", endLine);
+                writer.WriteNumber("endColumn", endCol);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParseCodeActions(result);
+    }
+
+    public async Task<IReadOnlyList<ExtensionCompletionItem>> ProvideCompletionItemsAsync(
+        int handle,
+        Uri uri,
+        int lineNumber,
+        int column,
+        string? triggerCharacter = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            "provideCompletionItems",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+                writer.WriteNumber("lineNumber", lineNumber);
+                writer.WriteNumber("column", column);
+                WriteNullableString(writer, "triggerCharacter", triggerCharacter);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParseCompletionItems(result);
+    }
+
+    public async Task<IReadOnlyList<ExtensionLocationItem>> ProvideDefinitionAsync(
+        int handle,
+        Uri uri,
+        int lineNumber,
+        int column,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            "provideDefinition",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+                writer.WriteNumber("lineNumber", lineNumber);
+                writer.WriteNumber("column", column);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParseLocations(result);
+    }
+
+    public async Task<IReadOnlyList<ExtensionCodeLensItem>> ProvideCodeLensesAsync(
+        int handle,
+        Uri uri,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            "provideCodeLenses",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParseCodeLenses(result);
+    }
+
+    public async Task<IReadOnlyList<ExtensionInlayHintItem>> ProvideInlayHintsAsync(
+        int handle,
+        Uri uri,
+        int startLine,
+        int startCol,
+        int endLine,
+        int endCol,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            "provideInlayHints",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+                writer.WriteNumber("startLineNumber", startLine);
+                writer.WriteNumber("startColumn", startCol);
+                writer.WriteNumber("endLineNumber", endLine);
+                writer.WriteNumber("endColumn", endCol);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParseInlayHints(result);
     }
 
     public async Task<JsonElement> GetDiagnosticsAsync(CancellationToken cancellation = default)
@@ -1093,28 +1415,32 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         bool pauseDuringInteractiveUi = false) =>
         CallCoreAsync(
             method,
-            id => BuildWireJson(writer =>
-            {
-                writer.WriteStartObject();
-                writer.WriteString("kind", "request");
-                writer.WriteNumber("generation", Generation);
-                writer.WriteNumber("id", id);
-                writer.WriteString("method", method);
-                writer.WritePropertyName("params");
-                writer.WriteStartObject();
-                writeParams(writer);
-                writer.WriteEndObject();
-                writer.WriteEndObject();
-            }),
+            writeParams,
             timeout,
             cancellation,
+            needsResult: true,
+            pauseDuringInteractiveUi);
+
+    private Task CallVoidAsync(
+        string method,
+        Action<Utf8JsonWriter> writeParams,
+        TimeSpan timeout,
+        CancellationToken cancellation,
+        bool pauseDuringInteractiveUi = false) =>
+        CallCoreAsync(
+            method,
+            writeParams,
+            timeout,
+            cancellation,
+            needsResult: false,
             pauseDuringInteractiveUi);
 
     private async Task<JsonElement> CallCoreAsync(
         string method,
-        Func<int, string> serializeRequest,
+        Action<Utf8JsonWriter> writeParams,
         TimeSpan timeout,
         CancellationToken cancellation,
+        bool needsResult,
         bool pauseDuringInteractiveUi = false)
     {
         if (process is null)
@@ -1126,7 +1452,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
         int id = Interlocked.Increment(ref nextRequestId);
         var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
-        pending[id] = tcs;
+        pending[id] = new PendingCall(tcs, needsResult);
 
         // If disconnect raced with inserting into pending, fail immediately.
         if (Volatile.Read(ref disconnectSignaled) != 0)
@@ -1137,8 +1463,19 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
         try
         {
-            var json = serializeRequest(id);
-            await SendRawWireJsonAsync(json, cancellation).ConfigureAwait(false);
+            await SendWireMessageAsync(writer =>
+            {
+                writer.WriteStartObject();
+                writer.WriteString("kind", "request");
+                writer.WriteNumber("generation", Generation);
+                writer.WriteNumber("id", id);
+                writer.WriteString("method", method);
+                writer.WritePropertyName("params");
+                writer.WriteStartObject();
+                writeParams(writer);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            }, cancellation).ConfigureAwait(false);
         }
         catch
         {
@@ -1232,15 +1569,14 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
         try
         {
-            var json = BuildWireJson(writer =>
+            await SendWireMessageAsync(writer =>
             {
                 writer.WriteStartObject();
                 writer.WriteString("kind", "cancel");
                 writer.WriteNumber("generation", Generation);
                 writer.WriteNumber("id", requestId);
                 writer.WriteEndObject();
-            });
-            await SendRawWireJsonAsync(json, CancellationToken.None).ConfigureAwait(false);
+            }, CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {
@@ -1248,17 +1584,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         }
     }
 
-    private static string BuildWireJson(Action<Utf8JsonWriter> write)
-    {
-        var buffer = new ArrayBufferWriter<byte>(256);
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            write(writer);
-        }
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
-    }
-
-    private async Task SendRawWireJsonAsync(string json, CancellationToken cancellation)
+    private async Task SendWireMessageAsync(Action<Utf8JsonWriter> writeMessage, CancellationToken cancellation)
     {
         var proc = process;
         if (proc is null)
@@ -1269,8 +1595,20 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         {
             if (process is null || process.HasExited)
                 throw new ExtensionHostDisconnectedException(Generation, "Bridge process exited before write completed.");
-            await proc.StandardInput.WriteLineAsync(json).ConfigureAwait(false);
-            await proc.StandardInput.FlushAsync(cancellation).ConfigureAwait(false);
+
+            writeBuffer.ResetWrittenCount();
+            using (var writer = new Utf8JsonWriter(writeBuffer))
+            {
+                writeMessage(writer);
+            }
+
+            var newlineSpan = writeBuffer.GetSpan(1);
+            newlineSpan[0] = (byte)'\n';
+            writeBuffer.Advance(1);
+
+            var stream = proc.StandardInput.BaseStream;
+            await stream.WriteAsync(writeBuffer.WrittenMemory, cancellation).ConfigureAwait(false);
+            await stream.FlushAsync(cancellation).ConfigureAwait(false);
         }
         catch (IOException ex)
         {
@@ -1278,6 +1616,10 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         }
         finally
         {
+            if (writeBuffer.Capacity > MaxRetainedWriteBufferCapacity)
+                writeBuffer = new ArrayBufferWriter<byte>(DefaultWriteBufferCapacity);
+            else
+                writeBuffer.ResetWrittenCount();
             writeGate.Release();
         }
     }
@@ -1327,37 +1669,41 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                 {
                     int callbackId = root.GetProperty("id").GetInt32();
                     string method = root.GetProperty("method").GetString() ?? "";
-                    JsonElement callbackParams = root.TryGetProperty("params", out var p) ? p.Clone() : default;
+                    bool hasParams = root.TryGetProperty("params", out var rawParams);
+                    JsonElement syncParams = hasParams ? rawParams : default;
                     if (string.Equals(method, "showQuickPick", StringComparison.Ordinal))
                     {
-                        DispatchShowQuickPickCallback(callbackId, callbackParams);
+                        DispatchShowQuickPickCallback(callbackId, syncParams);
                     }
                     else if (string.Equals(method, "showInputBox", StringComparison.Ordinal))
                     {
-                        DispatchShowInputBoxCallback(callbackId, callbackParams);
+                        DispatchShowInputBoxCallback(callbackId, syncParams);
                     }
                     else if (string.Equals(method, "createOrUpdateQuickInput", StringComparison.Ordinal))
                     {
-                        DispatchCreateOrUpdateQuickInputCallback(callbackId, callbackParams);
+                        DispatchCreateOrUpdateQuickInputCallback(callbackId, syncParams);
                     }
                     else if (string.Equals(method, "disposeQuickInput", StringComparison.Ordinal))
                     {
-                        DispatchDisposeQuickInputCallback(callbackId, callbackParams);
+                        DispatchDisposeQuickInputCallback(callbackId, syncParams);
                     }
                     else if (string.Equals(method, "ui/showMessage", StringComparison.Ordinal))
                     {
-                        DispatchShowMessageCallback(callbackId, callbackParams);
+                        DispatchShowMessageCallback(callbackId, syncParams);
                     }
                     else
                     {
-                        // Dispatch onto thread pool so the read loop NEVER blocks awaiting reverse callbacks.
-                        _ = Task.Run(() => HandleReverseCallbackAsync(callbackId, method, callbackParams));
+                        // Dispatch onto thread pool so the read loop NEVER blocks awaiting reverse callbacks;
+                        // only this async path outlives the JsonDocument and needs a Clone().
+                        JsonElement clonedParams = hasParams ? rawParams.Clone() : default;
+                        _ = Task.Run(() => HandleReverseCallbackAsync(callbackId, method, clonedParams));
                     }
                 }
                 else if (string.Equals(kind, "event", StringComparison.Ordinal))
                 {
                     string eventName = root.GetProperty("event").GetString() ?? "";
-                    JsonElement eventParams = root.TryGetProperty("params", out var p) ? p.Clone() : default;
+                    // HandleEventMessage parses payload synchronously into immutable DTOs; no Clone() needed.
+                    JsonElement eventParams = root.TryGetProperty("params", out var p) ? p : default;
                     HandleEventMessage(eventName, eventParams);
                 }
             }
@@ -1383,19 +1729,34 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         }
     }
 
+    internal Task<JsonElement> RegisterPendingCallForTesting(int id, bool needsResult)
+    {
+        var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        pending[id] = new PendingCall(tcs, needsResult);
+        return tcs.Task;
+    }
+
+    internal void ProcessResponseJsonForTesting(string responseJson)
+    {
+        using var doc = JsonDocument.Parse(responseJson);
+        HandleResponseMessage(doc.RootElement);
+    }
+
     private void HandleResponseMessage(JsonElement root)
     {
         if (!root.TryGetProperty("id", out var idProp) || idProp.ValueKind != JsonValueKind.Number)
             return;
 
         int id = idProp.GetInt32();
-        if (!pending.TryRemove(id, out var tcs))
+        if (!pending.TryRemove(id, out var call))
             return;
 
         if (root.TryGetProperty("ok", out var okProp) && okProp.GetBoolean())
         {
-            var result = root.TryGetProperty("result", out var res) ? res.Clone() : default;
-            tcs.TrySetResult(result);
+            var result = call.NeedsResult && root.TryGetProperty("result", out var res)
+                ? res.Clone()
+                : default;
+            call.Completion.TrySetResult(result);
         }
         else
         {
@@ -1408,7 +1769,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                 if (err.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String)
                     message = m.GetString() ?? message;
             }
-            tcs.TrySetException(new ExtensionHostBridgeException(code, message));
+            call.Completion.TrySetException(new ExtensionHostBridgeException(code, message));
         }
     }
 
@@ -1560,6 +1921,213 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                     eventChannel.Writer.TryWrite(() => ProgressUpdated?.Invoke(update));
                 break;
             }
+            case "diagnosticsChanged":
+            {
+                var batch = ParseDiagnosticsBatch(eventParams);
+                if (batch is not null)
+                    eventChannel.Writer.TryWrite(() => DiagnosticsChanged?.Invoke(batch));
+                break;
+            }
+            case "diagnosticsCleared":
+            {
+                var owner = ReadOptionalString(eventParams, "owner");
+                if (!string.IsNullOrEmpty(owner))
+                    eventChannel.Writer.TryWrite(() => DiagnosticsCleared?.Invoke(owner));
+                break;
+            }
+            case "languageFeatureRegistered":
+            {
+                var reg = ParseLanguageFeatureRegistration(eventParams);
+                if (reg is not null)
+                    eventChannel.Writer.TryWrite(() => LanguageFeatureRegistered?.Invoke(reg));
+                break;
+            }
+            case "languageFeatureUnregistered":
+            {
+                var handle = ReadOptionalInt32(eventParams, "handle");
+                if (handle.HasValue)
+                {
+                    int h = handle.Value;
+                    eventChannel.Writer.TryWrite(() => LanguageFeatureUnregistered?.Invoke(h));
+                }
+                break;
+            }
+            case "languageFeatureEvent":
+            {
+                var kind = ReadOptionalString(eventParams, "kind");
+                var eventHandle = ReadOptionalInt32(eventParams, "eventHandle") ?? 0;
+                if (!string.IsNullOrEmpty(kind))
+                    eventChannel.Writer.TryWrite(() => LanguageFeatureEventEmitted?.Invoke(kind, eventHandle));
+                break;
+            }
+            case "decorationTypeRegistered":
+            {
+                var opts = ParseDecorationTypeOptions(eventParams);
+                if (opts is not null)
+                    eventChannel.Writer.TryWrite(() => DecorationTypeRegistered?.Invoke(opts));
+                break;
+            }
+            case "decorationTypeRemoved":
+            {
+                var key = ReadOptionalString(eventParams, "key");
+                if (!string.IsNullOrEmpty(key))
+                    eventChannel.Writer.TryWrite(() => DecorationTypeRemoved?.Invoke(key));
+                break;
+            }
+            case "editorDecorationsChanged":
+            {
+                var evt = ParseEditorDecorationsEvent(eventParams);
+                if (evt is not null)
+                    eventChannel.Writer.TryWrite(() => EditorDecorationsChanged?.Invoke(evt));
+                break;
+            }
+            case "terminalCreated":
+            {
+                var evt = ParseTerminalCreatedEvent(eventParams);
+                if (evt is not null)
+                    eventChannel.Writer.TryWrite(() => TerminalCreated?.Invoke(evt));
+                break;
+            }
+            case "terminalSendText":
+            {
+                var evt = ParseTerminalSendTextEvent(eventParams);
+                if (evt is not null)
+                    eventChannel.Writer.TryWrite(() => TerminalSendText?.Invoke(evt));
+                break;
+            }
+            case "terminalShow":
+            {
+                var evt = ParseTerminalShowEvent(eventParams);
+                if (evt is not null)
+                    eventChannel.Writer.TryWrite(() => TerminalShow?.Invoke(evt));
+                break;
+            }
+            case "terminalHide":
+            {
+                var id = ReadOptionalString(eventParams, "id");
+                if (!string.IsNullOrEmpty(id))
+                {
+                    var evt = new ExtensionTerminalHideEvent(id);
+                    eventChannel.Writer.TryWrite(() => TerminalHide?.Invoke(evt));
+                }
+                break;
+            }
+            case "terminalDisposed":
+            {
+                var id = ReadOptionalString(eventParams, "id");
+                if (!string.IsNullOrEmpty(id))
+                {
+                    var evt = new ExtensionTerminalDisposedEvent(id);
+                    eventChannel.Writer.TryWrite(() => TerminalDisposed?.Invoke(evt));
+                }
+                break;
+            }
+            case "terminalRenamed":
+            {
+                var id = ReadOptionalString(eventParams, "id");
+                var name = ReadOptionalString(eventParams, "name") ?? string.Empty;
+                if (!string.IsNullOrEmpty(id))
+                {
+                    var evt = new ExtensionTerminalRenamedEvent(id, name);
+                    eventChannel.Writer.TryWrite(() => TerminalRenamed?.Invoke(evt));
+                }
+                break;
+            }
+            case "testControllerRegistered":
+            {
+                var reg = ParseTestControllerRegistration(eventParams);
+                if (reg is not null)
+                    eventChannel.Writer.TryWrite(() => TestControllerRegistered?.Invoke(reg));
+                break;
+            }
+            case "testControllerUnregistered":
+            {
+                var controllerId = ReadOptionalString(eventParams, "controllerId");
+                if (!string.IsNullOrEmpty(controllerId))
+                    eventChannel.Writer.TryWrite(() => TestControllerUnregistered?.Invoke(controllerId));
+                break;
+            }
+            case "testItemsChanged":
+            {
+                var evt = ParseTestItemsChangedEvent(eventParams);
+                if (evt is not null)
+                    eventChannel.Writer.TryWrite(() => TestItemsChanged?.Invoke(evt));
+                break;
+            }
+            case "testProfilePublished":
+            {
+                var profile = ParseTestRunProfile(eventParams);
+                if (profile is not null)
+                    eventChannel.Writer.TryWrite(() => TestProfilePublished?.Invoke(profile));
+                break;
+            }
+            case "testProfileRemoved":
+            {
+                var controllerId = ReadOptionalString(eventParams, "controllerId");
+                var profileId = ReadOptionalInt32(eventParams, "profileId");
+                if (!string.IsNullOrEmpty(controllerId) && profileId.HasValue)
+                {
+                    int pid = profileId.Value;
+                    eventChannel.Writer.TryWrite(() => TestProfileRemoved?.Invoke(controllerId, pid));
+                }
+                break;
+            }
+            case "testRunStarted":
+            {
+                var evt = ParseTestRunStartedEvent(eventParams);
+                if (evt is not null)
+                    eventChannel.Writer.TryWrite(() => TestRunStarted?.Invoke(evt));
+                break;
+            }
+            case "testStateUpdated":
+            {
+                var evt = ParseTestStateUpdatedEvent(eventParams);
+                if (evt is not null)
+                    eventChannel.Writer.TryWrite(() => TestStateUpdated?.Invoke(evt));
+                break;
+            }
+            case "testRunOutput":
+            {
+                var evt = ParseTestRunOutputEvent(eventParams);
+                if (evt is not null)
+                    eventChannel.Writer.TryWrite(() => TestRunOutput?.Invoke(evt));
+                break;
+            }
+            case "testRunFinished":
+            {
+                var evt = ParseTestRunFinishedEvent(eventParams);
+                if (evt is not null)
+                    eventChannel.Writer.TryWrite(() => TestRunFinished?.Invoke(evt));
+                break;
+            }
+            case "debugTypesRegistered":
+            {
+                var debugTypes = ReadStringArray(eventParams, "debugTypes");
+                var evt = new ExtensionDebugTypesRegisteredEvent(debugTypes);
+                eventChannel.Writer.TryWrite(() => DebugTypesRegistered?.Invoke(evt));
+                break;
+            }
+            case "debugStartRequested":
+            {
+                var evt = ParseDebugStartRequestedEvent(eventParams);
+                if (evt is not null)
+                    eventChannel.Writer.TryWrite(() => DebugStartRequested?.Invoke(evt));
+                break;
+            }
+            case "debugStopRequested":
+            {
+                var sessionId = ReadOptionalString(eventParams, "sessionId");
+                var evt = new ExtensionDebugStopRequestedEvent(sessionId);
+                eventChannel.Writer.TryWrite(() => DebugStopRequested?.Invoke(evt));
+                break;
+            }
+            case "debugConsoleAppend":
+            {
+                var value = ReadOptionalString(eventParams, "value") ?? string.Empty;
+                var evt = new ExtensionDebugConsoleAppendEvent(value);
+                eventChannel.Writer.TryWrite(() => DebugConsoleAppended?.Invoke(evt));
+                break;
+            }
         }
     }
 
@@ -1613,7 +2181,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
         try
         {
-            var json = BuildWireJson(writer =>
+            await SendWireMessageAsync(writer =>
             {
                 writer.WriteStartObject();
                 writer.WriteString("kind", "callbackResponse");
@@ -1628,8 +2196,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                     writer.WriteNull("selectedHandle");
                 writer.WriteEndObject();
                 writer.WriteEndObject();
-            });
-            await SendRawWireJsonAsync(json, CancellationToken.None).ConfigureAwait(false);
+            }, CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {
@@ -2152,7 +2719,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
         try
         {
-            var json = BuildWireJson(writer =>
+            await SendWireMessageAsync(writer =>
             {
                 writer.WriteStartObject();
                 writer.WriteString("kind", "callbackResponse");
@@ -2164,8 +2731,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                 writeResult(writer);
                 writer.WriteEndObject();
                 writer.WriteEndObject();
-            });
-            await SendRawWireJsonAsync(json, CancellationToken.None).ConfigureAwait(false);
+            }, CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {
@@ -2180,7 +2746,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
         try
         {
-            var json = BuildWireJson(writer =>
+            await SendWireMessageAsync(writer =>
             {
                 writer.WriteStartObject();
                 writer.WriteString("kind", "callbackResponse");
@@ -2193,8 +2759,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                 WriteNullableString(writer, "message", message);
                 writer.WriteEndObject();
                 writer.WriteEndObject();
-            });
-            await SendRawWireJsonAsync(json, CancellationToken.None).ConfigureAwait(false);
+            }, CancellationToken.None).ConfigureAwait(false);
         }
         catch
         {
@@ -2244,9 +2809,9 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         var disconnectException = new ExtensionHostDisconnectedException(Generation, reason, exitCode, signal);
         foreach (var kv in pending)
         {
-            if (pending.TryRemove(kv.Key, out var tcs))
+            if (pending.TryRemove(kv.Key, out var call))
             {
-                tcs.TrySetException(disconnectException);
+                call.Completion.TrySetException(disconnectException);
             }
         }
 
@@ -2287,7 +2852,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             int count;
             while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
             {
-                lock (stderrLock) stderrBuffer.Append(buffer, 0, count);
+                lock (stderrLock) stderrBuffer.Append(buffer.AsSpan(0, count));
             }
         }
         catch
@@ -2492,6 +3057,27 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             writer.WriteBoolean(propertyName, value.Value);
         else
             writer.WriteNull(propertyName);
+    }
+
+    internal static void WriteLinesProperty(Utf8JsonWriter writer, string propertyName, ReadOnlySpan<char> text)
+    {
+        writer.WritePropertyName(propertyName);
+        writer.WriteStartArray();
+        while (true)
+        {
+            int nl = text.IndexOf('\n');
+            if (nl < 0)
+            {
+                writer.WriteStringValue(text);
+                break;
+            }
+            var line = text[..nl];
+            if (line.Length > 0 && line[^1] == '\r')
+                line = line[..^1];
+            writer.WriteStringValue(line);
+            text = text[(nl + 1)..];
+        }
+        writer.WriteEndArray();
     }
 
     private static void WriteStringArrayProperty(Utf8JsonWriter writer, string propertyName, IReadOnlyList<string>? values)
@@ -3268,6 +3854,668 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         var label = ReadOptionalString(payload, "label") ?? string.Empty;
         var content = ReadOptionalString(payload, "content");
         return new ExtensionOutputChannelUpdate(channelId, label, kind, content);
+    }
+
+    internal static ExtensionDiagnosticsBatch? ParseDiagnosticsBatch(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var owner = ReadOptionalString(payload, "owner");
+        if (string.IsNullOrEmpty(owner))
+            return null;
+
+        if (!payload.TryGetProperty("entries", out var entriesEl) || entriesEl.ValueKind != JsonValueKind.Array)
+            return new ExtensionDiagnosticsBatch(owner, []);
+
+        List<ExtensionDocumentDiagnostics> entries = [with(capacity: entriesEl.GetArrayLength())];
+        foreach (var entryEl in entriesEl.EnumerateArray())
+        {
+            if (entryEl.ValueKind != JsonValueKind.Object)
+                continue;
+
+            var uriStr = ReadOptionalString(entryEl, "uri");
+            if (string.IsNullOrEmpty(uriStr) || !Uri.TryCreate(uriStr, UriKind.Absolute, out var uri))
+                continue;
+
+            IReadOnlyList<ExtensionDiagnosticMarker> markers;
+            if (entryEl.TryGetProperty("markers", out var markersEl) && markersEl.ValueKind == JsonValueKind.Array && markersEl.GetArrayLength() > 0)
+            {
+                List<ExtensionDiagnosticMarker> markerList = [with(capacity: markersEl.GetArrayLength())];
+                foreach (var m in markersEl.EnumerateArray())
+                {
+                    if (m.ValueKind != JsonValueKind.Object)
+                        continue;
+
+                    int rawSeverity = ReadOptionalInt32(m, "severity") ?? (int)ExtensionDiagnosticSeverity.Error;
+                    var severity = rawSeverity switch
+                    {
+                        1 => ExtensionDiagnosticSeverity.Hint,
+                        2 => ExtensionDiagnosticSeverity.Info,
+                        4 => ExtensionDiagnosticSeverity.Warning,
+                        _ => ExtensionDiagnosticSeverity.Error,
+                    };
+                    string message = ReadOptionalString(m, "message") ?? string.Empty;
+                    int startLine = Math.Max(1, ReadOptionalInt32(m, "startLineNumber") ?? 1);
+                    int startCol = Math.Max(1, ReadOptionalInt32(m, "startColumn") ?? 1);
+                    int endLine = Math.Max(startLine, ReadOptionalInt32(m, "endLineNumber") ?? startLine);
+                    int endCol = Math.Max(1, ReadOptionalInt32(m, "endColumn") ?? startCol);
+                    string? code = ReadOptionalString(m, "code");
+                    string? source = ReadOptionalString(m, "source");
+                    string? codeTarget = ReadOptionalString(m, "codeTarget");
+                    markerList.Add(new ExtensionDiagnosticMarker(severity, message, startLine, startCol, endLine, endCol, code, source, codeTarget));
+                }
+                markers = markerList;
+            }
+            else
+            {
+                markers = [];
+            }
+
+            entries.Add(new ExtensionDocumentDiagnostics(uri, markers));
+        }
+
+        return new ExtensionDiagnosticsBatch(owner, entries);
+    }
+
+    internal static ExtensionLanguageFeatureRegistration? ParseLanguageFeatureRegistration(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var handle = ReadOptionalInt32(payload, "handle");
+        if (!handle.HasValue)
+            return null;
+
+        var kindStr = ReadOptionalString(payload, "kind");
+        var kind = kindStr switch
+        {
+            "hover" => ExtensionLanguageFeatureKind.Hover,
+            "documentFormatting" => ExtensionLanguageFeatureKind.DocumentFormatting,
+            "rangeFormatting" => ExtensionLanguageFeatureKind.RangeFormatting,
+            "codeActions" => ExtensionLanguageFeatureKind.CodeActions,
+            "completion" => ExtensionLanguageFeatureKind.Completion,
+            "definition" => ExtensionLanguageFeatureKind.Definition,
+            "codeLens" => ExtensionLanguageFeatureKind.CodeLens,
+            "inlayHints" => ExtensionLanguageFeatureKind.InlayHints,
+            _ => ExtensionLanguageFeatureKind.Other,
+        };
+
+        IReadOnlyList<ExtensionDocumentSelectorFilter> selectors;
+        if (payload.TryGetProperty("selectors", out var selEl) && selEl.ValueKind == JsonValueKind.Array && selEl.GetArrayLength() > 0)
+        {
+            List<ExtensionDocumentSelectorFilter> selList = [with(capacity: selEl.GetArrayLength())];
+            foreach (var item in selEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                    continue;
+                selList.Add(new ExtensionDocumentSelectorFilter(
+                    Language: ReadOptionalString(item, "language"),
+                    Scheme: ReadOptionalString(item, "scheme"),
+                    Pattern: ReadOptionalString(item, "pattern")));
+            }
+            selectors = selList;
+        }
+        else
+        {
+            selectors = [];
+        }
+
+        var triggerCharacters = ReadStringArray(payload, "triggerCharacters");
+        var displayName = ReadOptionalString(payload, "displayName");
+        bool supportsResolve = payload.TryGetProperty("supportsResolve", out var sr) && sr.ValueKind == JsonValueKind.True;
+
+        return new ExtensionLanguageFeatureRegistration(handle.Value, kind, selectors, triggerCharacters, displayName, supportsResolve);
+    }
+
+    internal static ExtensionHoverResult? ParseHoverResult(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty("hover", out var hoverEl)
+            || hoverEl.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var contents = ReadStringArray(hoverEl, "contents");
+        if (contents.Count == 0)
+            return null;
+
+        TextRange? range = hoverEl.TryGetProperty("range", out var rangeEl) && rangeEl.ValueKind == JsonValueKind.Object
+            ? ParseRange(rangeEl)
+            : null;
+
+        return new ExtensionHoverResult(contents, range);
+    }
+
+    internal static IReadOnlyList<ExtensionTextEdit> ParseTextEdits(JsonElement payload, string propertyName)
+    {
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty(propertyName, out var editsEl)
+            || editsEl.ValueKind != JsonValueKind.Array
+            || editsEl.GetArrayLength() == 0)
+        {
+            return [];
+        }
+
+        List<ExtensionTextEdit> list = [with(capacity: editsEl.GetArrayLength())];
+        foreach (var item in editsEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+
+            int startLine = ReadOptionalInt32(item, "startLineNumber") ?? 1;
+            int startCol = ReadOptionalInt32(item, "startColumn") ?? 1;
+            int endLine = ReadOptionalInt32(item, "endLineNumber") ?? startLine;
+            int endCol = ReadOptionalInt32(item, "endColumn") ?? startCol;
+            string text = ReadOptionalString(item, "text") ?? string.Empty;
+            Uri? uri = ReadOptionalString(item, "uri") is { Length: > 0 } uriStr && Uri.TryCreate(uriStr, UriKind.Absolute, out var parsed)
+                ? parsed
+                : null;
+            list.Add(new ExtensionTextEdit(startLine, startCol, endLine, endCol, text, uri));
+        }
+
+        return list;
+    }
+
+    internal static IReadOnlyList<ExtensionCodeActionItem> ParseCodeActions(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty("actions", out var actionsEl)
+            || actionsEl.ValueKind != JsonValueKind.Array
+            || actionsEl.GetArrayLength() == 0)
+        {
+            return [];
+        }
+
+        List<ExtensionCodeActionItem> list = [with(capacity: actionsEl.GetArrayLength())];
+        foreach (var item in actionsEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+
+            string title = ReadOptionalString(item, "title") ?? string.Empty;
+            string? kind = ReadOptionalString(item, "kind");
+            bool isPreferred = item.TryGetProperty("isPreferred", out var pref) && pref.ValueKind == JsonValueKind.True;
+            string? commandId = ReadOptionalString(item, "commandId");
+            string? commandTitle = ReadOptionalString(item, "commandTitle");
+            string? commandArgs = ReadOptionalString(item, "commandArgumentsJson");
+            string? disabledReason = ReadOptionalString(item, "disabledReason");
+            var edits = ParseTextEdits(item, "edits");
+            list.Add(new ExtensionCodeActionItem(
+                title,
+                kind,
+                isPreferred,
+                commandId,
+                commandTitle,
+                commandArgs,
+                edits.Count > 0 ? edits : null,
+                disabledReason));
+        }
+
+        return list;
+    }
+
+    internal static IReadOnlyList<ExtensionCompletionItem> ParseCompletionItems(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty("items", out var itemsEl)
+            || itemsEl.ValueKind != JsonValueKind.Array
+            || itemsEl.GetArrayLength() == 0)
+        {
+            return [];
+        }
+
+        List<ExtensionCompletionItem> list = [with(capacity: itemsEl.GetArrayLength())];
+        foreach (var item in itemsEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+
+            string label = ReadOptionalString(item, "label") ?? string.Empty;
+            int kind = ReadOptionalInt32(item, "kind") ?? 18;
+            string? detail = ReadOptionalString(item, "detail");
+            string? doc = ReadOptionalString(item, "documentation");
+            string? insertText = ReadOptionalString(item, "insertText");
+            string? filterText = ReadOptionalString(item, "filterText");
+            string? sortText = ReadOptionalString(item, "sortText");
+            bool preselect = item.TryGetProperty("preselect", out var pre) && pre.ValueKind == JsonValueKind.True;
+            list.Add(new ExtensionCompletionItem(label, kind, detail, doc, insertText, filterText, sortText, preselect));
+        }
+
+        return list;
+    }
+
+    internal static IReadOnlyList<ExtensionLocationItem> ParseLocations(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty("locations", out var locsEl)
+            || locsEl.ValueKind != JsonValueKind.Array
+            || locsEl.GetArrayLength() == 0)
+        {
+            return [];
+        }
+
+        List<ExtensionLocationItem> list = [with(capacity: locsEl.GetArrayLength())];
+        foreach (var item in locsEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+
+            var uriStr = ReadOptionalString(item, "uri");
+            if (string.IsNullOrEmpty(uriStr) || !Uri.TryCreate(uriStr, UriKind.Absolute, out var uri))
+                continue;
+
+            int startLine = ReadOptionalInt32(item, "startLineNumber") ?? 1;
+            int startCol = ReadOptionalInt32(item, "startColumn") ?? 1;
+            int endLine = ReadOptionalInt32(item, "endLineNumber") ?? startLine;
+            int endCol = ReadOptionalInt32(item, "endColumn") ?? startCol;
+            list.Add(new ExtensionLocationItem(uri, startLine, startCol, endLine, endCol));
+        }
+
+        return list;
+    }
+
+    internal static IReadOnlyList<ExtensionCodeLensItem> ParseCodeLenses(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty("lenses", out var lensesEl)
+            || lensesEl.ValueKind != JsonValueKind.Array
+            || lensesEl.GetArrayLength() == 0)
+        {
+            return [];
+        }
+
+        List<ExtensionCodeLensItem> list = [with(capacity: lensesEl.GetArrayLength())];
+        foreach (var item in lensesEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+
+            int startLine = ReadOptionalInt32(item, "startLineNumber") ?? 1;
+            int startCol = ReadOptionalInt32(item, "startColumn") ?? 1;
+            int endLine = ReadOptionalInt32(item, "endLineNumber") ?? startLine;
+            int endCol = ReadOptionalInt32(item, "endColumn") ?? startCol;
+            string? commandId = ReadOptionalString(item, "commandId");
+            string? commandTitle = ReadOptionalString(item, "commandTitle");
+            string? commandArgs = ReadOptionalString(item, "commandArgumentsJson");
+            list.Add(new ExtensionCodeLensItem(startLine, startCol, endLine, endCol, commandId, commandTitle, commandArgs));
+        }
+
+        return list;
+    }
+
+    internal static IReadOnlyList<ExtensionInlayHintItem> ParseInlayHints(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty("hints", out var hintsEl)
+            || hintsEl.ValueKind != JsonValueKind.Array
+            || hintsEl.GetArrayLength() == 0)
+        {
+            return [];
+        }
+
+        List<ExtensionInlayHintItem> list = [with(capacity: hintsEl.GetArrayLength())];
+        foreach (var item in hintsEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+
+            int line = ReadOptionalInt32(item, "lineNumber") ?? 1;
+            int col = ReadOptionalInt32(item, "column") ?? 1;
+            string label = ReadOptionalString(item, "label") ?? string.Empty;
+            int rawKind = ReadOptionalInt32(item, "kind") ?? 0;
+            var kind = rawKind switch
+            {
+                1 => ExtensionInlayHintKind.Type,
+                2 => ExtensionInlayHintKind.Parameter,
+                _ => ExtensionInlayHintKind.Other,
+            };
+            string? tooltip = ReadOptionalString(item, "tooltip");
+            bool padLeft = item.TryGetProperty("paddingLeft", out var pl) && pl.ValueKind == JsonValueKind.True;
+            bool padRight = item.TryGetProperty("paddingRight", out var pr) && pr.ValueKind == JsonValueKind.True;
+            list.Add(new ExtensionInlayHintItem(line, col, label, kind, tooltip, padLeft, padRight));
+        }
+
+        return list;
+    }
+
+    internal static ExtensionDecorationAttachment? ParseDecorationAttachment(JsonElement parent, string propertyName)
+    {
+        if (parent.ValueKind != JsonValueKind.Object
+            || !parent.TryGetProperty(propertyName, out var el)
+            || el.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var contentText = ReadOptionalString(el, "contentText");
+        var color = ReadOptionalString(el, "color");
+        var bg = ReadOptionalString(el, "backgroundColor");
+        var margin = ReadOptionalString(el, "margin");
+        if (contentText is null && color is null && bg is null && margin is null)
+            return null;
+
+        return new ExtensionDecorationAttachment(contentText, color, bg, margin);
+    }
+
+    internal static ExtensionDecorationTypeOptions? ParseDecorationTypeOptions(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var key = ReadOptionalString(payload, "key");
+        if (string.IsNullOrEmpty(key))
+            return null;
+
+        var color = ReadOptionalString(payload, "color");
+        var bg = ReadOptionalString(payload, "backgroundColor");
+        bool isWholeLine = payload.TryGetProperty("isWholeLine", out var wl) && wl.ValueKind == JsonValueKind.True;
+        var before = ParseDecorationAttachment(payload, "before");
+        var after = ParseDecorationAttachment(payload, "after");
+        var border = ReadOptionalString(payload, "border");
+        var overviewRulerColor = ReadOptionalString(payload, "overviewRulerColor");
+
+        return new ExtensionDecorationTypeOptions(key, color, bg, isWholeLine, before, after, border, overviewRulerColor);
+    }
+
+    internal static ExtensionEditorDecorationsEvent? ParseEditorDecorationsEvent(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var editorId = ReadOptionalString(payload, "editorId") ?? string.Empty;
+        var docUriStr = ReadOptionalString(payload, "documentUri");
+        var decorationKey = ReadOptionalString(payload, "decorationKey");
+        if (string.IsNullOrEmpty(docUriStr)
+            || string.IsNullOrEmpty(decorationKey)
+            || !Uri.TryCreate(docUriStr, UriKind.Absolute, out var docUri))
+        {
+            return null;
+        }
+
+        IReadOnlyList<ExtensionDecorationRange> ranges;
+        if (payload.TryGetProperty("ranges", out var rangesEl) && rangesEl.ValueKind == JsonValueKind.Array && rangesEl.GetArrayLength() > 0)
+        {
+            List<ExtensionDecorationRange> rangeList = [with(capacity: rangesEl.GetArrayLength())];
+            foreach (var r in rangesEl.EnumerateArray())
+            {
+                if (r.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                int startLine = ReadOptionalInt32(r, "startLineNumber") ?? 1;
+                int startCol = ReadOptionalInt32(r, "startColumn") ?? 1;
+                int endLine = ReadOptionalInt32(r, "endLineNumber") ?? startLine;
+                int endCol = ReadOptionalInt32(r, "endColumn") ?? startCol;
+                string? hoverMessage = ReadOptionalString(r, "hoverMessage");
+                var before = ParseDecorationAttachment(r, "before");
+                var after = ParseDecorationAttachment(r, "after");
+                rangeList.Add(new ExtensionDecorationRange(startLine, startCol, endLine, endCol, hoverMessage, before, after));
+            }
+            ranges = rangeList;
+        }
+        else
+        {
+            ranges = [];
+        }
+
+        return new ExtensionEditorDecorationsEvent(editorId, docUri, decorationKey, ranges);
+    }
+
+    internal static ExtensionTerminalCreatedEvent? ParseTerminalCreatedEvent(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var id = ReadOptionalString(payload, "id");
+        if (string.IsNullOrEmpty(id))
+            return null;
+
+        var name = ReadOptionalString(payload, "name") ?? string.Empty;
+        var cwd = ReadOptionalString(payload, "cwd");
+        var shellPath = ReadOptionalString(payload, "shellPath");
+
+        IReadOnlyList<string>? shellArgs = null;
+        if (payload.TryGetProperty("shellArgs", out var argsEl) && argsEl.ValueKind == JsonValueKind.Array)
+        {
+            List<string> argsList = [with(capacity: argsEl.GetArrayLength())];
+            foreach (var item in argsEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
+                    argsList.Add(s);
+            }
+            shellArgs = argsList;
+        }
+
+        IReadOnlyDictionary<string, string?>? env = null;
+        if (payload.TryGetProperty("env", out var envEl) && envEl.ValueKind == JsonValueKind.Object)
+        {
+            Dictionary<string, string?> envMap = [with(StringComparer.Ordinal)];
+            foreach (var prop in envEl.EnumerateObject())
+            {
+                envMap[prop.Name] = prop.Value.ValueKind == JsonValueKind.String ? prop.Value.GetString() : null;
+            }
+            env = envMap;
+        }
+
+        return new ExtensionTerminalCreatedEvent(id, name, cwd, shellPath, shellArgs, env);
+    }
+
+    internal static ExtensionTerminalSendTextEvent? ParseTerminalSendTextEvent(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var id = ReadOptionalString(payload, "id");
+        if (string.IsNullOrEmpty(id))
+            return null;
+
+        var text = ReadOptionalString(payload, "text") ?? string.Empty;
+        bool addNewLine = !payload.TryGetProperty("addNewLine", out var nl) || nl.ValueKind != JsonValueKind.False;
+        return new ExtensionTerminalSendTextEvent(id, text, addNewLine);
+    }
+
+    internal static ExtensionTerminalShowEvent? ParseTerminalShowEvent(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var id = ReadOptionalString(payload, "id");
+        if (string.IsNullOrEmpty(id))
+            return null;
+
+        bool preserveFocus = payload.TryGetProperty("preserveFocus", out var pf) && pf.ValueKind == JsonValueKind.True;
+        return new ExtensionTerminalShowEvent(id, preserveFocus);
+    }
+
+    internal static ExtensionTestControllerRegistration? ParseTestControllerRegistration(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var controllerId = ReadOptionalString(payload, "controllerId");
+        if (string.IsNullOrEmpty(controllerId))
+            return null;
+
+        var label = ReadOptionalString(payload, "label") ?? controllerId;
+        bool canRefresh = payload.TryGetProperty("canRefresh", out var cr) && cr.ValueKind == JsonValueKind.True;
+        return new ExtensionTestControllerRegistration(controllerId, label, canRefresh);
+    }
+
+    internal static ExtensionTestRunProfile? ParseTestRunProfile(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var controllerId = ReadOptionalString(payload, "controllerId");
+        var profileId = ReadOptionalInt32(payload, "profileId");
+        if (string.IsNullOrEmpty(controllerId) || !profileId.HasValue)
+            return null;
+
+        var label = ReadOptionalString(payload, "label") ?? string.Empty;
+        int rawKind = ReadOptionalInt32(payload, "kind") ?? (int)ExtensionTestRunProfileKind.Run;
+        var kind = rawKind switch
+        {
+            2 => ExtensionTestRunProfileKind.Debug,
+            3 => ExtensionTestRunProfileKind.Coverage,
+            _ => ExtensionTestRunProfileKind.Run,
+        };
+        bool isDefault = payload.TryGetProperty("isDefault", out var def) && def.ValueKind == JsonValueKind.True;
+        var tag = ReadOptionalString(payload, "tag");
+        bool supportsContinuous = payload.TryGetProperty("supportsContinuousRun", out var cont) && cont.ValueKind == JsonValueKind.True;
+
+        return new ExtensionTestRunProfile(controllerId, profileId.Value, label, kind, isDefault, tag, supportsContinuous);
+    }
+
+    internal static ExtensionTestItemsChangedEvent? ParseTestItemsChangedEvent(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var controllerId = ReadOptionalString(payload, "controllerId");
+        if (string.IsNullOrEmpty(controllerId))
+            return null;
+
+        IReadOnlyList<ExtensionTestItemData> addedOrUpdated;
+        if (payload.TryGetProperty("addedOrUpdated", out var itemsEl)
+            && itemsEl.ValueKind == JsonValueKind.Array
+            && itemsEl.GetArrayLength() > 0)
+        {
+            List<ExtensionTestItemData> list = [with(capacity: itemsEl.GetArrayLength())];
+            foreach (var item in itemsEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object)
+                    continue;
+                var id = ReadOptionalString(item, "id");
+                if (string.IsNullOrEmpty(id))
+                    continue;
+                var localId = ReadOptionalString(item, "localId") ?? id;
+                var label = ReadOptionalString(item, "label") ?? localId;
+                var parentId = ReadOptionalString(item, "parentId");
+                Uri? uri = ReadOptionalString(item, "uri") is { Length: > 0 } uriStr && Uri.TryCreate(uriStr, UriKind.Absolute, out var parsed)
+                    ? parsed
+                    : null;
+                TextRange? range = item.TryGetProperty("range", out var rangeEl) && rangeEl.ValueKind == JsonValueKind.Object
+                    ? ParseRange(rangeEl)
+                    : null;
+                var description = ReadOptionalString(item, "description");
+                bool busy = item.TryGetProperty("busy", out var b) && b.ValueKind == JsonValueKind.True;
+                var error = ReadOptionalString(item, "error");
+                var sortText = ReadOptionalString(item, "sortText");
+                var tags = ReadStringArray(item, "tags");
+                list.Add(new ExtensionTestItemData(
+                    id,
+                    controllerId,
+                    localId,
+                    label,
+                    parentId,
+                    uri,
+                    range,
+                    description,
+                    busy,
+                    error,
+                    sortText,
+                    tags.Count > 0 ? tags : null));
+            }
+            addedOrUpdated = list;
+        }
+        else
+        {
+            addedOrUpdated = [];
+        }
+
+        var removedIds = ReadStringArray(payload, "removedIds");
+        return new ExtensionTestItemsChangedEvent(controllerId, addedOrUpdated, removedIds);
+    }
+
+    internal static ExtensionTestRunStartedEvent? ParseTestRunStartedEvent(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var runId = ReadOptionalString(payload, "runId");
+        var controllerId = ReadOptionalString(payload, "controllerId");
+        if (string.IsNullOrEmpty(runId) || string.IsNullOrEmpty(controllerId))
+            return null;
+
+        var profileId = ReadOptionalInt32(payload, "profileId");
+        var includeIds = ReadStringArray(payload, "includeIds");
+        var excludeIds = ReadStringArray(payload, "excludeIds");
+        return new ExtensionTestRunStartedEvent(runId, controllerId, profileId, includeIds, excludeIds);
+    }
+
+    internal static ExtensionTestStateUpdatedEvent? ParseTestStateUpdatedEvent(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var runId = ReadOptionalString(payload, "runId") ?? string.Empty;
+        var taskId = ReadOptionalString(payload, "taskId") ?? string.Empty;
+        var testId = ReadOptionalString(payload, "testId");
+        if (string.IsNullOrEmpty(testId))
+            return null;
+
+        int rawState = ReadOptionalInt32(payload, "state") ?? 0;
+        var state = rawState is >= 0 and <= 6
+            ? (ExtensionTestResultState)rawState
+            : ExtensionTestResultState.Unset;
+        var duration = ReadOptionalDouble(payload, "duration");
+        var message = ReadOptionalString(payload, "message");
+        return new ExtensionTestStateUpdatedEvent(runId, taskId, testId, state, duration, message);
+    }
+
+    internal static ExtensionTestRunOutputEvent? ParseTestRunOutputEvent(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var runId = ReadOptionalString(payload, "runId") ?? string.Empty;
+        var taskId = ReadOptionalString(payload, "taskId") ?? string.Empty;
+        var output = ReadOptionalString(payload, "output") ?? string.Empty;
+        var testId = ReadOptionalString(payload, "testId");
+        Uri? locationUri = ReadOptionalString(payload, "locationUri") is { Length: > 0 } uriStr && Uri.TryCreate(uriStr, UriKind.Absolute, out var parsed)
+            ? parsed
+            : null;
+        TextRange? locationRange = payload.TryGetProperty("locationRange", out var rangeEl) && rangeEl.ValueKind == JsonValueKind.Object
+            ? ParseRange(rangeEl)
+            : null;
+        return new ExtensionTestRunOutputEvent(runId, taskId, output, testId, locationUri, locationRange);
+    }
+
+    internal static ExtensionTestRunFinishedEvent? ParseTestRunFinishedEvent(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var runId = ReadOptionalString(payload, "runId");
+        if (string.IsNullOrEmpty(runId))
+            return null;
+
+        var controllerId = ReadOptionalString(payload, "controllerId");
+        var errors = ReadStringArray(payload, "errors");
+        return new ExtensionTestRunFinishedEvent(runId, controllerId, errors.Count > 0 ? errors : null);
+    }
+
+    internal static ExtensionTestRunResult ParseTestRunResult(JsonElement payload, string fallbackControllerId, int fallbackProfileId)
+    {
+        var runId = ReadOptionalString(payload, "runId") ?? string.Empty;
+        var controllerId = ReadOptionalString(payload, "controllerId") ?? fallbackControllerId;
+        var profileId = ReadOptionalInt32(payload, "profileId") ?? fallbackProfileId;
+        var errors = ReadStringArray(payload, "errors");
+        return new ExtensionTestRunResult(runId, controllerId, profileId, errors);
+    }
+
+    internal static ExtensionDebugStartRequestedEvent? ParseDebugStartRequestedEvent(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        Uri? folderUri = ReadOptionalString(payload, "folderUri") is { Length: > 0 } uriStr && Uri.TryCreate(uriStr, UriKind.Absolute, out var parsed)
+            ? parsed
+            : null;
+        var name = ReadOptionalString(payload, "name");
+        var configJson = ReadOptionalString(payload, "configJson");
+        return new ExtensionDebugStartRequestedEvent(folderUri, name, configJson);
     }
 
     private static IReadOnlyList<string> ReadStringArray(JsonElement obj, string propertyName)

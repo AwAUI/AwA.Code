@@ -57,6 +57,8 @@ public sealed class DraftBackupScheduler : IAsyncDisposable, IDisposable
         public long LastCommittedRevision;
         public bool HasPendingRemoval;
         public long? PendingRemovalMaxRevision;
+        public bool SettledByRemoval;
+        public bool Removed;
     }
 
     private readonly IDraftBackupWriter writer;
@@ -104,6 +106,15 @@ public sealed class DraftBackupScheduler : IAsyncDisposable, IDisposable
 
     private DraftBackupErrorEvent? lastError;
 
+    internal int ActiveSlotCount
+    {
+        get
+        {
+            lock (sync)
+                return slots.Count;
+        }
+    }
+
     /// <summary>
     /// Schedules a dirty draft for debounced backup. Coalesces rapid edits into at most one pending entry
     /// per document, enforces the 5s max-wait cap, and ignores stale out-of-order revisions.
@@ -127,6 +138,7 @@ public sealed class DraftBackupScheduler : IAsyncDisposable, IDisposable
 
             var now = timeProvider.GetUtcNow();
             slot.HighestScheduledRevision = Math.Max(slot.HighestScheduledRevision, draft.Revision);
+            slot.SettledByRemoval = false;
 
             // If a prior save-removal was queued for an older revision, cancel it because newer dirty edits arrived.
             if (slot.HasPendingRemoval &&
@@ -316,7 +328,6 @@ public sealed class DraftBackupScheduler : IAsyncDisposable, IDisposable
         if (!slots.TryGetValue(documentId, out var slot))
         {
             slot = new DocumentSlot(documentId);
-            slot.Timer = timeProvider.CreateTimer(OnTimerFired, slot, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             slots[documentId] = slot;
         }
         return slot;
@@ -329,7 +340,7 @@ public sealed class DraftBackupScheduler : IAsyncDisposable, IDisposable
 
         lock (sync)
         {
-            if (disposed)
+            if (disposed || slot.Removed)
                 return;
 
             if (slot.PendingDraft is null && !slot.HasPendingRemoval)
@@ -354,6 +365,8 @@ public sealed class DraftBackupScheduler : IAsyncDisposable, IDisposable
             DraftBackupInput? draftToWrite = null;
             bool doRemove = false;
             long? removeMaxRev = null;
+            ITimer? settledTimerToDispose = null;
+            bool exitLoop = false;
 
             lock (sync)
             {
@@ -401,8 +414,25 @@ public sealed class DraftBackupScheduler : IAsyncDisposable, IDisposable
                 {
                     slot.IsWriting = false;
                     slot.ActiveLoopTask = null;
-                    return;
+                    exitLoop = true;
+
+                    if (slot.SettledByRemoval &&
+                        slots.TryGetValue(slot.DocumentId, out var current) &&
+                        ReferenceEquals(current, slot))
+                    {
+                        slots.Remove(slot.DocumentId);
+                        slot.Removed = true;
+                        settledTimerToDispose = slot.Timer;
+                        slot.Timer = null;
+                    }
                 }
+            }
+
+            if (exitLoop)
+            {
+                if (settledTimerToDispose is not null)
+                    DisposeTimerAfterLock(settledTimerToDispose);
+                return;
             }
 
             if (doRemove)
@@ -419,16 +449,19 @@ public sealed class DraftBackupScheduler : IAsyncDisposable, IDisposable
                     {
                         RecordError(slot.DocumentId, removeMaxRev, result.ErrorMessage ?? "Failed to remove draft backup.", null);
                     }
-                    else if (!removeMaxRev.HasValue)
+                    else
                     {
-                        // Explicit discard resets revision floor so future edits to the same doc can be backed up.
                         lock (sync)
                         {
-                            if (slot.PendingDraft is null)
+                            if (!removeMaxRev.HasValue && slot.PendingDraft is null)
                             {
+                                // Explicit discard resets revision floor so future edits to the same doc can be backed up.
                                 slot.LastCommittedRevision = 0;
                                 slot.HighestScheduledRevision = 0;
                             }
+
+                            if (slot.PendingDraft is null && !slot.HasPendingRemoval)
+                                slot.SettledByRemoval = true;
                         }
                     }
                 }
@@ -480,14 +513,28 @@ public sealed class DraftBackupScheduler : IAsyncDisposable, IDisposable
         BackupFailed?.Invoke(evt);
     }
 
-    private static void ArmTimerLocked(DocumentSlot slot, TimeSpan dueTime)
+    private void ArmTimerLocked(DocumentSlot slot, TimeSpan dueTime)
     {
-        slot.Timer?.Change(dueTime, Timeout.InfiniteTimeSpan);
+        if (slot.Timer is null)
+            slot.Timer = timeProvider.CreateTimer(OnTimerFired, slot, dueTime, Timeout.InfiniteTimeSpan);
+        else
+            slot.Timer.Change(dueTime, Timeout.InfiniteTimeSpan);
     }
 
     private static void StopTimerLocked(DocumentSlot slot)
     {
         slot.Timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+    }
+
+    private static void DisposeTimerAfterLock(ITimer timer)
+    {
+        try
+        {
+            timer.Dispose();
+        }
+        catch
+        {
+        }
     }
 
     public void Dispose()

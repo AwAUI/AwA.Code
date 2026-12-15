@@ -288,9 +288,13 @@ public sealed class WindowsConPtyTerminalSession : ITerminalSession
             }
 
             var localDispatcher = Task.Run(() => RunOutputDispatcherAsync(outChannel));
-            var localReader = Task.Run(() => RunReadLoopAsync(outFs, outChannel));
+            var localReader = Task.Factory.StartNew(
+                () => RunReadLoop(outFs, outChannel),
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
             var localWriter = Task.Run(() => RunWriteLoopAsync(inFs, inChannel, cts.Token));
-            var localMonitor = Task.Run(() => RunMonitorAsync(processHandle, childPid, outChannel, localReader, localDispatcher));
+            var localMonitor = RunMonitorAsync(processHandle, childPid, outChannel, localReader, localDispatcher);
 
             lock (stateLock)
             {
@@ -512,7 +516,7 @@ public sealed class WindowsConPtyTerminalSession : ITerminalSession
         }
     }
 
-    private async Task RunReadLoopAsync(FileStream outFs, Channel<ReadOnlyMemory<byte>> outChannel)
+    private void RunReadLoop(FileStream outFs, Channel<ReadOnlyMemory<byte>> outChannel)
     {
         var buffer = new byte[ReadBufferSize];
         try
@@ -526,13 +530,16 @@ public sealed class WindowsConPtyTerminalSession : ITerminalSession
                 var chunk = new byte[read];
                 Buffer.BlockCopy(buffer, 0, chunk, 0, read);
                 if (!outChannel.Writer.TryWrite(chunk))
-                    await outChannel.Writer.WriteAsync(chunk, CancellationToken.None).ConfigureAwait(false);
+                    outChannel.Writer.WriteAsync(chunk, CancellationToken.None).AsTask().GetAwaiter().GetResult();
             }
         }
         catch (IOException)
         {
         }
         catch (ObjectDisposedException)
+        {
+        }
+        catch (ChannelClosedException)
         {
         }
         catch (Exception ex)
@@ -607,7 +614,7 @@ public sealed class WindowsConPtyTerminalSession : ITerminalSession
         {
             if (hProc != IntPtr.Zero)
             {
-                _ = WaitForSingleObject(hProc, InfiniteWait);
+                await WaitForProcessExitAsync(hProc).ConfigureAwait(false);
                 if (GetExitCodeProcess(hProc, out uint code))
                     resolvedExitCode = unchecked((int)code);
             }
@@ -654,6 +661,51 @@ public sealed class WindowsConPtyTerminalSession : ITerminalSession
         }
 
         _ = childPid;
+    }
+
+    private static async Task WaitForProcessExitAsync(IntPtr hProc)
+    {
+        using var safeWaitHandle = new SafeWaitHandle(hProc, ownsHandle: false);
+        if (!safeWaitHandle.IsInvalid && !safeWaitHandle.IsClosed)
+        {
+            using var waitHandle = new ProcessWaitHandle(safeWaitHandle);
+            var exitTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            RegisteredWaitHandle? registered = null;
+            try
+            {
+                registered = ThreadPool.RegisterWaitForSingleObject(
+                    waitHandle,
+                    static (state, _) => ((TaskCompletionSource<bool>)state!).TrySetResult(true),
+                    exitTcs,
+                    Timeout.Infinite,
+                    executeOnlyOnce: true);
+
+                await exitTcs.Task.ConfigureAwait(false);
+                return;
+            }
+            catch
+            {
+                // Fall back to a dedicated LongRunning thread if wait registration fails.
+            }
+            finally
+            {
+                registered?.Unregister(null);
+            }
+        }
+
+        await Task.Factory.StartNew(
+            () => _ = WaitForSingleObject(hProc, InfiniteWait),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default).ConfigureAwait(false);
+    }
+
+    private sealed class ProcessWaitHandle : WaitHandle
+    {
+        public ProcessWaitHandle(SafeWaitHandle safeWaitHandle)
+        {
+            SafeWaitHandle = safeWaitHandle;
+        }
     }
 
     private static void TryTerminateProcessTree(int? pid, IntPtr hProcess)

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
@@ -25,7 +26,10 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
     private readonly string profileRoot;
     private readonly TimeProvider timeProvider;
     private readonly WorkspaceRecoveryStoreOptions options;
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> workspaceLocks = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, WorkspaceState> workspaceStates = new(StringComparer.Ordinal);
+    private long cachedManifestHitCount;
+
+    internal long CachedManifestHitCount => Interlocked.Read(ref cachedManifestHitCount);
 
     public WorkspaceRecoveryStore(
         string profileDirectory,
@@ -68,11 +72,13 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentException.ThrowIfNullOrWhiteSpace(snapshot.WorkspaceId);
 
-        var gate = GetWorkspaceGate(snapshot.WorkspaceId);
+        var state = GetWorkspaceState(snapshot.WorkspaceId);
+        var gate = state.Gate;
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             return await CommitGenerationLockedAsync(
+                state,
                 snapshot.WorkspaceId,
                 snapshot.WorkspaceRoot,
                 snapshot.LayoutTreeJson,
@@ -96,16 +102,18 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceId);
 
-        var gate = GetWorkspaceGate(workspaceId);
+        var state = GetWorkspaceState(workspaceId);
+        var gate = state.Gate;
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var workspaceDir = GetWorkspaceDirectory(workspaceId);
-            var existing = await TryLoadLatestValidManifestLockedAsync(workspaceDir, workspaceId, cancellationToken)
+            var existing = await TryLoadLatestValidManifestLockedAsync(state, workspaceDir, workspaceId, cancellationToken)
                 .ConfigureAwait(false);
             var preservedDrafts = existing?.Drafts ?? [];
 
             return await CommitGenerationLockedAsync(
+                state,
                 workspaceId,
                 string.IsNullOrWhiteSpace(workspaceRoot) ? (existing?.WorkspaceRoot ?? string.Empty) : workspaceRoot,
                 layoutTreeJson,
@@ -130,12 +138,13 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
         ArgumentNullException.ThrowIfNull(draft);
         ArgumentException.ThrowIfNullOrWhiteSpace(draft.DocumentId);
 
-        var gate = GetWorkspaceGate(workspaceId);
+        var state = GetWorkspaceState(workspaceId);
+        var gate = state.Gate;
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var workspaceDir = GetWorkspaceDirectory(workspaceId);
-            var existing = await TryLoadLatestValidManifestLockedAsync(workspaceDir, workspaceId, cancellationToken)
+            var existing = await TryLoadLatestValidManifestLockedAsync(state, workspaceDir, workspaceId, cancellationToken)
                 .ConfigureAwait(false);
 
             var preserved = new List<DraftBackupRecord>();
@@ -160,6 +169,7 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
             }
 
             return await CommitGenerationLockedAsync(
+                state,
                 workspaceId,
                 string.IsNullOrWhiteSpace(workspaceRoot) ? (existing?.WorkspaceRoot ?? string.Empty) : workspaceRoot,
                 existing?.LayoutTreeJson,
@@ -183,12 +193,13 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceId);
         ArgumentException.ThrowIfNullOrWhiteSpace(documentId);
 
-        var gate = GetWorkspaceGate(workspaceId);
+        var state = GetWorkspaceState(workspaceId);
+        var gate = state.Gate;
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var workspaceDir = GetWorkspaceDirectory(workspaceId);
-            var existing = await TryLoadLatestValidManifestLockedAsync(workspaceDir, workspaceId, cancellationToken)
+            var existing = await TryLoadLatestValidManifestLockedAsync(state, workspaceDir, workspaceId, cancellationToken)
                 .ConfigureAwait(false);
             if (existing is null)
             {
@@ -219,12 +230,13 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
 
             if (!found)
             {
-                int gcCount = await CollectUnreferencedChunksLockedAsync(workspaceDir, workspaceId, cancellationToken)
+                int gcCount = await CollectUnreferencedChunksLockedAsync(state, workspaceDir, workspaceId, cancellationToken)
                     .ConfigureAwait(false);
                 return new RecoveryCommitResult(true, existing, gcCount);
             }
 
             return await CommitGenerationLockedAsync(
+                state,
                 workspaceId,
                 existing.WorkspaceRoot,
                 existing.LayoutTreeJson,
@@ -242,14 +254,15 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
     public async Task<int> CollectGarbageAsync(string workspaceId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceId);
-        var gate = GetWorkspaceGate(workspaceId);
+        var state = GetWorkspaceState(workspaceId);
+        var gate = state.Gate;
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var workspaceDir = GetWorkspaceDirectory(workspaceId);
             if (!Directory.Exists(workspaceDir))
                 return 0;
-            return await CollectUnreferencedChunksLockedAsync(workspaceDir, workspaceId, cancellationToken)
+            return await CollectUnreferencedChunksLockedAsync(state, workspaceDir, workspaceId, cancellationToken)
                 .ConfigureAwait(false);
         }
         finally
@@ -412,6 +425,7 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
     }
 
     private async Task<RecoveryCommitResult> CommitGenerationLockedAsync(
+        WorkspaceState state,
         string workspaceId,
         string workspaceRoot,
         string? layoutTreeJson,
@@ -428,21 +442,10 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
         var manifestPath = Path.Combine(workspaceDir, ManifestFileName);
         var prevManifestPath = Path.Combine(workspaceDir, PreviousManifestFileName);
 
-        WorkspaceRecoveryManifest? currentManifest = null;
-        if (File.Exists(manifestPath))
-        {
-            var (parsed, _) = await TryReadManifestFileAsync(manifestPath, workspaceId, cancellationToken)
-                .ConfigureAwait(false);
-            currentManifest = parsed;
-        }
-
-        WorkspaceRecoveryManifest? prevManifest = null;
-        if (File.Exists(prevManifestPath))
-        {
-            var (parsed, _) = await TryReadManifestFileAsync(prevManifestPath, workspaceId, cancellationToken)
-                .ConfigureAwait(false);
-            prevManifest = parsed;
-        }
+        var currentManifest = await TryReadManifestCachedLockedAsync(state, isPrimary: true, manifestPath, workspaceId, cancellationToken)
+            .ConfigureAwait(false);
+        var prevManifest = await TryReadManifestCachedLockedAsync(state, isPrimary: false, prevManifestPath, workspaceId, cancellationToken)
+            .ConfigureAwait(false);
 
         long baseGeneration = Math.Max(currentManifest?.Generation ?? 0, prevManifest?.Generation ?? 0);
         long nextGeneration = baseGeneration + 1;
@@ -485,7 +488,7 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
             if (currentBytes + newBytesNeeded > options.MaxStorageBytes.Value)
             {
                 // First reclaim ONLY unreferenced chunks; never delete chunks referenced by current/prev manifests!
-                preGcCleaned = await CollectUnreferencedChunksLockedAsync(workspaceDir, workspaceId, cancellationToken)
+                preGcCleaned = await CollectUnreferencedChunksLockedAsync(state, workspaceDir, workspaceId, cancellationToken)
                     .ConfigureAwait(false);
                 currentBytes = ComputeDirectoryBytes(chunksDir);
 
@@ -561,6 +564,7 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
             await WriteTempFileDurableAsync(tempManifestPath, manifestBytes, cancellationToken).ConfigureAwait(false);
 
             // Step 3: Preserve the current valid manifest as manifest.prev.json BEFORE replacing manifest.json.
+            bool updatedPrev = false;
             if (currentManifest is not null && File.Exists(manifestPath))
             {
                 options.OnBeforeWriteStage?.Invoke(RecoveryWriteStage.BeforePrevManifestUpdate);
@@ -570,6 +574,7 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
                     var currentBytes = await File.ReadAllBytesAsync(manifestPath, cancellationToken).ConfigureAwait(false);
                     await WriteTempFileDurableAsync(prevTempPath, currentBytes, cancellationToken).ConfigureAwait(false);
                     File.Move(prevTempPath, prevManifestPath, overwrite: true);
+                    updatedPrev = true;
                 }
                 catch
                 {
@@ -581,6 +586,10 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
             // Step 4: Atomically publish the new generation manifest.
             options.OnBeforeWriteStage?.Invoke(RecoveryWriteStage.BeforeManifestPublish);
             File.Move(tempManifestPath, manifestPath, overwrite: true);
+
+            if (updatedPrev && currentManifest is not null)
+                UpdateManifestCacheLocked(state, isPrimary: false, prevManifestPath, currentManifest);
+            UpdateManifestCacheLocked(state, isPrimary: true, manifestPath, nextManifest);
         }
         catch
         {
@@ -590,7 +599,7 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
 
         // Step 5: Safe GC ONLY AFTER publishing the new generation succeeds!
         options.OnBeforeWriteStage?.Invoke(RecoveryWriteStage.BeforeGarbageCollect);
-        int gcCleaned = await CollectUnreferencedChunksLockedAsync(workspaceDir, workspaceId, cancellationToken)
+        int gcCleaned = await CollectUnreferencedChunksLockedAsync(state, workspaceDir, workspaceId, cancellationToken)
             .ConfigureAwait(false);
 
         return new RecoveryCommitResult(
@@ -745,32 +754,101 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
     }
 
     private async Task<WorkspaceRecoveryManifest?> TryLoadLatestValidManifestLockedAsync(
+        WorkspaceState state,
         string workspaceDir,
         string workspaceId,
         CancellationToken cancellationToken)
     {
         var manifestPath = Path.Combine(workspaceDir, ManifestFileName);
-        if (File.Exists(manifestPath))
-        {
-            var (parsed, _) = await TryReadManifestFileAsync(manifestPath, workspaceId, cancellationToken)
-                .ConfigureAwait(false);
-            if (parsed is not null)
-                return parsed;
-        }
+        var parsed = await TryReadManifestCachedLockedAsync(state, isPrimary: true, manifestPath, workspaceId, cancellationToken)
+            .ConfigureAwait(false);
+        if (parsed is not null)
+            return parsed;
 
         var prevPath = Path.Combine(workspaceDir, PreviousManifestFileName);
-        if (File.Exists(prevPath))
+        return await TryReadManifestCachedLockedAsync(state, isPrimary: false, prevPath, workspaceId, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<WorkspaceRecoveryManifest?> TryReadManifestCachedLockedAsync(
+        WorkspaceState state,
+        bool isPrimary,
+        string filePath,
+        string workspaceId,
+        CancellationToken cancellationToken)
+    {
+        var info = new FileInfo(filePath);
+        if (!info.Exists)
         {
-            var (prevParsed, _) = await TryReadManifestFileAsync(prevPath, workspaceId, cancellationToken)
-                .ConfigureAwait(false);
-            if (prevParsed is not null)
-                return prevParsed;
+            if (isPrimary)
+                state.CurrentManifest = null;
+            else
+                state.PrevManifest = null;
+            return null;
         }
 
-        return null;
+        long fileLength = info.Length;
+        long lastWriteTicks = info.LastWriteTimeUtc.Ticks;
+        var cached = isPrimary ? state.CurrentManifest : state.PrevManifest;
+        if (cached is { } hit &&
+            hit.FileLength == fileLength &&
+            hit.LastWriteUtcTicks == lastWriteTicks &&
+            string.Equals(hit.Manifest.WorkspaceId, workspaceId, StringComparison.Ordinal))
+        {
+            Interlocked.Increment(ref cachedManifestHitCount);
+            return hit.Manifest;
+        }
+
+        var (parsed, _) = await TryReadManifestFileAsync(filePath, workspaceId, cancellationToken)
+            .ConfigureAwait(false);
+        if (parsed is not null)
+        {
+            var entry = new CachedManifestEntry(parsed, fileLength, lastWriteTicks);
+            if (isPrimary)
+                state.CurrentManifest = entry;
+            else
+                state.PrevManifest = entry;
+        }
+        else
+        {
+            if (isPrimary)
+                state.CurrentManifest = null;
+            else
+                state.PrevManifest = null;
+        }
+
+        return parsed;
+    }
+
+    private static void UpdateManifestCacheLocked(
+        WorkspaceState state,
+        bool isPrimary,
+        string filePath,
+        WorkspaceRecoveryManifest manifest)
+    {
+        try
+        {
+            var info = new FileInfo(filePath);
+            if (!info.Exists)
+                return;
+
+            var entry = new CachedManifestEntry(manifest, info.Length, info.LastWriteTimeUtc.Ticks);
+            if (isPrimary)
+                state.CurrentManifest = entry;
+            else
+                state.PrevManifest = entry;
+        }
+        catch
+        {
+            if (isPrimary)
+                state.CurrentManifest = null;
+            else
+                state.PrevManifest = null;
+        }
     }
 
     private async Task<int> CollectUnreferencedChunksLockedAsync(
+        WorkspaceState state,
         string workspaceDir,
         string workspaceId,
         CancellationToken cancellationToken)
@@ -779,22 +857,32 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
         var referenced = new HashSet<string>(
             OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
 
-        foreach (var fileName in new[] { ManifestFileName, PreviousManifestFileName })
-        {
-            var path = Path.Combine(workspaceDir, fileName);
-            if (!File.Exists(path))
-                continue;
+        var primaryManifest = await TryReadManifestCachedLockedAsync(
+            state,
+            isPrimary: true,
+            Path.Combine(workspaceDir, ManifestFileName),
+            workspaceId,
+            cancellationToken).ConfigureAwait(false);
+        AddReferencedChunks(workspaceDir, primaryManifest, referenced);
 
-            var (manifest, _) = await TryReadManifestFileAsync(path, workspaceId, cancellationToken)
-                .ConfigureAwait(false);
+        var prevManifest = await TryReadManifestCachedLockedAsync(
+            state,
+            isPrimary: false,
+            Path.Combine(workspaceDir, PreviousManifestFileName),
+            workspaceId,
+            cancellationToken).ConfigureAwait(false);
+        AddReferencedChunks(workspaceDir, prevManifest, referenced);
+
+        static void AddReferencedChunks(string wsDir, WorkspaceRecoveryManifest? manifest, HashSet<string> target)
+        {
             if (manifest is null)
-                continue;
+                return;
 
             foreach (var draft in manifest.Drafts)
             {
-                var full = ResolveContainedPath(workspaceDir, draft.ContentRef);
+                var full = ResolveContainedPath(wsDir, draft.ContentRef);
                 if (full is not null)
-                    referenced.Add(Path.GetFullPath(full));
+                    target.Add(Path.GetFullPath(full));
             }
         }
 
@@ -879,11 +967,14 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
         {
             await WriteTempFileDurableAsync(tempPath, bytes, cancellationToken).ConfigureAwait(false);
 
-            // Read back and verify SHA-256 before publishing chunk.
-            var written = await File.ReadAllBytesAsync(tempPath, cancellationToken).ConfigureAwait(false);
-            var verifiedSha = RecoveryHashing.ComputeSha256Hex(written);
-            if (written.Length != bytes.Length || !string.Equals(verifiedSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
+            // Stream-verify SHA-256 with IncrementalHash + ArrayPool before publishing chunk (zero LOH readback).
+            var (verifiedLength, verifiedSha) = await ComputeStreamLengthAndSha256Async(tempPath, cancellationToken)
+                .ConfigureAwait(false);
+            if (verifiedLength != bytes.LongLength ||
+                !string.Equals(verifiedSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
+            {
                 throw new IOException("Written draft content chunk failed SHA-256 verification.");
+            }
 
             File.Move(tempPath, finalPath, overwrite: true);
         }
@@ -891,6 +982,48 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
         {
             SafeDeleteFile(tempPath);
             throw;
+        }
+    }
+
+    private static async Task<(long ByteLength, string Sha256Hex)> ComputeStreamLengthAndSha256Async(
+        string filePath,
+        CancellationToken cancellationToken)
+    {
+        const int BufferSize = 16 * 1024;
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
+        try
+        {
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            await using var stream = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                BufferSize,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+
+            long totalLength = 0;
+            while (true)
+            {
+                int read = await stream.ReadAsync(buffer.AsMemory(0, BufferSize), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                hasher.AppendData(buffer, 0, read);
+                totalLength += read;
+            }
+
+            return (totalLength, FinalizeLowerHex(hasher));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        static string FinalizeLowerHex(IncrementalHash hasher)
+        {
+            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+            hasher.GetHashAndReset(hash);
+            return Convert.ToHexStringLower(hash);
         }
     }
 
@@ -931,11 +1064,10 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
             if (info.Length != expectedLength)
                 return false;
 
-            var existingBytes = await File.ReadAllBytesAsync(fullPath, cancellationToken).ConfigureAwait(false);
-            return string.Equals(
-                RecoveryHashing.ComputeSha256Hex(existingBytes),
-                expectedSha256,
-                StringComparison.OrdinalIgnoreCase);
+            var (actualLength, actualSha) = await ComputeStreamLengthAndSha256Async(fullPath, cancellationToken)
+                .ConfigureAwait(false);
+            return actualLength == expectedLength &&
+                string.Equals(actualSha, expectedSha256, StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -1046,6 +1178,21 @@ public sealed class WorkspaceRecoveryStore : IDraftBackupWriter
         return false;
     }
 
+    private WorkspaceState GetWorkspaceState(string workspaceId) =>
+        workspaceStates.GetOrAdd(workspaceId, static _ => new WorkspaceState());
+
     private SemaphoreSlim GetWorkspaceGate(string workspaceId) =>
-        workspaceLocks.GetOrAdd(workspaceId, static _ => new SemaphoreSlim(1, 1));
+        GetWorkspaceState(workspaceId).Gate;
+
+    private readonly record struct CachedManifestEntry(
+        WorkspaceRecoveryManifest Manifest,
+        long FileLength,
+        long LastWriteUtcTicks);
+
+    private sealed class WorkspaceState
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public CachedManifestEntry? CurrentManifest;
+        public CachedManifestEntry? PrevManifest;
+    }
 }

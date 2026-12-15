@@ -57,7 +57,7 @@ public sealed class DebugSession
     private readonly bool hasRunInTerminalHandler;
 
     private readonly HashSet<string> syncedBreakpointFiles = [with(PathComparer)];
-    private readonly List<DapOutputEvent> outputLog = [];
+    private readonly Queue<DapOutputEvent> outputLog = new();
     private readonly Dictionary<int, IReadOnlyList<DapVariable>> variablesByReference = new();
     private readonly List<(long AfterGeneration, TaskCompletionSource<DapStoppedEvent> Tcs)> stoppedWaiters = [];
 
@@ -66,6 +66,7 @@ public sealed class DebugSession
     private readonly TaskCompletionSource<bool> completionTcs =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim breakpointSyncLock = new(1, 1);
+    private int breakpointSyncLockDisposed;
 
     private DebugSessionState state = DebugSessionState.Initializing;
     private DapCapabilities capabilities = DapCapabilities.Empty;
@@ -154,7 +155,7 @@ public sealed class DebugSession
         get
         {
             lock (stateLock)
-                return outputLog.ToArray();
+                return outputLog.Count == 0 ? [] : outputLog.ToArray();
         }
     }
 
@@ -1453,6 +1454,9 @@ public sealed class DebugSession
         {
             try
             {
+                if (Volatile.Read(ref breakpointSyncLockDisposed) != 0 || IsEndedOrDisconnected())
+                    return;
+
                 await breakpointSyncLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
                 try
                 {
@@ -1464,8 +1468,15 @@ public sealed class DebugSession
                 }
                 finally
                 {
-                    breakpointSyncLock.Release();
+                    if (Volatile.Read(ref breakpointSyncLockDisposed) == 0)
+                    {
+                        try { breakpointSyncLock.Release(); }
+                        catch (ObjectDisposedException) { }
+                    }
                 }
+            }
+            catch (ObjectDisposedException) when (Volatile.Read(ref breakpointSyncLockDisposed) != 0 || IsEndedOrDisconnected())
+            {
             }
             catch (Exception ex)
             {
@@ -1490,7 +1501,18 @@ public sealed class DebugSession
 
     private async Task SendFileBreakpointsCoreAsync(string normalizedFilePath, CancellationToken cancellationToken)
     {
-        await breakpointSyncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (Volatile.Read(ref breakpointSyncLockDisposed) != 0 || IsEndedOrDisconnected())
+            return;
+
+        try
+        {
+            await breakpointSyncLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException) when (Volatile.Read(ref breakpointSyncLockDisposed) != 0 || IsEndedOrDisconnected())
+        {
+            return;
+        }
+
         try
         {
             if (IsEndedOrDisconnected())
@@ -1515,7 +1537,11 @@ public sealed class DebugSession
         }
         finally
         {
-            breakpointSyncLock.Release();
+            if (Volatile.Read(ref breakpointSyncLockDisposed) == 0)
+            {
+                try { breakpointSyncLock.Release(); }
+                catch (ObjectDisposedException) { }
+            }
         }
     }
 
@@ -1597,6 +1623,9 @@ public sealed class DebugSession
         }
         finally
         {
+            client.EventReceived -= OnClientEventReceived;
+            client.Disconnected -= OnClientDisconnected;
+
             try
             {
                 await client.DisposeAsync().ConfigureAwait(false);
@@ -1613,6 +1642,9 @@ public sealed class DebugSession
             {
                 isDisconnected = true;
                 ClearPauseStateLocked();
+                variablesByReference.TrimExcess();
+                syncedBreakpointFiles.Clear();
+                lastAdapterArguments = null;
 
                 if (failureState is { } fs)
                 {
@@ -1632,6 +1664,20 @@ public sealed class DebugSession
                 }
 
                 waitersToFail = DrainAllStoppedWaitersLocked();
+            }
+
+            try
+            {
+                await WaitForPendingBreakpointSyncAsync().WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+
+            if (Interlocked.Exchange(ref breakpointSyncLockDisposed, 1) == 0)
+            {
+                try { breakpointSyncLock.Dispose(); }
+                catch { }
             }
 
             FailStoppedWaiters(waitersToFail, new DapDisconnectedException(
@@ -1791,8 +1837,8 @@ public sealed class DebugSession
         lock (stateLock)
         {
             if (outputLog.Count >= MaxOutputLogEntries)
-                outputLog.RemoveAt(0);
-            outputLog.Add(output);
+                outputLog.Dequeue();
+            outputLog.Enqueue(output);
         }
         OutputReceived?.Invoke(this, output);
     }
@@ -2034,12 +2080,16 @@ public sealed class DebugSession
 /// </summary>
 public sealed class DebugSessionManager : IAsyncDisposable
 {
+    internal const int MaxRetainedTerminatedSessions = 4;
+
     private readonly Lock gate = new();
     private readonly BreakpointStore breakpointStore;
     private readonly IDapTransport transport;
     private readonly IDiagnosticSink diagnostics;
     private readonly Dictionary<DebugSessionId, DebugSession> sessions = new();
     private readonly Dictionary<DebugSessionId, DebugSessionStartOptions> startOptionsBySession = new();
+    private readonly Queue<DebugSessionId> terminatedSessionOrder = new();
+    private readonly HashSet<DebugSessionId> recordedTerminatedSessions = new();
     private DebugSessionId? lastSessionId;
     private int disposed;
 
@@ -2245,11 +2295,16 @@ public sealed class DebugSessionManager : IAsyncDisposable
             await session.FinalizeAsync(
                 sendDisconnect: false,
                 failureState: DebugSessionState.Failed).ConfigureAwait(false);
+            RecordTerminatedSessionAndPrune(sessionId);
             throw;
         }
 
         _ = session.CompletionTask.ContinueWith(
-            _ => SessionEnded?.Invoke(session),
+            _ =>
+            {
+                RecordTerminatedSessionAndPrune(session.Id);
+                SessionEnded?.Invoke(session);
+            },
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
@@ -2258,7 +2313,7 @@ public sealed class DebugSessionManager : IAsyncDisposable
         return session;
     }
 
-    public Task StopSessionAsync(
+    public async Task StopSessionAsync(
         DebugSessionId sessionId,
         bool? terminateDebuggeeOverride = null,
         bool useTerminateRequest = false,
@@ -2269,13 +2324,15 @@ public sealed class DebugSessionManager : IAsyncDisposable
             sessions.TryGetValue(sessionId, out session);
 
         if (session is null)
-            return Task.CompletedTask;
+            return;
 
-        return session.FinalizeAsync(
+        await session.FinalizeAsync(
             sendDisconnect: true,
             terminateDebuggeeOverride: terminateDebuggeeOverride,
             useTerminateRequest: useTerminateRequest,
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        RecordTerminatedSessionAndPrune(sessionId);
     }
 
     /// <summary>
@@ -3080,6 +3137,33 @@ public sealed class DebugSessionManager : IAsyncDisposable
         return Environment.CurrentDirectory;
     }
 
+    private void RecordTerminatedSessionAndPrune(DebugSessionId sessionId)
+    {
+        lock (gate)
+        {
+            if (sessions.ContainsKey(sessionId) && recordedTerminatedSessions.Add(sessionId))
+                terminatedSessionOrder.Enqueue(sessionId);
+
+            int remainingChecks = terminatedSessionOrder.Count;
+            while (terminatedSessionOrder.Count > MaxRetainedTerminatedSessions && remainingChecks-- > 0)
+            {
+                var candidateId = terminatedSessionOrder.Dequeue();
+                if (candidateId == lastSessionId)
+                {
+                    terminatedSessionOrder.Enqueue(candidateId);
+                    continue;
+                }
+
+                recordedTerminatedSessions.Remove(candidateId);
+                if (sessions.TryGetValue(candidateId, out var oldSession) && oldSession.CompletionTask.IsCompleted)
+                {
+                    sessions.Remove(candidateId);
+                    startOptionsBySession.Remove(candidateId);
+                }
+            }
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0)
@@ -3101,6 +3185,14 @@ public sealed class DebugSessionManager : IAsyncDisposable
             catch
             {
             }
+        }
+
+        lock (gate)
+        {
+            sessions.Clear();
+            startOptionsBySession.Clear();
+            terminatedSessionOrder.Clear();
+            recordedTerminatedSessions.Clear();
         }
     }
 }

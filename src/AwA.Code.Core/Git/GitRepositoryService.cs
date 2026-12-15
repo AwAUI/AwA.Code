@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -90,6 +91,16 @@ public interface IGitRepositoryService
 
     Task<IReadOnlyList<GitBlameLine>> GetFileBlameAsync(string repoRoot, string relativePath, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<GitBlameLine>>(Array.Empty<GitBlameLine>());
+
+    // Wave 27: Per-hunk staging, unstaging, and revert with safe default implementations for mock/test compatibility.
+    Task<GitOperationResult> StageHunkAsync(string repositoryRoot, string relativePath, GitDiffHunk hunk, CancellationToken ct = default) =>
+        Task.FromResult(GitOperationResult.Failure("Per-hunk staging is not supported by this Git service."));
+
+    Task<GitOperationResult> UnstageHunkAsync(string repositoryRoot, string relativePath, GitDiffHunk hunk, CancellationToken ct = default) =>
+        Task.FromResult(GitOperationResult.Failure("Per-hunk unstaging is not supported by this Git service."));
+
+    Task<GitOperationResult> RevertHunkAsync(string repositoryRoot, string relativePath, GitDiffHunk hunk, CancellationToken ct = default) =>
+        Task.FromResult(GitOperationResult.Failure("Per-hunk revert is not supported by this Git service."));
 }
 
 /// <summary>
@@ -1058,6 +1069,7 @@ public sealed partial class GitRepositoryService : IGitRepositoryService
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardInput = true,
+            StandardInputEncoding = LenientUtf8NoBom,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
@@ -1161,48 +1173,63 @@ public sealed partial class GitRepositoryService : IGitRepositoryService
         Process? process,
         CancellationToken ct)
     {
-        using var bufferStream = new MemoryStream();
-        var chunk = new byte[16 * 1024];
+        byte[] chunk = ArrayPool<byte>.Shared.Rent(16 * 1024);
+        ArrayBufferWriter<byte>? writer = null;
         bool truncated = false;
 
         try
         {
-            while (true)
+            try
             {
-                int read = await stream.ReadAsync(chunk.AsMemory(), ct).ConfigureAwait(false);
-                if (read == 0)
-                    break;
-
-                if (!truncated)
+                while (true)
                 {
-                    int remaining = maxBytes - (int)bufferStream.Length;
-                    if (read <= remaining)
+                    int read = await stream.ReadAsync(chunk.AsMemory(), ct).ConfigureAwait(false);
+                    if (read == 0)
+                        break;
+
+                    if (!truncated)
                     {
-                        bufferStream.Write(chunk, 0, read);
-                    }
-                    else
-                    {
-                        if (remaining > 0)
-                            bufferStream.Write(chunk, 0, remaining);
-                        truncated = true;
-                        if (process is not null)
+                        int written = writer?.WrittenCount ?? 0;
+                        int remaining = maxBytes - written;
+                        if (read <= remaining)
                         {
-                            TryKillProcessTree(process);
-                            break;
+                            writer ??= new ArrayBufferWriter<byte>(Math.Min(Math.Max(read, 4096), maxBytes));
+                            writer.Write(chunk.AsSpan(0, read));
+                        }
+                        else
+                        {
+                            if (remaining > 0)
+                            {
+                                writer ??= new ArrayBufferWriter<byte>(Math.Min(Math.Max(remaining, 4096), maxBytes));
+                                writer.Write(chunk.AsSpan(0, remaining));
+                            }
+                            truncated = true;
+                            if (process is not null)
+                            {
+                                TryKillProcessTree(process);
+                                break;
+                            }
                         }
                     }
                 }
             }
-        }
-        catch (IOException) when (truncated)
-        {
-            // Killing an oversized stdout stream can close the pipe abruptly.
-        }
-        catch (ObjectDisposedException) when (truncated)
-        {
-        }
+            catch (IOException) when (truncated)
+            {
+                // Killing an oversized stdout stream can close the pipe abruptly.
+            }
+            catch (ObjectDisposedException) when (truncated)
+            {
+            }
 
-        return new StreamReadResult(bufferStream.ToArray(), truncated);
+            byte[] resultBytes = writer is null || writer.WrittenCount == 0
+                ? Array.Empty<byte>()
+                : writer.WrittenSpan.ToArray();
+            return new StreamReadResult(resultBytes, truncated);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(chunk);
+        }
     }
 
     private static async Task ObserveBackgroundTasksQuietlyAsync(params Task[] tasks)

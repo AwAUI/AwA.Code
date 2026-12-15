@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AwA.Code.Core.Foundation;
@@ -121,7 +122,7 @@ public sealed class ConfigurationSnapshot
         if (!TryGetRaw(key, out var raw, resource, languageId))
             return fallback;
 
-        return TryExtractTypedValue(raw, out T? extracted) && extracted is not null
+        return TryExtractTypedValue(raw, out T? extracted)
             ? extracted
             : fallback;
     }
@@ -132,7 +133,8 @@ public sealed class ConfigurationSnapshot
 
         if (typeof(T) == typeof(JsonElement))
         {
-            value = (T)(object)raw.Clone();
+            var cloned = raw.Clone();
+            value = Unsafe.As<JsonElement, T>(ref cloned);
             return true;
         }
 
@@ -141,7 +143,8 @@ public sealed class ConfigurationSnapshot
 
         if (typeof(T) == typeof(JsonElement?))
         {
-            value = (T)(object)raw.Clone();
+            JsonElement? cloned = raw.Clone();
+            value = Unsafe.As<JsonElement?, T>(ref cloned);
             return true;
         }
 
@@ -149,72 +152,147 @@ public sealed class ConfigurationSnapshot
         {
             if (raw.ValueKind == JsonValueKind.String)
             {
-                value = (T)(object)raw.GetString()!;
+                string s = raw.GetString()!;
+                value = Unsafe.As<string, T>(ref s);
                 return true;
             }
             return false;
         }
 
-        if (typeof(T) == typeof(bool) || typeof(T) == typeof(bool?))
+        if (typeof(T) == typeof(bool))
         {
             if (raw.ValueKind == JsonValueKind.True)
             {
-                value = (T)(object)true;
+                bool b = true;
+                value = Unsafe.As<bool, T>(ref b);
                 return true;
             }
             if (raw.ValueKind == JsonValueKind.False)
             {
-                value = (T)(object)false;
+                bool b = false;
+                value = Unsafe.As<bool, T>(ref b);
                 return true;
             }
             return false;
         }
 
-        if (typeof(T) == typeof(int) || typeof(T) == typeof(int?))
+        if (typeof(T) == typeof(bool?))
+        {
+            if (raw.ValueKind == JsonValueKind.True)
+            {
+                bool? b = true;
+                value = Unsafe.As<bool?, T>(ref b);
+                return true;
+            }
+            if (raw.ValueKind == JsonValueKind.False)
+            {
+                bool? b = false;
+                value = Unsafe.As<bool?, T>(ref b);
+                return true;
+            }
+            return false;
+        }
+
+        if (typeof(T) == typeof(int))
         {
             if (raw.ValueKind == JsonValueKind.Number && raw.TryGetInt32(out var i))
             {
-                value = (T)(object)i;
+                value = Unsafe.As<int, T>(ref i);
                 return true;
             }
             return false;
         }
 
-        if (typeof(T) == typeof(long) || typeof(T) == typeof(long?))
+        if (typeof(T) == typeof(int?))
+        {
+            if (raw.ValueKind == JsonValueKind.Number && raw.TryGetInt32(out var i))
+            {
+                int? ni = i;
+                value = Unsafe.As<int?, T>(ref ni);
+                return true;
+            }
+            return false;
+        }
+
+        if (typeof(T) == typeof(long))
         {
             if (raw.ValueKind == JsonValueKind.Number && raw.TryGetInt64(out var l))
             {
-                value = (T)(object)l;
+                value = Unsafe.As<long, T>(ref l);
                 return true;
             }
             return false;
         }
 
-        if (typeof(T) == typeof(double) || typeof(T) == typeof(double?))
+        if (typeof(T) == typeof(long?))
+        {
+            if (raw.ValueKind == JsonValueKind.Number && raw.TryGetInt64(out var l))
+            {
+                long? nl = l;
+                value = Unsafe.As<long?, T>(ref nl);
+                return true;
+            }
+            return false;
+        }
+
+        if (typeof(T) == typeof(double))
         {
             if (raw.ValueKind == JsonValueKind.Number && raw.TryGetDouble(out var d))
             {
-                value = (T)(object)d;
+                value = Unsafe.As<double, T>(ref d);
                 return true;
             }
             return false;
         }
 
-        if (typeof(T) == typeof(float) || typeof(T) == typeof(float?))
+        if (typeof(T) == typeof(double?))
+        {
+            if (raw.ValueKind == JsonValueKind.Number && raw.TryGetDouble(out var d))
+            {
+                double? nd = d;
+                value = Unsafe.As<double?, T>(ref nd);
+                return true;
+            }
+            return false;
+        }
+
+        if (typeof(T) == typeof(float))
         {
             if (raw.ValueKind == JsonValueKind.Number && raw.TryGetSingle(out var f))
             {
-                value = (T)(object)f;
+                value = Unsafe.As<float, T>(ref f);
                 return true;
             }
             return false;
         }
 
-        if (typeof(T) == typeof(decimal) || typeof(T) == typeof(decimal?))
+        if (typeof(T) == typeof(float?))
+        {
+            if (raw.ValueKind == JsonValueKind.Number && raw.TryGetSingle(out var f))
+            {
+                float? nf = f;
+                value = Unsafe.As<float?, T>(ref nf);
+                return true;
+            }
+            return false;
+        }
+
+        if (typeof(T) == typeof(decimal))
         {
             if (raw.ValueKind == JsonValueKind.Number && raw.TryGetDecimal(out var m))
             {
-                value = (T)(object)m;
+                value = Unsafe.As<decimal, T>(ref m);
+                return true;
+            }
+            return false;
+        }
+
+        if (typeof(T) == typeof(decimal?))
+        {
+            if (raw.ValueKind == JsonValueKind.Number && raw.TryGetDecimal(out var m))
+            {
+                decimal? nm = m;
+                value = Unsafe.As<decimal?, T>(ref nm);
                 return true;
             }
             return false;
@@ -369,7 +447,7 @@ public sealed class ConfigurationSnapshot
         string? normalizedLang = NormalizeLanguageIdFast(languageId);
         int folderIndex = ResolveOwningFolderIndex(resource);
 
-        if (TryResolveEffectiveValue(key, folderIndex, normalizedLang, out value))
+        if (TryResolveEffectiveValueCore(key, folderIndex, normalizedLang, out value))
             return true;
 
         // Support VS Code section lookup (e.g. GetSection("editor") -> nested object of all "editor.*" keys).
@@ -384,7 +462,7 @@ public sealed class ConfigurationSnapshot
         for (int i = 0; i < candidateKeys.Length; i++)
         {
             var candidateKey = candidateKeys[i];
-            if (!TryResolveEffectiveValue(candidateKey, folderIndex, normalizedLang, out var leaf))
+            if (!TryResolveEffectiveValueCore(candidateKey, folderIndex, normalizedLang, out var leaf))
                 continue;
 
             sectionObj ??= [];
@@ -542,7 +620,17 @@ public sealed class ConfigurationSnapshot
             MatchedFolderUri: matchedFolder?.Uri);
     }
 
-    private bool TryResolveEffectiveValue(
+    internal bool TryResolveEffectiveValue(
+        string key,
+        string? languageId,
+        int folderIndex,
+        out JsonElement value)
+    {
+        string? normalizedLang = NormalizeLanguageIdFast(languageId);
+        return TryResolveEffectiveValueCore(key, folderIndex, normalizedLang, out value);
+    }
+
+    private bool TryResolveEffectiveValueCore(
         string key,
         int folderIndex,
         string? normalizedLang,
@@ -563,7 +651,7 @@ public sealed class ConfigurationSnapshot
         if (allowWorkspace && !trustBlocked && TryGetValidatedBase(in workspaceLookup, key, def) is { } wsVal)
             effective = MergeValues(effective, wsVal, def);
 
-        bool hasFolderLookup = folderIndex >= 0 && orderedFolders[folderIndex].HasLayerData;
+        bool hasFolderLookup = (uint)folderIndex < (uint)orderedFolders.Length && orderedFolders[folderIndex].HasLayerData;
         if (hasFolderLookup && allowFolder && !trustBlocked &&
             TryGetValidatedBase(in orderedFolders[folderIndex].Lookup, key, def) is { } folderVal)
         {
@@ -670,24 +758,21 @@ public sealed class ConfigurationSnapshot
         var affectedFolderLangs = new Dictionary<string, IReadOnlyDictionary<string, IReadOnlySet<string>>>(StringComparer.Ordinal);
 
         // 1. Base (no folder, no language) diff — detects both effective changes AND shadowed layer value changes
-        //    (so inspect().globalValue / workspaceValue stay synchronized and unscoped affectsConfiguration returns true).
+        //    without allocating ConfigurationInspectionResult, ConfigurationValueSource, or CollectLanguagesForKey.
         foreach (var key in candidateKeys)
         {
-            var prev = previous.Inspect(key);
-            var curr = current.Inspect(key);
-            if (HasBaseLayerDifference(prev, curr))
+            if (HasBaseLayerDifferenceFast(previous, current, key))
                 affectedBase.Add(key);
         }
 
         // 2. Language-specific (no folder) diff — detects effective and per-layer language override changes.
         foreach (var lang in candidateLangs)
         {
+            string? normalizedLang = NormalizeLanguageIdFast(lang);
             HashSet<string>? changedForLang = null;
             foreach (var key in candidateKeys)
             {
-                var prev = previous.Inspect(key, resource: null, languageId: lang);
-                var curr = current.Inspect(key, resource: null, languageId: lang);
-                if (HasLanguageLayerDifference(prev, curr))
+                if (HasLanguageLayerDifferenceFast(previous, current, key, normalizedLang))
                 {
                     changedForLang ??= [with(StringComparer.Ordinal)];
                     changedForLang.Add(key);
@@ -698,58 +783,71 @@ public sealed class ConfigurationSnapshot
                 affectedLangs[lang] = changedForLang;
         }
 
-        // 3. Per-folder (base + language) diff.
-        var allFolders = new Dictionary<string, Uri>(
-            previous.WorkspaceFolders.Count + current.WorkspaceFolders.Count,
-            StringComparer.Ordinal);
-        for (int i = 0; i < previous.orderedFolders.Length; i++)
-            allFolders[previous.orderedFolders[i].CanonicalKey] = previous.orderedFolders[i].Descriptor.Uri;
-        for (int i = 0; i < current.orderedFolders.Length; i++)
-            allFolders[current.orderedFolders[i].CanonicalKey] = current.orderedFolders[i].Descriptor.Uri;
-
-        foreach (var (folderKey, folderUri) in allFolders)
+        // 3. Per-folder (base + language) diff — resolves folder indices once per folder without Path.GetFullPath.
+        if (previous.orderedFolders.Length > 0 || current.orderedFolders.Length > 0)
         {
-            HashSet<string>? changedForFolder = null;
-            foreach (var key in candidateKeys)
+            var folderIndices = new Dictionary<string, (int PrevIndex, int CurrIndex)>(
+                previous.orderedFolders.Length + current.orderedFolders.Length,
+                StringComparer.Ordinal);
+            for (int i = 0; i < previous.orderedFolders.Length; i++)
+                folderIndices[previous.orderedFolders[i].CanonicalKey] = (i, -1);
+            for (int i = 0; i < current.orderedFolders.Length; i++)
             {
-                var prev = previous.Inspect(key, folderUri);
-                var curr = current.Inspect(key, folderUri);
-                if (!JsonElementEquality.AreEqual(prev.EffectiveValue, curr.EffectiveValue) ||
-                    !JsonElementEquality.AreEqual(prev.WorkspaceFolderValue, curr.WorkspaceFolderValue))
-                {
-                    changedForFolder ??= [with(StringComparer.Ordinal)];
-                    changedForFolder.Add(key);
-                }
+                var fk = current.orderedFolders[i].CanonicalKey;
+                folderIndices[fk] = folderIndices.TryGetValue(fk, out var existing)
+                    ? (existing.PrevIndex, i)
+                    : (-1, i);
             }
 
-            if (changedForFolder is { Count: > 0 })
-                affectedFolders[folderKey] = changedForFolder;
-
-            Dictionary<string, IReadOnlySet<string>>? folderLangMap = null;
-            foreach (var lang in candidateLangs)
+            foreach (var (folderKey, (prevIdx, currIdx)) in folderIndices)
             {
-                HashSet<string>? changedForFolderLang = null;
+                HashSet<string>? changedForFolder = null;
                 foreach (var key in candidateKeys)
                 {
-                    var prev = previous.Inspect(key, folderUri, lang);
-                    var curr = current.Inspect(key, folderUri, lang);
-                    if (!JsonElementEquality.AreEqual(prev.EffectiveValue, curr.EffectiveValue) ||
-                        !JsonElementEquality.AreEqual(prev.WorkspaceFolderLanguageValue, curr.WorkspaceFolderLanguageValue))
+                    bool prevHasEff = previous.TryResolveEffectiveValue(key, languageId: null, prevIdx, out var prevEff);
+                    bool currHasEff = current.TryResolveEffectiveValue(key, languageId: null, currIdx, out var currEff);
+                    if (!AreResolvedValuesEqual(prevHasEff, prevEff, currHasEff, currEff) ||
+                        !JsonElementEquality.AreEqual(
+                            previous.TryGetEffectiveFolderBase(key, prevIdx),
+                            current.TryGetEffectiveFolderBase(key, currIdx)))
                     {
-                        changedForFolderLang ??= [with(StringComparer.Ordinal)];
-                        changedForFolderLang.Add(key);
+                        changedForFolder ??= [with(StringComparer.Ordinal)];
+                        changedForFolder.Add(key);
                     }
                 }
 
-                if (changedForFolderLang is { Count: > 0 })
-                {
-                    folderLangMap ??= new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
-                    folderLangMap[lang] = changedForFolderLang;
-                }
-            }
+                if (changedForFolder is { Count: > 0 })
+                    affectedFolders[folderKey] = changedForFolder;
 
-            if (folderLangMap is { Count: > 0 })
-                affectedFolderLangs[folderKey] = folderLangMap;
+                Dictionary<string, IReadOnlySet<string>>? folderLangMap = null;
+                foreach (var lang in candidateLangs)
+                {
+                    string? normalizedLang = NormalizeLanguageIdFast(lang);
+                    HashSet<string>? changedForFolderLang = null;
+                    foreach (var key in candidateKeys)
+                    {
+                        bool prevHasEff = previous.TryResolveEffectiveValueCore(key, prevIdx, normalizedLang, out var prevEff);
+                        bool currHasEff = current.TryResolveEffectiveValueCore(key, currIdx, normalizedLang, out var currEff);
+                        if (!AreResolvedValuesEqual(prevHasEff, prevEff, currHasEff, currEff) ||
+                            !JsonElementEquality.AreEqual(
+                                previous.TryGetEffectiveFolderLanguage(key, normalizedLang, prevIdx),
+                                current.TryGetEffectiveFolderLanguage(key, normalizedLang, currIdx)))
+                        {
+                            changedForFolderLang ??= [with(StringComparer.Ordinal)];
+                            changedForFolderLang.Add(key);
+                        }
+                    }
+
+                    if (changedForFolderLang is { Count: > 0 })
+                    {
+                        folderLangMap ??= new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
+                        folderLangMap[lang] = changedForFolderLang;
+                    }
+                }
+
+                if (folderLangMap is { Count: > 0 })
+                    affectedFolderLangs[folderKey] = folderLangMap;
+            }
         }
 
         return new ConfigurationChangeEvent(
@@ -763,21 +861,134 @@ public sealed class ConfigurationSnapshot
             PreviousSnapshot: previous);
     }
 
-    private static bool HasBaseLayerDifference(ConfigurationInspectionResult prev, ConfigurationInspectionResult curr) =>
-        !JsonElementEquality.AreEqual(prev.EffectiveValue, curr.EffectiveValue) ||
-        !JsonElementEquality.AreEqual(prev.DefaultValue, curr.DefaultValue) ||
-        !JsonElementEquality.AreEqual(prev.UserValue, curr.UserValue) ||
-        !JsonElementEquality.AreEqual(prev.WorkspaceValue, curr.WorkspaceValue) ||
-        !JsonElementEquality.AreEqual(prev.SessionValue, curr.SessionValue) ||
-        !JsonElementEquality.AreEqual(prev.PolicyValue, curr.PolicyValue);
+    private static bool AreResolvedValuesEqual(bool hasA, JsonElement a, bool hasB, JsonElement b)
+    {
+        if (hasA != hasB)
+            return false;
+        return !hasA || JsonElementEquality.AreEqual(a, b);
+    }
 
-    private static bool HasLanguageLayerDifference(ConfigurationInspectionResult prev, ConfigurationInspectionResult curr) =>
-        !JsonElementEquality.AreEqual(prev.EffectiveValue, curr.EffectiveValue) ||
-        !JsonElementEquality.AreEqual(prev.DefaultLanguageValue, curr.DefaultLanguageValue) ||
-        !JsonElementEquality.AreEqual(prev.UserLanguageValue, curr.UserLanguageValue) ||
-        !JsonElementEquality.AreEqual(prev.WorkspaceLanguageValue, curr.WorkspaceLanguageValue) ||
-        !JsonElementEquality.AreEqual(prev.SessionLanguageValue, curr.SessionLanguageValue) ||
-        !JsonElementEquality.AreEqual(prev.PolicyLanguageValue, curr.PolicyLanguageValue);
+    private static bool HasBaseLayerDifferenceFast(
+        ConfigurationSnapshot previous,
+        ConfigurationSnapshot current,
+        string key)
+    {
+        bool prevHasEff = previous.TryResolveEffectiveValue(key, languageId: null, folderIndex: -1, out var prevEff);
+        bool currHasEff = current.TryResolveEffectiveValue(key, languageId: null, folderIndex: -1, out var currEff);
+        if (!AreResolvedValuesEqual(prevHasEff, prevEff, currHasEff, currEff))
+            return true;
+
+        previous.schemaDefinitions.TryGetValue(key, out var prevDef);
+        current.schemaDefinitions.TryGetValue(key, out var currDef);
+
+        if (!JsonElementEquality.AreEqual(prevDef?.DefaultValue, currDef?.DefaultValue))
+            return true;
+        if (!JsonElementEquality.AreEqual(
+                TryGetValidatedBase(in previous.userLookup, key, prevDef),
+                TryGetValidatedBase(in current.userLookup, key, currDef)))
+            return true;
+        if (!JsonElementEquality.AreEqual(
+                previous.TryGetEffectiveWorkspaceBase(key, prevDef),
+                current.TryGetEffectiveWorkspaceBase(key, currDef)))
+            return true;
+        if (!JsonElementEquality.AreEqual(
+                TryGetValidatedBase(in previous.sessionLookup, key, prevDef),
+                TryGetValidatedBase(in current.sessionLookup, key, currDef)))
+            return true;
+        return !JsonElementEquality.AreEqual(
+            TryGetValidatedBase(in previous.policyLookup, key, prevDef),
+            TryGetValidatedBase(in current.policyLookup, key, currDef));
+    }
+
+    private static bool HasLanguageLayerDifferenceFast(
+        ConfigurationSnapshot previous,
+        ConfigurationSnapshot current,
+        string key,
+        string? normalizedLang)
+    {
+        bool prevHasEff = previous.TryResolveEffectiveValueCore(key, folderIndex: -1, normalizedLang, out var prevEff);
+        bool currHasEff = current.TryResolveEffectiveValueCore(key, folderIndex: -1, normalizedLang, out var currEff);
+        if (!AreResolvedValuesEqual(prevHasEff, prevEff, currHasEff, currEff))
+            return true;
+
+        if (normalizedLang is null)
+            return false;
+
+        previous.schemaDefinitions.TryGetValue(key, out var prevDef);
+        current.schemaDefinitions.TryGetValue(key, out var currDef);
+
+        bool prevAllowLang = prevDef is null || prevDef.AllowsLanguageOverride;
+        bool currAllowLang = currDef is null || currDef.AllowsLanguageOverride;
+
+        JsonElement? prevDefLang = prevAllowLang ? previous.TryGetValidatedDefaultLanguage(key, normalizedLang, prevDef) : null;
+        JsonElement? currDefLang = currAllowLang ? current.TryGetValidatedDefaultLanguage(key, normalizedLang, currDef) : null;
+        if (!JsonElementEquality.AreEqual(prevDefLang, currDefLang))
+            return true;
+
+        JsonElement? prevUserLang = prevAllowLang ? TryGetValidatedLanguage(in previous.userLookup, key, normalizedLang, prevDef) : null;
+        JsonElement? currUserLang = currAllowLang ? TryGetValidatedLanguage(in current.userLookup, key, normalizedLang, currDef) : null;
+        if (!JsonElementEquality.AreEqual(prevUserLang, currUserLang))
+            return true;
+
+        JsonElement? prevWsLang = prevAllowLang ? previous.TryGetEffectiveWorkspaceLanguage(key, normalizedLang, prevDef) : null;
+        JsonElement? currWsLang = currAllowLang ? current.TryGetEffectiveWorkspaceLanguage(key, normalizedLang, currDef) : null;
+        if (!JsonElementEquality.AreEqual(prevWsLang, currWsLang))
+            return true;
+
+        JsonElement? prevSessLang = prevAllowLang ? TryGetValidatedLanguage(in previous.sessionLookup, key, normalizedLang, prevDef) : null;
+        JsonElement? currSessLang = currAllowLang ? TryGetValidatedLanguage(in current.sessionLookup, key, normalizedLang, currDef) : null;
+        if (!JsonElementEquality.AreEqual(prevSessLang, currSessLang))
+            return true;
+
+        JsonElement? prevPolLang = prevAllowLang ? TryGetValidatedLanguage(in previous.policyLookup, key, normalizedLang, prevDef) : null;
+        JsonElement? currPolLang = currAllowLang ? TryGetValidatedLanguage(in current.policyLookup, key, normalizedLang, currDef) : null;
+        return !JsonElementEquality.AreEqual(prevPolLang, currPolLang);
+    }
+
+    private JsonElement? TryGetEffectiveWorkspaceBase(string key, SettingDefinition? def)
+    {
+        if (def is not null && (!def.AllowsWorkspaceOverride || (!IsWorkspaceTrusted && def.RequiresTrust)))
+            return null;
+        return TryGetValidatedBase(in workspaceLookup, key, def);
+    }
+
+    private JsonElement? TryGetEffectiveWorkspaceLanguage(string key, string normalizedLang, SettingDefinition? def)
+    {
+        if (def is not null && (!def.AllowsWorkspaceOverride || (!IsWorkspaceTrusted && def.RequiresTrust)))
+            return null;
+        return TryGetValidatedLanguage(in workspaceLookup, key, normalizedLang, def);
+    }
+
+    private JsonElement? TryGetEffectiveFolderBase(string key, int folderIndex)
+    {
+        if ((uint)folderIndex >= (uint)orderedFolders.Length || !orderedFolders[folderIndex].HasLayerData)
+            return null;
+
+        schemaDefinitions.TryGetValue(key, out var def);
+        if (def is not null && (!def.AllowsFolderOverride || (!IsWorkspaceTrusted && def.RequiresTrust)))
+            return null;
+
+        return TryGetValidatedBase(in orderedFolders[folderIndex].Lookup, key, def);
+    }
+
+    private JsonElement? TryGetEffectiveFolderLanguage(string key, string? normalizedLang, int folderIndex)
+    {
+        if (normalizedLang is null ||
+            (uint)folderIndex >= (uint)orderedFolders.Length ||
+            !orderedFolders[folderIndex].HasLayerData)
+        {
+            return null;
+        }
+
+        schemaDefinitions.TryGetValue(key, out var def);
+        if (def is not null &&
+            (!def.AllowsLanguageOverride || !def.AllowsFolderOverride || (!IsWorkspaceTrusted && def.RequiresTrust)))
+        {
+            return null;
+        }
+
+        return TryGetValidatedLanguage(in orderedFolders[folderIndex].Lookup, key, normalizedLang, def);
+    }
 
     /// <summary>
     /// Projects this immutable snapshot to VS Code Extension Host <c>IConfigurationInitData</c> shape.

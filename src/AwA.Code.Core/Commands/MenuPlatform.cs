@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 
 namespace AwA.Code.Core.Commands;
@@ -301,6 +302,8 @@ public sealed class MenuPlatform : IDisposable
     private long nextToken;
     private long nextDeclarationOrder;
     private long version;
+    private CompiledMenuIndex? compiledIndex;
+    private long compiledIndexBuildCount;
     private bool disposed;
 
     public MenuPlatform(string scopeId = "menus")
@@ -310,6 +313,7 @@ public sealed class MenuPlatform : IDisposable
 
     public string ScopeId { get; }
     public long Version => Volatile.Read(ref version);
+    internal long CompiledIndexBuildCount => Interlocked.Read(ref compiledIndexBuildCount);
 
     /// <summary>
     /// Registers a submenu definition with owner+generation conflict and replacement rules.
@@ -370,6 +374,7 @@ public sealed class MenuPlatform : IDisposable
 
             token = ++nextToken;
             submenus[submenuId] = new SubmenuEntry(normalized, token);
+            Volatile.Write(ref compiledIndex, null);
             Interlocked.Increment(ref version);
         }
 
@@ -435,6 +440,7 @@ public sealed class MenuPlatform : IDisposable
                 nextDeclarationOrder = order;
 
             items.Add(new ItemEntry(contribution with { DeclarationOrder = order }, token));
+            Volatile.Write(ref compiledIndex, null);
             Interlocked.Increment(ref version);
         }
 
@@ -480,7 +486,10 @@ public sealed class MenuPlatform : IDisposable
                 (!maxGeneration.HasValue || e.Contribution.Owner.Generation <= maxGeneration.Value));
 
             if (removed > 0)
+            {
+                Volatile.Write(ref compiledIndex, null);
                 Interlocked.Increment(ref version);
+            }
 
             return removed;
         }
@@ -497,34 +506,30 @@ public sealed class MenuPlatform : IDisposable
         WhenEvaluationOptions? whenOptions = null)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var diagList = new List<CommandDiagnostic>();
-        diagnostics = diagList;
 
         if (string.IsNullOrWhiteSpace(commandId))
-            return false;
-
-        var normalizedCmd = commandId.Trim();
-        List<MenuContribution> paletteRules;
-        lock (gate)
         {
-            paletteRules = items
-                .Where(e =>
-                    string.Equals(e.Contribution.MenuId, MenuIds.CommandPalette, StringComparison.Ordinal) &&
-                    e.Contribution.Kind == MenuContributionKind.Command &&
-                    string.Equals(e.Contribution.CommandId, normalizedCmd, StringComparison.Ordinal))
-                .Select(static e => e.Contribution)
-                .ToList();
+            diagnostics = [];
+            return false;
         }
 
-        if (paletteRules.Count == 0)
+        var normalizedCmd = commandId.Trim();
+        var index = GetOrBuildCompiledIndex();
+        if (!index.CommandPaletteByCommandId.TryGetValue(normalizedCmd, out var paletteRules) || paletteRules.Length == 0)
+        {
+            diagnostics = [];
             return true;
+        }
 
         // Visible if any valid commandPalette rule matches (matches VS Code semantics; invalid rules fail closed with diagnostics).
+        List<CommandDiagnostic>? diagList = null;
         bool anyMatched = false;
-        foreach (var rule in paletteRules)
+        for (int i = 0; i < paletteRules.Length; i++)
         {
+            var rule = paletteRules[i];
             if (!rule.IsValid)
             {
+                diagList ??= [];
                 diagList.AddRange(rule.ParseDiagnostics);
                 continue;
             }
@@ -532,6 +537,7 @@ public sealed class MenuPlatform : IDisposable
             var eval = rule.When.Evaluate(context, whenOptions);
             if (eval.HasErrors)
             {
+                diagList ??= [];
                 diagList.AddRange(eval.Diagnostics);
                 continue;
             }
@@ -540,6 +546,7 @@ public sealed class MenuPlatform : IDisposable
                 anyMatched = true;
         }
 
+        diagnostics = diagList is null ? [] : diagList;
         return anyMatched;
     }
 
@@ -559,19 +566,7 @@ public sealed class MenuPlatform : IDisposable
 
         var normalizedMenu = menuId.Trim();
         var effectiveOptions = options ?? MenuResolutionOptions.Default;
-
-        Dictionary<string, SubmenuContribution> submenuSnapshot;
-        List<MenuContribution> itemSnapshot;
-        lock (gate)
-        {
-            submenuSnapshot = new Dictionary<string, SubmenuContribution>(submenus.Count, StringComparer.Ordinal);
-            foreach (var (id, entry) in submenus)
-                submenuSnapshot[id] = entry.Descriptor;
-
-            itemSnapshot = new List<MenuContribution>(items.Count);
-            foreach (var entry in items)
-                itemSnapshot.Add(entry.Contribution);
-        }
+        var index = GetOrBuildCompiledIndex();
 
         var diagnostics = new List<CommandDiagnostic>();
         var ancestors = new HashSet<string>(StringComparer.Ordinal) { normalizedMenu };
@@ -581,8 +576,7 @@ public sealed class MenuPlatform : IDisposable
             commands,
             keybindings,
             effectiveOptions,
-            submenuSnapshot,
-            itemSnapshot,
+            index,
             ancestors,
             diagnostics);
 
@@ -598,6 +592,7 @@ public sealed class MenuPlatform : IDisposable
             disposed = true;
             submenus.Clear();
             items.Clear();
+            Volatile.Write(ref compiledIndex, null);
             Interlocked.Increment(ref version);
         }
     }
@@ -608,37 +603,19 @@ public sealed class MenuPlatform : IDisposable
         ICommandCatalog commands,
         KeybindingPlatform? keybindings,
         MenuResolutionOptions options,
-        Dictionary<string, SubmenuContribution> submenuSnapshot,
-        List<MenuContribution> itemSnapshot,
+        CompiledMenuIndex index,
         HashSet<string> ancestors,
         List<CommandDiagnostic> diagnostics)
     {
-        var matchingContributions = itemSnapshot
-            .Where(c => string.Equals(c.MenuId, menuId, StringComparison.Ordinal))
-            .ToList();
-
-        if (matchingContributions.Count == 0)
+        if (!index.ItemsByMenuId.TryGetValue(menuId, out var matchingContributions) || matchingContributions.Length == 0)
             return [];
-
-        // Deterministic deduplication by (Kind, TargetId): keep highest source, then highest generation, then latest declaration.
-        matchingContributions.Sort(static (a, b) =>
-        {
-            var srcCmp = b.Owner.Source.CompareTo(a.Owner.Source);
-            if (srcCmp != 0)
-                return srcCmp;
-
-            var genCmp = b.Owner.Generation.CompareTo(a.Owner.Generation);
-            if (genCmp != 0)
-                return genCmp;
-
-            return b.DeclarationOrder.CompareTo(a.DeclarationOrder);
-        });
 
         var seenTargets = new HashSet<(MenuContributionKind Kind, string TargetId)>();
         var visibleEntries = new List<(MenuContribution Contribution, ResolvedMenuItem Item)>();
 
-        foreach (var contribution in matchingContributions)
+        for (int idx = 0; idx < matchingContributions.Length; idx++)
         {
+            var contribution = matchingContributions[idx];
             if (!contribution.IsValid)
             {
                 diagnostics.AddRange(contribution.ParseDiagnostics);
@@ -751,7 +728,7 @@ public sealed class MenuPlatform : IDisposable
             else
             {
                 var submenuId = contribution.SubmenuId!;
-                if (!submenuSnapshot.TryGetValue(submenuId, out var submenuDescriptor))
+                if (!index.Submenus.TryGetValue(submenuId, out var submenuDescriptor))
                 {
                     diagnostics.Add(new CommandDiagnostic(
                         CommandDiagnosticCode.MissingSubmenu,
@@ -780,8 +757,7 @@ public sealed class MenuPlatform : IDisposable
                         commands,
                         keybindings,
                         options,
-                        submenuSnapshot,
-                        itemSnapshot,
+                        index,
                         ancestors,
                         diagnostics);
                 }
@@ -872,6 +848,7 @@ public sealed class MenuPlatform : IDisposable
             if (submenus.TryGetValue(submenuId, out var existing) && existing.Token == token)
             {
                 submenus.Remove(submenuId);
+                Volatile.Write(ref compiledIndex, null);
                 Interlocked.Increment(ref version);
             }
         }
@@ -882,7 +859,136 @@ public sealed class MenuPlatform : IDisposable
         lock (gate)
         {
             if (items.RemoveAll(e => e.Token == token) > 0)
+            {
+                Volatile.Write(ref compiledIndex, null);
                 Interlocked.Increment(ref version);
+            }
+        }
+    }
+
+    private CompiledMenuIndex GetOrBuildCompiledIndex()
+    {
+        long currentVersion = Volatile.Read(ref version);
+        var cached = Volatile.Read(ref compiledIndex);
+        if (cached is not null && cached.Version == currentVersion)
+            return cached;
+
+        KeyValuePair<string, SubmenuContribution>[] submenuSnapshot;
+        MenuContribution[] itemSnapshot;
+        lock (gate)
+        {
+            currentVersion = version;
+            if (compiledIndex is not null && compiledIndex.Version == currentVersion)
+                return compiledIndex;
+
+            submenuSnapshot = submenus.Count == 0
+                ? []
+                : new KeyValuePair<string, SubmenuContribution>[submenus.Count];
+            int si = 0;
+            foreach (var (id, entry) in submenus)
+                submenuSnapshot[si++] = new KeyValuePair<string, SubmenuContribution>(id, entry.Descriptor);
+
+            itemSnapshot = items.Count == 0
+                ? []
+                : new MenuContribution[items.Count];
+            for (int i = 0; i < items.Count; i++)
+                itemSnapshot[i] = items[i].Contribution;
+        }
+
+        var built = CompiledMenuIndex.Build(currentVersion, submenuSnapshot, itemSnapshot);
+        Interlocked.Increment(ref compiledIndexBuildCount);
+
+        lock (gate)
+        {
+            if (version == currentVersion)
+                Volatile.Write(ref compiledIndex, built);
+        }
+
+        return built;
+    }
+
+    private sealed class CompiledMenuIndex(
+        long version,
+        FrozenDictionary<string, SubmenuContribution> submenus,
+        FrozenDictionary<string, MenuContribution[]> itemsByMenuId,
+        FrozenDictionary<string, MenuContribution[]> commandPaletteByCommandId)
+    {
+        public long Version { get; } = version;
+        public FrozenDictionary<string, SubmenuContribution> Submenus { get; } = submenus;
+        public FrozenDictionary<string, MenuContribution[]> ItemsByMenuId { get; } = itemsByMenuId;
+        public FrozenDictionary<string, MenuContribution[]> CommandPaletteByCommandId { get; } = commandPaletteByCommandId;
+
+        public static CompiledMenuIndex Build(
+            long version,
+            KeyValuePair<string, SubmenuContribution>[] submenuSnapshot,
+            MenuContribution[] itemSnapshot)
+        {
+            var frozenSubmenus = submenuSnapshot.Length > 0
+                ? submenuSnapshot.ToFrozenDictionary(StringComparer.Ordinal)
+                : FrozenDictionary<string, SubmenuContribution>.Empty;
+
+            if (itemSnapshot.Length == 0)
+            {
+                return new CompiledMenuIndex(
+                    version,
+                    frozenSubmenus,
+                    FrozenDictionary<string, MenuContribution[]>.Empty,
+                    FrozenDictionary<string, MenuContribution[]>.Empty);
+            }
+
+            var byMenu = new Dictionary<string, List<MenuContribution>>(StringComparer.Ordinal);
+            var paletteByCmd = new Dictionary<string, List<MenuContribution>>(StringComparer.Ordinal);
+
+            for (int i = 0; i < itemSnapshot.Length; i++)
+            {
+                var item = itemSnapshot[i];
+                if (!byMenu.TryGetValue(item.MenuId, out var menuList))
+                {
+                    menuList = [with(capacity: 4)];
+                    byMenu[item.MenuId] = menuList;
+                }
+                menuList.Add(item);
+
+                if (string.Equals(item.MenuId, MenuIds.CommandPalette, StringComparison.Ordinal) &&
+                    item.Kind == MenuContributionKind.Command &&
+                    !string.IsNullOrEmpty(item.CommandId))
+                {
+                    if (!paletteByCmd.TryGetValue(item.CommandId, out var cmdList))
+                    {
+                        cmdList = [with(capacity: 2)];
+                        paletteByCmd[item.CommandId] = cmdList;
+                    }
+                    cmdList.Add(item);
+                }
+            }
+
+            foreach (var list in byMenu.Values)
+            {
+                if (list.Count <= 1)
+                    continue;
+
+                // Deterministic deduplication order: highest source, then highest generation, then latest declaration.
+                list.Sort(static (a, b) =>
+                {
+                    var srcCmp = b.Owner.Source.CompareTo(a.Owner.Source);
+                    if (srcCmp != 0)
+                        return srcCmp;
+
+                    var genCmp = b.Owner.Generation.CompareTo(a.Owner.Generation);
+                    if (genCmp != 0)
+                        return genCmp;
+
+                    return b.DeclarationOrder.CompareTo(a.DeclarationOrder);
+                });
+            }
+
+            return new CompiledMenuIndex(
+                version,
+                frozenSubmenus,
+                byMenu.ToFrozenDictionary(static kv => kv.Key, static kv => kv.Value.ToArray(), StringComparer.Ordinal),
+                paletteByCmd.Count > 0
+                    ? paletteByCmd.ToFrozenDictionary(static kv => kv.Key, static kv => kv.Value.ToArray(), StringComparer.Ordinal)
+                    : FrozenDictionary<string, MenuContribution[]>.Empty);
         }
     }
 }
