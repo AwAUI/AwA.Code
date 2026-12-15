@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using AwA.Arc;
 using AwA.Code.Core.Search;
 using AwA.Code.Desktop.Commanding;
@@ -10,15 +11,95 @@ using Text = AwAUI.UI.Text;
 
 namespace AwA.Code.Desktop;
 
+internal readonly record struct SearchFileGroupRowData(
+    WorkspaceSearchFileResult File,
+    int VisibleMatchCount,
+    bool IsCollapsed);
+
+internal readonly record struct SearchMatchRowData(
+    WorkspaceSearchFileResult File,
+    WorkspaceSearchMatch Match);
+
+/// <summary>
+/// Zero-boxing C# 15 union representing a flattened visible row in <see cref="SearchPanel"/>.
+/// </summary>
+[Union]
+internal readonly struct SearchVirtualRow : IUnion
+{
+    private const byte TagNone = 0;
+    private const byte TagFileGroup = 1;
+    private const byte TagMatch = 2;
+
+    private readonly byte tag;
+    private readonly SearchFileGroupRowData fileGroup;
+    private readonly SearchMatchRowData match;
+
+    public SearchVirtualRow(SearchFileGroupRowData fileGroup)
+    {
+        tag = TagFileGroup;
+        this.fileGroup = fileGroup;
+        match = default;
+    }
+
+    public SearchVirtualRow(SearchMatchRowData match)
+    {
+        tag = TagMatch;
+        fileGroup = default;
+        this.match = match;
+    }
+
+    public object? Value => tag switch
+    {
+        TagFileGroup => fileGroup,
+        TagMatch => match,
+        _ => null,
+    };
+
+    public bool HasValue => tag != TagNone;
+
+    public bool TryGetValue(out SearchFileGroupRowData value)
+    {
+        value = fileGroup;
+        return tag == TagFileGroup;
+    }
+
+    public bool TryGetValue(out SearchMatchRowData value)
+    {
+        value = match;
+        return tag == TagMatch;
+    }
+
+    public static implicit operator SearchVirtualRow(SearchFileGroupRowData value) => new(value);
+    public static implicit operator SearchVirtualRow(SearchMatchRowData value) => new(value);
+}
+
 /// <summary>
 /// VS Code-style workspace full-text Search &amp; Cross-File Replace sidebar panel.
 /// Mounted via <see cref="Workbench.RenderSearchSidebarOnUi"/>.
 /// </summary>
 internal sealed class SearchPanel(Workbench owner) : Component
 {
+    internal const int VirtualizationThreshold = 150;
+    private const double VirtualRowHeightPx = 22.0;
+    private const double DefaultViewportHeightPx = 420.0;
+    private const int OverscanRows = 16;
+
     private Workbench owner = owner;
     private readonly Ref<Element> searchInputRef = new();
     private readonly Ref<Element> replaceInputRef = new();
+    private readonly ScrollController resultsScrollController = new();
+    private readonly State<double> resultsScrollTopPx = new(0.0);
+
+    private void HandleResultsScroll(ScrollEvent e)
+    {
+        double nextY = Math.Max(0.0, e.Offset.Y);
+        double currentY = resultsScrollTopPx.Peek();
+        if (Math.Abs(nextY - currentY) >= VirtualRowHeightPx * 2.0 ||
+            (nextY <= 1.0 && currentY > 1.0))
+        {
+            resultsScrollTopPx.Value = nextY;
+        }
+    }
 
     protected override bool CanAdoptProps(Component other) =>
         other is SearchPanel sp && ReferenceEquals(owner, sp.owner);
@@ -589,138 +670,223 @@ internal sealed class SearchPanel(Workbench owner) : Component
         HashSet<string> excludedMatchIds,
         string? selectedMatchId)
     {
-        var rows = new NodeList();
-
         if (string.IsNullOrEmpty(pattern) && !isSearching && latestResult is null)
         {
             var hint = new Text("输入关键词以在当前工作区全文搜索") { Class = "wb-hint" };
             hint.Attributes["data-slot"] = "search-empty-hint";
-            rows.Add(hint);
-        }
-        else if (activeFiles.Count > 0)
-        {
-            for (int f = 0; f < activeFiles.Count; f++)
+            var emptyList = new Div
             {
-                var file = activeFiles[f];
-                var visibleMatches = new List<WorkspaceSearchMatch>(file.Matches.Count);
-                for (int m = 0; m < file.Matches.Count; m++)
-                {
-                    if (!excludedMatchIds.Contains(file.Matches[m].MatchId))
-                        visibleMatches.Add(file.Matches[m]);
-                }
+                Class = "wb-search-results",
+                Style = "display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-bottom:6px;",
+                Children = [with(capacity: 1), hint],
+            };
+            emptyList.Attributes["data-slot"] = "search-results";
+            return emptyList;
+        }
 
-                if (visibleMatches.Count == 0)
+        int estimatedRows = activeFiles.Count;
+        for (int f = 0; f < activeFiles.Count; f++)
+        {
+            if (!collapsedFiles.Contains(activeFiles[f].FilePath))
+                estimatedRows += activeFiles[f].Matches.Count;
+        }
+
+        List<SearchVirtualRow> flatRows = [with(capacity: Math.Max(1, estimatedRows))];
+        bool hasExclusions = excludedMatchIds.Count > 0;
+
+        for (int f = 0; f < activeFiles.Count; f++)
+        {
+            var file = activeFiles[f];
+            int visibleCount = hasExclusions
+                ? CountRemainingMatchesInFile(file, excludedMatchIds)
+                : file.Matches.Count;
+            if (visibleCount == 0)
+                continue;
+
+            bool isCollapsed = collapsedFiles.Contains(file.FilePath);
+            flatRows.Add(new SearchFileGroupRowData(file, visibleCount, isCollapsed));
+            if (isCollapsed)
+                continue;
+
+            var matches = file.Matches;
+            for (int m = 0; m < matches.Count; m++)
+            {
+                var match = matches[m];
+                if (hasExclusions && excludedMatchIds.Contains(match.MatchId))
                     continue;
-
-                bool isCollapsed = collapsedFiles.Contains(file.FilePath);
-                var fileName = Path.GetFileName(file.FilePath);
-                if (string.IsNullOrEmpty(fileName))
-                    fileName = file.RelativePath;
-                var relDir = Path.GetDirectoryName(file.RelativePath)?.Replace('\\', '/') ?? string.Empty;
-                if (relDir == ".")
-                    relDir = string.Empty;
-
-                var groupChildren = new NodeList
-                {
-                    Workbench.Glyph(isCollapsed ? ArcIcons.ChevronRight : ArcIcons.ChevronDown, 14),
-                    Workbench.FileIcon(fileName),
-                    new Text(fileName) { Class = "wb-problem-file-name", Style = "font-size:13px;" },
-                };
-
-                if (!string.IsNullOrEmpty(relDir))
-                    groupChildren.Add(new Text(relDir) { Class = "wb-problem-file-path wb-truncate" });
-
-                if (file.IsDirty)
-                {
-                    var dirtyTag = new Text("M") { Style = "font-size:10px;color:#e2c08d;margin-left:3px;flex-shrink:0;" };
-                    dirtyTag.Attributes["data-slot"] = "search-file-dirty";
-                    groupChildren.Add(dirtyTag);
-                }
-
-                var badge = new Div
-                {
-                    Class = "wb-problem-count-badge",
-                    Style = "margin-left:auto;",
-                    Children = [new Text(visibleMatches.Count.ToString(CultureInfo.InvariantCulture))],
-                };
-                badge.Attributes["data-slot"] = "search-file-count";
-                groupChildren.Add(badge);
-
-                var capturedFile = file;
-                if (replaceExpanded)
-                {
-                    var fileReplaceBtn = new Button
-                    {
-                        Class = "wb-button wb-close wb-search-file-replace",
-                        Style = "width:18px;height:18px;flex-shrink:0;opacity:0.8;",
-                        OnClick = e =>
-                        {
-                            e.StopPropagation();
-                            owner.TriggerReplaceFileMatchesFromUi(capturedFile);
-                        },
-                        Children = [Workbench.Glyph(ArcIcons.ReplaceAll, 12)],
-                    };
-                    fileReplaceBtn.Attributes["type"] = "button";
-                    fileReplaceBtn.Attributes["title"] = "替换此文件中全部";
-                    fileReplaceBtn.Attributes["aria-label"] = "替换此文件中全部";
-                    fileReplaceBtn.Attributes["data-slot"] = "search-file-replace";
-                    fileReplaceBtn.Attributes["data-path"] = file.RelativePath;
-                    groupChildren.Add(fileReplaceBtn);
-                }
-
-                var capturedPath = file.FilePath;
-                var fileDismissBtn = new Button
-                {
-                    Class = "wb-button wb-close wb-search-file-dismiss",
-                    Style = "width:18px;height:18px;flex-shrink:0;opacity:0.75;",
-                    OnClick = e =>
-                    {
-                        e.StopPropagation();
-                        owner.ExcludeWorkspaceSearchFile(capturedPath);
-                    },
-                    Children = [Workbench.Glyph(ArcIcons.X, 11)],
-                };
-                fileDismissBtn.Attributes["type"] = "button";
-                fileDismissBtn.Attributes["title"] = "从结果中排除此文件";
-                fileDismissBtn.Attributes["aria-label"] = "从结果中排除此文件";
-                fileDismissBtn.Attributes["data-slot"] = "search-file-dismiss";
-                fileDismissBtn.Attributes["data-path"] = file.RelativePath;
-                groupChildren.Add(fileDismissBtn);
-
-                var fileRow = new Button
-                {
-                    Key = "sf:" + file.FilePath,
-                    Class = "wb-button wb-problem-group wb-search-file",
-                    OnClick = _ => owner.ToggleWorkspaceSearchFileCollapsed(capturedPath),
-                    Children = groupChildren,
-                };
-                fileRow.Attributes["type"] = "button";
-                fileRow.Attributes["title"] = file.RelativePath;
-                fileRow.Attributes["aria-expanded"] = isCollapsed ? "false" : "true";
-                fileRow.Attributes["data-slot"] = "search-file-group";
-                fileRow.Attributes["data-path"] = file.RelativePath;
-                rows.Add(fileRow);
-
-                if (isCollapsed)
-                    continue;
-
-                for (int m = 0; m < visibleMatches.Count; m++)
-                {
-                    var match = visibleMatches[m];
-                    bool isSelected = string.Equals(selectedMatchId, match.MatchId, StringComparison.Ordinal);
-                    rows.Add(BuildMatchRow(file, match, replaceExpanded, replaceText, useRegex, preserveCase, isSelected));
-                }
+                flatRows.Add(new SearchMatchRowData(file, match));
             }
+        }
+
+        int totalRows = flatRows.Count;
+        bool virtualize = totalRows > VirtualizationThreshold;
+        int firstIdx = 0;
+        int lastIdx = totalRows;
+
+        if (virtualize)
+        {
+            double scrollTop = resultsScrollTopPx.Value;
+            double viewportH = resultsScrollController.ViewportSize.Height > 1.0
+                ? resultsScrollController.ViewportSize.Height
+                : DefaultViewportHeightPx;
+            int visibleCount = Math.Max(1, (int)Math.Ceiling(viewportH / VirtualRowHeightPx));
+            firstIdx = Math.Clamp((int)Math.Floor(scrollTop / VirtualRowHeightPx) - OverscanRows, 0, Math.Max(0, totalRows - 1));
+            lastIdx = Math.Min(totalRows, firstIdx + visibleCount + OverscanRows * 2);
+        }
+
+        int renderCapacity = (lastIdx - firstIdx) + (virtualize ? 2 : 0);
+        NodeList rows = [with(capacity: Math.Max(1, renderCapacity))];
+
+        if (virtualize && firstIdx > 0)
+        {
+            double topHeight = firstIdx * VirtualRowHeightPx;
+            var topSpacer = new Div
+            {
+                Key = "search-spacer-top",
+                Style = string.Create(CultureInfo.InvariantCulture, $"height:{topHeight:0}px;flex-shrink:0;"),
+            };
+            topSpacer.Attributes["data-slot"] = "search-spacer-top";
+            rows.Add(topSpacer);
+        }
+
+        for (int idx = firstIdx; idx < lastIdx; idx++)
+        {
+            switch (flatRows[idx])
+            {
+                case SearchFileGroupRowData groupRowData:
+                    rows.Add(BuildFileGroupRow(groupRowData.File, groupRowData.VisibleMatchCount, groupRowData.IsCollapsed, replaceExpanded));
+                    break;
+                case SearchMatchRowData matchRowData:
+                {
+                    bool isSelected = string.Equals(selectedMatchId, matchRowData.Match.MatchId, StringComparison.Ordinal);
+                    rows.Add(BuildMatchRow(matchRowData.File, matchRowData.Match, replaceExpanded, replaceText, useRegex, preserveCase, isSelected));
+                    break;
+                }
+                case null:
+                    break;
+            }
+        }
+
+        if (virtualize && lastIdx < totalRows)
+        {
+            double bottomHeight = (totalRows - lastIdx) * VirtualRowHeightPx;
+            var bottomSpacer = new Div
+            {
+                Key = "search-spacer-bottom",
+                Style = string.Create(CultureInfo.InvariantCulture, $"height:{bottomHeight:0}px;flex-shrink:0;"),
+            };
+            bottomSpacer.Attributes["data-slot"] = "search-spacer-bottom";
+            rows.Add(bottomSpacer);
         }
 
         var list = new Div
         {
             Class = "wb-search-results",
             Style = "display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-bottom:6px;",
+            ScrollController = resultsScrollController,
+            OnScroll = virtualize ? HandleResultsScroll : null,
             Children = rows,
         };
         list.Attributes["data-slot"] = "search-results";
+        list.Attributes["data-total-rows"] = totalRows.ToString(CultureInfo.InvariantCulture);
+        if (virtualize)
+            list.Attributes["data-virtualized"] = "true";
         return list;
+    }
+
+    private Node BuildFileGroupRow(
+        WorkspaceSearchFileResult file,
+        int visibleMatchCount,
+        bool isCollapsed,
+        bool replaceExpanded)
+    {
+        var fileName = Path.GetFileName(file.FilePath);
+        if (string.IsNullOrEmpty(fileName))
+            fileName = file.RelativePath;
+        var relDir = Path.GetDirectoryName(file.RelativePath)?.Replace('\\', '/') ?? string.Empty;
+        if (relDir == ".")
+            relDir = string.Empty;
+
+        var groupChildren = new NodeList
+        {
+            Workbench.Glyph(isCollapsed ? ArcIcons.ChevronRight : ArcIcons.ChevronDown, 14),
+            Workbench.FileIcon(fileName),
+            new Text(fileName) { Class = "wb-problem-file-name", Style = "font-size:13px;" },
+        };
+
+        if (!string.IsNullOrEmpty(relDir))
+            groupChildren.Add(new Text(relDir) { Class = "wb-problem-file-path wb-truncate" });
+
+        if (file.IsDirty)
+        {
+            var dirtyTag = new Text("M") { Style = "font-size:10px;color:#e2c08d;margin-left:3px;flex-shrink:0;" };
+            dirtyTag.Attributes["data-slot"] = "search-file-dirty";
+            groupChildren.Add(dirtyTag);
+        }
+
+        var badge = new Div
+        {
+            Class = "wb-problem-count-badge",
+            Style = "margin-left:auto;",
+            Children = [new Text(visibleMatchCount.ToString(CultureInfo.InvariantCulture))],
+        };
+        badge.Attributes["data-slot"] = "search-file-count";
+        groupChildren.Add(badge);
+
+        var capturedFile = file;
+        if (replaceExpanded)
+        {
+            var fileReplaceBtn = new Button
+            {
+                Class = "wb-button wb-close wb-search-file-replace",
+                Style = "width:18px;height:18px;flex-shrink:0;opacity:0.8;",
+                OnClick = e =>
+                {
+                    e.StopPropagation();
+                    owner.TriggerReplaceFileMatchesFromUi(capturedFile);
+                },
+                Children = [Workbench.Glyph(ArcIcons.ReplaceAll, 12)],
+            };
+            fileReplaceBtn.Attributes["type"] = "button";
+            fileReplaceBtn.Attributes["title"] = "替换此文件中全部";
+            fileReplaceBtn.Attributes["aria-label"] = "替换此文件中全部";
+            fileReplaceBtn.Attributes["data-slot"] = "search-file-replace";
+            fileReplaceBtn.Attributes["data-path"] = file.RelativePath;
+            groupChildren.Add(fileReplaceBtn);
+        }
+
+        var capturedPath = file.FilePath;
+        var fileDismissBtn = new Button
+        {
+            Class = "wb-button wb-close wb-search-file-dismiss",
+            Style = "width:18px;height:18px;flex-shrink:0;opacity:0.75;",
+            OnClick = e =>
+            {
+                e.StopPropagation();
+                owner.ExcludeWorkspaceSearchFile(capturedPath);
+            },
+            Children = [Workbench.Glyph(ArcIcons.X, 11)],
+        };
+        fileDismissBtn.Attributes["type"] = "button";
+        fileDismissBtn.Attributes["title"] = "从结果中排除此文件";
+        fileDismissBtn.Attributes["aria-label"] = "从结果中排除此文件";
+        fileDismissBtn.Attributes["data-slot"] = "search-file-dismiss";
+        fileDismissBtn.Attributes["data-path"] = file.RelativePath;
+        groupChildren.Add(fileDismissBtn);
+
+        var fileRow = new Button
+        {
+            Key = "sf:" + file.FilePath,
+            Class = "wb-button wb-problem-group wb-search-file",
+            OnClick = _ => owner.ToggleWorkspaceSearchFileCollapsed(capturedPath),
+            Children = groupChildren,
+        };
+        fileRow.Attributes["type"] = "button";
+        fileRow.Attributes["title"] = file.RelativePath;
+        fileRow.Attributes["aria-expanded"] = isCollapsed ? "false" : "true";
+        fileRow.Attributes["data-slot"] = "search-file-group";
+        fileRow.Attributes["data-path"] = file.RelativePath;
+        return fileRow;
     }
 
     private Node BuildMatchRow(

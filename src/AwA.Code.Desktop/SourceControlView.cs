@@ -186,6 +186,10 @@ internal static class SourceControlView
         _ = owner.AppearanceRevisionState.Value;
         _ = owner.SettingsUiRevisionState.Value;
         _ = owner.DiffNavRevisionState.Value;
+        bool hideUnchangedRegions = owner.GitDiffHideUnchangedRegionsState.Value;
+        bool isDiffDirty = owner.GitDiffDirtyState.Value;
+        int currentGitHunkIndex = owner.GitDiffCurrentHunkIndexState.Value;
+        bool isBusy = owner.GitBusyState.Value;
         if (owner.GitDiffState.Value is not { } diff)
             return null;
         bool renderSideBySide = owner.EffectiveDiffRenderSideBySideOnUi;
@@ -210,14 +214,31 @@ internal static class SourceControlView
             },
         };
 
-        var readonlyBadge = new Div
+        if (diff.IsReadOnly)
         {
-            Class = "wb-ext-badge wb-ext-badge-muted",
-            Children = [new Text("只读")],
-        };
-        readonlyBadge.Attributes["data-slot"] = "git-diff-readonly-badge";
-        headerChildren.Add(readonlyBadge);
+            var readonlyBadge = new Div
+            {
+                Class = "wb-ext-badge wb-ext-badge-muted",
+                Children = [new Text("只读")],
+            };
+            readonlyBadge.Attributes["data-slot"] = "git-diff-readonly-badge";
+            headerChildren.Add(readonlyBadge);
+        }
+        else
+        {
+            var editableBadge = new Div
+            {
+                Class = isDiffDirty ? "wb-ext-badge wb-ext-badge-warn" : "wb-ext-badge wb-ext-badge-ok",
+                Children = [new Text(isDiffDirty ? "已修改" : "可编辑")],
+            };
+            editableBadge.Attributes["data-slot"] = "git-diff-editable-badge";
+            editableBadge.Attributes["data-dirty"] = isDiffDirty ? "true" : "false";
+            headerChildren.Add(editableBadge);
+        }
+
         headerChildren.Add(new Div { Class = "wb-fill" });
+
+        IReadOnlyList<GitDiffHunk> patchHunks = owner.GetCachedGitDiffPatchHunksOnUi(diff);
 
         if (!diff.IsBinary)
         {
@@ -231,10 +252,81 @@ internal static class SourceControlView
                 diff.LeftText,
                 diff.RightText,
                 renderSideBySide,
-                ignoreTrimWhitespace);
+                ignoreTrimWhitespace,
+                onNavigateHunk: owner.NavigateGitDiffHunkOnUi);
+
+            var hideUnchangedLabel = hideUnchangedRegions ? "展开未更改区域" : "折叠未更改区域";
+            var hideUnchangedBtn = CreateDiffToolbarIconButton(
+                label: hideUnchangedLabel,
+                icon: hideUnchangedRegions ? ArcIcons.ChevronsUpDown : ArcIcons.ChevronsDownUp,
+                slot: "git-diff-hide-unchanged",
+                onClick: owner.ToggleGitDiffHideUnchangedRegionsOnUi,
+                disabled: false,
+                active: hideUnchangedRegions);
+            hideUnchangedBtn.Attributes["aria-pressed"] = hideUnchangedRegions ? "true" : "false";
+            hideUnchangedBtn.Attributes["data-hide-unchanged"] = hideUnchangedRegions ? "true" : "false";
+            headerChildren.Add(new Tooltip
+            {
+                Key = "git-diff-hide-unchanged",
+                Content = hideUnchangedLabel,
+                Side = Side.Bottom,
+                Children = [hideUnchangedBtn],
+            });
+
+            if (diff.Kind == GitDiffKind.WorkingTree)
+            {
+                if (patchHunks.Count > 0)
+                {
+                    var stageHunkBtn = CreateActionButton(
+                        label: "暂存当前更改块",
+                        cls: "wb-ext-btn",
+                        onClick: owner.TriggerStageActiveGitDiffHunk,
+                        disabled: isBusy,
+                        Workbench.Glyph(ArcIcons.Plus, 13),
+                        new Text("暂存当前块"));
+                    stageHunkBtn.Attributes["data-slot"] = "git-diff-stage-hunk";
+                    headerChildren.Add(stageHunkBtn);
+
+                    bool revertDisabled = isBusy || diff.HasUnsavedBufferWarning;
+                    var revertHunkBtn = CreateActionButton(
+                        label: diff.HasUnsavedBufferWarning ? "编辑器中有未保存更改，已禁用还原块" : "还原当前更改块",
+                        cls: "wb-ext-btn",
+                        onClick: owner.TriggerRevertActiveGitDiffHunk,
+                        disabled: revertDisabled,
+                        Workbench.Glyph(ArcIcons.Undo2, 13),
+                        new Text("还原当前块"));
+                    revertHunkBtn.Attributes["data-slot"] = "git-diff-revert-hunk";
+                    headerChildren.Add(revertHunkBtn);
+                }
+
+                if (!diff.IsReadOnly && isDiffDirty)
+                {
+                    var saveDiffBtn = CreateActionButton(
+                        label: "保存差异编辑器中的修改到磁盘",
+                        cls: "wb-ext-btn wb-ext-btn-primary",
+                        onClick: owner.TriggerSaveActiveGitDiff,
+                        disabled: isBusy,
+                        Workbench.Glyph(ArcIcons.Download, 13),
+                        new Text("保存修改"));
+                    saveDiffBtn.Attributes["data-slot"] = "git-diff-save";
+                    headerChildren.Add(saveDiffBtn);
+                }
+            }
+            else if (diff.Kind == GitDiffKind.Staged && patchHunks.Count > 0)
+            {
+                var unstageHunkBtn = CreateActionButton(
+                    label: "取消暂存当前更改块",
+                    cls: "wb-ext-btn",
+                    onClick: owner.TriggerUnstageActiveGitDiffHunk,
+                    disabled: isBusy,
+                    Workbench.Glyph(ArcIcons.Minus, 13),
+                    new Text("取消暂存当前块"));
+                unstageHunkBtn.Attributes["data-slot"] = "git-diff-unstage-hunk";
+                headerChildren.Add(unstageHunkBtn);
+            }
         }
 
-        if (diff.Kind == GitDiffKind.WorkingTree && File.Exists(diff.FullPath))
+        if (diff.Kind == GitDiffKind.WorkingTree && owner.GetCachedGitDiffFileExistsOnUi(diff))
         {
             var capturedFullPath = diff.FullPath;
             var openBtn = Workbench.ActionButton(
@@ -308,10 +400,12 @@ internal static class SourceControlView
                 OriginalText = diff.LeftText,
                 ModifiedText = diff.RightText,
                 LanguageId = diff.LanguageId,
-                IsReadOnly = true,
+                IsReadOnly = diff.IsReadOnly,
                 RenderSideBySide = renderSideBySide,
+                HideUnchangedRegions = hideUnchangedRegions,
                 IgnoreTrimWhitespace = ignoreTrimWhitespace,
                 OnReady = owner.RegisterActiveDiffEditorOnUi,
+                OnModifiedTextChanged = diff.IsReadOnly ? null : owner.OnGitDiffModifiedTextChangedOnUi,
                 InlineStyle = "flex:1;min-height:0;height:100%;width:100%;border-width:0;border-radius:0",
             });
         }
@@ -325,6 +419,12 @@ internal static class SourceControlView
         container.Attributes["data-slot"] = "git-diff-view";
         container.Attributes["data-diff-kind"] = diff.Kind.ToString().ToLowerInvariant();
         container.Attributes["data-diff-path"] = diff.RelativePath;
+        container.Attributes["data-diff-readonly"] = diff.IsReadOnly ? "true" : "false";
+        container.Attributes["data-diff-hide-unchanged"] = hideUnchangedRegions ? "true" : "false";
+        container.Attributes["data-diff-dirty"] = isDiffDirty ? "true" : "false";
+        container.Attributes["data-diff-hunk-index"] = patchHunks.Count > 0
+            ? Math.Clamp(currentGitHunkIndex, 0, patchHunks.Count - 1).ToString(CultureInfo.InvariantCulture)
+            : "-1";
         container.Attributes["data-diff-side-by-side"] = renderSideBySide ? "true" : "false";
         container.Attributes["data-diff-ignore-trim-whitespace"] = ignoreTrimWhitespace ? "true" : "false";
         return container;
@@ -382,11 +482,13 @@ internal static class SourceControlView
         string originalText,
         string modifiedText,
         bool renderSideBySide,
-        bool ignoreTrimWhitespace)
+        bool ignoreTrimWhitespace,
+        Action<string, int, IReadOnlyList<Workbench.DiffChangeHunk>>? onNavigateHunk = null)
     {
         var hunks = owner.GetOrComputeDiffHunksOnUi(originalText, modifiedText, ignoreTrimWhitespace);
         int activeIndex = owner.GetActiveDiffHunkIndexOnUi(diffSignature, hunks.Count);
         bool hasChanges = hunks.Count > 0;
+        var navigateHunk = onNavigateHunk ?? owner.NavigateDiffHunkOnUi;
 
         var counterText = hasChanges
             ? string.Create(CultureInfo.InvariantCulture, $"更改 {activeIndex + 1} / {hunks.Count}")
@@ -407,7 +509,7 @@ internal static class SourceControlView
             label: "上一处更改 (⇧F7)",
             icon: ArcIcons.ArrowUp,
             slot: "diff-prev-change",
-            onClick: () => owner.NavigateDiffHunkOnUi(capturedSignature, -1, capturedHunks),
+            onClick: () => navigateHunk(capturedSignature, -1, capturedHunks),
             disabled: !hasChanges,
             active: false);
         headerChildren.Add(new Tooltip
@@ -422,7 +524,7 @@ internal static class SourceControlView
             label: "下一处更改 (F7)",
             icon: ArcIcons.ArrowDown,
             slot: "diff-next-change",
-            onClick: () => owner.NavigateDiffHunkOnUi(capturedSignature, +1, capturedHunks),
+            onClick: () => navigateHunk(capturedSignature, +1, capturedHunks),
             disabled: !hasChanges,
             active: false);
         headerChildren.Add(new Tooltip
@@ -899,17 +1001,18 @@ internal static class SourceControlView
             }
             else
             {
+                bool hasDirtyTabs = dirtyRealPathKeys.Count > 0;
                 for (int i = 0; i < status.WorkingTreeChanges.Count; i++)
                 {
                     var item = status.WorkingTreeChanges[i];
-                    bool isDirty = dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
+                    bool isDirty = hasDirtyTabs && dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
                     body.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy));
                 }
 
                 for (int i = 0; i < status.UntrackedFiles.Count; i++)
                 {
                     var item = status.UntrackedFiles[i];
-                    bool isDirty = dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
+                    bool isDirty = hasDirtyTabs && dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
                     body.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy));
                 }
             }

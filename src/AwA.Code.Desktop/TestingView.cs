@@ -1,0 +1,934 @@
+using System.Globalization;
+using AwA.Arc;
+using AwA.Code.Core.Testing;
+using AwAUI;
+using AwAUI.Platform;
+using AwAUI.Svg;
+using AwAUI.UI;
+using Button = AwAUI.UI.Button;
+using Side = AwAUI.Controls.Primitives.Side;
+using Text = AwAUI.UI.Text;
+
+namespace AwA.Code.Desktop;
+
+/// <summary>
+/// Wave 29 Track 29B VS Code-class Testing Explorer sidebar component rendering the unified
+/// native + extension test tree, live summary counts, text/status filters, Restricted Mode
+/// trust banner, inline run/go-to-source row actions, and clickable failure stack-frame panel.
+/// Theme-aware across all 9 built-in Dark, Light, and High Contrast workbench themes.
+/// 100% reflection-free and Native AOT / Trimming safe.
+/// </summary>
+internal sealed class TestingView(Workbench owner) : Component
+{
+    private readonly record struct TestingThemePalette(
+        string SurfaceBg,
+        string SubSurfaceBg,
+        string BorderColor,
+        string Foreground,
+        string MutedForeground,
+        string BrightForeground,
+        string Accent,
+        string SelectedBg,
+        string SelectedBorder,
+        string PassedColor,
+        string FailedColor,
+        string SkippedColor,
+        string RunningColor,
+        string IdleColor,
+        string PillBg,
+        string PillActiveBg,
+        string PillActiveFg,
+        string BannerBg,
+        string BannerBorder,
+        string FailurePanelBg,
+        string FailureBorder,
+        bool IsLight,
+        bool IsHighContrast);
+
+    private Workbench owner = owner;
+
+    protected override bool CanAdoptProps(Component other) =>
+        other is TestingView tv && ReferenceEquals(owner, tv.owner);
+
+    protected override void AdoptProps(Component other) =>
+        owner = ((TestingView)other).owner;
+
+    protected override Node Build()
+    {
+        // Subscribe to all reactive state affecting the Testing Explorer.
+        _ = owner.NativeTestSnapshotState.Value;
+        _ = owner.ExtensionTestingRevisionState.Value;
+        _ = owner.RegisteredExtensionTestControllersState.Value;
+        var isDiscovering = owner.TestingDiscoveringState.Value;
+        var isRunning = owner.TestingRunningState.Value;
+        var filterText = owner.TestingFilterTextState.Value;
+        var statusFilter = owner.TestingStatusFilterState.Value;
+        var selectedNodeId = owner.SelectedTestNodeIdState.Value;
+        _ = owner.TestingExpandedRevisionState.Value;
+        var statusMessage = owner.TestingStatusMessageState.Value;
+        _ = owner.AppearanceRevisionState.Value;
+        _ = owner.WorkspaceTrustRevisionState.Value;
+        _ = owner.WorkspaceFolderState.Value;
+
+        var themeDescriptor = BuiltInColorThemeCatalog.ResolveDescriptor(owner.ResolvedActiveColorThemeIdOnUi);
+        var palette = ResolvePalette(themeDescriptor);
+        var snapshot = owner.GetUnifiedTestSnapshotOnUi();
+        var summary = snapshot.Summary;
+        var isTrusted = owner.IsWorkspaceTrusted;
+
+        var trimmedQuery = filterText.Trim();
+        var hasActiveFilter = trimmedQuery.Length > 0 || !string.Equals(statusFilter, "all", StringComparison.Ordinal);
+        var filteredRoots = FilterNodes(snapshot.Roots, trimmedQuery, statusFilter, ancestorTextMatched: false);
+
+        var rootChildren = new NodeList(8)
+        {
+            BuildToolbar(summary, isDiscovering, isRunning, palette),
+        };
+
+        if (isDiscovering || isRunning)
+            rootChildren.Add(WorkbenchMotion.BuildProgressBar("testing-progress", active: true));
+
+        rootChildren.Add(BuildFilterRow(filterText, statusFilter, palette));
+
+        if (!isTrusted)
+            rootChildren.Add(BuildRestrictedModeBanner(palette));
+
+        if (!string.IsNullOrWhiteSpace(statusMessage))
+            rootChildren.Add(BuildStatusMessageBar(statusMessage, palette));
+
+        rootChildren.Add(BuildTreeSection(snapshot, filteredRoots, selectedNodeId, hasActiveFilter, palette));
+
+        if (ResolveFailureDetailNode(snapshot.Roots, filteredRoots, selectedNodeId) is { } detailNode)
+            rootChildren.Add(BuildFailureDetailPanel(detailNode, palette));
+
+        var root = new Div
+        {
+            Key = "testing-view-root",
+            Class = "wb-testing-view",
+            Style = $"display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;height:100%;overflow:hidden;background:{palette.SurfaceBg};color:{palette.Foreground};",
+            Children = rootChildren,
+        };
+        root.Attributes["data-slot"] = "testing-view";
+        root.Attributes["data-theme-id"] = themeDescriptor.Id;
+        root.Attributes["data-testing-running"] = isRunning ? "true" : "false";
+        root.Attributes["data-testing-discovering"] = isDiscovering ? "true" : "false";
+        return root;
+    }
+
+    // ---- Toolbar & Summary Row ----
+
+    private Node BuildToolbar(
+        WorkspaceTestRunSummary summary,
+        bool isDiscovering,
+        bool isRunning,
+        TestingThemePalette palette)
+    {
+        var refreshIcon = Workbench.Glyph(isDiscovering ? ArcIcons.LoaderCircle : ArcIcons.RefreshCw, 14);
+        var refreshBtn = Workbench.ActionButton(
+            "刷新测试",
+            "wb-tool wb-testing-action",
+            owner.TriggerRefreshWorkspaceTestsFromUi,
+            refreshIcon);
+        refreshBtn.Attributes["data-slot"] = "testing-refresh-btn";
+
+        var runAllIcon = Workbench.Glyph(ArcIcons.Play, 14);
+        runAllIcon.Style = $"width:14px;height:14px;flex-shrink:0;pointer-events:none;color:{palette.PassedColor};";
+        var runAllBtn = Workbench.ActionButton(
+            "运行全部测试",
+            "wb-tool wb-testing-action",
+            owner.TriggerRunAllWorkspaceTestsFromUi,
+            runAllIcon);
+        runAllBtn.Attributes["data-slot"] = "testing-run-all-btn";
+
+        var runFailedIcon = Workbench.Glyph(ArcIcons.RotateCcw, 14);
+        runFailedIcon.Style = $"width:14px;height:14px;flex-shrink:0;pointer-events:none;color:{palette.FailedColor};";
+        var runFailedBtn = Workbench.ActionButton(
+            "运行失败的测试",
+            "wb-tool wb-testing-action",
+            owner.TriggerRunFailedWorkspaceTestsFromUi,
+            runFailedIcon);
+        runFailedBtn.Attributes["data-slot"] = "testing-run-failed-btn";
+
+        NodeList actions =
+        [
+            with(capacity: isRunning ? 4 : 3),
+            new Tooltip { Key = "testing-tip-refresh", Content = "刷新测试", Side = Side.Bottom, Children = [refreshBtn] },
+            new Tooltip { Key = "testing-tip-run-all", Content = "运行全部测试", Side = Side.Bottom, Children = [runAllBtn] },
+            new Tooltip { Key = "testing-tip-run-failed", Content = "运行失败的测试", Side = Side.Bottom, Children = [runFailedBtn] },
+        ];
+
+        if (isRunning)
+        {
+            var stopIcon = Workbench.Glyph(ArcIcons.Square, 13);
+            stopIcon.Style = $"width:13px;height:13px;flex-shrink:0;pointer-events:none;color:{palette.FailedColor};";
+            var stopBtn = Workbench.ActionButton(
+                "停止测试运行",
+                "wb-tool wb-testing-action",
+                owner.CancelWorkspaceTestRunOnUi,
+                stopIcon);
+            stopBtn.Attributes["data-slot"] = "testing-stop-btn";
+            actions.Add(new Tooltip { Key = "testing-tip-stop", Content = "停止测试运行", Side = Side.Bottom, Children = [stopBtn] });
+        }
+
+        var actionCluster = new Div
+        {
+            Style = "display:flex;flex-direction:row;align-items:center;gap:2px;flex-shrink:0;",
+            Children = actions,
+        };
+
+        var passedStr = FormatCount(summary.Passed);
+        var failedStr = FormatCount(summary.Failed);
+        var skippedStr = FormatCount(summary.Skipped);
+        var totalStr = FormatCount(summary.Total);
+
+        var summaryBar = new Div
+        {
+            Class = "wb-testing-summary",
+            Style = "display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:4px;min-width:0;",
+            Children =
+            [
+                with(capacity: 4),
+                BuildSummaryPill($"通过 {passedStr}", summary.Passed > 0 ? palette.PassedColor : palette.MutedForeground, palette, "testing-summary-passed"),
+                BuildSummaryPill($"失败 {failedStr}", summary.Failed > 0 ? palette.FailedColor : palette.MutedForeground, palette, "testing-summary-failed"),
+                BuildSummaryPill($"跳过 {skippedStr}", summary.Skipped > 0 ? palette.SkippedColor : palette.MutedForeground, palette, "testing-summary-skipped"),
+                BuildSummaryPill($"总计 {totalStr}", palette.MutedForeground, palette, "testing-summary-total"),
+            ],
+        };
+        summaryBar.Attributes["data-slot"] = "testing-summary";
+        summaryBar.Attributes["data-total"] = totalStr;
+        summaryBar.Attributes["data-passed"] = passedStr;
+        summaryBar.Attributes["data-failed"] = failedStr;
+        summaryBar.Attributes["data-skipped"] = skippedStr;
+        summaryBar.Attributes["data-running"] = FormatCount(summary.Running);
+
+        var toolbar = new Div
+        {
+            Class = "wb-testing-toolbar",
+            Style = $"display:flex;flex-direction:column;gap:5px;padding:6px 8px;flex-shrink:0;border-bottom:1px solid {palette.BorderColor};",
+            Children =
+            [
+                with(capacity: 2),
+                new Div
+                {
+                    Style = "display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:6px;",
+                    Children =
+                    [
+                        with(capacity: 2),
+                        actionCluster,
+                        new Div { Class = "wb-fill" },
+                    ],
+                },
+                summaryBar,
+            ],
+        };
+        toolbar.Attributes["data-slot"] = "testing-toolbar";
+        return toolbar;
+    }
+
+    private static Node BuildSummaryPill(string text, string color, TestingThemePalette palette, string slot)
+    {
+        var border = palette.IsHighContrast ? $"border:1px solid {palette.BorderColor};" : string.Empty;
+        var pill = new Text(text)
+        {
+            Style = $"font-size:11px;line-height:16px;padding:0 5px;border-radius:4px;background:{palette.PillBg};color:{color};font-variant-numeric:tabular-nums;white-space:nowrap;{border}",
+        };
+        pill.Attributes["data-slot"] = slot;
+        return pill;
+    }
+
+    // ---- Search & Status Filter Row ----
+
+    private Node BuildFilterRow(string filterText, string statusFilter, TestingThemePalette palette)
+    {
+        var inputAttrs = new AttributeDictionary
+        {
+            ["data-slot"] = "testing-filter-input",
+            ["aria-label"] = "筛选测试",
+        };
+
+        Node? clearTrailing = null;
+        if (!string.IsNullOrEmpty(filterText))
+        {
+            var clearBtn = Workbench.ActionButton(
+                "清除筛选文本",
+                "wb-problems-input-clear",
+                () => owner.SetTestingFilterTextOnUi(string.Empty),
+                Workbench.Glyph(ArcIcons.X, 12));
+            clearBtn.Attributes["data-slot"] = "testing-filter-clear";
+            clearTrailing = clearBtn;
+        }
+
+        var filterInput = new AwA.Arc.Input
+        {
+            Size = ControlSize.Small,
+            Class = "wb-testing-filter-input",
+            Value = filterText,
+            Placeholder = "筛选测试...",
+            ValueChanged = owner.SetTestingFilterTextOnUi,
+            Trailing = clearTrailing,
+            Rest = inputAttrs,
+        };
+
+        var inputWrap = new Div
+        {
+            Style = "width:100%;min-width:0;",
+            OnKeyDown = e =>
+            {
+                if (e.PhysicalKey == PhysicalKey.Escape && !string.IsNullOrEmpty(owner.TestingFilterTextState.Peek()))
+                {
+                    owner.SetTestingFilterTextOnUi(string.Empty);
+                    e.PreventDefault();
+                    e.StopPropagation();
+                }
+            },
+            Children = [with(capacity: 1), filterInput],
+        };
+
+        var pillsRow = new Div
+        {
+            Style = "display:flex;flex-direction:row;align-items:center;gap:4px;",
+            Children =
+            [
+                with(capacity: 3),
+                BuildStatusFilterPill("全部", "all", "testing-filter-all", string.Equals(statusFilter, "all", StringComparison.Ordinal), palette),
+                BuildStatusFilterPill("失败", "failed", "testing-filter-failed", string.Equals(statusFilter, "failed", StringComparison.Ordinal), palette),
+                BuildStatusFilterPill("通过", "passed", "testing-filter-passed", string.Equals(statusFilter, "passed", StringComparison.Ordinal), palette),
+            ],
+        };
+
+        var filterRow = new Div
+        {
+            Class = "wb-testing-filter-row",
+            Style = $"display:flex;flex-direction:column;gap:5px;padding:6px 8px;flex-shrink:0;border-bottom:1px solid {palette.BorderColor};",
+            Children = [with(capacity: 2), inputWrap, pillsRow],
+        };
+        filterRow.Attributes["data-slot"] = "testing-filter-row";
+        return filterRow;
+    }
+
+    private Node BuildStatusFilterPill(
+        string label,
+        string filterValue,
+        string slot,
+        bool isActive,
+        TestingThemePalette palette)
+    {
+        var bg = isActive ? palette.PillActiveBg : palette.PillBg;
+        var fg = isActive ? palette.PillActiveFg : palette.MutedForeground;
+        var borderColor = isActive
+            ? palette.Accent
+            : (palette.IsHighContrast ? palette.BorderColor : "transparent");
+
+        var btn = Workbench.ActionButton(
+            $"按状态筛选：{label}",
+            isActive ? "wb-testing-filter-pill wb-testing-filter-pill-active" : "wb-testing-filter-pill",
+            () => owner.SetTestingStatusFilterOnUi(filterValue),
+            new Text(label));
+        btn.Style = $"height:20px;padding:0 8px;border-radius:4px;font-size:11px;font-weight:{(isActive ? "600" : "400")};background:{bg};color:{fg};border:1px solid {borderColor};justify-content:center;";
+        btn.Attributes["data-slot"] = slot;
+        btn.Attributes["data-active"] = isActive ? "true" : "false";
+        btn.Attributes["aria-pressed"] = isActive ? "true" : "false";
+        return btn;
+    }
+
+    // ---- Restricted Mode Inline Banner & Status Bar ----
+
+    private Node BuildRestrictedModeBanner(TestingThemePalette palette)
+    {
+        var shieldIcon = Workbench.Glyph(ArcIcons.Shield, 14);
+        shieldIcon.Style = $"width:14px;height:14px;flex-shrink:0;pointer-events:none;color:{palette.SkippedColor};";
+
+        var trustBtn = Workbench.ActionButton(
+            "信任工作区",
+            "wb-testing-trust-btn",
+            () => owner.OpenWorkspaceTrustPromptOnUi(actionReason: "运行工作区测试会执行测试命令与代码，需要受信任的工作区。"),
+            new Text("信任工作区"));
+        trustBtn.Style = $"height:22px;padding:0 8px;border-radius:4px;font-size:11px;font-weight:600;background:{palette.Accent};color:#ffffff;justify-content:center;flex-shrink:0;";
+        trustBtn.Attributes["data-slot"] = "testing-trust-workspace-btn";
+
+        var banner = new Div
+        {
+            Class = "wb-testing-restricted-banner",
+            Style = $"display:flex;flex-direction:row;align-items:center;gap:6px;padding:6px 8px;margin:6px 8px 0 8px;border-radius:5px;background:{palette.BannerBg};border:1px solid {palette.BannerBorder};flex-shrink:0;",
+            Children =
+            [
+                with(capacity: 3),
+                shieldIcon,
+                new Text("受限模式下无法运行测试") { Class = "wb-truncate", Style = $"flex:1;font-size:11px;color:{palette.Foreground};" },
+                trustBtn,
+            ],
+        };
+        banner.Attributes["data-slot"] = "testing-restricted-banner";
+        banner.Attributes["role"] = "region";
+        banner.Attributes["aria-label"] = "受限模式测试提示";
+        return banner;
+    }
+
+    private static Node BuildStatusMessageBar(string message, TestingThemePalette palette)
+    {
+        var bar = new Div
+        {
+            Class = "wb-testing-status-message",
+            Style = $"padding:4px 10px;font-size:11px;color:{palette.MutedForeground};border-bottom:1px solid {palette.BorderColor};flex-shrink:0;",
+            Children = [with(capacity: 1), new Text(message) { Class = "wb-truncate" }],
+        };
+        bar.Attributes["data-slot"] = "testing-status-message";
+        bar.Attributes["title"] = message;
+        return bar;
+    }
+
+    // ---- Recursive Collapsible Tree Section ----
+
+    private Node BuildTreeSection(
+        WorkspaceTestSnapshot snapshot,
+        IReadOnlyList<WorkspaceTestNode> filteredRoots,
+        string? selectedNodeId,
+        bool hasActiveFilter,
+        TestingThemePalette palette)
+    {
+        if (snapshot.Roots.Count == 0 && snapshot.Summary.Total == 0)
+        {
+            var emptyIcon = Workbench.Glyph(ArcIcons.ListChecks, 24);
+            emptyIcon.Style = $"width:24px;height:24px;flex-shrink:0;pointer-events:none;color:{palette.MutedForeground};opacity:0.75;";
+
+            var rescanBtn = Workbench.ActionButton(
+                "重新扫描",
+                "wb-testing-rescan-btn",
+                owner.TriggerRefreshWorkspaceTestsFromUi,
+                Workbench.Glyph(ArcIcons.RefreshCw, 12),
+                new Text("重新扫描"));
+            rescanBtn.Style = $"height:26px;padding:0 12px;border-radius:4px;font-size:12px;font-weight:500;background:{palette.Accent};color:#ffffff;justify-content:center;gap:5px;";
+            rescanBtn.Attributes["data-slot"] = "testing-empty-rescan-btn";
+
+            var emptyState = new Div
+            {
+                Class = "wb-testing-empty",
+                Style = $"flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:20px 14px;text-align:center;color:{palette.MutedForeground};",
+                Children =
+                [
+                    with(capacity: 3),
+                    emptyIcon,
+                    new Text("未发现测试。支持 .NET (xUnit/NUnit/MSTest)、JS/TS、Python、Go、Rust 与测试扩展。")
+                    {
+                        Style = "font-size:12px;line-height:1.5;",
+                    },
+                    rescanBtn,
+                ],
+            };
+            emptyState.Attributes["data-slot"] = "testing-empty-state";
+
+            var emptyTree = new Div
+            {
+                Class = "wb-testing-tree",
+                Style = "flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;",
+                Children = [with(capacity: 1), emptyState],
+            };
+            emptyTree.Attributes["data-slot"] = "testing-tree";
+            return emptyTree;
+        }
+
+        if (filteredRoots.Count == 0)
+        {
+            var clearFilterBtn = Workbench.ActionButton(
+                "清除筛选",
+                "wb-testing-clear-filter-btn",
+                () =>
+                {
+                    owner.SetTestingFilterTextOnUi(string.Empty);
+                    owner.SetTestingStatusFilterOnUi("all");
+                },
+                new Text("清除筛选"));
+            clearFilterBtn.Style = $"height:24px;padding:0 10px;border-radius:4px;font-size:11px;background:{palette.PillBg};color:{palette.Foreground};border:1px solid {palette.BorderColor};justify-content:center;";
+            clearFilterBtn.Attributes["data-slot"] = "testing-clear-filter-btn";
+
+            var filteredEmpty = new Div
+            {
+                Class = "wb-testing-empty",
+                Style = $"flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px 12px;text-align:center;color:{palette.MutedForeground};",
+                Children =
+                [
+                    with(capacity: 2),
+                    new Text("没有符合当前筛选条件的测试。") { Style = "font-size:12px;" },
+                    clearFilterBtn,
+                ],
+            };
+            filteredEmpty.Attributes["data-slot"] = "testing-filtered-empty";
+
+            var emptyFilteredTree = new Div
+            {
+                Class = "wb-testing-tree",
+                Style = "flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;",
+                Children = [with(capacity: 1), filteredEmpty],
+            };
+            emptyFilteredTree.Attributes["data-slot"] = "testing-tree";
+            return emptyFilteredTree;
+        }
+
+        var rows = new NodeList(32);
+        AppendTreeRows(rows, filteredRoots, depth: 0, selectedNodeId, hasActiveFilter, palette);
+
+        var tree = new Div
+        {
+            Class = "wb-testing-tree",
+            Style = "flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;padding:3px 0;",
+            Children = rows,
+        };
+        tree.Attributes["data-slot"] = "testing-tree";
+        tree.Attributes["role"] = "tree";
+        tree.Attributes["aria-label"] = "测试资源管理器树";
+        return tree;
+    }
+
+    private void AppendTreeRows(
+        NodeList target,
+        IReadOnlyList<WorkspaceTestNode> nodes,
+        int depth,
+        string? selectedNodeId,
+        bool hasActiveFilter,
+        TestingThemePalette palette)
+    {
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            var node = nodes[i];
+            bool isCollapsed = node.IsContainer && !hasActiveFilter && owner.IsTestingNodeCollapsedOnUi(node.Id);
+            target.Add(BuildTreeRow(node, depth, isCollapsed, selectedNodeId, palette));
+
+            if (node.IsContainer && !isCollapsed && node.Children.Count > 0)
+            {
+                AppendTreeRows(target, node.Children, depth + 1, selectedNodeId, hasActiveFilter, palette);
+            }
+        }
+    }
+
+    private Node BuildTreeRow(
+        WorkspaceTestNode node,
+        int depth,
+        bool isCollapsed,
+        string? selectedNodeId,
+        TestingThemePalette palette)
+    {
+        var capturedId = node.Id;
+        var capturedFilePath = node.FilePath;
+        var capturedLine = Math.Max(1, node.LineNumber);
+        var isContainer = node.IsContainer;
+        bool isSelected = string.Equals(selectedNodeId, node.Id, StringComparison.Ordinal);
+
+        Node leadingToggle;
+        if (isContainer)
+        {
+            var chevron = Workbench.Glyph(isCollapsed ? ArcIcons.ChevronRight : ArcIcons.ChevronDown, 13);
+            chevron.Style = $"width:13px;height:13px;flex-shrink:0;pointer-events:none;color:{palette.MutedForeground};";
+            var toggleBtn = new Button
+            {
+                Class = "wb-button wb-testing-node-toggle",
+                Style = "width:16px;height:18px;justify-content:center;border-radius:3px;flex-shrink:0;",
+                OnClick = e =>
+                {
+                    e.StopPropagation();
+                    owner.ToggleTestingNodeExpandedOnUi(capturedId);
+                },
+                Children = [with(capacity: 1), chevron],
+            };
+            toggleBtn.Attributes["type"] = "button";
+            toggleBtn.Attributes["aria-label"] = isCollapsed ? $"展开 {node.Label}" : $"折叠 {node.Label}";
+            toggleBtn.Attributes["data-slot"] = "testing-node-toggle";
+            leadingToggle = toggleBtn;
+        }
+        else
+        {
+            leadingToggle = new Div { Style = "width:16px;height:18px;flex-shrink:0;" };
+        }
+
+        var statusIcon = BuildStatusIcon(node.State, palette);
+
+        var labelText = new Text(node.Label)
+        {
+            Class = "wb-truncate",
+            Style = isContainer
+                ? $"flex:1;min-width:0;font-size:12px;font-weight:600;color:{(isSelected ? palette.BrightForeground : palette.Foreground)};"
+                : $"flex:1;min-width:0;font-size:12px;color:{(isSelected ? palette.BrightForeground : palette.Foreground)};",
+        };
+
+        var rowChildren = new NodeList(6)
+        {
+            leadingToggle,
+            statusIcon,
+            labelText,
+        };
+
+        if (node.DurationMs is { } durationMs)
+        {
+            var durationBadge = new Text(FormatDurationMs(durationMs))
+            {
+                Style = $"font-size:10px;color:{palette.MutedForeground};flex-shrink:0;font-variant-numeric:tabular-nums;margin-left:2px;",
+            };
+            durationBadge.Attributes["data-slot"] = "testing-node-duration";
+            rowChildren.Add(durationBadge);
+        }
+
+        var runIcon = Workbench.Glyph(ArcIcons.Play, 11);
+        runIcon.Style = $"width:11px;height:11px;flex-shrink:0;pointer-events:none;color:{palette.PassedColor};";
+        var runBtn = new Button
+        {
+            Class = "wb-button wb-tool wb-testing-node-action",
+            Style = "width:18px;height:18px;justify-content:center;border-radius:3px;flex-shrink:0;",
+            OnClick = e =>
+            {
+                e.StopPropagation();
+                owner.TriggerRunWorkspaceTestNodeFromUi(capturedId);
+            },
+            Children = [with(capacity: 1), runIcon],
+        };
+        runBtn.Attributes["type"] = "button";
+        runBtn.Attributes["title"] = $"运行 {node.Label}";
+        runBtn.Attributes["aria-label"] = $"运行 {node.Label}";
+        runBtn.Attributes["data-slot"] = "testing-node-run";
+        rowChildren.Add(runBtn);
+
+        if (!string.IsNullOrWhiteSpace(capturedFilePath))
+        {
+            var gotoIcon = Workbench.Glyph(ArcIcons.ExternalLink, 11);
+            gotoIcon.Style = $"width:11px;height:11px;flex-shrink:0;pointer-events:none;color:{palette.MutedForeground};";
+            var gotoBtn = new Button
+            {
+                Class = "wb-button wb-tool wb-testing-node-action",
+                Style = "width:18px;height:18px;justify-content:center;border-radius:3px;flex-shrink:0;",
+                OnClick = e =>
+                {
+                    e.StopPropagation();
+                    owner.TriggerNavigateToTestSourceFromUi(capturedFilePath!, capturedLine);
+                },
+                Children = [with(capacity: 1), gotoIcon],
+            };
+            gotoBtn.Attributes["type"] = "button";
+            gotoBtn.Attributes["title"] = $"跳转到源码 ({Path.GetFileName(capturedFilePath)}:{capturedLine})";
+            gotoBtn.Attributes["aria-label"] = $"跳转到 {node.Label} 源码";
+            gotoBtn.Attributes["data-slot"] = "testing-node-goto";
+            rowChildren.Add(gotoBtn);
+        }
+
+        int paddingLeft = 6 + (depth * 14);
+        var bgStyle = isSelected ? $"background:{palette.SelectedBg};" : string.Empty;
+        var borderStyle = isSelected && palette.IsHighContrast
+            ? $"outline:1px solid {palette.SelectedBorder};outline-offset:-1px;"
+            : string.Empty;
+
+        var row = new Div
+        {
+            Key = "test-row:" + node.Id,
+            Class = isSelected ? "wb-testing-node-row wb-current" : "wb-testing-node-row",
+            Style = string.Create(
+                CultureInfo.InvariantCulture,
+                $"display:flex;flex-direction:row;align-items:center;gap:4px;height:23px;flex-shrink:0;padding:0 6px 0 {paddingLeft}px;margin:0 4px;border-radius:4px;cursor:pointer;min-width:0;{bgStyle}{borderStyle}"),
+            OnClick = _ =>
+            {
+                owner.SelectTestingNodeOnUi(capturedId);
+                if (isContainer)
+                {
+                    owner.ToggleTestingNodeExpandedOnUi(capturedId);
+                }
+                else if (!string.IsNullOrWhiteSpace(capturedFilePath))
+                {
+                    owner.TriggerNavigateToTestSourceFromUi(capturedFilePath!, capturedLine);
+                }
+            },
+            Children = rowChildren,
+        };
+        row.Attributes["role"] = "treeitem";
+        row.Attributes["data-slot"] = "testing-node-row";
+        row.Attributes["data-test-id"] = node.Id;
+        row.Attributes["data-test-state"] = node.State.ToString();
+        row.Attributes["data-test-kind"] = isContainer ? "container" : "leaf";
+        row.Attributes["data-test-framework"] = node.Framework.ToString();
+        row.Attributes["data-selected"] = isSelected ? "true" : "false";
+        row.Attributes["aria-selected"] = isSelected ? "true" : "false";
+        if (isContainer)
+            row.Attributes["aria-expanded"] = isCollapsed ? "false" : "true";
+        if (!string.IsNullOrWhiteSpace(node.FullyQualifiedName))
+            row.Attributes["title"] = node.FullyQualifiedName!;
+        else
+            row.Attributes["title"] = node.Label;
+        return row;
+    }
+
+    private static Node BuildStatusIcon(WorkspaceTestRunState state, TestingThemePalette palette)
+    {
+        var (iconDoc, color) = state switch
+        {
+            WorkspaceTestRunState.Passed => (ArcIcons.CircleCheck, palette.PassedColor),
+            WorkspaceTestRunState.Failed or WorkspaceTestRunState.Errored => (ArcIcons.CircleX, palette.FailedColor),
+            WorkspaceTestRunState.Skipped => (ArcIcons.CircleAlert, palette.SkippedColor),
+            WorkspaceTestRunState.Running or WorkspaceTestRunState.Queued => (ArcIcons.LoaderCircle, palette.RunningColor),
+            _ => (ArcIcons.Circle, palette.IdleColor),
+        };
+
+        var glyph = Workbench.Glyph(iconDoc, 13);
+        glyph.Style = $"width:13px;height:13px;flex-shrink:0;pointer-events:none;color:{color};";
+        glyph.Attributes["data-slot"] = "testing-node-status-icon";
+        glyph.Attributes["data-test-state"] = state.ToString();
+        return glyph;
+    }
+
+    // ---- Bottom Failure / Stack-Frame Detail Panel ----
+
+    private Node BuildFailureDetailPanel(WorkspaceTestNode node, TestingThemePalette palette)
+    {
+        var headerIcon = Workbench.Glyph(ArcIcons.CircleX, 13);
+        headerIcon.Style = $"width:13px;height:13px;flex-shrink:0;pointer-events:none;color:{palette.FailedColor};";
+
+        var headerChildren = new NodeList(3)
+        {
+            headerIcon,
+            new Text(node.Label)
+            {
+                Class = "wb-truncate",
+                Style = $"flex:1;min-width:0;font-size:12px;font-weight:600;color:{palette.BrightForeground};",
+            },
+        };
+
+        if (node.DurationMs is { } ms)
+        {
+            headerChildren.Add(new Text(FormatDurationMs(ms))
+            {
+                Style = $"font-size:10px;color:{palette.MutedForeground};flex-shrink:0;",
+            });
+        }
+
+        var panelChildren = new NodeList(4)
+        {
+            new Div
+            {
+                Style = "display:flex;flex-direction:row;align-items:center;gap:5px;",
+                Children = headerChildren,
+            },
+        };
+
+        if (!string.IsNullOrWhiteSpace(node.ErrorMessage))
+        {
+            var errText = new Text(node.ErrorMessage!)
+            {
+                Class = "wb-testing-failure-message",
+                Style = $"font-size:11px;line-height:1.45;color:{palette.FailedColor};white-space:pre-wrap;word-break:break-word;",
+            };
+            errText.Attributes["data-slot"] = "testing-failure-message";
+            panelChildren.Add(errText);
+        }
+
+        if (node.StackFrames is { Count: > 0 } frames)
+        {
+            var frameList = new NodeList(frames.Count);
+            for (int i = 0; i < frames.Count; i++)
+            {
+                var frame = frames[i];
+                var capturedFramePath = frame.FilePath;
+                var capturedFrameLine = Math.Max(1, frame.LineNumber);
+                var shortName = Path.GetFileName(capturedFramePath);
+                if (string.IsNullOrWhiteSpace(shortName))
+                    shortName = capturedFramePath;
+                var locationText = string.Create(CultureInfo.InvariantCulture, $"{shortName}:{capturedFrameLine}");
+
+                var frameIcon = Workbench.Glyph(ArcIcons.CornerDownRight, 11);
+                frameIcon.Style = $"width:11px;height:11px;flex-shrink:0;pointer-events:none;color:{palette.Accent};";
+
+                var frameBtn = new Button
+                {
+                    Key = $"frame:{i}:{capturedFramePath}:{capturedFrameLine}",
+                    Class = "wb-button wb-testing-stack-frame",
+                    Style = $"width:100%;padding:2px 4px;border-radius:3px;gap:5px;font-size:11px;color:{palette.Accent};text-align:left;min-width:0;",
+                    OnClick = _ => owner.TriggerNavigateToTestSourceFromUi(capturedFramePath, capturedFrameLine),
+                    Children =
+                    [
+                        with(capacity: 3),
+                        frameIcon,
+                        new Text(locationText) { Style = "font-weight:600;flex-shrink:0;" },
+                        new Text(frame.DisplayText)
+                        {
+                            Class = "wb-truncate",
+                            Style = $"flex:1;min-width:0;color:{palette.MutedForeground};",
+                        },
+                    ],
+                };
+                frameBtn.Attributes["type"] = "button";
+                frameBtn.Attributes["title"] = $"{capturedFramePath}:{capturedFrameLine}";
+                frameBtn.Attributes["data-slot"] = "testing-stack-frame";
+                frameBtn.Attributes["data-file-path"] = capturedFramePath;
+                frameBtn.Attributes["data-line-number"] = FormatCount(capturedFrameLine);
+                frameList.Add(frameBtn);
+            }
+
+            panelChildren.Add(new Div
+            {
+                Style = "display:flex;flex-direction:column;gap:2px;min-width:0;",
+                Children = frameList,
+            });
+        }
+
+        var panel = new Div
+        {
+            Key = "testing-failure-panel",
+            Class = "wb-testing-failure-panel",
+            Style = $"display:flex;flex-direction:column;gap:6px;padding:8px;max-height:210px;overflow-y:auto;overflow-x:hidden;flex-shrink:0;background:{palette.FailurePanelBg};border-top:1px solid {palette.FailureBorder};",
+            Children = panelChildren,
+        };
+        panel.Attributes["data-slot"] = "testing-failure-panel";
+        panel.Attributes["data-test-id"] = node.Id;
+        panel.Attributes["role"] = "region";
+        panel.Attributes["aria-label"] = "测试失败详情";
+        return panel;
+    }
+
+    // ---- Filtering & Selection Helpers ----
+
+    private static IReadOnlyList<WorkspaceTestNode> FilterNodes(
+        IReadOnlyList<WorkspaceTestNode> nodes,
+        string trimmedQuery,
+        string statusFilter,
+        bool ancestorTextMatched)
+    {
+        bool hasQuery = trimmedQuery.Length > 0;
+        bool hasStatusFilter = !string.Equals(statusFilter, "all", StringComparison.Ordinal);
+        if (!hasQuery && !hasStatusFilter)
+            return nodes;
+
+        List<WorkspaceTestNode> result = [];
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            var node = nodes[i];
+            bool selfTextMatches = !hasQuery || ancestorTextMatched || MatchesSearchQuery(node, trimmedQuery);
+
+            if (node.IsContainer)
+            {
+                var filteredChildren = node.Children.Count > 0
+                    ? FilterNodes(node.Children, trimmedQuery, statusFilter, ancestorTextMatched: selfTextMatches)
+                    : [];
+
+                if (filteredChildren.Count > 0)
+                {
+                    result.Add(node with { Children = filteredChildren });
+                }
+                else if (!hasStatusFilter && node.Children.Count == 0 && selfTextMatches)
+                {
+                    result.Add(node);
+                }
+
+                continue;
+            }
+
+            if (selfTextMatches && MatchesStatusFilter(node.State, statusFilter))
+                result.Add(node);
+        }
+
+        return result;
+    }
+
+    private static bool MatchesSearchQuery(WorkspaceTestNode node, string query) =>
+        node.Label.Contains(query, StringComparison.OrdinalIgnoreCase)
+        || (node.FullyQualifiedName is { Length: > 0 } fqn && fqn.Contains(query, StringComparison.OrdinalIgnoreCase))
+        || (node.Detail is { Length: > 0 } detail && detail.Contains(query, StringComparison.OrdinalIgnoreCase))
+        || (node.FilePath is { Length: > 0 } path && path.Contains(query, StringComparison.OrdinalIgnoreCase))
+        || (node.ErrorMessage is { Length: > 0 } err && err.Contains(query, StringComparison.OrdinalIgnoreCase));
+
+    private static bool MatchesStatusFilter(WorkspaceTestRunState state, string statusFilter) => statusFilter switch
+    {
+        "failed" => state is WorkspaceTestRunState.Failed or WorkspaceTestRunState.Errored,
+        "passed" => state == WorkspaceTestRunState.Passed,
+        _ => true,
+    };
+
+    private static WorkspaceTestNode? ResolveFailureDetailNode(
+        IReadOnlyList<WorkspaceTestNode> allRoots,
+        IReadOnlyList<WorkspaceTestNode> filteredRoots,
+        string? selectedNodeId)
+    {
+        if (!string.IsNullOrWhiteSpace(selectedNodeId))
+        {
+            var selected = FindNodeById(allRoots, selectedNodeId);
+            if (selected is not null)
+                return HasFailureDetails(selected) ? selected : null;
+        }
+
+        // If no node is explicitly selected, automatically display the first failed test with details.
+        return FindFirstFailedLeaf(filteredRoots) ?? FindFirstFailedLeaf(allRoots);
+    }
+
+    private static bool HasFailureDetails(WorkspaceTestNode node) =>
+        !string.IsNullOrWhiteSpace(node.ErrorMessage) || node.StackFrames is { Count: > 0 };
+
+    private static WorkspaceTestNode? FindNodeById(IReadOnlyList<WorkspaceTestNode> nodes, string id)
+    {
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            var node = nodes[i];
+            if (string.Equals(node.Id, id, StringComparison.Ordinal))
+                return node;
+            if (node.Children.Count > 0 && FindNodeById(node.Children, id) is { } found)
+                return found;
+        }
+
+        return null;
+    }
+
+    private static WorkspaceTestNode? FindFirstFailedLeaf(IReadOnlyList<WorkspaceTestNode> nodes)
+    {
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            var node = nodes[i];
+            if (node.IsContainer)
+            {
+                if (node.Children.Count > 0 && FindFirstFailedLeaf(node.Children) is { } found)
+                    return found;
+                continue;
+            }
+
+            if ((node.State is WorkspaceTestRunState.Failed or WorkspaceTestRunState.Errored) || HasFailureDetails(node))
+                return node;
+        }
+
+        return null;
+    }
+
+    // ---- Formatting & Theme Resolution ----
+
+    private static string FormatCount(int value) =>
+        value.ToString(CultureInfo.InvariantCulture);
+
+    private static string FormatDurationMs(double durationMs)
+    {
+        if (durationMs < 0)
+            durationMs = 0;
+        if (durationMs >= 1000.0)
+            return string.Create(CultureInfo.InvariantCulture, $"{durationMs / 1000.0:0.00} s");
+        return string.Create(CultureInfo.InvariantCulture, $"{Math.Round(durationMs):0} ms");
+    }
+
+    private static TestingThemePalette ResolvePalette(BuiltInColorThemeDescriptor theme)
+    {
+        bool isLight = theme.IsLight;
+        bool isHc = theme.IsHighContrast;
+
+        return new TestingThemePalette(
+            SurfaceBg: isHc ? "#000000" : theme.Chrome,
+            SubSurfaceBg: isHc ? "#000000" : theme.Bg,
+            BorderColor: isHc ? "#6fc3df" : (isLight ? "#e0e0e0" : "#2b2b2b"),
+            Foreground: isHc ? "#ffffff" : (isLight ? "#24292f" : "#cccccc"),
+            MutedForeground: isHc ? "#d4d4d4" : (isLight ? "#656d76" : "#8c8c8c"),
+            BrightForeground: isHc ? "#ffffff" : (isLight ? "#1f2328" : "#ffffff"),
+            Accent: theme.Accent,
+            SelectedBg: isHc ? "#000000" : (isLight ? "rgba(0,95,184,0.12)" : "rgba(255,255,255,0.10)"),
+            SelectedBorder: isHc ? theme.Accent : "transparent",
+            PassedColor: isHc ? "#89d185" : (isLight ? "#388a34" : "#73c991"),
+            FailedColor: isHc ? "#ff6b6b" : (isLight ? "#d32f2f" : "#f14c4c"),
+            SkippedColor: isHc ? "#ffd866" : (isLight ? "#9a6700" : "#cca700"),
+            RunningColor: theme.Accent,
+            IdleColor: isHc ? "#b8b8b8" : (isLight ? "#6e7781" : "#858585"),
+            PillBg: isHc ? "#000000" : (isLight ? "rgba(0,0,0,0.05)" : "rgba(255,255,255,0.06)"),
+            PillActiveBg: isHc ? theme.Accent : (isLight ? "rgba(0,95,184,0.14)" : "rgba(0,120,212,0.24)"),
+            PillActiveFg: isHc ? "#000000" : (isLight ? "#005fb8" : "#ffffff"),
+            BannerBg: isHc ? "#000000" : (isLight ? "rgba(154,103,0,0.09)" : "rgba(204,167,0,0.12)"),
+            BannerBorder: isHc ? "#ffd866" : (isLight ? "rgba(154,103,0,0.32)" : "rgba(204,167,0,0.35)"),
+            FailurePanelBg: isHc ? "#000000" : (isLight ? "rgba(211,47,47,0.05)" : "rgba(241,76,76,0.07)"),
+            FailureBorder: isHc ? "#ff6b6b" : (isLight ? "rgba(211,47,47,0.28)" : "rgba(241,76,76,0.32)"),
+            IsLight: isLight,
+            IsHighContrast: isHc);
+    }
+}

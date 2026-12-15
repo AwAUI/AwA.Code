@@ -210,12 +210,19 @@ public sealed partial class Workbench
         if (openSessions.Count == 0)
             return (root, null);
 
-        var openDocs = new Dictionary<string, string>(openSessions.Count, StringComparer.Ordinal);
+        const int maxOpenDocCharsForLocalScan = 256 * 1024;
+        Dictionary<string, string>? openDocs = null;
         for (int i = 0; i < openSessions.Count; i++)
         {
             var s = openSessions[i];
             if (s.IsDisposed || s.Buffer.IsDisposed || !s.CanonicalUri.IsFile)
                 continue;
+            if (s.Document.IsLargeFileReadOnly || s.Document.TextLength > maxOpenDocCharsForLocalScan)
+                continue;
+            if (!WorkspaceReferenceCodeLensAnalyzer.IsSupportedLanguage(s.Buffer.LanguageId))
+                continue;
+
+            openDocs ??= new Dictionary<string, string>(openSessions.Count, StringComparer.Ordinal);
             openDocs[WorkspaceReferenceCodeLensAnalyzer.NormalizePathKey(s.CanonicalUri.LocalPath)] = s.Buffer.GetText();
         }
         return (root, openDocs);

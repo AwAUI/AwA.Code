@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security;
@@ -164,7 +165,7 @@ public sealed partial class Workbench
     private const int MaxQuickOpenIndexedFiles = 20000;
     private const int MaxQuickOpenVisibleItems = 100;
 
-    private static readonly HashSet<string> DefaultQuickOpenSkippedDirectories = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly FrozenSet<string> DefaultQuickOpenSkippedDirectories = new[]
     {
         ".git",
         "node_modules",
@@ -172,6 +173,37 @@ public sealed partial class Workbench
         "obj",
         ".vs",
         "dist",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly FrozenSet<string> LocalWorkspaceSymbolSkippedDirectories = new[]
+    {
+        ".git",
+        ".vs",
+        ".vscode",
+        ".idea",
+        ".venv",
+        "venv",
+        "bin",
+        "obj",
+        "node_modules",
+        "dist",
+        "build",
+        "out",
+        "artifacts",
+        "__pycache__",
+        ".next",
+        "TestResults",
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> LocalWorkspaceSymbolSkippedDirectoriesLookup =
+        LocalWorkspaceSymbolSkippedDirectories.GetAlternateLookup<ReadOnlySpan<char>>();
+
+    private static readonly EnumerationOptions LocalWorkspaceSymbolWalkOptions = new()
+    {
+        IgnoreInaccessible = true,
+        RecurseSubdirectories = false,
+        ReturnSpecialDirectories = false,
+        AttributesToSkip = FileAttributes.ReparsePoint,
     };
 
     internal sealed record IndexedWorkspaceFile(
@@ -2237,6 +2269,14 @@ public sealed partial class Workbench
             }
         }
 
+        var mountedRoots = workspaceRoots.Peek();
+        if (mountedRoots.Count > 0)
+        {
+            for (int i = 0; i < mountedRoots.Count; i++)
+                TryAdd(mountedRoots[i].FullPath);
+            return roots;
+        }
+
         var snapshot = ConfigurationSnapshot;
         for (int i = 0; i < snapshot.WorkspaceFolders.Count; i++)
             TryAdd(snapshot.WorkspaceFolders[i].FullPath);
@@ -2521,6 +2561,7 @@ public sealed partial class Workbench
 
                 await InvokeOnUiAsync(() =>
                 {
+                    RecordCommandPaletteMruOnUi(entry.CommandId!);
                     ActiveEditor?.FocusEditor();
                     return true;
                 }, ct).ConfigureAwait(false);
@@ -2658,6 +2699,26 @@ public sealed partial class Workbench
             ResetOnUi();
         else if (uiDispatcher.IsAlive)
             Post(ResetOnUi);
+    }
+
+    internal int CachedQuickOpenFileCountForTesting => cachedQuickOpenWorkspaceFiles.Count;
+
+    /// <summary>
+    /// Releases the cached Quick Open workspace file index when Quick Open is not currently active
+    /// (called from <see cref="Workbench.Memory"/> during memory trim sweeps).
+    /// </summary>
+    internal void InvalidateQuickOpenFileIndexIfClosedOnUi()
+    {
+        if (quickOpenSession.Peek() is not null)
+            return;
+
+        lock (quickOpenGate)
+            CancelAndDisposeCtsLocked(ref activeQuickOpenFileIndexCts);
+
+        cachedQuickOpenWorkspaceFiles = [];
+        cachedQuickOpenFileIndexEpoch = -1;
+        cachedQuickOpenRootsSignature = "";
+        cachedQuickOpenFileIndexComplete = false;
     }
 
     // ---- Quick Open internal engine ----
@@ -3527,7 +3588,7 @@ public sealed partial class Workbench
         }
     }
 
-    private sealed record LocalWorkspaceSymbolItem(
+    internal sealed record LocalWorkspaceSymbolItem(
         string Name,
         int Kind,
         Uri ResourceUri,
@@ -3536,13 +3597,14 @@ public sealed partial class Workbench
         int Column,
         string? ContainerName);
 
-    private static List<LocalWorkspaceSymbolItem> CollectLocalWorkspaceSymbols(
+    internal static List<LocalWorkspaceSymbolItem> CollectLocalWorkspaceSymbols(
         Dictionary<string, (Uri CanonicalUri, string Text, string LanguageId)> openDocs,
         IReadOnlyList<IndexedWorkspaceFile> indexedFiles,
         IReadOnlyList<string> workspaceRoots,
         string query,
         int maxFiles,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action<string>? onDirectoryVisitedForTesting = null)
     {
         var results = new List<LocalWorkspaceSymbolItem>();
         var scannedPaths = new HashSet<string>(Documents.PathComparer);
@@ -3584,47 +3646,84 @@ public sealed partial class Workbench
             }
         }
 
-        // If indexedFiles wasn't built yet, scan immediate workspace files quickly.
+        // If indexedFiles wasn't built yet, walk workspace directories with an explicit Stack<string>
+        // that prunes ignored directories (node_modules, .git, bin, obj, etc.) BEFORE descending.
         if (indexedFiles.Count == 0 && workspaceRoots.Count > 0)
         {
-            for (int r = 0; r < workspaceRoots.Count && scannedDisk < maxFiles; r++)
+            var pendingDirs = new Stack<string>(16);
+            rootLoop: for (int r = 0; r < workspaceRoots.Count && scannedDisk < maxFiles; r++)
             {
                 var root = workspaceRoots[r];
                 if (!Directory.Exists(root))
                     continue;
-                try
+
+                pendingDirs.Clear();
+                pendingDirs.Push(root);
+
+                while (pendingDirs.Count > 0 && scannedDisk < maxFiles)
                 {
-                    foreach (var filePath in Directory.EnumerateFiles(root, "*.*", SearchOption.AllDirectories))
+                    ct.ThrowIfCancellationRequested();
+                    var currentDir = pendingDirs.Pop();
+                    onDirectoryVisitedForTesting?.Invoke(currentDir);
+
+                    IEnumerable<string> files;
+                    try
+                    {
+                        files = Directory.EnumerateFiles(currentDir, "*.*", LocalWorkspaceSymbolWalkOptions);
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    foreach (var filePath in files)
                     {
                         ct.ThrowIfCancellationRequested();
                         if (scannedDisk >= maxFiles)
-                            break;
-                        if (filePath.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
-                            filePath.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
-                            filePath.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
-                            filePath.Contains($"{Path.DirectorySeparatorChar}node_modules{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
-                        {
-                            continue;
-                        }
+                            break rootLoop;
+
                         var full = Path.GetFullPath(filePath);
                         if (scannedPaths.Contains(full))
                             continue;
                         var lang = EditorTab.LanguageFor(full);
                         if (!LanguageFeatures.WorkspaceReferenceCodeLensAnalyzer.IsSupportedLanguage(lang))
                             continue;
+
                         scannedPaths.Add(full);
                         scannedDisk++;
-                        var fi = new FileInfo(full);
-                        if (!fi.Exists || fi.Length > 256 * 1024)
-                            continue;
-                        var text = File.ReadAllText(full);
-                        var uri = WorkspaceEditTransactionCoordinator.CanonicalizeUri(new Uri(full));
-                        AppendDeclarations(results, uri, full, text, lang, ct);
+                        try
+                        {
+                            var fi = new FileInfo(full);
+                            if (!fi.Exists || fi.Length > 256 * 1024)
+                                continue;
+                            var text = File.ReadAllText(full);
+                            var uri = WorkspaceEditTransactionCoordinator.CanonicalizeUri(new Uri(full));
+                            AppendDeclarations(results, uri, full, text, lang, ct);
+                        }
+                        catch
+                        {
+                            // Skip unreadable files.
+                        }
                     }
-                }
-                catch
-                {
-                    // Skip unreadable roots.
+
+                    IEnumerable<string> subDirs;
+                    try
+                    {
+                        subDirs = Directory.EnumerateDirectories(currentDir, "*", LocalWorkspaceSymbolWalkOptions);
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    foreach (var subDir in subDirs)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var dirName = Path.GetFileName(subDir.AsSpan());
+                        if (dirName.IsEmpty || LocalWorkspaceSymbolSkippedDirectoriesLookup.Contains(dirName))
+                            continue;
+                        pendingDirs.Push(subDir);
+                    }
                 }
             }
         }
@@ -4330,15 +4429,18 @@ public sealed partial class Workbench
             requestedRange = new CoreTextRange(sl, sc, el, ec);
         }
 
-        EditorTab shown;
+        EditorTab? shown;
         try
         {
-            shown = await ShowDocumentFromExtensionCoreAsync(
+            shown = await OpenFileWithLifecycleAsync(
                 resolvedTargetUri,
                 viewColumn: ExtensionViewColumn.Active,
                 preserveFocus: false,
                 selection: requestedRange,
+                openAsPreview: false,
                 cancellation: ct).ConfigureAwait(false);
+            if (shown is null)
+                return false;
         }
         catch (OperationCanceledException)
         {

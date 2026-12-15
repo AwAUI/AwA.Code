@@ -101,7 +101,7 @@ public sealed partial class Workbench
 
     // ---- Reflection-free LSP feature APIs ----
 
-    public Task<IReadOnlyList<LanguageClientCodeAction>> RequestLspCodeActionsAsync(
+    public async Task<IReadOnlyList<LanguageClientCodeAction>> RequestLspCodeActionsAsync(
         Uri documentUri,
         int startLine,
         int startColumn,
@@ -111,15 +111,40 @@ public sealed partial class Workbench
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(documentUri);
-        if (languageServices is not { } mgr)
-            return Task.FromResult<IReadOnlyList<LanguageClientCodeAction>>([]);
-
         var session = FindOpenSessionByCanonicalOrRealUri(documentUri);
         if (session is null || session.IsDisposed)
-            return Task.FromResult<IReadOnlyList<LanguageClientCodeAction>>([]);
+            return [];
 
         NormalizeRangeOrder(ref startLine, ref startColumn, ref endLine, ref endColumn);
-        return mgr.RequestCodeActionsAsync(session, startLine, startColumn, endLine, endColumn, onlyKind, triggerKind: 1, cancellation: ct);
+
+        IReadOnlyList<LanguageClientCodeAction> lspActions = [];
+        if (languageServices is { } mgr)
+        {
+            lspActions = await mgr.RequestCodeActionsAsync(
+                session, startLine, startColumn, endLine, endColumn, onlyKind, triggerKind: 1, cancellation: ct).ConfigureAwait(false);
+        }
+
+        var extActions = await QueryExtensionCodeActionsAsync(
+            session.CanonicalUri,
+            session.Buffer.LanguageId,
+            startLine,
+            startColumn,
+            endLine,
+            endColumn,
+            onlyKind,
+            ct).ConfigureAwait(false);
+
+        if (extActions.Count == 0)
+            return lspActions;
+        if (lspActions.Count == 0)
+            return extActions;
+
+        List<LanguageClientCodeAction> merged = [with(capacity: lspActions.Count + extActions.Count)];
+        for (int i = 0; i < lspActions.Count; i++)
+            merged.Add(lspActions[i]);
+        for (int i = 0; i < extActions.Count; i++)
+            merged.Add(extActions[i]);
+        return merged;
     }
 
     public async Task<LspCodeActionApplyResult> ApplyLspCodeActionAsync(
@@ -136,7 +161,8 @@ public sealed partial class Workbench
         if (!WindowScope.IsActive || IsTeardownStarted)
             return LspCodeActionApplyResult.Failed("Window is closed or tearing down.");
 
-        if (languageServices is not { } mgr)
+        var mgr = languageServices;
+        if (mgr is null && !string.Equals(action.ResolveToken, "ext-code-action", StringComparison.Ordinal))
             return LspCodeActionApplyResult.Failed("Language services are not initialized.");
 
         var session = FindOpenSessionByCanonicalOrRealUri(documentUri);
@@ -145,7 +171,9 @@ public sealed partial class Workbench
 
         var expectedEpoch = WorkspaceEpoch;
         var resolved = action;
-        if (action.NeedsResolve || (action.Edit is null && action.Command is null && !string.IsNullOrEmpty(action.ResolveToken)))
+        if (mgr is not null &&
+            !string.Equals(action.ResolveToken, "ext-code-action", StringComparison.Ordinal) &&
+            (action.NeedsResolve || (action.Edit is null && action.Command is null && !string.IsNullOrEmpty(action.ResolveToken))))
         {
             var resolvedCandidate = await mgr.ResolveCodeActionAsync(session, action, ct).ConfigureAwait(false);
             if (resolvedCandidate is null)
@@ -204,8 +232,23 @@ public sealed partial class Workbench
                 RegisterReverseApplyEditListener(listener);
                 try
                 {
-                    commandExecuted = await mgr.ExecuteServerCommandAsync(session, cmd, ct).ConfigureAwait(false);
-                    await DrainPendingServerApplyEditsAsync(ct).ConfigureAwait(false);
+                    if (string.Equals(resolved.ResolveToken, "ext-code-action", StringComparison.Ordinal))
+                    {
+                        object?[]? extArgs = null;
+                        if (cmd.Arguments is { Count: > 0 } argElements)
+                        {
+                            extArgs = new object?[argElements.Count];
+                            for (int a = 0; a < argElements.Count; a++)
+                                extArgs[a] = argElements[a];
+                        }
+                        var dispatchRes = await DispatchCommandAsync(cmd.Id, CommandOrigin.Api, target: null, args: extArgs, cancellation: ct).ConfigureAwait(false);
+                        commandExecuted = dispatchRes.Succeeded;
+                    }
+                    else if (mgr is not null)
+                    {
+                        commandExecuted = await mgr.ExecuteServerCommandAsync(session, cmd, ct).ConfigureAwait(false);
+                        await DrainPendingServerApplyEditsAsync(ct).ConfigureAwait(false);
+                    }
                 }
                 finally
                 {
@@ -414,9 +457,7 @@ public sealed partial class Workbench
         if (!WindowScope.IsActive || IsTeardownStarted)
             return LspWorkspaceEditApplyResult.Rejected("Window is closed or tearing down.");
 
-        if (languageServices is not { } mgr)
-            return LspWorkspaceEditApplyResult.Rejected("Language services are not initialized.");
-
+        var mgr = languageServices;
         var captured = await InvokeOnUiAsync(() =>
         {
             var session = FindOpenSessionByCanonicalOrRealUri(documentUri);
@@ -436,7 +477,16 @@ public sealed partial class Workbench
         if (info.ReadOnly)
             return LspWorkspaceEditApplyResult.Rejected("Document is read-only.");
 
-        var edits = await mgr.RequestFormattingAsync(info.Session, info.TabSize, info.InsertSpaces, ct).ConfigureAwait(false);
+        IReadOnlyList<LanguageClientTextEdit> edits = [];
+        if (mgr is not null)
+            edits = await mgr.RequestFormattingAsync(info.Session, info.TabSize, info.InsertSpaces, ct).ConfigureAwait(false);
+        if (edits.Count == 0)
+            edits = await QueryExtensionDocumentFormattingEditsAsync(
+                info.Session.CanonicalUri,
+                info.Session.Buffer.LanguageId,
+                info.TabSize,
+                info.InsertSpaces,
+                ct).ConfigureAwait(false);
         if (edits.Count == 0)
             return LspWorkspaceEditApplyResult.Empty();
 

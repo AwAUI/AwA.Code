@@ -122,6 +122,10 @@ public sealed partial class Workbench
     private readonly State<bool> gitCommitsExpanded = new(false);
     private readonly State<bool> gitUnsavedExpanded = new(true);
     private readonly State<bool> gitCommitsLoaded = new(false);
+    private readonly State<bool> gitDiffHideUnchangedRegions = new(false);
+    private readonly State<int> gitDiffCurrentHunkIndex = new(0);
+    private readonly State<string?> gitDiffModifiedDraft = new((string?)null);
+    private readonly State<bool> gitDiffDirty = new(false);
 
     private readonly Lock sourceControlSync = new();
     private IGitRepositoryService? gitServiceOverride;
@@ -135,6 +139,35 @@ public sealed partial class Workbench
     private long gitDiffRequestSequence;
     private long gitCommitsRequestSequence;
     private int gitSaveRefreshQueued;
+    private GitDiffSnapshot? cachedGitDiffMetaSnapshot;
+    private IReadOnlyList<GitDiffHunk> cachedGitDiffPatchHunks = Array.Empty<GitDiffHunk>();
+    private bool cachedGitDiffFileExists;
+
+    internal IReadOnlyList<GitDiffHunk> GetCachedGitDiffPatchHunksOnUi(GitDiffSnapshot diff)
+    {
+        EnsureGitDiffMetadataCachedOnUi(diff);
+        return cachedGitDiffPatchHunks;
+    }
+
+    internal bool GetCachedGitDiffFileExistsOnUi(GitDiffSnapshot diff)
+    {
+        EnsureGitDiffMetadataCachedOnUi(diff);
+        return cachedGitDiffFileExists;
+    }
+
+    private void EnsureGitDiffMetadataCachedOnUi(GitDiffSnapshot diff)
+    {
+        if (ReferenceEquals(cachedGitDiffMetaSnapshot, diff))
+            return;
+
+        cachedGitDiffMetaSnapshot = diff;
+        cachedGitDiffPatchHunks = diff.IsBinary
+            ? Array.Empty<GitDiffHunk>()
+            : GitHunkPatchBuilder.ComputeHunks(diff.LeftText, diff.RightText);
+        cachedGitDiffFileExists = diff.Kind == GitDiffKind.WorkingTree &&
+                                  !string.IsNullOrWhiteSpace(diff.FullPath) &&
+                                  File.Exists(diff.FullPath);
+    }
 
     // ---- Internal reactive state accessors for SourceControlView.cs ----
 
@@ -151,12 +184,24 @@ public sealed partial class Workbench
     internal State<bool> GitCommitsExpandedState => gitCommitsExpanded;
     internal State<bool> GitUnsavedExpandedState => gitUnsavedExpanded;
     internal State<bool> GitCommitsLoadedState => gitCommitsLoaded;
+    internal State<bool> GitDiffHideUnchangedRegionsState => gitDiffHideUnchangedRegions;
+    internal State<int> GitDiffCurrentHunkIndexState => gitDiffCurrentHunkIndex;
+    internal State<string?> GitDiffModifiedDraftState => gitDiffModifiedDraft;
+    internal State<bool> GitDiffDirtyState => gitDiffDirty;
 
     // ---- Public reflection-free properties ----
 
     public GitRepositorySnapshot GitStatus => gitStatus.Peek();
 
     public GitDiffSnapshot? ActiveGitDiff => gitDiff.Peek();
+
+    public bool GitDiffHideUnchangedRegions => gitDiffHideUnchangedRegions.Peek();
+
+    public int GitDiffCurrentHunkIndex => gitDiffCurrentHunkIndex.Peek();
+
+    public bool IsGitDiffDirty => gitDiffDirty.Peek();
+
+    public string? GitDiffModifiedDraft => gitDiffModifiedDraft.Peek();
 
     public IReadOnlyList<GitCommitSummary> RecentGitCommits => recentGitCommits.Peek();
 
@@ -183,7 +228,66 @@ public sealed partial class Workbench
     {
         if (gitDiff.Peek() is not null)
             gitDiff.Value = null;
+        ResetGitDiffDraftStateOnUi();
     });
+
+    public void ToggleGitDiffHideUnchangedRegionsOnUi() => RunSourceControlUiMutation(() =>
+    {
+        gitDiffHideUnchangedRegions.Value = !gitDiffHideUnchangedRegions.Peek();
+    });
+
+    public void SetGitDiffCurrentHunkIndexOnUi(int hunkIndex) => RunSourceControlUiMutation(() =>
+    {
+        int clamped = Math.Max(0, hunkIndex);
+        if (gitDiffCurrentHunkIndex.Peek() != clamped)
+            gitDiffCurrentHunkIndex.Value = clamped;
+    });
+
+    internal void NavigateGitDiffHunkOnUi(string signature, int delta, IReadOnlyList<DiffChangeHunk> hunks)
+    {
+        NavigateDiffHunkOnUi(signature, delta, hunks);
+        if (hunks.Count > 0)
+        {
+            int nextIdx = GetActiveDiffHunkIndexOnUi(signature, hunks.Count);
+            if (nextIdx >= 0 && gitDiffCurrentHunkIndex.Peek() != nextIdx)
+                gitDiffCurrentHunkIndex.Value = nextIdx;
+        }
+    }
+
+    public void OnGitDiffModifiedTextChangedOnUi(string text) => RunSourceControlUiMutation(() =>
+    {
+        if (gitDiff.Peek() is not { } currentDiff ||
+            currentDiff.IsReadOnly ||
+            currentDiff.IsBinary ||
+            currentDiff.Kind != GitDiffKind.WorkingTree)
+        {
+            return;
+        }
+
+        var nextText = text ?? string.Empty;
+        if (string.Equals(currentDiff.RightText, nextText, StringComparison.Ordinal) &&
+            gitDiffDirty.Peek() &&
+            string.Equals(gitDiffModifiedDraft.Peek(), nextText, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        gitDiffModifiedDraft.Value = nextText;
+        gitDiff.Value = currentDiff with { RightText = nextText };
+        if (!gitDiffDirty.Peek())
+            gitDiffDirty.Value = true;
+    });
+
+    private void ResetGitDiffDraftStateOnUi(int nextHunkIndex = 0)
+    {
+        if (gitDiffDirty.Peek())
+            gitDiffDirty.Value = false;
+        if (gitDiffModifiedDraft.Peek() is not null)
+            gitDiffModifiedDraft.Value = null;
+        int clamped = Math.Max(0, nextHunkIndex);
+        if (gitDiffCurrentHunkIndex.Peek() != clamped)
+            gitDiffCurrentHunkIndex.Value = clamped;
+    }
 
     // ---- Wave 5 lifecycle & UI integration hooks ----
 
@@ -253,6 +357,7 @@ public sealed partial class Workbench
 
             gitStatus.Value = GitRepositorySnapshot.NotARepository(isGitAvailable: available);
             gitDiff.Value = null;
+            ResetGitDiffDraftStateOnUi();
             recentGitCommits.Value = Array.Empty<GitCommitSummary>();
             gitCommitsLoaded.Value = false;
             gitFeedback.Value = null;
@@ -457,6 +562,9 @@ public sealed partial class Workbench
             warningMessage = diskBlob.ErrorMessage;
         }
 
+        bool isBinary = indexBlob.IsBinary || diskBlob.IsBinary;
+        bool isReadOnly = isBinary || hasUnsavedMemoryChanges || !diskBlob.Exists;
+
         var snapshot = new GitDiffSnapshot(
             Kind: GitDiffKind.WorkingTree,
             RepositoryRoot: repoRoot,
@@ -468,8 +576,8 @@ public sealed partial class Workbench
             RightLabel: rightLabel,
             LeftText: indexBlob.IsBinary ? string.Empty : indexBlob.Text,
             RightText: diskBlob.IsBinary ? string.Empty : diskBlob.Text,
-            IsReadOnly: true,
-            IsBinary: indexBlob.IsBinary || diskBlob.IsBinary,
+            IsReadOnly: isReadOnly,
+            IsBinary: isBinary,
             HasUnsavedBufferWarning: hasUnsavedMemoryChanges,
             WarningMessage: warningMessage);
 
@@ -1323,6 +1431,333 @@ public sealed partial class Workbench
         TrackSourceControlUiOperation("scm.ui_commit", ct => CommitGitChangesAsync(msg, ct));
     }
 
+    /// <summary>
+    /// Saves the edited working-tree draft from the active editable diff editor to disk,
+    /// reloads any clean open editor sessions for that file, and refreshes Git status and the active diff.
+    /// </summary>
+    public async Task<GitScmOperationResult> SaveActiveGitDiffAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var currentDiff = gitDiff.Peek();
+        if (currentDiff is null)
+            return new GitScmOperationResult(false, "当前没有打开的 Git 差异视图。", gitStatus.Peek());
+
+        if (currentDiff.Kind != GitDiffKind.WorkingTree || currentDiff.IsReadOnly || currentDiff.IsBinary)
+            return new GitScmOperationResult(false, "当前差异视图为只读，无法保存修改。", gitStatus.Peek());
+
+        if (!TryResolveRepoRelativePath(currentDiff.RepositoryRoot, currentDiff.RelativePath, out var normalizedRelative, out var fullPath, out var pathError))
+        {
+            var err = pathError ?? "无效的文件路径。";
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, err, gitStatus.Peek());
+        }
+
+        var textToSave = gitDiffModifiedDraft.Peek() ?? currentDiff.RightText;
+        var service = GetGitService();
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+        try
+        {
+            await WriteWorkingTreeTextAtomicPreservingEncodingAsync(fullPath, textToSave, token).ConfigureAwait(false);
+
+            await InvokeOnUiSoftAsync(() =>
+            {
+                if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                    return;
+                gitDiffDirty.Value = false;
+                gitDiffModifiedDraft.Value = null;
+            }, ct).ConfigureAwait(false);
+
+            await ReloadCleanOpenSessionsAfterDiscardAsync(
+                currentDiff.RepositoryRoot,
+                [normalizedRelative],
+                capturedWorkspaceId,
+                capturedEpoch,
+                ct).ConfigureAwait(false);
+
+            var updatedStatus = await RefreshGitStatusAsync(ct).ConfigureAwait(false);
+            await RefreshActiveGitDiffAfterMutationAsync(
+                service,
+                currentDiff.Kind,
+                currentDiff.RepositoryRoot,
+                normalizedRelative,
+                fullPath,
+                preferredHunkIndex: gitDiffCurrentHunkIndex.Peek(),
+                closeWhenNoHunksRemain: false,
+                capturedWorkspaceId,
+                capturedEpoch,
+                token,
+                ct).ConfigureAwait(false);
+
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, $"已保存 {normalizedRelative}。", capturedWorkspaceId, capturedEpoch, ct)
+                .ConfigureAwait(false);
+            return new GitScmOperationResult(true, $"已保存 {normalizedRelative}。", updatedStatus);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            var err = $"保存差异修改失败：{ex.Message}";
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, err, gitStatus.Peek());
+        }
+        finally
+        {
+            await SetGitBusyOnUiAsync(false, capturedWorkspaceId, capturedEpoch, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Stages a single diff hunk from the active working-tree diff into the Git index via <c>git apply --cached --unidiff-zero</c>,
+    /// then refreshes Git status and updates (or closes) the active diff snapshot.
+    /// </summary>
+    public async Task<GitScmOperationResult> StageActiveGitDiffHunkAsync(int? hunkIndex = null, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var currentDiff = gitDiff.Peek();
+        if (currentDiff is null || currentDiff.Kind != GitDiffKind.WorkingTree || currentDiff.IsBinary)
+            return new GitScmOperationResult(false, "当前没有可暂存块的工作树差异视图。", gitStatus.Peek());
+
+        // If the user edited the right-hand pane in the editable diff editor, flush the draft to disk first so the patch matches disk.
+        if (!currentDiff.IsReadOnly && gitDiffDirty.Peek())
+        {
+            var saveRes = await SaveActiveGitDiffAsync(ct).ConfigureAwait(false);
+            if (!saveRes.Succeeded)
+                return saveRes;
+            currentDiff = gitDiff.Peek();
+            if (currentDiff is null || currentDiff.Kind != GitDiffKind.WorkingTree || currentDiff.IsBinary)
+                return new GitScmOperationResult(false, "差异视图已关闭，无法暂存块。", saveRes.Snapshot);
+        }
+
+        var hunks = GitHunkPatchBuilder.ComputeHunks(currentDiff.LeftText, currentDiff.RightText);
+        if (hunks.Count == 0)
+            return new GitScmOperationResult(false, "当前差异视图中没有可暂存的更改块。", gitStatus.Peek());
+
+        int targetIndex = hunkIndex ?? Math.Clamp(gitDiffCurrentHunkIndex.Peek(), 0, hunks.Count - 1);
+        if ((uint)targetIndex >= (uint)hunks.Count)
+            return new GitScmOperationResult(false, $"无效的更改块索引：{targetIndex}。", gitStatus.Peek());
+
+        var service = GetGitService();
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+        try
+        {
+            var result = await service.StageHunkAsync(currentDiff.RepositoryRoot, currentDiff.RelativePath, hunks[targetIndex], token)
+                .ConfigureAwait(false);
+            var updated = result.UpdatedSnapshot ?? await RefreshGitStatusAsync(ct).ConfigureAwait(false);
+            var updateSeq = Interlocked.Increment(ref gitStatusRequestSequence);
+            await TryApplyGitStatusSnapshotOnUiAsync(updated, capturedWorkspaceId, capturedEpoch, updateSeq, ct).ConfigureAwait(false);
+
+            if (!result.Succeeded)
+            {
+                var err = result.ErrorMessage ?? "暂存当前更改块失败。";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(false, err, updated);
+            }
+
+            await RefreshActiveGitDiffAfterMutationAsync(
+                service,
+                GitDiffKind.WorkingTree,
+                currentDiff.RepositoryRoot,
+                currentDiff.RelativePath,
+                currentDiff.FullPath,
+                preferredHunkIndex: targetIndex,
+                closeWhenNoHunksRemain: true,
+                capturedWorkspaceId,
+                capturedEpoch,
+                token,
+                ct).ConfigureAwait(false);
+
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, "已暂存当前更改块。", capturedWorkspaceId, capturedEpoch, ct)
+                .ConfigureAwait(false);
+            return new GitScmOperationResult(true, "已暂存当前更改块。", updated);
+        }
+        finally
+        {
+            await SetGitBusyOnUiAsync(false, capturedWorkspaceId, capturedEpoch, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Unstages a single diff hunk from the active staged diff via <c>git apply --cached --reverse --unidiff-zero</c>,
+    /// then refreshes Git status and updates (or closes) the active diff snapshot.
+    /// </summary>
+    public async Task<GitScmOperationResult> UnstageActiveGitDiffHunkAsync(int? hunkIndex = null, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var currentDiff = gitDiff.Peek();
+        if (currentDiff is null || currentDiff.Kind != GitDiffKind.Staged || currentDiff.IsBinary)
+            return new GitScmOperationResult(false, "当前没有可取消暂存块的已暂存差异视图。", gitStatus.Peek());
+
+        var hunks = GitHunkPatchBuilder.ComputeHunks(currentDiff.LeftText, currentDiff.RightText);
+        if (hunks.Count == 0)
+            return new GitScmOperationResult(false, "当前已暂存差异视图中没有可取消暂存的更改块。", gitStatus.Peek());
+
+        int targetIndex = hunkIndex ?? Math.Clamp(gitDiffCurrentHunkIndex.Peek(), 0, hunks.Count - 1);
+        if ((uint)targetIndex >= (uint)hunks.Count)
+            return new GitScmOperationResult(false, $"无效的更改块索引：{targetIndex}。", gitStatus.Peek());
+
+        var service = GetGitService();
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+        try
+        {
+            var result = await service.UnstageHunkAsync(currentDiff.RepositoryRoot, currentDiff.RelativePath, hunks[targetIndex], token)
+                .ConfigureAwait(false);
+            var updated = result.UpdatedSnapshot ?? await RefreshGitStatusAsync(ct).ConfigureAwait(false);
+            var updateSeq = Interlocked.Increment(ref gitStatusRequestSequence);
+            await TryApplyGitStatusSnapshotOnUiAsync(updated, capturedWorkspaceId, capturedEpoch, updateSeq, ct).ConfigureAwait(false);
+
+            if (!result.Succeeded)
+            {
+                var err = result.ErrorMessage ?? "取消暂存当前更改块失败。";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(false, err, updated);
+            }
+
+            await RefreshActiveGitDiffAfterMutationAsync(
+                service,
+                GitDiffKind.Staged,
+                currentDiff.RepositoryRoot,
+                currentDiff.RelativePath,
+                currentDiff.FullPath,
+                preferredHunkIndex: targetIndex,
+                closeWhenNoHunksRemain: true,
+                capturedWorkspaceId,
+                capturedEpoch,
+                token,
+                ct).ConfigureAwait(false);
+
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, "已取消暂存当前更改块。", capturedWorkspaceId, capturedEpoch, ct)
+                .ConfigureAwait(false);
+            return new GitScmOperationResult(true, "已取消暂存当前更改块。", updated);
+        }
+        finally
+        {
+            await SetGitBusyOnUiAsync(false, capturedWorkspaceId, capturedEpoch, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Reverts a single diff hunk in the active working-tree diff back to the Git index version,
+    /// reloads any clean open editor sessions, and refreshes Git status and the active diff.
+    /// </summary>
+    public async Task<GitScmOperationResult> RevertActiveGitDiffHunkAsync(int? hunkIndex = null, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var currentDiff = gitDiff.Peek();
+        if (currentDiff is null || currentDiff.Kind != GitDiffKind.WorkingTree || currentDiff.IsBinary)
+            return new GitScmOperationResult(false, "当前没有可还原块的工作树差异视图。", gitStatus.Peek());
+
+        var dirtyPaths = await FindDirtyOrSavingOpenPathsOnUiAsync(currentDiff.RepositoryRoot, [currentDiff.RelativePath], ct)
+            .ConfigureAwait(false);
+        if (currentDiff.HasUnsavedBufferWarning || dirtyPaths.Count > 0)
+        {
+            var dirtyMsg = $"“{currentDiff.RelativePath}”在编辑器中存在尚未保存的更改，已拒绝还原块以保护本地编辑。";
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, dirtyMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, dirtyMsg, gitStatus.Peek(), HasUnsavedDirtyWarning: true, DirtyRelativePaths: dirtyPaths);
+        }
+
+        if (!currentDiff.IsReadOnly && gitDiffDirty.Peek())
+        {
+            var saveRes = await SaveActiveGitDiffAsync(ct).ConfigureAwait(false);
+            if (!saveRes.Succeeded)
+                return saveRes;
+            currentDiff = gitDiff.Peek();
+            if (currentDiff is null || currentDiff.Kind != GitDiffKind.WorkingTree || currentDiff.IsBinary)
+                return new GitScmOperationResult(false, "差异视图已关闭，无法还原块。", saveRes.Snapshot);
+        }
+
+        var hunks = GitHunkPatchBuilder.ComputeHunks(currentDiff.LeftText, currentDiff.RightText);
+        if (hunks.Count == 0)
+            return new GitScmOperationResult(false, "当前差异视图中没有可还原的更改块。", gitStatus.Peek());
+
+        int targetIndex = hunkIndex ?? Math.Clamp(gitDiffCurrentHunkIndex.Peek(), 0, hunks.Count - 1);
+        if ((uint)targetIndex >= (uint)hunks.Count)
+            return new GitScmOperationResult(false, $"无效的更改块索引：{targetIndex}。", gitStatus.Peek());
+
+        var service = GetGitService();
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+        try
+        {
+            var result = await service.RevertHunkAsync(currentDiff.RepositoryRoot, currentDiff.RelativePath, hunks[targetIndex], token)
+                .ConfigureAwait(false);
+            var updated = result.UpdatedSnapshot ?? await RefreshGitStatusAsync(ct).ConfigureAwait(false);
+            var updateSeq = Interlocked.Increment(ref gitStatusRequestSequence);
+            await TryApplyGitStatusSnapshotOnUiAsync(updated, capturedWorkspaceId, capturedEpoch, updateSeq, ct).ConfigureAwait(false);
+
+            if (!result.Succeeded)
+            {
+                var err = result.ErrorMessage ?? "还原当前更改块失败。";
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(false, err, updated);
+            }
+
+            await ReloadCleanOpenSessionsAfterDiscardAsync(
+                currentDiff.RepositoryRoot,
+                [currentDiff.RelativePath],
+                capturedWorkspaceId,
+                capturedEpoch,
+                ct).ConfigureAwait(false);
+
+            await RefreshActiveGitDiffAfterMutationAsync(
+                service,
+                GitDiffKind.WorkingTree,
+                currentDiff.RepositoryRoot,
+                currentDiff.RelativePath,
+                currentDiff.FullPath,
+                preferredHunkIndex: targetIndex,
+                closeWhenNoHunksRemain: true,
+                capturedWorkspaceId,
+                capturedEpoch,
+                token,
+                ct).ConfigureAwait(false);
+
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, "已还原当前更改块。", capturedWorkspaceId, capturedEpoch, ct)
+                .ConfigureAwait(false);
+            return new GitScmOperationResult(true, "已还原当前更改块。", updated);
+        }
+        finally
+        {
+            await SetGitBusyOnUiAsync(false, capturedWorkspaceId, capturedEpoch, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    internal void TriggerStageActiveGitDiffHunk() =>
+        TrackSourceControlUiOperation("scm.ui_stage_hunk", ct => StageActiveGitDiffHunkAsync(hunkIndex: null, ct));
+
+    internal void TriggerUnstageActiveGitDiffHunk() =>
+        TrackSourceControlUiOperation("scm.ui_unstage_hunk", ct => UnstageActiveGitDiffHunkAsync(hunkIndex: null, ct));
+
+    internal void TriggerRevertActiveGitDiffHunk() =>
+        TrackSourceControlUiOperation("scm.ui_revert_hunk", ct => RevertActiveGitDiffHunkAsync(hunkIndex: null, ct));
+
+    internal void TriggerSaveActiveGitDiff() =>
+        TrackSourceControlUiOperation("scm.ui_save_diff", ct => SaveActiveGitDiffAsync(ct));
+
     internal void TriggerLoadRecentGitCommits() =>
         TrackSourceControlUiOperation("scm.ui_commits", ct => LoadRecentGitCommitsAsync(DefaultRecentCommitLimit, ct));
 
@@ -1361,6 +1796,7 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(fullPath) || !File.Exists(fullPath))
             return;
         gitDiff.Value = null;
+        ResetGitDiffDraftStateOnUi();
         Open(fullPath);
     });
 
@@ -1562,7 +1998,8 @@ public sealed partial class Workbench
         WorkspaceId? capturedWorkspaceId,
         long capturedEpoch,
         long diffSeq,
-        CancellationToken ct)
+        CancellationToken ct,
+        int initialHunkIndex = 0)
     {
         if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
             return null;
@@ -1576,10 +2013,219 @@ public sealed partial class Workbench
                 return;
 
             gitDiff.Value = snapshot;
+            ResetGitDiffDraftStateOnUi(initialHunkIndex);
             applied = true;
         }, ct).ConfigureAwait(false);
 
         return applied ? snapshot : null;
+    }
+
+    private async Task RefreshActiveGitDiffAfterMutationAsync(
+        IGitRepositoryService service,
+        GitDiffKind kind,
+        string repoRoot,
+        string normalizedRelative,
+        string fullPath,
+        int preferredHunkIndex,
+        bool closeWhenNoHunksRemain,
+        WorkspaceId? capturedWorkspaceId,
+        long capturedEpoch,
+        CancellationToken linkedToken,
+        CancellationToken callerCt)
+    {
+        var diffSeq = Interlocked.Increment(ref gitDiffRequestSequence);
+        var fileName = Path.GetFileName(fullPath);
+
+        if (kind == GitDiffKind.WorkingTree)
+        {
+            var indexBlob = await service.ReadIndexFileAsync(repoRoot, normalizedRelative, linkedToken).ConfigureAwait(false);
+            var diskBlob = await ReadWorkingTreeFileForDiffAsync(fullPath, linkedToken).ConfigureAwait(false);
+            var dirtyPaths = await FindDirtyOpenPathsOnUiAsync(repoRoot, [normalizedRelative], callerCt).ConfigureAwait(false);
+            bool hasUnsavedMemoryChanges = dirtyPaths.Count > 0;
+
+            bool isBinary = indexBlob.IsBinary || diskBlob.IsBinary;
+            string leftText = indexBlob.IsBinary ? string.Empty : indexBlob.Text;
+            string rightText = diskBlob.IsBinary ? string.Empty : diskBlob.Text;
+
+            var remainingHunks = isBinary ? [] : GitHunkPatchBuilder.ComputeHunks(leftText, rightText);
+            if (closeWhenNoHunksRemain && remainingHunks.Count == 0)
+            {
+                await InvokeOnUiSoftAsync(() =>
+                {
+                    if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                        return;
+                    if (diffSeq < Volatile.Read(ref gitDiffRequestSequence))
+                        return;
+                    gitDiff.Value = null;
+                    ResetGitDiffDraftStateOnUi();
+                }, callerCt).ConfigureAwait(false);
+                return;
+            }
+
+            var leftLabel = indexBlob.Exists ? "索引" : "索引（未跟踪）";
+            var rightLabel = !diskBlob.Exists
+                ? "工作树（已删除）"
+                : hasUnsavedMemoryChanges
+                    ? "工作树（编辑器尚未保存）"
+                    : "工作树";
+
+            string? warningMessage = hasUnsavedMemoryChanges
+                ? $"“{fileName}”在编辑器中有尚未保存的更改；当前比较的是索引与磁盘文件，不会自动将未保存修改写入索引。"
+                : !string.IsNullOrWhiteSpace(indexBlob.ErrorMessage)
+                    ? indexBlob.ErrorMessage
+                    : !string.IsNullOrWhiteSpace(diskBlob.ErrorMessage)
+                        ? diskBlob.ErrorMessage
+                        : null;
+
+            bool isReadOnly = isBinary || hasUnsavedMemoryChanges || !diskBlob.Exists;
+            int nextHunkIdx = remainingHunks.Count > 0 ? Math.Clamp(preferredHunkIndex, 0, remainingHunks.Count - 1) : 0;
+
+            var refreshed = new GitDiffSnapshot(
+                Kind: GitDiffKind.WorkingTree,
+                RepositoryRoot: repoRoot,
+                RelativePath: normalizedRelative,
+                FullPath: fullPath,
+                LanguageId: EditorTab.LanguageFor(fullPath),
+                Title: $"{fileName} (索引 ↔ 工作树)",
+                LeftLabel: leftLabel,
+                RightLabel: rightLabel,
+                LeftText: leftText,
+                RightText: rightText,
+                IsReadOnly: isReadOnly,
+                IsBinary: isBinary,
+                HasUnsavedBufferWarning: hasUnsavedMemoryChanges,
+                WarningMessage: warningMessage);
+
+            await CommitGitDiffOnUiAsync(refreshed, capturedWorkspaceId, capturedEpoch, diffSeq, callerCt, nextHunkIdx)
+                .ConfigureAwait(false);
+        }
+        else if (kind == GitDiffKind.Staged)
+        {
+            var stagedEntry = FindStagedEntry(gitStatus.Peek(), normalizedRelative);
+            var headLookupPath = !string.IsNullOrWhiteSpace(stagedEntry?.OriginalRelativePath)
+                ? stagedEntry.OriginalRelativePath
+                : normalizedRelative;
+
+            var headBlob = await service.ReadHeadFileAsync(repoRoot, headLookupPath, linkedToken).ConfigureAwait(false);
+            var indexBlob = await service.ReadIndexFileAsync(repoRoot, normalizedRelative, linkedToken).ConfigureAwait(false);
+
+            bool isBinary = headBlob.IsBinary || indexBlob.IsBinary;
+            string leftText = headBlob.IsBinary ? string.Empty : headBlob.Text;
+            string rightText = indexBlob.IsBinary ? string.Empty : indexBlob.Text;
+
+            var remainingHunks = isBinary ? [] : GitHunkPatchBuilder.ComputeHunks(leftText, rightText);
+            if (closeWhenNoHunksRemain && remainingHunks.Count == 0)
+            {
+                await InvokeOnUiSoftAsync(() =>
+                {
+                    if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                        return;
+                    if (diffSeq < Volatile.Read(ref gitDiffRequestSequence))
+                        return;
+                    gitDiff.Value = null;
+                    ResetGitDiffDraftStateOnUi();
+                }, callerCt).ConfigureAwait(false);
+                return;
+            }
+
+            var leftLabel = headBlob.Exists
+                ? (!string.IsNullOrWhiteSpace(stagedEntry?.OriginalRelativePath) ? $"HEAD ({stagedEntry.OriginalRelativePath})" : "HEAD")
+                : "HEAD（空）";
+            var rightLabel = indexBlob.Exists ? "索引" : "索引（已删除）";
+            int nextHunkIdx = remainingHunks.Count > 0 ? Math.Clamp(preferredHunkIndex, 0, remainingHunks.Count - 1) : 0;
+
+            var refreshed = new GitDiffSnapshot(
+                Kind: GitDiffKind.Staged,
+                RepositoryRoot: repoRoot,
+                RelativePath: normalizedRelative,
+                FullPath: fullPath,
+                LanguageId: EditorTab.LanguageFor(fullPath),
+                Title: $"{fileName} (HEAD ↔ 索引)",
+                LeftLabel: leftLabel,
+                RightLabel: rightLabel,
+                LeftText: leftText,
+                RightText: rightText,
+                IsReadOnly: true,
+                IsBinary: isBinary,
+                HasUnsavedBufferWarning: false,
+                WarningMessage: !string.IsNullOrWhiteSpace(headBlob.ErrorMessage) ? headBlob.ErrorMessage : indexBlob.ErrorMessage);
+
+            await CommitGitDiffOnUiAsync(refreshed, capturedWorkspaceId, capturedEpoch, diffSeq, callerCt, nextHunkIdx)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private static async Task WriteWorkingTreeTextAtomicPreservingEncodingAsync(
+        string fullPath,
+        string content,
+        CancellationToken ct)
+    {
+        byte[]? bomPrefix = null;
+        Encoding writeEncoding = ScmStrictUtf8NoBom;
+
+        if (File.Exists(fullPath))
+        {
+            var probe = new byte[4];
+            int read = 0;
+            await using (var rs = new FileStream(
+                fullPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                bufferSize: 4096,
+                useAsync: true))
+            {
+                read = await rs.ReadAsync(probe.AsMemory(), ct).ConfigureAwait(false);
+            }
+
+            var span = probe.AsSpan(0, read);
+            if (span.StartsWith(ScmUtf8BomBytes))
+            {
+                bomPrefix = ScmUtf8BomBytes;
+                writeEncoding = ScmStrictUtf8NoBom;
+            }
+            else if (span.StartsWith(ScmUtf16LeBomBytes))
+            {
+                bomPrefix = ScmUtf16LeBomBytes;
+                writeEncoding = ScmStrictUtf16LeNoBom;
+            }
+            else if (span.StartsWith(ScmUtf16BeBomBytes))
+            {
+                bomPrefix = ScmUtf16BeBomBytes;
+                writeEncoding = ScmStrictUtf16BeNoBom;
+            }
+        }
+
+        var parentDir = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(parentDir))
+            Directory.CreateDirectory(parentDir);
+
+        var bodyBytes = writeEncoding.GetBytes(content);
+        var tempPath = Path.Combine(parentDir ?? Path.GetTempPath(), $".awacode-diff-save-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await using (var fs = new FileStream(
+                tempPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                bufferSize: 64 * 1024,
+                FileOptions.Asynchronous | FileOptions.WriteThrough))
+            {
+                if (bomPrefix is { Length: > 0 })
+                    await fs.WriteAsync(bomPrefix, ct).ConfigureAwait(false);
+                if (bodyBytes.Length > 0)
+                    await fs.WriteAsync(bodyBytes, ct).ConfigureAwait(false);
+                await fs.FlushAsync(ct).ConfigureAwait(false);
+            }
+
+            File.Move(tempPath, fullPath, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            throw;
+        }
     }
 
     private async Task TryApplyGitStatusSnapshotOnUiAsync(
@@ -1666,6 +2312,7 @@ public sealed partial class Workbench
                 if (string.Equals(currentDiff.RelativePath, relativePaths[i], cmp))
                 {
                     gitDiff.Value = null;
+                    ResetGitDiffDraftStateOnUi();
                     return;
                 }
             }

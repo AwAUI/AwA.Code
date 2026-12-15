@@ -14,9 +14,18 @@ namespace AwA.Code.Desktop;
 /// </summary>
 public sealed partial class Workbench
 {
+    private readonly record struct PendingAutoSaveEntry(
+        EditorSession Session,
+        long DueTickMs,
+        long WorkspaceEpoch,
+        long UiEpoch);
+
     private DocumentSessionRegistry? sessionRegistry;
     private readonly Lock autoSaveGate = new();
-    private readonly Dictionary<long, CancellationTokenSource> autoSaveTimers = new();
+    private readonly Dictionary<long, PendingAutoSaveEntry> pendingAutoSaves = new();
+    private Timer? autoSaveCoalescedTimer;
+    private long autoSaveNextDueTickMs = long.MaxValue;
+    private bool autoSaveDisposed;
     private readonly Lock localHistoryStoreGate = new();
     private LocalHistoryStore? localHistoryStore;
     private int localHistoryDisposed;
@@ -39,7 +48,7 @@ public sealed partial class Workbench
 
     internal void DisposeDocumentSessionsCore()
     {
-        CancelAllAutoSaveTimers();
+        DisposeAutoSaveTimer();
         DetachLanguageServicesForTeardown();
 
         if (sessionRegistry is { } registry)
@@ -119,36 +128,8 @@ public sealed partial class Workbench
         (sessionRegistry?.HasAnyPendingSaves() ?? false) ||
         tabs.Peek().Any(t => !t.Session.IsDisposed && t.Document.HasPendingSaves);
 
-    internal void OpenDocumentCore(string path)
-    {
-        var registry = EnsureDocumentSessionsInitialized();
-        if (registry.IsShuttingDown) return;
-
-        var group = current.Peek()?.Group ?? groups.Peek()[0];
-        var fullPath = Path.GetFullPath(path);
-        var uri = WorkspaceEditTransactionCoordinator.CanonicalizeUri(new Uri(fullPath));
-
-        if (FindOpenSessionByUriCore(uri) is { } existing)
-        {
-            ShowSessionInGroupCore(existing, group);
-            registry.ReleaseBackgroundLease(uri);
-            return;
-        }
-
-        Run(
-            () => Task.Run(() => registry.OpenLeaseAsync(uri, DocumentLeaseKind.View)),
-            lease =>
-            {
-                if (registry.IsShuttingDown || lease.Session.IsDisposed)
-                {
-                    lease.Release(discard: false);
-                    return;
-                }
-
-                AttachLeaseToGroup(lease, group, preserveFocus: false);
-                registry.ReleaseBackgroundLease(uri);
-            });
-    }
+    internal void OpenDocumentCore(string path) =>
+        OpenDocumentWithLifecycleOnUi(path, explicitGroup: null, openAsPreview: false);
 
     internal EditorTab ShowSessionInGroupCore(EditorSession session, EditorGroup group, bool preserveFocus = false)
     {
@@ -218,12 +199,42 @@ public sealed partial class Workbench
 
     internal void SaveTabsCore(EditorTab[] targets, Action? onClean = null, Action? onFailed = null)
     {
-        var uniqueTabs = targets.Where(t => !t.Session.IsDisposed).DistinctBy(t => t.Session).ToArray();
+        var uniqueTabs = targets
+            .Where(t => !t.Session.IsDisposed && !t.Document.IsLargeFileReadOnly && !TryGetNonTextTabPayloadOnUi(t, out _))
+            .DistinctBy(t => t.Session)
+            .ToArray();
         if (uniqueTabs.Length == 0)
         {
             onClean?.Invoke();
             return;
         }
+
+        if (uniqueTabs.Length == 1 && uniqueTabs[0].Document.IsUntitled)
+        {
+            var untitledTab = uniqueTabs[0];
+            Tasks.Run(
+                DiagnosticCategories.Window,
+                "files.save_untitled_as",
+                async ct =>
+                {
+                    bool ok = await SaveActiveTabAsAsync(untitledTab, ct).ConfigureAwait(false);
+                    UpdateOnUiOrInline(() =>
+                    {
+                        if (ok) onClean?.Invoke();
+                        else onFailed?.Invoke();
+                    });
+                },
+                epoch: WindowEpoch);
+            return;
+        }
+
+        var diskTabs = uniqueTabs.Where(static t => !t.Document.IsUntitled).ToArray();
+        if (diskTabs.Length == 0)
+        {
+            onClean?.Invoke();
+            return;
+        }
+        uniqueTabs = diskTabs;
 
         var registry = EnsureDocumentSessionsInitialized();
         var saveCt = WindowScope.LifetimeToken;
@@ -233,11 +244,13 @@ public sealed partial class Workbench
             {
                 await FormatTabBeforeSaveIfEnabledAsync(tab, saveCt).ConfigureAwait(false);
                 await ApplyFileSaveTransformationsAsync(tab.Session, saveCt).ConfigureAwait(false);
+                RecordSelfSavedPathForWatcher(tab.Document.Path);
                 var outcome = registry.FindByUri(tab.Session.CanonicalUri) == tab.Session
                     ? await registry.SaveSessionAsync(tab.Session, saveCt).ConfigureAwait(false)
                     : await SaveLegacySessionAsync(tab.Session).ConfigureAwait(false);
                 if (outcome.Saved && !tab.Session.IsDisposed)
                 {
+                    RecordSelfSavedPathForWatcher(tab.Document.Path);
                     CancelAutoSaveForSession(tab.Session.SessionId);
                     NotifyRecoveryDocumentSaved(tab.Session);
                     ScheduleLocalHistorySnapshotForSavedSession(tab.Session);
@@ -559,113 +572,198 @@ public sealed partial class Workbench
         if (session is null)
             return;
 
-        CancelAutoSaveForSession(session.SessionId);
-
         if (!WindowScope.IsActive || IsTeardownStarted || session.IsDisposed || !session.Document.Dirty)
+        {
+            CancelAutoSaveForSession(session.SessionId);
             return;
+        }
 
         var snapshot = configuration?.Snapshot;
         if (snapshot is null)
+        {
+            CancelAutoSaveForSession(session.SessionId);
             return;
+        }
 
         var mode = snapshot.Get<string>("files.autoSave", session.CanonicalUri, session.Buffer.LanguageId, fallback: "off") ?? "off";
         if (!string.Equals(mode, "afterDelay", StringComparison.OrdinalIgnoreCase))
+        {
+            CancelAutoSaveForSession(session.SessionId);
             return;
+        }
 
         int delayMs = Math.Clamp(
             snapshot.Get<int>("files.autoSaveDelay", session.CanonicalUri, session.Buffer.LanguageId, fallback: 1000),
             100,
             60000);
 
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(WindowScope.LifetimeToken);
+        long nowMs = Environment.TickCount64;
+        long dueMs = nowMs + delayMs;
+        var entry = new PendingAutoSaveEntry(session, dueMs, WorkspaceEpoch, uiDispatcher.CurrentEpoch);
+
         lock (autoSaveGate)
         {
-            if (autoSaveTimers.TryGetValue(session.SessionId, out var prev))
+            if (autoSaveDisposed)
+                return;
+
+            pendingAutoSaves[session.SessionId] = entry;
+            autoSaveCoalescedTimer ??= new Timer(OnAutoSaveTimerTick, null, Timeout.Infinite, Timeout.Infinite);
+
+            if (dueMs < autoSaveNextDueTickMs || pendingAutoSaves.Count == 1)
             {
-                try { prev.Cancel(); prev.Dispose(); } catch { }
+                autoSaveNextDueTickMs = dueMs;
+                int waitMs = (int)Math.Clamp(dueMs - nowMs, 1, int.MaxValue);
+                autoSaveCoalescedTimer.Change(waitMs, Timeout.Infinite);
             }
-            autoSaveTimers[session.SessionId] = cts;
+        }
+    }
+
+    private void OnAutoSaveTimerTick(object? _)
+    {
+        long nowMs = Environment.TickCount64;
+        List<PendingAutoSaveEntry>? dueEntries = null;
+
+        lock (autoSaveGate)
+        {
+            autoSaveNextDueTickMs = long.MaxValue;
+            if (autoSaveDisposed || !WindowScope.IsActive || IsTeardownStarted)
+            {
+                pendingAutoSaves.Clear();
+                return;
+            }
+
+            if (pendingAutoSaves.Count == 0)
+                return;
+
+            List<long>? dueIds = null;
+            long earliestRemaining = long.MaxValue;
+            foreach (var (sessionId, entry) in pendingAutoSaves)
+            {
+                if (entry.DueTickMs <= nowMs)
+                {
+                    (dueIds ??= [with(capacity: 4)]).Add(sessionId);
+                    (dueEntries ??= [with(capacity: 4)]).Add(entry);
+                }
+                else if (entry.DueTickMs < earliestRemaining)
+                {
+                    earliestRemaining = entry.DueTickMs;
+                }
+            }
+
+            if (dueIds is not null)
+            {
+                for (int i = 0; i < dueIds.Count; i++)
+                    pendingAutoSaves.Remove(dueIds[i]);
+            }
+
+            if (earliestRemaining < long.MaxValue && autoSaveCoalescedTimer is not null)
+            {
+                autoSaveNextDueTickMs = earliestRemaining;
+                int waitMs = (int)Math.Clamp(earliestRemaining - nowMs, 1, int.MaxValue);
+                autoSaveCoalescedTimer.Change(waitMs, Timeout.Infinite);
+            }
         }
 
-        var capturedSession = session;
-        var capturedEpoch = WorkspaceEpoch;
-        var capturedUiEpoch = uiDispatcher.CurrentEpoch;
+        if (dueEntries is null)
+            return;
 
-        _ = Task.Run(async () =>
+        for (int i = 0; i < dueEntries.Count; i++)
         {
-            try
+            var entry = dueEntries[i];
+            if (!WindowScope.IsActive || IsTeardownStarted || WorkspaceEpoch != entry.WorkspaceEpoch ||
+                entry.Session.IsDisposed || !entry.Session.Document.Dirty)
             {
-                await Task.Delay(delayMs, cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
+                continue;
             }
 
-            if (cts.IsCancellationRequested || !WindowScope.IsActive || IsTeardownStarted || WorkspaceEpoch != capturedEpoch)
-                return;
-
+            var captured = entry;
             PostForEpoch(
-                capturedUiEpoch,
-                () =>
-                {
-                    if (cts.IsCancellationRequested || !WindowScope.IsActive || IsTeardownStarted ||
-                        WorkspaceEpoch != capturedEpoch || capturedSession.IsDisposed || !capturedSession.Document.Dirty)
-                    {
-                        return;
-                    }
-
-                    var currentMode = configuration?.Snapshot.Get<string>(
-                        "files.autoSave",
-                        capturedSession.CanonicalUri,
-                        capturedSession.Buffer.LanguageId,
-                        fallback: "off") ?? "off";
-                    if (!string.Equals(currentMode, "afterDelay", StringComparison.OrdinalIgnoreCase))
-                        return;
-
-                    var matchingTabs = tabs.Peek().Where(t => ReferenceEquals(t.Session, capturedSession)).ToArray();
-                    if (matchingTabs.Length > 0)
-                        SaveTabsCore([matchingTabs[0]]);
-                    else
-                        _ = SaveDocumentFromExtensionCoreAsync(capturedSession.CanonicalUri, WindowScope.LifetimeToken);
-                },
+                captured.UiEpoch,
+                () => ExecuteDueAutoSaveOnUi(captured),
                 DiagnosticCategories.Workspace,
                 "files.auto_save.after_delay");
-        }, CancellationToken.None);
+        }
+    }
+
+    private void ExecuteDueAutoSaveOnUi(PendingAutoSaveEntry entry)
+    {
+        if (!WindowScope.IsActive || IsTeardownStarted ||
+            WorkspaceEpoch != entry.WorkspaceEpoch ||
+            entry.Session.IsDisposed || !entry.Session.Document.Dirty)
+        {
+            return;
+        }
+
+        // Skip if a newer edit rescheduled this session after the tick snapshot.
+        lock (autoSaveGate)
+        {
+            if (pendingAutoSaves.ContainsKey(entry.Session.SessionId))
+                return;
+        }
+
+        var currentMode = configuration?.Snapshot.Get<string>(
+            "files.autoSave",
+            entry.Session.CanonicalUri,
+            entry.Session.Buffer.LanguageId,
+            fallback: "off") ?? "off";
+        if (!string.Equals(currentMode, "afterDelay", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var openTabs = tabs.Peek();
+        EditorTab? matchingTab = null;
+        for (int i = 0; i < openTabs.Length; i++)
+        {
+            if (ReferenceEquals(openTabs[i].Session, entry.Session))
+            {
+                matchingTab = openTabs[i];
+                break;
+            }
+        }
+
+        if (matchingTab is not null)
+            SaveTabsCore([matchingTab]);
+        else
+            _ = SaveDocumentFromExtensionCoreAsync(entry.Session.CanonicalUri, WindowScope.LifetimeToken);
     }
 
     internal void CancelAutoSaveForSession(long sessionId)
     {
-        CancellationTokenSource? existing = null;
         lock (autoSaveGate)
         {
-            if (autoSaveTimers.TryGetValue(sessionId, out existing))
-                autoSaveTimers.Remove(sessionId);
-        }
+            if (!pendingAutoSaves.Remove(sessionId))
+                return;
 
-        if (existing is not null)
-        {
-            try { existing.Cancel(); } catch { }
-            try { existing.Dispose(); } catch { }
+            if (pendingAutoSaves.Count == 0)
+            {
+                autoSaveNextDueTickMs = long.MaxValue;
+                autoSaveCoalescedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+            }
         }
     }
 
     internal void CancelAllAutoSaveTimers()
     {
-        CancellationTokenSource[] all;
         lock (autoSaveGate)
         {
-            if (autoSaveTimers.Count == 0)
-                return;
-            all = [.. autoSaveTimers.Values];
-            autoSaveTimers.Clear();
+            pendingAutoSaves.Clear();
+            autoSaveNextDueTickMs = long.MaxValue;
+            autoSaveCoalescedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+    }
+
+    private void DisposeAutoSaveTimer()
+    {
+        Timer? timerToDispose;
+        lock (autoSaveGate)
+        {
+            autoSaveDisposed = true;
+            pendingAutoSaves.Clear();
+            autoSaveNextDueTickMs = long.MaxValue;
+            timerToDispose = autoSaveCoalescedTimer;
+            autoSaveCoalescedTimer = null;
         }
 
-        for (int i = 0; i < all.Length; i++)
-        {
-            try { all[i].Cancel(); } catch { }
-            try { all[i].Dispose(); } catch { }
-        }
+        timerToDispose?.Dispose();
     }
 
     internal void TriggerAutoSaveForFocusChangeOnUi(EditorTab? losingTab)

@@ -94,8 +94,16 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
     private readonly Lock statusLock = new();
     private readonly string windowId = $"window-{Guid.NewGuid():N}";
 
+    private sealed record CachedHostBundleResolution(
+        string? ExplicitDir,
+        string? EnvDir,
+        string? WorkspaceFolderPath,
+        ExtensionHostBundleLocation? Bundle,
+        string? Reason);
+
     private HostSession? activeHost;
     private ExtensionConfigurationSnapshot? latestConfigurationSnapshot;
+    private CachedHostBundleResolution? cachedHostBundle;
     private string? lastHostError;
     private string? lastHostNotice;
     private long trustRevision;
@@ -116,6 +124,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
     partial void CollectInitialConfiguration(ref ExtensionConfigurationSnapshot? snapshot);
     partial void AttachUiContributionBridge(HostSession session);
     partial void ResetUiContributionsForGeneration(long generation);
+    partial void AttachLanguageAndDiagnosticsBridge(HostSession session);
+    partial void ResetLanguageAndDiagnosticsForGeneration(long generation);
 
     public void SetConfigurationSnapshot(ExtensionConfigurationSnapshot? snapshot)
     {
@@ -210,7 +220,6 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
     public ExtensionHostStatusSnapshot GetStatusSnapshot()
     {
         var host = Volatile.Read(ref activeHost);
-        var (bundle, bundleReason) = ResolveHostBundle();
         string? err;
         string? notice;
         lock (statusLock)
@@ -233,6 +242,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
                 ErrorMessage: err,
                 DynamicCommands: dynamicCmds);
         }
+
+        var (bundle, bundleReason) = ResolveHostBundle();
 
         var statusText = !string.IsNullOrWhiteSpace(notice)
             ? notice!
@@ -908,6 +919,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             client.CommandUnregistered += evt => OnHostCommandUnregistered(createdSession, evt);
             client.Disconnected += evt => OnHostDisconnected(createdSession, evt);
             AttachUiContributionBridge(createdSession);
+            AttachLanguageAndDiagnosticsBridge(createdSession);
+            AttachTerminalTestingDebugBridge(createdSession);
 
             try
             {
@@ -917,6 +930,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             {
                 createdSession.Stopping = true;
                 ResetUiContributionsForGeneration(createdSession.Generation);
+                ResetLanguageAndDiagnosticsForGeneration(createdSession.Generation);
+                ResetTerminalTestingDebugForGeneration(createdSession.Generation);
                 try { await client.DisposeAsync().ConfigureAwait(false); } catch { }
                 SetHostError($"启动扩展宿主失败：{ex.Message}");
                 owner.NotifyExtensionRuntimeChanged();
@@ -963,6 +978,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         GetQuickInputUiAdapter()?.CancelQuickInputsForGeneration(old.Generation);
         owner.ReleaseHostOnlyDocumentLeases();
         ResetUiContributionsForGeneration(old.Generation);
+        ResetLanguageAndDiagnosticsForGeneration(old.Generation);
+        ResetTerminalTestingDebugForGeneration(old.Generation);
         lock (statusLock)
         {
             lastHostNotice = notice;
@@ -1012,10 +1029,15 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             GetQuickInputUiAdapter()?.CancelQuickInputsForGeneration(evt.Generation);
             owner.ReleaseHostOnlyDocumentLeases();
             ResetUiContributionsForGeneration(evt.Generation);
+            ResetLanguageAndDiagnosticsForGeneration(evt.Generation);
+            ResetTerminalTestingDebugForGeneration(evt.Generation);
             SetHostError($"扩展宿主已断开（代号 #{evt.Generation}）：{evt.Reason}");
             owner.NotifyExtensionRuntimeChanged();
         }
     }
+
+    internal void InvalidateHostBundleCache() =>
+        Volatile.Write(ref cachedHostBundle, null);
 
     private (ExtensionHostBundleLocation? Bundle, string? Reason) ResolveHostBundle()
     {
@@ -1023,19 +1045,46 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             return (null, "扩展宿主已禁用（--no-ext-host），本地编辑与保存不受影响。");
 
         string? explicitDir = options.ExtensionHostDirectory;
-        if (!ExtensionHostLocator.TryLocate(out var location, explicitDir) || location is null)
-            return (null, "未检测到已构建的扩展宿主（bridge.mjs / extHostProcess.mjs）。编辑器仍可正常打开、编辑与保存。");
+        string? envDir = string.IsNullOrWhiteSpace(explicitDir)
+            ? Environment.GetEnvironmentVariable("AWACODE_EXTHOST_DIR")
+            : null;
+        string? workspaceFolder = string.IsNullOrWhiteSpace(explicitDir)
+            ? owner.WorkspaceFolderPath
+            : null;
 
-        // Security invariant: never auto-resolve an executable host from inside the opened workspace folder
-        // unless the user/caller explicitly configured --ext-host-dir / AWACODE_EXTHOST_DIR.
-        if (string.IsNullOrWhiteSpace(explicitDir) &&
-            !string.IsNullOrWhiteSpace(owner.WorkspaceFolderPath) &&
-            ExtensionTrustStore.IsPathWithin(location.Directory, owner.WorkspaceFolderPath!))
+        var cached = Volatile.Read(ref cachedHostBundle);
+        if (cached is not null &&
+            string.Equals(cached.ExplicitDir, explicitDir, StringComparison.Ordinal) &&
+            string.Equals(cached.EnvDir, envDir, StringComparison.Ordinal) &&
+            string.Equals(cached.WorkspaceFolderPath, workspaceFolder, StringComparison.Ordinal))
         {
-            return (null, $"已阻止从工作区目录自动加载扩展宿主：{location.Directory}");
+            return (cached.Bundle, cached.Reason);
         }
 
-        return (location, null);
+        ExtensionHostBundleLocation? resolvedBundle = null;
+        string? resolvedReason = null;
+
+        if (!ExtensionHostLocator.TryLocate(out var location, explicitDir) || location is null)
+        {
+            resolvedReason = "未检测到已构建的扩展宿主（bridge.mjs / extHostProcess.mjs）。编辑器仍可正常打开、编辑与保存。";
+        }
+        else if (string.IsNullOrWhiteSpace(explicitDir) &&
+                 !string.IsNullOrWhiteSpace(workspaceFolder) &&
+                 ExtensionTrustStore.IsPathWithin(location.Directory, workspaceFolder!))
+        {
+            // Security invariant: never auto-resolve an executable host from inside the opened workspace folder
+            // unless the user/caller explicitly configured --ext-host-dir / AWACODE_EXTHOST_DIR.
+            resolvedReason = $"已阻止从工作区目录自动加载扩展宿主：{location.Directory}";
+        }
+        else
+        {
+            resolvedBundle = location;
+        }
+
+        Volatile.Write(
+            ref cachedHostBundle,
+            new CachedHostBundleResolution(explicitDir, envDir, workspaceFolder, resolvedBundle, resolvedReason));
+        return (resolvedBundle, resolvedReason);
     }
 
     private static string ComputeSignature(IReadOnlyList<InstalledExtensionDescriptor> extensions)

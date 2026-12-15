@@ -618,40 +618,24 @@ public sealed partial class Workbench
                 symbolName = ParseStringCommandArg(arguments[3]);
         }
 
-        var snapshotInfo = await InvokeOnUiAsync(() =>
+        var targetInfo = await InvokeOnUiAsync(() =>
         {
             EditorSession? session = uri is not null
                 ? FindOpenSessionByCanonicalOrRealUri(uri)
                 : (preferredSourceTab is { Session.IsDisposed: false } ? preferredSourceTab.Session : current.Peek()?.Session);
             if (session is null || session.IsDisposed || session.Buffer.IsDisposed)
-                return ((Uri Uri, string Text, string LanguageId, string? WorkspaceRoot, Dictionary<string, (Uri CanonicalUri, string Text)> OpenDocs)?)null;
+                return ((Uri Uri, string LanguageId, string? SymbolName)?)null;
 
-            var openMap = new Dictionary<string, (Uri CanonicalUri, string Text)>(StringComparer.Ordinal);
-            var openSessions = GetAllOpenSessionsCore();
-            for (int i = 0; i < openSessions.Count; i++)
-            {
-                var s = openSessions[i];
-                if (s.IsDisposed || s.Buffer.IsDisposed || !s.CanonicalUri.IsFile)
-                    continue;
-                openMap[LanguageFeatures.WorkspaceReferenceCodeLensAnalyzer.NormalizePathKey(s.CanonicalUri.LocalPath)] =
-                    (s.CanonicalUri, s.Buffer.GetText());
-            }
-
-            return (session.CanonicalUri, session.Buffer.GetText(), session.Buffer.LanguageId, WorkspaceFolderPath, openMap);
+            var resolvedSymbol = string.IsNullOrWhiteSpace(symbolName)
+                ? TryExtractIdentifierAtPosition(session.Buffer, line, col)
+                : symbolName;
+            return (session.CanonicalUri, session.Buffer.LanguageId, resolvedSymbol);
         }, cancellation).ConfigureAwait(false);
 
-        if (snapshotInfo is not { } info)
+        if (targetInfo is not { } info)
             return [];
 
-        if (string.IsNullOrWhiteSpace(symbolName))
-        {
-            var sessionOnUi = await InvokeOnUiAsync(() =>
-            {
-                var s = FindOpenSessionByCanonicalOrRealUri(info.Uri);
-                return s is { IsDisposed: false } ? TryExtractIdentifierAtPosition(s.Buffer, line, col) : null;
-            }, cancellation).ConfigureAwait(false);
-            symbolName = sessionOnUi;
-        }
+        symbolName = info.SymbolName;
 
         IReadOnlyList<LanguageClientLocation> locations = [];
         try
@@ -670,16 +654,39 @@ public sealed partial class Workbench
 
         if (locations.Count == 0 && !string.IsNullOrWhiteSpace(symbolName))
         {
-            locations = await Task.Run(
-                () => LanguageFeatures.WorkspaceReferenceCodeLensAnalyzer.FindReferenceLocations(
-                    symbolName!,
-                    info.Text,
-                    info.Uri,
-                    info.LanguageId,
-                    info.WorkspaceRoot,
-                    info.OpenDocs,
-                    cancellation),
-                cancellation).ConfigureAwait(false);
+            var localFallback = await InvokeOnUiAsync(() =>
+            {
+                var session = FindOpenSessionByCanonicalOrRealUri(info.Uri);
+                if (session is null || session.IsDisposed || session.Buffer.IsDisposed)
+                    return ((string Text, string? WorkspaceRoot, Dictionary<string, (Uri CanonicalUri, string Text)> OpenDocs)?)null;
+
+                var openSessions = GetAllOpenSessionsCore();
+                var openMap = new Dictionary<string, (Uri CanonicalUri, string Text)>(openSessions.Count, StringComparer.Ordinal);
+                for (int i = 0; i < openSessions.Count; i++)
+                {
+                    var s = openSessions[i];
+                    if (s.IsDisposed || s.Buffer.IsDisposed || !s.CanonicalUri.IsFile || s.Document.IsLargeFileReadOnly)
+                        continue;
+                    openMap[LanguageFeatures.WorkspaceReferenceCodeLensAnalyzer.NormalizePathKey(s.CanonicalUri.LocalPath)] =
+                        (s.CanonicalUri, s.Buffer.GetText());
+                }
+
+                return (session.Buffer.GetText(), WorkspaceFolderPath, openMap);
+            }, cancellation).ConfigureAwait(false);
+
+            if (localFallback is { } fallback)
+            {
+                locations = await Task.Run(
+                    () => LanguageFeatures.WorkspaceReferenceCodeLensAnalyzer.FindReferenceLocations(
+                        symbolName!,
+                        fallback.Text,
+                        info.Uri,
+                        info.LanguageId,
+                        fallback.WorkspaceRoot,
+                        fallback.OpenDocs,
+                        cancellation),
+                    cancellation).ConfigureAwait(false);
+            }
         }
 
         if (WindowScope.IsActive && uiDispatcher.IsAlive && !cancellation.IsCancellationRequested)
@@ -1201,16 +1208,35 @@ public sealed partial class Workbench
         }
     }
 
+    internal const int OutputVirtualizationThreshold = 200;
+
     private sealed class OutputPanel(Workbench owner) : Component
     {
+        private const double EstimatedLineHeightPx = 18.0;
+        private const double DefaultViewportHeightPx = 360.0;
+        private const int OverscanRows = 16;
+
         private Workbench owner = owner;
         private readonly ScrollController scrollController = new();
+        private readonly State<double> scrollTopPx = new(0.0);
+        private string? lastTrackedChannel;
 
         protected override bool CanAdoptProps(Component other) =>
             other is OutputPanel p && ReferenceEquals(owner, p.owner);
 
         protected override void AdoptProps(Component other) =>
             owner = ((OutputPanel)other).owner;
+
+        private void HandleScroll(ScrollEvent e)
+        {
+            double nextY = Math.Max(0.0, e.Offset.Y);
+            double currentY = scrollTopPx.Peek();
+            if (Math.Abs(nextY - currentY) >= EstimatedLineHeightPx * 2.0 ||
+                (nextY <= 1.0 && currentY > 1.0))
+            {
+                scrollTopPx.Value = nextY;
+            }
+        }
 
         protected override Node Build()
         {
@@ -1229,10 +1255,25 @@ public sealed partial class Workbench
                 }
             }
 
+            if (!string.Equals(lastTrackedChannel, activeChannel, StringComparison.Ordinal))
+            {
+                lastTrackedChannel = activeChannel;
+                if (scrollTopPx.Peek() != 0.0)
+                    scrollTopPx.Value = 0.0;
+            }
+
+            bool virtualize = lines.Count > OutputVirtualizationThreshold;
+            double currentScrollTop = virtualize ? scrollTopPx.Value : 0.0;
+
             UseEffect(() =>
             {
                 if (lines.Count > 0)
-                    scrollController.JumpTo(0, scrollController.MaxOffset.Y);
+                {
+                    double maxY = scrollController.MaxOffset.Y;
+                    scrollController.JumpTo(0, maxY);
+                    if (lines.Count > OutputVirtualizationThreshold && maxY > 0 && Math.Abs(scrollTopPx.Peek() - maxY) >= EstimatedLineHeightPx)
+                        scrollTopPx.Value = maxY;
+                }
                 return null;
             }, activeChannel, rev, extVersion);
 
@@ -1248,8 +1289,35 @@ public sealed partial class Workbench
                 return empty;
             }
 
-            var rows = new NodeList();
-            for (int i = 0; i < lines.Count; i++)
+            int firstLine = 0;
+            int lastLine = lines.Count;
+            if (virtualize)
+            {
+                double viewportH = scrollController.ViewportSize.Height > 1.0
+                    ? scrollController.ViewportSize.Height
+                    : DefaultViewportHeightPx;
+                int visibleCount = Math.Max(1, (int)Math.Ceiling(viewportH / EstimatedLineHeightPx));
+                int maxFirst = Math.Max(0, lines.Count - 1);
+                firstLine = Math.Clamp((int)Math.Floor(currentScrollTop / EstimatedLineHeightPx) - OverscanRows, 0, maxFirst);
+                lastLine = Math.Min(lines.Count, firstLine + visibleCount + OverscanRows * 2);
+            }
+
+            int capacity = (lastLine - firstLine) + (virtualize ? 2 : 0);
+            NodeList rows = [with(capacity: Math.Max(1, capacity))];
+
+            if (virtualize && firstLine > 0)
+            {
+                double topHeight = firstLine * EstimatedLineHeightPx;
+                var topSpacer = new Div
+                {
+                    Key = "out-spacer-top",
+                    Style = string.Create(CultureInfo.InvariantCulture, $"height:{topHeight:0}px;flex-shrink:0;"),
+                };
+                topSpacer.Attributes["data-slot"] = "output-spacer-top";
+                rows.Add(topSpacer);
+            }
+
+            for (int i = firstLine; i < lastLine; i++)
             {
                 var lineNode = new Div
                 {
@@ -1257,6 +1325,7 @@ public sealed partial class Workbench
                     Class = "wb-output-line",
                     Children =
                     [
+                        with(capacity: 1),
                         new Text(lines[i])
                         {
                             Style = "white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;line-height:18px;",
@@ -1267,15 +1336,30 @@ public sealed partial class Workbench
                 rows.Add(lineNode);
             }
 
+            if (virtualize && lastLine < lines.Count)
+            {
+                double bottomHeight = (lines.Count - lastLine) * EstimatedLineHeightPx;
+                var bottomSpacer = new Div
+                {
+                    Key = "out-spacer-bottom",
+                    Style = string.Create(CultureInfo.InvariantCulture, $"height:{bottomHeight:0}px;flex-shrink:0;"),
+                };
+                bottomSpacer.Attributes["data-slot"] = "output-spacer-bottom";
+                rows.Add(bottomSpacer);
+            }
+
             var scroll = new Div
             {
                 Class = "wb-output-scroll",
                 ScrollController = scrollController,
+                OnScroll = virtualize ? HandleScroll : null,
                 Children = rows,
             };
             scroll.Attributes["data-slot"] = "output-panel";
             scroll.Attributes["data-channel"] = activeChannel;
             scroll.Attributes["data-line-count"] = lines.Count.ToString(CultureInfo.InvariantCulture);
+            if (virtualize)
+                scroll.Attributes["data-virtualized"] = "true";
             return scroll;
         }
     }

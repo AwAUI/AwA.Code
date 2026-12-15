@@ -17,7 +17,7 @@ namespace AwA.Code.Desktop;
 /// </summary>
 public sealed partial class Workbench
 {
-    private readonly record struct EncodingChoice(string Id, string Label, string Description, Encoding Encoding);
+    private static IReadOnlyList<SupportedTextEncoding> SupportedEncodings => TextFileEncodings.All;
 
     internal readonly record struct PendingEncodingReopenSnapshot(
         string FilePath,
@@ -28,19 +28,6 @@ public sealed partial class Workbench
         string CursorText);
 
     internal readonly record struct DiffChangeHunk(int OriginalStartLine, int ModifiedStartLine);
-
-    private static readonly Encoding Utf8NoBomEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-    private static readonly Encoding Utf8BomEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true);
-    private static readonly Encoding Utf16LeEncoding = new UnicodeEncoding(bigEndian: false, byteOrderMark: true, throwOnInvalidBytes: true);
-    private static readonly Encoding Utf16BeEncoding = new UnicodeEncoding(bigEndian: true, byteOrderMark: true, throwOnInvalidBytes: true);
-
-    private static readonly EncodingChoice[] SupportedEncodings =
-    [
-        new("utf8", "UTF-8", "Unicode (UTF-8 无 BOM)", Utf8NoBomEncoding),
-        new("utf8bom", "UTF-8 BOM", "Unicode (UTF-8 带 BOM)", Utf8BomEncoding),
-        new("utf16le", "UTF-16 LE", "Unicode (UTF-16 小端序)", Utf16LeEncoding),
-        new("utf16be", "UTF-16 BE", "Unicode (UTF-16 大端序)", Utf16BeEncoding),
-    ];
 
     private static readonly HashSet<string> BreadcrumbSkippedDirectories = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -576,10 +563,11 @@ public sealed partial class Workbench
                 return;
 
             bool isSave = actionHandle == EncodingActionSave;
-            var encodingItems = new List<ExtensionQuickPickItem>(SupportedEncodings.Length);
-            for (int i = 0; i < SupportedEncodings.Length; i++)
+            var allEncodings = SupportedEncodings;
+            var encodingItems = new List<ExtensionQuickPickItem>(allEncodings.Count);
+            for (int i = 0; i < allEncodings.Count; i++)
             {
-                var enc = SupportedEncodings[i];
+                var enc = allEncodings[i];
                 bool isCurrent = string.Equals(enc.Label, currentLabel, StringComparison.OrdinalIgnoreCase);
                 encodingItems.Add(new ExtensionQuickPickItem(
                     Handle: i + 1,
@@ -601,10 +589,10 @@ public sealed partial class Workbench
                 return;
 
             int index = encHandle - 1;
-            if ((uint)index >= (uint)SupportedEncodings.Length)
+            if ((uint)index >= (uint)allEncodings.Count)
                 return;
 
-            var chosen = SupportedEncodings[index];
+            var chosen = allEncodings[index];
             if (isSave)
                 await SaveTabWithEncodingCoreAsync(tab, chosen, ct).ConfigureAwait(false);
             else
@@ -637,58 +625,48 @@ public sealed partial class Workbench
         return tab is null ? Task.FromResult(false) : SaveTabWithEncodingCoreAsync(tab, choice, ct);
     }
 
-    private static bool TryFindEncodingChoice(string encodingId, out EncodingChoice choice)
+    private static bool TryFindEncodingChoice(string encodingId, out SupportedTextEncoding choice)
     {
+        if (TextFileEncodings.TryGetById(encodingId, out var matched) && matched is not null)
+        {
+            choice = matched;
+            return true;
+        }
+
         if (!string.IsNullOrWhiteSpace(encodingId))
         {
             var trimmed = encodingId.Trim();
-            for (int i = 0; i < SupportedEncodings.Length; i++)
+            var all = SupportedEncodings;
+            for (int i = 0; i < all.Count; i++)
             {
-                if (string.Equals(SupportedEncodings[i].Id, trimmed, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(SupportedEncodings[i].Label, trimmed, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(all[i].Label, trimmed, StringComparison.OrdinalIgnoreCase))
                 {
-                    choice = SupportedEncodings[i];
+                    choice = all[i];
                     return true;
                 }
             }
         }
 
-        choice = default;
+        choice = null!;
         return false;
     }
 
-    private async Task<bool> ReopenTabWithEncodingCoreAsync(EditorTab tab, EncodingChoice choice, CancellationToken ct)
+    private async Task<bool> ReopenTabWithEncodingCoreAsync(EditorTab tab, SupportedTextEncoding choice, CancellationToken ct)
     {
         var info = await InvokeOnUiAsync(() =>
         {
             if (tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed)
-                return (Valid: false, Path: string.Empty, ReadOnly: true);
-            return (Valid: true, Path: tab.Document.Path, ReadOnly: tab.IsReadOnly);
+                return (Valid: false, Path: string.Empty, ReadOnly: true, IsDirty: false);
+            return (Valid: true, Path: tab.Document.Path, ReadOnly: tab.IsReadOnly, IsDirty: tab.Document.Dirty);
         }, ct).ConfigureAwait(false);
 
         if (!info.Valid || string.IsNullOrWhiteSpace(info.Path) || !File.Exists(info.Path))
             return false;
 
-        string decodedText;
+        TextFile decodedFile;
         try
         {
-            decodedText = await Task.Run(() =>
-            {
-                var bytes = File.ReadAllBytes(info.Path);
-                if (bytes.Length > LocalTextFiles.MaxBytes)
-                    throw new InvalidDataException("当前仅支持不超过 4 MiB 的文本文件。");
-
-                ReadOnlySpan<byte> span = bytes;
-                var preamble = choice.Encoding.Preamble;
-                if (!preamble.IsEmpty && span.StartsWith(preamble))
-                    span = span[preamble.Length..];
-
-                var raw = choice.Encoding.GetString(span);
-                if (raw.Contains('\0'))
-                    throw new InvalidDataException("所选编码解码结果包含空字符，未修改当前文档。");
-
-                return raw.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-            }, ct).ConfigureAwait(false);
+            decodedFile = await localFileInspector.ReadWithEncodingAsync(info.Path, choice.Encoding, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -704,21 +682,37 @@ public sealed partial class Workbench
             if (tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed)
                 return false;
 
-            var buffer = tab.Session.Buffer;
-            var currentText = buffer.GetText().Replace("\r\n", "\n", StringComparison.Ordinal);
-            if (!info.ReadOnly && !string.Equals(currentText, decodedText, StringComparison.Ordinal))
+            if (!info.ReadOnly)
             {
-                int lastLine = Math.Max(1, buffer.LineCount);
-                int lastCol = buffer.GetLineContent(lastLine).Length + 1;
-                var batch = new EditorDocumentEditBatch(
-                    buffer.Version,
-                    [new EditorDocumentEdit(1, 1, lastLine, lastCol, decodedText)])
+                if (!info.IsDirty)
                 {
-                    UndoStopBefore = true,
-                    UndoStopAfter = true,
-                    Source = "workbench.action.editor.reopenWithEncoding",
-                };
-                buffer.ApplyEdits(batch);
+                    tab.Document.RevertToDisk(decodedFile);
+                    ReplaceSessionBufferTextPreservingViewStateOnUi(
+                        tab.Session,
+                        decodedFile.Text,
+                        decodedFile.Eol,
+                        "workbench.action.editor.reopenWithEncoding");
+                    tab.Session.Dirty.Value = tab.Document.Dirty;
+                }
+                else
+                {
+                    var buffer = tab.Session.Buffer;
+                    var currentText = buffer.GetText().Replace("\r\n", "\n", StringComparison.Ordinal);
+                    if (!string.Equals(currentText, decodedFile.Text, StringComparison.Ordinal))
+                    {
+                        int lastLine = Math.Max(1, buffer.LineCount);
+                        int lastCol = buffer.GetLineContent(lastLine).Length + 1;
+                        var batch = new EditorDocumentEditBatch(
+                            buffer.Version,
+                            [new EditorDocumentEdit(1, 1, lastLine, lastCol, decodedFile.Text)])
+                        {
+                            UndoStopBefore = true,
+                            UndoStopAfter = true,
+                            Source = "workbench.action.editor.reopenWithEncoding",
+                        };
+                        buffer.ApplyEdits(batch);
+                    }
+                }
             }
 
             sessionEncodingLabelOverrides[tab.Session.SessionId] = choice.Label;
@@ -728,7 +722,7 @@ public sealed partial class Workbench
         }, ct).ConfigureAwait(false);
     }
 
-    private async Task<bool> SaveTabWithEncodingCoreAsync(EditorTab tab, EncodingChoice choice, CancellationToken ct)
+    private async Task<bool> SaveTabWithEncodingCoreAsync(EditorTab tab, SupportedTextEncoding choice, CancellationToken ct)
     {
         var snapshot = await InvokeOnUiAsync(() =>
         {
@@ -790,7 +784,9 @@ public sealed partial class Workbench
 
         try
         {
+            RecordSelfSavedPathForWatcher(snapshot.Path);
             await Task.Run(() => WriteTextFileWithEncodingAtomic(snapshot.Path, snapshot.Text, snapshot.Eol, choice.Encoding), ct).ConfigureAwait(false);
+            RecordSelfSavedPathForWatcher(snapshot.Path);
         }
         catch (Exception ex)
         {
@@ -800,6 +796,10 @@ public sealed partial class Workbench
 
         // Reopen cleanly so WorkingCopy.Saved (Encoding, EncodingLabel, Eol, Fingerprint) stays 100% consistent,
         // while keeping status bar metadata populated across the brief close/reopen transition.
+        bool isStandardUtf = choice.Encoding.CodePage is 65001 or 1200 or 1201;
+        TextFile? preloadedCodePageFile = isStandardUtf
+            ? null
+            : await localFileInspector.ReadWithEncodingAsync(snapshot.Path, choice.Encoding, ct).ConfigureAwait(false);
         var uri = WorkspaceEditTransactionCoordinator.CanonicalizeUri(new Uri(snapshot.Path));
         try
         {
@@ -816,10 +816,18 @@ public sealed partial class Workbench
                     IndentText: snapshot.IndentText,
                     CursorText: snapshot.CursorText);
 
-                for (int i = 0; i < snapshot.TabsToClose.Length; i++)
+                suppressClosedTabHistoryRecording = true;
+                try
                 {
-                    if (tabs.Peek().Contains(snapshot.TabsToClose[i]))
-                        CloseTabCore(snapshot.TabsToClose[i], discard: true);
+                    for (int i = 0; i < snapshot.TabsToClose.Length; i++)
+                    {
+                        if (tabs.Peek().Contains(snapshot.TabsToClose[i]))
+                            CloseTabCore(snapshot.TabsToClose[i], discard: true);
+                    }
+                }
+                finally
+                {
+                    suppressClosedTabHistoryRecording = false;
                 }
 
                 EnsureDocumentSessionsInitialized().ReleaseBackgroundLease(uri);
@@ -830,33 +838,73 @@ public sealed partial class Workbench
             if (snapshot.Plans is { Count: > 0 })
             {
                 EditorTab? tabToActivate = null;
-                for (int i = 0; i < snapshot.Plans.Count; i++)
+                if (!isStandardUtf && preloadedCodePageFile is not null)
                 {
-                    var plan = snapshot.Plans[i];
-                    var lease = await registry.OpenLeaseAsync(uri, DocumentLeaseKind.View, ct).ConfigureAwait(false);
-                    var reopened = await InvokeOnUiAsync(() =>
+                    tabToActivate = await InvokeOnUiAsync(() =>
                     {
-                        if (registry.IsShuttingDown || lease.Session.IsDisposed)
+                        EditorTab? firstAttached = null;
+                        EditorTab? activeTarget = null;
+                        for (int i = 0; i < snapshot.Plans.Count; i++)
                         {
-                            lease.Release(discard: false);
-                            return null;
+                            var plan = snapshot.Plans[i];
+                            var targetGroup = groups.Peek().Contains(plan.Group) ? plan.Group : groups.Peek()[0];
+                            EditorTab attached;
+                            if (firstAttached is null)
+                            {
+                                attached = AttachPreloadedFileSessionOnUi(
+                                    snapshot.Path,
+                                    preloadedCodePageFile,
+                                    targetGroup,
+                                    preserveFocus: !plan.WasActive,
+                                    isLargeReadOnly: false,
+                                    notice: null,
+                                    openAsPreview: false,
+                                    languageIdOverride: string.IsNullOrWhiteSpace(snapshot.LanguageId) ? null : snapshot.LanguageId);
+                                firstAttached = attached;
+                            }
+                            else
+                            {
+                                attached = ShowSessionInGroupCore(firstAttached.Session, targetGroup, preserveFocus: !plan.WasActive);
+                            }
+                            attached.RestoreViewState(plan.ViewState);
+                            sessionEncodingLabelOverrides.Remove(attached.Session.SessionId);
+                            sessionPreferredEolOverrides.Remove(attached.Session.SessionId);
+                            if (plan.WasActive)
+                                activeTarget = attached;
                         }
-
-                        var targetGroup = groups.Peek().Contains(plan.Group) ? plan.Group : groups.Peek()[0];
-                        var attached = AttachLeaseToGroup(lease, targetGroup, preserveFocus: !plan.WasActive);
-                        if (!string.IsNullOrWhiteSpace(snapshot.LanguageId) &&
-                            !string.Equals(attached.Language, snapshot.LanguageId, StringComparison.Ordinal))
-                        {
-                            attached.Session.Buffer.SetLanguage(snapshot.LanguageId);
-                        }
-                        attached.RestoreViewState(plan.ViewState);
-                        sessionEncodingLabelOverrides.Remove(attached.Session.SessionId);
-                        sessionPreferredEolOverrides.Remove(attached.Session.SessionId);
-                        return attached;
+                        return activeTarget ?? firstAttached;
                     }, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    for (int i = 0; i < snapshot.Plans.Count; i++)
+                    {
+                        var plan = snapshot.Plans[i];
+                        var lease = await registry.OpenLeaseAsync(uri, DocumentLeaseKind.View, ct).ConfigureAwait(false);
+                        var reopened = await InvokeOnUiAsync(() =>
+                        {
+                            if (registry.IsShuttingDown || lease.Session.IsDisposed)
+                            {
+                                lease.Release(discard: false);
+                                return null;
+                            }
 
-                    if (reopened is not null && plan.WasActive)
-                        tabToActivate = reopened;
+                            var targetGroup = groups.Peek().Contains(plan.Group) ? plan.Group : groups.Peek()[0];
+                            var attached = AttachLeaseToGroup(lease, targetGroup, preserveFocus: !plan.WasActive);
+                            if (!string.IsNullOrWhiteSpace(snapshot.LanguageId) &&
+                                !string.Equals(attached.Language, snapshot.LanguageId, StringComparison.Ordinal))
+                            {
+                                attached.Session.Buffer.SetLanguage(snapshot.LanguageId);
+                            }
+                            attached.RestoreViewState(plan.ViewState);
+                            sessionEncodingLabelOverrides.Remove(attached.Session.SessionId);
+                            sessionPreferredEolOverrides.Remove(attached.Session.SessionId);
+                            return attached;
+                        }, ct).ConfigureAwait(false);
+
+                        if (reopened is not null && plan.WasActive)
+                            tabToActivate = reopened;
+                    }
                 }
 
                 await InvokeOnUiAsync(() =>

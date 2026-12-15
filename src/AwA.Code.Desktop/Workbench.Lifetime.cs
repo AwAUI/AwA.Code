@@ -384,12 +384,20 @@ public sealed partial class Workbench : IAsyncDisposable
         {
             CloseEditorContextMenu(restoreFocus: false);
             CloseExplorerOrTabContextMenuOnUi();
+            CloseTopMenuOnUi();
+            CloseTerminalContextMenuOnUi();
             CloseManageMenuOnUi();
             CloseNotificationDrawerOnUi();
             CancelAllAutoSaveTimers();
             CloseSettingsModalOnUi();
             CloseKeybindingsEditorTabOnUi();
             CloseWorkspaceTrustPromptOnUi();
+            CloseVsCodeImportDialogOnUi();
+            ClearTransientPreviewColorThemeOnUi();
+            if (IsZenModeActive)
+                ExitZenModeOnUi();
+            CloseGitGutterPeekOnUi(restoreEditorFocus: false);
+            CloseGutterBreakpointEditorOnUi(restoreEditorFocus: false);
             ClosePeekViewOnUi(restoreEditorFocus: false);
             DisposeMarkdownPreviewOnUi();
             CancelAllQuickPicks();
@@ -405,6 +413,10 @@ public sealed partial class Workbench : IAsyncDisposable
 
         DetachConfigurationSubscriptions();
 
+        var detachedRoot = Interlocked.Exchange(ref attachedUiRoot, null);
+        if (detachedRoot is not null)
+            detachedRoot.Input.PreviewKeyDown -= OnRootPreviewKeyDown;
+
         var attachedWindow = Interlocked.Exchange(ref window, null);
         if (attachedWindow is not null)
         {
@@ -419,11 +431,16 @@ public sealed partial class Workbench : IAsyncDisposable
 
         DetachLanguageServicesForTeardown();
         DetachDebugServiceOnTeardown();
+        DisposeTestingOnTeardown();
         UnregisterMemoryTrimmerOnTeardown();
         DetachTaskServiceOnTeardown();
         DetachLayoutTreeAndRecoveryOnTeardown();
         DetachOpenVsxOnTeardown();
         DetachExtensionUiBridgeOnTeardown();
+        DetachExtensionLanguageBridgeOnTeardown();
+        DetachExtensionTerminalTestingDebugBridgeOnTeardown();
+        StopAllAdditionalRootWatchers();
+        DetachFileLifecycleForTeardown();
         DetachAndDisposeSessions();
     }
 
@@ -454,7 +471,11 @@ public sealed partial class Workbench : IAsyncDisposable
         timelineCommits.Value = Array.Empty<AwA.Code.Core.Git.GitCommitSummary>();
         timelineEntries.Value = Array.Empty<UnifiedTimelineEntry>();
         CloseMarkdownPreviewOnUi();
+        ResetTestingStateForWorkspaceSwitchOnUi();
+        CloseGitGutterPeekOnUi(restoreEditorFocus: false);
+        CloseGutterBreakpointEditorOnUi(restoreEditorFocus: false);
         ClosePeekViewOnUi(restoreEditorFocus: false);
+        ResetFileLifecycleTransientStateOnUi();
         // Any in-flight Run<T> from the previous workspace was invalidated by the UI epoch bump,
         // so clear busy before starting the new workspace load.
         busy.Value = false;

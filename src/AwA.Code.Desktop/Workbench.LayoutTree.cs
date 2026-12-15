@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using AwA.Arc;
 using AwA.Code.Core;
 using AwA.Code.Core.Editing;
@@ -14,25 +15,133 @@ namespace AwA.Code.Desktop;
 
 public sealed partial class Workbench
 {
-    private sealed record ActiveSplitResizeState(
+    private readonly record struct ActiveSplitResizeState(
         string SplitId,
         long PointerId,
         Ref<Element> ContainerRef,
         SplitAxis Axis);
 
-    private sealed record SashClickRecord(
+    private readonly record struct SashClickRecord(
         string SplitId,
         TimeSpan Timestamp,
         Point Position);
 
+    private sealed class SplitRenderEntry(string splitId)
+    {
+        public Ref<Element> Ref { get; } = new();
+        public string SplitKey { get; } = "split:" + splitId;
+        public string SashKey { get; } = "sash:" + splitId;
+    }
+
+    internal readonly record struct SashEqualizeAction(string SplitId);
+
+    internal readonly record struct SashResizeAction(string SplitId, double DesiredShare);
+
+    internal readonly record struct SashStartDragAction(string SplitId, long PointerId, SplitAxis Axis);
+
+    /// <summary>
+    /// Non-boxing C# 15 union for hot sash pointer/keyboard interactions on every pointer-move and press frame.
+    /// </summary>
+    [Union]
+    internal readonly struct SashInteractionOutcome : IUnion
+    {
+        private readonly string? splitId;
+        private readonly double desiredShare;
+        private readonly long pointerId;
+        private readonly SplitAxis axis;
+        private readonly byte tag; // 0 = none, 1 = equalize, 2 = resize, 3 = start drag
+
+        public SashInteractionOutcome(SashEqualizeAction action)
+        {
+            splitId = action.SplitId;
+            desiredShare = 0.0;
+            pointerId = 0;
+            axis = SplitAxis.Horizontal;
+            tag = 1;
+        }
+
+        public SashInteractionOutcome(SashResizeAction action)
+        {
+            splitId = action.SplitId;
+            desiredShare = action.DesiredShare;
+            pointerId = 0;
+            axis = SplitAxis.Horizontal;
+            tag = 2;
+        }
+
+        public SashInteractionOutcome(SashStartDragAction action)
+        {
+            splitId = action.SplitId;
+            desiredShare = 0.0;
+            pointerId = action.PointerId;
+            axis = action.Axis;
+            tag = 3;
+        }
+
+        public object? Value => tag switch
+        {
+            1 => new SashEqualizeAction(splitId!),
+            2 => new SashResizeAction(splitId!, desiredShare),
+            3 => new SashStartDragAction(splitId!, pointerId, axis),
+            _ => null,
+        };
+
+        public bool HasValue => tag != 0;
+
+        public bool TryGetValue(out SashEqualizeAction value)
+        {
+            if (tag == 1)
+            {
+                value = new SashEqualizeAction(splitId!);
+                return true;
+            }
+            value = default;
+            return false;
+        }
+
+        public bool TryGetValue(out SashResizeAction value)
+        {
+            if (tag == 2)
+            {
+                value = new SashResizeAction(splitId!, desiredShare);
+                return true;
+            }
+            value = default;
+            return false;
+        }
+
+        public bool TryGetValue(out SashStartDragAction value)
+        {
+            if (tag == 3)
+            {
+                value = new SashStartDragAction(splitId!, pointerId, axis);
+                return true;
+            }
+            value = default;
+            return false;
+        }
+    }
+
     private const double SashDoubleClickWindowMs = 500.0;
     private const double SashDoubleClickMaxDistance = 8.0;
+    private const string FullFlexStyle = "flex:1 1 0px;min-width:0;min-height:0;";
+    private const string HalfFlexStyle = "flex:0.5000 1 0px;min-width:0;min-height:0;";
+
+    private static readonly string[] PercentValueStrings = CreatePercentValueStrings();
+
+    private static string[] CreatePercentValueStrings()
+    {
+        var values = new string[101];
+        for (int i = 0; i < values.Length; i++)
+            values[i] = i.ToString(CultureInfo.InvariantCulture);
+        return values;
+    }
 
     private readonly State<EditorGridState> layoutGridState = new(EditorGridState.CreateInitial());
     private readonly State<LayoutBounds?> measuredNestedGridBounds = new((LayoutBounds?)null);
     private readonly Dictionary<string, EditorGroup> layoutGroupsById = new(StringComparer.Ordinal);
     private readonly Dictionary<EditorGroup, string> layoutGroupIdsByInstance = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<string, Ref<Element>> layoutSplitRefs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SplitRenderEntry> layoutSplitRefs = new(StringComparer.Ordinal);
     private readonly Ref<Element> nestedGridRootRef = new();
 
     private ActiveSplitResizeState? activeSplitResize;
@@ -102,9 +211,16 @@ public sealed partial class Workbench
 
         var liveTabs = tabs.Peek();
         var activeTab = current.Peek();
+        var currentState = layoutGridState.Peek();
+
+        // Zero-allocation fast path when layout topology, tabs, selections, and active tab are already synchronized
+        // (hit on every pointer move during sash drag and on steady-state layout queries).
+        if (IsLayoutStateSynchronized(currentState, liveGroups, liveTabs, activeTab))
+            return;
+
         var nextState = ComputeSynchronizedGridState(liveGroups, liveTabs, activeTab, mutateMappings: true, out _);
 
-        if (!AreGridStatesEquivalent(layoutGridState.Peek(), nextState))
+        if (!AreGridStatesEquivalent(currentState, nextState))
             layoutGridState.Value = nextState;
     }
 
@@ -123,7 +239,7 @@ public sealed partial class Workbench
         ArgumentNullException.ThrowIfNull(tab);
         ArgumentNullException.ThrowIfNull(targetGroup);
 
-        if (busy.Peek() || !tabs.Peek().Contains(tab) || tab.Session.IsDisposed)
+        if (busy.Peek() || Array.IndexOf(tabs.Peek(), tab) < 0 || tab.Session.IsDisposed)
             return;
 
         SyncLayoutTreeWithLegacyGroupsOnUi();
@@ -195,14 +311,15 @@ public sealed partial class Workbench
     {
         ArgumentNullException.ThrowIfNull(tab);
         if (busy.Peek()) return DocumentReleaseStatus.SaveInProgress;
-        if (!tabs.Peek().Contains(tab)) return DocumentReleaseStatus.AlreadyClosed;
+        var liveTabsBeforeClose = tabs.Peek();
+        if (Array.IndexOf(liveTabsBeforeClose, tab) < 0) return DocumentReleaseStatus.AlreadyClosed;
 
         SyncLayoutTreeWithLegacyGroupsOnUi();
         CaptureAllTabViewStatesOnUi();
 
         var groupBefore = tab.Group;
         var session = tab.Session;
-        bool lastTabForSession = !tabs.Peek().Any(t => t != tab && t.Session == session);
+        bool lastTabForSession = !HasOtherTabForSession(tabs.Peek(), tab, session);
 
         if (lastTabForSession && (session.HasPendingSaves ||
             (tab.Lease is { } activeLease && sessionRegistry is { } reg && reg.IsLastViewBlockedBySave(activeLease))))
@@ -235,6 +352,16 @@ public sealed partial class Workbench
                 DisposeUntitledRecoverySessionOnUi(session);
                 releaseStatus = DocumentReleaseStatus.Released;
             }
+            else if (IsStandaloneLifecycleSession(session))
+            {
+                if (!discard && session.Document.Dirty)
+                {
+                    prompt.Value = new([tab], false);
+                    return DocumentReleaseStatus.Dirty;
+                }
+                DisposeStandaloneLifecycleSessionOnUi(session);
+                releaseStatus = DocumentReleaseStatus.Released;
+            }
             else
             {
                 var docStatus = documents.TryClose(tab.Document, discard);
@@ -262,9 +389,9 @@ public sealed partial class Workbench
             NotifyRecoveryDocumentDiscarded(session);
 
         tab.SelectionsChanged -= OnTabSelectionsChanged;
-        var siblings = tabs.Peek().Where(t => t.Group == groupBefore).ToArray();
-        var oldIndex = Array.IndexOf(siblings, tab);
-        tabs.Value = tabs.Peek().Where(t => t != tab).ToArray();
+        OnTabClosingForFileLifecycleOnUi(tab);
+        RemoveTabAndCollectSiblings(tabs.Peek(), tab, groupBefore, out var remainingTabs, out var siblings, out var oldIndex);
+        tabs.Value = remainingTabs;
 
         if (groupBefore.Selected.Peek() == tab)
         {
@@ -273,7 +400,7 @@ public sealed partial class Workbench
             groupBefore.Selected.Value = nextInGroup;
         }
 
-        bool groupNowEmpty = !tabs.Peek().Any(t => t.Group == groupBefore);
+        bool groupNowEmpty = !HasAnyTabInGroup(remainingTabs, groupBefore);
         if (groupNowEmpty && layoutGroupsById.Count > 1)
         {
             RemoveEmptyGroupFromTreeOnUi(groupBefore);
@@ -283,7 +410,7 @@ public sealed partial class Workbench
             if (current.Peek() == tab)
             {
                 comparison.Value = null;
-                current.Value = groupBefore.Selected.Peek() ?? groups.Peek().Select(g => g.Selected.Peek()).FirstOrDefault(t => t is not null);
+                current.Value = groupBefore.Selected.Peek() ?? FindFirstSelectedTab(groups.Peek());
             }
             SyncLayoutTreeWithLegacyGroupsOnUi();
             extensions.NotifyWorkbenchLayoutChanged();
@@ -298,7 +425,7 @@ public sealed partial class Workbench
         SyncLayoutTreeWithLegacyGroupsOnUi();
         CaptureAllTabViewStatesOnUi();
 
-        var groupTabs = tabs.Peek().Where(t => t.Group == group).ToArray();
+        var groupTabs = CollectTabsInGroup(tabs.Peek(), group);
         if (groupTabs.Length == 0)
         {
             RemoveEmptyGroupFromTreeOnUi(group);
@@ -306,14 +433,14 @@ public sealed partial class Workbench
         }
 
         // Close tabs one by one; if any hits dirty confirmation or save-in-progress, stop cleanly.
-        foreach (var tab in groupTabs)
+        for (int i = 0; i < groupTabs.Length; i++)
         {
-            var status = CloseTabNestedOnUi(tab, discard);
+            var status = CloseTabNestedOnUi(groupTabs[i], discard);
             if (status is DocumentReleaseStatus.Dirty or DocumentReleaseStatus.SaveInProgress)
                 return false;
         }
 
-        if (layoutGroupIdsByInstance.ContainsKey(group) && !tabs.Peek().Any(t => t.Group == group))
+        if (layoutGroupIdsByInstance.ContainsKey(group) && !HasAnyTabInGroup(tabs.Peek(), group))
             RemoveEmptyGroupFromTreeOnUi(group);
 
         return true;
@@ -329,7 +456,7 @@ public sealed partial class Workbench
             return;
 
         // Only remove if genuinely empty in live tabs.
-        if (tabs.Peek().Any(t => t.Group == emptyGroup))
+        if (HasAnyTabInGroup(tabs.Peek(), emptyGroup))
             return;
 
         var state = layoutGridState.Peek();
@@ -373,8 +500,8 @@ public sealed partial class Workbench
         {
             comparison.Value = null;
             var candidateTab = nextActiveGroup.Selected.Peek()
-                ?? tabs.Peek().FirstOrDefault(t => t.Group == nextActiveGroup)
-                ?? groups.Peek().Select(g => g.Selected.Peek()).FirstOrDefault(t => t is not null);
+                ?? FindFirstTabInGroup(tabs.Peek(), nextActiveGroup)
+                ?? FindFirstSelectedTab(groups.Peek());
             if (candidateTab is not null)
                 nextActiveGroup.Selected.Value = candidateTab;
             current.Value = candidateTab;
@@ -386,8 +513,7 @@ public sealed partial class Workbench
             Root = nextRoot,
             ActiveGroupId = nextActiveGroupId,
             MaximizedGroupId = nextMaximizedId,
-            Groups = state.Groups.Where(kv => !string.Equals(kv.Key, groupId, StringComparison.Ordinal))
-                .ToImmutableDictionary(StringComparer.Ordinal),
+            Groups = RemoveGroupRecord(state.Groups, groupId),
         };
 
         layoutGridState.Value = RebuildMetadataPreservingTree(
@@ -426,7 +552,7 @@ public sealed partial class Workbench
     {
         SyncLayoutTreeWithLegacyGroupsOnUi();
         var state = layoutGridState.Peek();
-        var splitIds = new List<string>();
+        List<string> splitIds = [with(capacity: Math.Max(0, state.Groups.Count - 1))];
         state.Root.CollectSplitIds(splitIds);
         if (splitIds.Count == 0)
             return;
@@ -495,14 +621,16 @@ public sealed partial class Workbench
 
         // Pre-open existing files referenced by views off UI thread.
         var leafIds = parsedState.GetLeafGroupIds();
-        var viewOpenTasks = new List<(string GroupId, EditorViewRecord View, Uri Uri)>();
-        foreach (var groupId in leafIds)
+        List<(string GroupId, EditorViewRecord View, Uri Uri)> viewOpenTasks = [with(capacity: parsedState.Views.Count)];
+        for (int i = 0; i < leafIds.Count; i++)
         {
+            var groupId = leafIds[i];
             if (!parsedState.Groups.TryGetValue(groupId, out var groupRec))
                 continue;
-            foreach (var viewId in groupRec.OrderedViewIds)
+            var orderedViewIds = groupRec.OrderedViewIds;
+            for (int v = 0; v < orderedViewIds.Count; v++)
             {
-                if (!parsedState.Views.TryGetValue(viewId, out var viewRec))
+                if (!parsedState.Views.TryGetValue(orderedViewIds[v], out var viewRec))
                     continue;
                 if (!TryResolveLocalFilePath(viewRec.Input.ResourceUri, out var filePath) || !File.Exists(filePath))
                     continue;
@@ -512,7 +640,7 @@ public sealed partial class Workbench
             }
         }
 
-        var acquiredPerView = new List<(string GroupId, EditorViewRecord View, DocumentSessionLease Lease)>();
+        List<(string GroupId, EditorViewRecord View, DocumentSessionLease Lease)> acquiredPerView = [with(capacity: viewOpenTasks.Count)];
         try
         {
             foreach (var item in viewOpenTasks)
@@ -554,8 +682,10 @@ public sealed partial class Workbench
         List<(string GroupId, EditorViewRecord View, DocumentSessionLease Lease)> acquiredViews)
     {
         // Close existing clean tabs before applying restored layout.
-        foreach (var existingTab in tabs.Peek().ToArray())
+        var existingTabs = tabs.Peek();
+        for (int i = 0; i < existingTabs.Length; i++)
         {
+            var existingTab = existingTabs[i];
             existingTab.SelectionsChanged -= OnTabSelectionsChanged;
             if (existingTab.Lease is { } existingLease)
             {
@@ -576,16 +706,18 @@ public sealed partial class Workbench
         layoutSplitRefs.Clear();
 
         var leafIds = parsedState.GetLeafGroupIds();
-        foreach (var groupId in leafIds)
+        for (int i = 0; i < leafIds.Count; i++)
         {
             var group = new EditorGroup();
-            RegisterGroupMapping(groupId, group);
+            RegisterGroupMapping(leafIds[i], group);
         }
 
-        var newTabs = new List<EditorTab>(acquiredViews.Count);
-        var tabsByOldViewId = new Dictionary<string, EditorTab>(StringComparer.Ordinal);
-        foreach (var (groupId, viewRec, lease) in acquiredViews)
+        List<EditorTab> newTabs = [with(capacity: acquiredViews.Count)];
+        var tabsByOldViewId = new Dictionary<string, EditorTab>(acquiredViews.Count, StringComparer.Ordinal);
+        HashSet<EditorGroup> occupiedGroups = [with(ReferenceEqualityComparer.Instance)];
+        for (int i = 0; i < acquiredViews.Count; i++)
         {
+            var (groupId, viewRec, lease) = acquiredViews[i];
             if (!layoutGroupsById.TryGetValue(groupId, out var targetGroup))
             {
                 lease.Release(discard: false);
@@ -603,39 +735,35 @@ public sealed partial class Workbench
                     ArcViewState: null));
             }
             newTabs.Add(tab);
+            occupiedGroups.Add(targetGroup);
             tabsByOldViewId[viewRec.ViewId] = tab;
         }
 
         // Collapse any non-root groups that ended up empty (e.g. their files no longer exist on disk).
         var effectiveRoot = parsedState.Root;
-        while (layoutGroupsById.Count > 1)
+        List<string> currentLeaves = [with(capacity: Math.Max(1, layoutGroupsById.Count))];
+        collapseEmpty: while (layoutGroupsById.Count > 1)
         {
-            string? emptyId = null;
-            var currentLeaves = new List<string>();
+            currentLeaves.Clear();
             effectiveRoot.CollectLeafGroupIds(currentLeaves);
-            foreach (var gid in currentLeaves)
+            for (int i = 0; i < currentLeaves.Count; i++)
             {
+                var gid = currentLeaves[i];
                 var g = layoutGroupsById[gid];
-                if (!newTabs.Any(t => t.Group == g))
+                if (!occupiedGroups.Contains(g))
                 {
-                    emptyId = gid;
-                    break;
+                    if (CollapseLayoutLeaf(effectiveRoot, gid, out var collapsed, out _) && collapsed is not null)
+                    {
+                        effectiveRoot = collapsed;
+                        if (layoutGroupsById.Remove(gid, out var removed))
+                            layoutGroupIdsByInstance.Remove(removed);
+                        continue collapseEmpty;
+                    }
+                    break collapseEmpty;
                 }
             }
 
-            if (emptyId is null)
-                break;
-
-            if (CollapseLayoutLeaf(effectiveRoot, emptyId, out var collapsed, out _) && collapsed is not null)
-            {
-                effectiveRoot = collapsed;
-                if (layoutGroupsById.Remove(emptyId, out var removed))
-                    layoutGroupIdsByInstance.Remove(removed);
-            }
-            else
-            {
-                break;
-            }
+            break;
         }
 
         // Restore per-group selected tabs.
@@ -649,7 +777,7 @@ public sealed partial class Workbench
             {
                 selected = mappedSel;
             }
-            selected ??= newTabs.FirstOrDefault(t => t.Group == group);
+            selected ??= FindFirstTabInGroup(newTabs, group);
             group.Selected.Value = selected;
         }
 
@@ -664,7 +792,7 @@ public sealed partial class Workbench
             : null;
 
         var activeGroup = layoutGroupsById[activeGroupId];
-        current.Value = activeGroup.Selected.Peek() ?? newTabs.FirstOrDefault();
+        current.Value = activeGroup.Selected.Peek() ?? (newTabs.Count > 0 ? newTabs[0] : null);
 
         var seededState = parsedState with
         {
@@ -692,13 +820,18 @@ public sealed partial class Workbench
         var measured = measuredNestedGridBounds.Value;
 
         var baseState = layoutGridState.Value;
-        var effectiveState = ComputeSynchronizedGridState(
-            liveGroups,
-            liveTabs,
-            activeTab,
-            mutateMappings: false,
-            out var renderGroupMap,
-            baseStateOverride: baseState);
+        EditorGridState effectiveState;
+        Dictionary<string, EditorGroup> renderGroupMap;
+        if (!TryReuseSynchronizedLayoutForRender(baseState, liveGroups, activeTab, out effectiveState, out renderGroupMap))
+        {
+            effectiveState = ComputeSynchronizedGridState(
+                liveGroups,
+                liveTabs,
+                activeTab,
+                mutateMappings: false,
+                out renderGroupMap,
+                baseStateOverride: baseState);
+        }
 
         LayoutSolveResult? solved = null;
         if (measured is { Width: > 0, Height: > 0 } bounds)
@@ -717,7 +850,7 @@ public sealed partial class Workbench
         {
             var maxGroupId = effectiveState.MaximizedGroupId!;
             TryResolveGroupForRender(maxGroupId, liveGroups, renderGroupMap, out var maxGroup);
-            rootChildren = [RenderNestedLeafSlot(maxGroupId, maxGroup!, "flex:1 1 0px;min-width:0;min-height:0;", dropHint)];
+            rootChildren = [with(capacity: 1), RenderNestedLeafSlot(maxGroupId, maxGroup!, FullFlexStyle, dropHint)];
         }
         else if (isDegraded)
         {
@@ -727,7 +860,7 @@ public sealed partial class Workbench
                 activeGroupId = effectiveState.Root.GetFirstLeafGroupId();
                 TryResolveGroupForRender(activeGroupId, liveGroups, renderGroupMap, out activeGroup);
             }
-            rootChildren = [RenderNestedLeafSlot(activeGroupId, activeGroup!, "flex:1 1 0px;min-width:0;min-height:0;", dropHint)];
+            rootChildren = [with(capacity: 1), RenderNestedLeafSlot(activeGroupId, activeGroup!, FullFlexStyle, dropHint)];
         }
         else if (effectiveState.Root is SplitLayoutNode rootSplit)
         {
@@ -736,28 +869,30 @@ public sealed partial class Workbench
             // tree depth without recreating editor views or losing live editor state.
             double effectiveFirstShare = ResolveEffectiveSplitShare(rootSplit, solved);
             double secondShare = Math.Max(0.0001, 1.0 - effectiveFirstShare);
-            string firstFlex = $"flex:{effectiveFirstShare.ToString("0.0000", CultureInfo.InvariantCulture)} 1 0px;min-width:0;min-height:0;";
-            string secondFlex = $"flex:{secondShare.ToString("0.0000", CultureInfo.InvariantCulture)} 1 0px;min-width:0;min-height:0;";
+            string firstFlex = FormatSplitFlexStyle(effectiveFirstShare);
+            string secondFlex = FormatSplitFlexStyle(secondShare);
+            var rootSplitEntry = GetOrCreateSplitEntry(rootSplit.SplitId);
 
             var firstNode = RenderNestedNode(rootSplit.First, solved, liveGroups, renderGroupMap, firstFlex, dropHint);
-            var sashNode = RenderNestedSplitSash(rootSplit, nestedGridRootRef, effectiveFirstShare);
+            var sashNode = RenderNestedSplitSash(rootSplit, nestedGridRootRef, rootSplitEntry.SashKey, effectiveFirstShare);
             var secondNode = RenderNestedNode(rootSplit.Second, solved, liveGroups, renderGroupMap, secondFlex, dropHint);
 
             rootClass = rootSplit.Axis == SplitAxis.Vertical ? "wb-grid wb-stacked" : "wb-grid";
             rootSplitId = rootSplit.SplitId;
             rootAxis = rootSplit.Axis == SplitAxis.Horizontal ? "x" : "y";
-            rootChildren = [firstNode, sashNode, secondNode];
+            rootChildren = [with(capacity: 3), firstNode, sashNode, secondNode];
         }
         else
         {
             rootChildren =
             [
+                with(capacity: 1),
                 RenderNestedNode(
                     effectiveState.Root,
                     solved,
                     liveGroups,
                     renderGroupMap,
-                    flexStyle: "flex:1 1 0px;min-width:0;min-height:0;",
+                    flexStyle: FullFlexStyle,
                     dropHint),
             ];
         }
@@ -790,45 +925,56 @@ public sealed partial class Workbench
         EditorGroup[] liveGroups,
         Dictionary<string, EditorGroup> renderGroupMap,
         string flexStyle,
+        DropTarget? dropHint) =>
+        node switch
+        {
+            LeafLayoutNode leaf => RenderNestedLeafNode(leaf, liveGroups, renderGroupMap, flexStyle, dropHint),
+            SplitLayoutNode split => RenderNestedSplitNode(split, solved, liveGroups, renderGroupMap, flexStyle, dropHint),
+        };
+
+    private Node RenderNestedLeafNode(
+        LeafLayoutNode leaf,
+        EditorGroup[] liveGroups,
+        Dictionary<string, EditorGroup> renderGroupMap,
+        string flexStyle,
         DropTarget? dropHint)
     {
-        switch (node)
+        if (!TryResolveGroupForRender(leaf.GroupId, liveGroups, renderGroupMap, out var group) || group is null)
+            return new Div { Class = "wb-slot", Style = flexStyle };
+        return RenderNestedLeafSlot(leaf.GroupId, group, flexStyle, dropHint);
+    }
+
+    private Node RenderNestedSplitNode(
+        SplitLayoutNode split,
+        LayoutSolveResult? solved,
+        EditorGroup[] liveGroups,
+        Dictionary<string, EditorGroup> renderGroupMap,
+        string flexStyle,
+        DropTarget? dropHint)
+    {
+        var splitEntry = GetOrCreateSplitEntry(split.SplitId);
+        double effectiveFirstShare = ResolveEffectiveSplitShare(split, solved);
+        double secondShare = Math.Max(0.0001, 1.0 - effectiveFirstShare);
+
+        string firstFlex = FormatSplitFlexStyle(effectiveFirstShare);
+        string secondFlex = FormatSplitFlexStyle(secondShare);
+
+        var firstNode = RenderNestedNode(split.First, solved, liveGroups, renderGroupMap, firstFlex, dropHint);
+        var sashNode = RenderNestedSplitSash(split, splitEntry.Ref, splitEntry.SashKey, effectiveFirstShare);
+        var secondNode = RenderNestedNode(split.Second, solved, liveGroups, renderGroupMap, secondFlex, dropHint);
+
+        var splitContainer = new Div
         {
-            case LeafLayoutNode leaf:
-                if (!TryResolveGroupForRender(leaf.GroupId, liveGroups, renderGroupMap, out var group) || group is null)
-                    return new Div { Class = "wb-slot", Style = flexStyle };
-                return RenderNestedLeafSlot(leaf.GroupId, group, flexStyle, dropHint);
-
-            case SplitLayoutNode split:
-            {
-                var containerRef = GetOrCreateSplitRef(split.SplitId);
-                double effectiveFirstShare = ResolveEffectiveSplitShare(split, solved);
-                double secondShare = Math.Max(0.0001, 1.0 - effectiveFirstShare);
-
-                string firstFlex = $"flex:{effectiveFirstShare.ToString("0.0000", CultureInfo.InvariantCulture)} 1 0px;min-width:0;min-height:0;";
-                string secondFlex = $"flex:{secondShare.ToString("0.0000", CultureInfo.InvariantCulture)} 1 0px;min-width:0;min-height:0;";
-
-                var firstNode = RenderNestedNode(split.First, solved, liveGroups, renderGroupMap, firstFlex, dropHint);
-                var sashNode = RenderNestedSplitSash(split, containerRef, effectiveFirstShare);
-                var secondNode = RenderNestedNode(split.Second, solved, liveGroups, renderGroupMap, secondFlex, dropHint);
-
-                var splitContainer = new Div
-                {
-                    Key = "split:" + split.SplitId,
-                    Ref = containerRef,
-                    Class = split.Axis == SplitAxis.Vertical ? "wb-grid wb-stacked" : "wb-grid",
-                    Style = flexStyle,
-                    Children = [firstNode, sashNode, secondNode],
-                };
-                splitContainer.Attributes["data-slot"] = "editor-split";
-                splitContainer.Attributes["data-split-id"] = split.SplitId;
-                splitContainer.Attributes["data-axis"] = split.Axis == SplitAxis.Horizontal ? "x" : "y";
-                return splitContainer;
-            }
-
-            default:
-                return new Div { Class = "wb-slot", Style = flexStyle };
-        }
+            Key = splitEntry.SplitKey,
+            Ref = splitEntry.Ref,
+            Class = split.Axis == SplitAxis.Vertical ? "wb-grid wb-stacked" : "wb-grid",
+            Style = flexStyle,
+            Children = [with(capacity: 3), firstNode, sashNode, secondNode],
+        };
+        splitContainer.Attributes["data-slot"] = "editor-split";
+        splitContainer.Attributes["data-split-id"] = split.SplitId;
+        splitContainer.Attributes["data-axis"] = split.Axis == SplitAxis.Horizontal ? "x" : "y";
+        return splitContainer;
     }
 
     private Node RenderNestedLeafSlot(
@@ -837,6 +983,11 @@ public sealed partial class Workbench
         string flexStyle,
         DropTarget? dropHint)
     {
+        bool hasDropHint = dropHint is not null && ReferenceEquals(dropHint.Group, group);
+        NodeList slotChildren = hasDropHint
+            ? [with(capacity: 2), Group(group), new Div { Class = GetDropHintClass(dropHint!.Edge) }]
+            : [with(capacity: 1), Group(group)];
+
         var slot = new Div
         {
             Key = group,
@@ -849,22 +1000,89 @@ public sealed partial class Workbench
                     SelectGroupNestedOnUi(group);
             },
             OnFocusIn = _ => SelectGroupNestedOnUi(group),
-            Children = [Group(group)],
+            Children = slotChildren,
         };
         slot.Attributes["data-slot"] = "editor-group";
         slot.Attributes["data-group-id"] = groupId;
-        if (dropHint is not null && ReferenceEquals(dropHint.Group, group))
-            slot.Children.Add(new Div { Class = "wb-drop wb-drop-" + dropHint.Edge.ToString().ToLowerInvariant() });
         return slot;
+    }
+
+    internal static SashInteractionOutcome EvaluateSashPointerDown(
+        string splitId,
+        SplitAxis axis,
+        PointerButtons button,
+        long pointerId,
+        TimeSpan timestamp,
+        Point position,
+        bool hasPreviousClick,
+        string? previousSplitId,
+        TimeSpan previousTimestamp,
+        Point previousPosition)
+    {
+        if (button != PointerButtons.Left)
+            return default;
+
+        if (hasPreviousClick &&
+            string.Equals(previousSplitId, splitId, StringComparison.Ordinal) &&
+            Math.Abs((timestamp - previousTimestamp).TotalMilliseconds) <= SashDoubleClickWindowMs &&
+            Math.Abs(position.X - previousPosition.X) + Math.Abs(position.Y - previousPosition.Y) <= SashDoubleClickMaxDistance)
+        {
+            return new SashEqualizeAction(splitId);
+        }
+
+        return new SashStartDragAction(splitId, pointerId, axis);
+    }
+
+    internal static SashInteractionOutcome EvaluateSashDragMove(
+        string splitId,
+        SplitAxis axis,
+        double containerStart,
+        double containerSpan,
+        double pointerCoord,
+        double sashThickness = LayoutSizeOptions.DefaultSashThickness)
+    {
+        double available = containerSpan - sashThickness;
+        if (available <= 0.0)
+            return default;
+
+        double offset = pointerCoord - containerStart;
+        double desiredShare = Math.Clamp(
+            (offset - sashThickness * 0.5) / available,
+            0.01,
+            0.99);
+        return new SashResizeAction(splitId, desiredShare);
+    }
+
+    internal static SashInteractionOutcome EvaluateSashKeyDown(
+        string splitId,
+        SplitAxis axis,
+        PhysicalKey key,
+        double currentShare)
+    {
+        bool vertical = axis == SplitAxis.Vertical;
+        double delta = 0.0;
+        if (!vertical && key == PhysicalKey.ArrowLeft) delta = -0.05;
+        else if (!vertical && key == PhysicalKey.ArrowRight) delta = 0.05;
+        else if (vertical && key == PhysicalKey.ArrowUp) delta = -0.05;
+        else if (vertical && key == PhysicalKey.ArrowDown) delta = 0.05;
+        else if (key is PhysicalKey.Enter or PhysicalKey.Home)
+            return new SashEqualizeAction(splitId);
+
+        if (delta == 0.0)
+            return default;
+
+        return new SashResizeAction(splitId, Math.Clamp(currentShare + delta, 0.05, 0.95));
     }
 
     private Node RenderNestedSplitSash(
         SplitLayoutNode split,
         Ref<Element> containerRef,
+        string sashKey,
         double effectiveShare)
     {
         bool vertical = split.Axis == SplitAxis.Vertical;
         string splitId = split.SplitId;
+        var axis = split.Axis;
 
         void StopDrag(PointerEvent e)
         {
@@ -880,28 +1098,44 @@ public sealed partial class Workbench
 
         var sash = new Div
         {
-            Key = "sash:" + splitId,
+            Key = sashKey,
             Class = vertical ? "wb-sash wb-row-sash" : "wb-sash wb-column-sash",
             OnPointerDown = e =>
             {
-                if (e.Button != PointerButtons.Left)
-                    return;
+                var prevClick = lastSashClick;
+                var outcome = EvaluateSashPointerDown(
+                    splitId,
+                    axis,
+                    e.Button,
+                    e.PointerId,
+                    e.Timestamp,
+                    e.Position,
+                    prevClick.HasValue,
+                    prevClick?.SplitId,
+                    prevClick?.Timestamp ?? default,
+                    prevClick?.Position ?? default);
 
-                // Double-click equalizes this split to 0.5.
-                if (lastSashClick is { } prev &&
-                    string.Equals(prev.SplitId, splitId, StringComparison.Ordinal) &&
-                    Math.Abs((e.Timestamp - prev.Timestamp).TotalMilliseconds) <= SashDoubleClickWindowMs &&
-                    Math.Abs(e.Position.X - prev.Position.X) + Math.Abs(e.Position.Y - prev.Position.Y) <= SashDoubleClickMaxDistance)
+                switch (outcome)
                 {
-                    lastSashClick = null;
-                    activeSplitResize = null;
-                    EqualizeSplitOnUi(splitId);
-                    return;
-                }
+                    case SashEqualizeAction equalize:
+                        lastSashClick = null;
+                        activeSplitResize = null;
+                        EqualizeSplitOnUi(equalize.SplitId);
+                        break;
 
-                lastSashClick = new SashClickRecord(splitId, e.Timestamp, e.Position);
-                e.CurrentTarget?.SetPointerCapture(e.PointerId);
-                activeSplitResize = new ActiveSplitResizeState(splitId, e.PointerId, containerRef, split.Axis);
+                    case SashStartDragAction startDrag:
+                        lastSashClick = new SashClickRecord(startDrag.SplitId, e.Timestamp, e.Position);
+                        e.CurrentTarget?.SetPointerCapture(startDrag.PointerId);
+                        activeSplitResize = new ActiveSplitResizeState(startDrag.SplitId, startDrag.PointerId, containerRef, startDrag.Axis);
+                        break;
+
+                    case SashResizeAction resize:
+                        ResizeSplitNestedOnUi(resize.SplitId, resize.DesiredShare);
+                        break;
+
+                    case null:
+                        break;
+                }
             },
             OnPointerMove = e =>
             {
@@ -920,39 +1154,49 @@ public sealed partial class Workbench
                 }
 
                 var area = containerEl.GetBoundingClientRect();
-                double span = vertical ? area.Height : area.Width;
-                double offset = vertical ? e.Position.Y - area.Y : e.Position.X - area.X;
-                double available = span - LayoutSizeOptions.DefaultSashThickness;
-                if (available <= 0.0)
-                    return;
+                var outcome = EvaluateSashDragMove(
+                    splitId,
+                    axis,
+                    vertical ? area.Y : area.X,
+                    vertical ? area.Height : area.Width,
+                    vertical ? e.Position.Y : e.Position.X);
 
-                double desiredShare = Math.Clamp(
-                    (offset - LayoutSizeOptions.DefaultSashThickness * 0.5) / available,
-                    0.01,
-                    0.99);
-                ResizeSplitNestedOnUi(splitId, desiredShare);
+                switch (outcome)
+                {
+                    case SashResizeAction resize:
+                        ResizeSplitNestedOnUi(resize.SplitId, resize.DesiredShare);
+                        break;
+
+                    case SashEqualizeAction equalize:
+                        EqualizeSplitOnUi(equalize.SplitId);
+                        break;
+
+                    case SashStartDragAction:
+                    case null:
+                        break;
+                }
             },
             OnPointerUp = StopDrag,
             OnPointerCancel = StopDrag,
             OnKeyDown = e =>
             {
-                double delta = 0.0;
-                if (!vertical && e.PhysicalKey == PhysicalKey.ArrowLeft) delta = -0.05;
-                else if (!vertical && e.PhysicalKey == PhysicalKey.ArrowRight) delta = 0.05;
-                else if (vertical && e.PhysicalKey == PhysicalKey.ArrowUp) delta = -0.05;
-                else if (vertical && e.PhysicalKey == PhysicalKey.ArrowDown) delta = 0.05;
-                else if (e.PhysicalKey is PhysicalKey.Enter or PhysicalKey.Home)
+                var currentShare = layoutGridState.Peek().Root.FindSplit(splitId)?.FirstShare ?? 0.5;
+                var outcome = EvaluateSashKeyDown(splitId, axis, e.PhysicalKey, currentShare);
+                switch (outcome)
                 {
-                    EqualizeSplitOnUi(splitId);
-                    e.PreventDefault();
-                    return;
-                }
+                    case SashEqualizeAction equalize:
+                        EqualizeSplitOnUi(equalize.SplitId);
+                        e.PreventDefault();
+                        break;
 
-                if (delta != 0.0)
-                {
-                    var currentShare = layoutGridState.Peek().Root.FindSplit(splitId)?.FirstShare ?? 0.5;
-                    ResizeSplitNestedOnUi(splitId, Math.Clamp(currentShare + delta, 0.05, 0.95));
-                    e.PreventDefault();
+                    case SashResizeAction resize:
+                        ResizeSplitNestedOnUi(resize.SplitId, resize.DesiredShare);
+                        e.PreventDefault();
+                        break;
+
+                    case SashStartDragAction:
+                    case null:
+                        break;
                 }
             },
         };
@@ -960,7 +1204,7 @@ public sealed partial class Workbench
         sash.Attributes["data-slot"] = "editor-sash";
         sash.Attributes["data-split-id"] = splitId;
         sash.Attributes["aria-orientation"] = vertical ? "horizontal" : "vertical";
-        sash.Attributes["aria-valuenow"] = Math.Round(effectiveShare * 100.0).ToString(CultureInfo.InvariantCulture);
+        sash.Attributes["aria-valuenow"] = FormatPercentValue(effectiveShare);
         sash.Attributes["aria-label"] = "调整编辑器组大小";
         return sash;
     }
@@ -991,9 +1235,8 @@ public sealed partial class Workbench
         }
 
         var sourceGroup = tab.Group;
-        var siblings = tabs.Peek().Where(t => t.Group == sourceGroup).ToArray();
-        var oldIndex = Array.IndexOf(siblings, tab);
-        tabs.Value = tabs.Peek().Where(t => t != tab).ToArray();
+        RemoveTabAndCollectSiblings(tabs.Peek(), tab, sourceGroup, out var remainingTabs, out var siblings, out var oldIndex);
+        tabs.Value = remainingTabs;
 
         if (sourceGroup.Selected.Peek() == tab)
             sourceGroup.Selected.Value = PickNextTabInGroupByMru(sourceGroup, tab, siblings, oldIndex);
@@ -1005,24 +1248,48 @@ public sealed partial class Workbench
         EditorTab[] siblingsBefore,
         int oldIndex)
     {
-        var remaining = siblingsBefore.Where(t => t != closingTab).ToArray();
-        if (remaining.Length == 0)
+        if (siblingsBefore.Length <= 1)
             return null;
 
         if (layoutGroupIdsByInstance.TryGetValue(group, out var gid) &&
             layoutGridState.Peek().Groups.TryGetValue(gid, out var gRec))
         {
-            foreach (var mruViewId in gRec.MruViewIds)
+            EditorTab? mruMatch = null;
+            var mruIds = gRec.MruViewIds;
+            mruLookup: for (int i = 0; i < mruIds.Count; i++)
             {
+                var mruViewId = mruIds[i];
                 if (string.Equals(mruViewId, closingTab.EditorId, StringComparison.Ordinal))
                     continue;
-                var match = remaining.FirstOrDefault(t => string.Equals(t.EditorId, mruViewId, StringComparison.Ordinal));
-                if (match is not null)
-                    return match;
+
+                for (int j = 0; j < siblingsBefore.Length; j++)
+                {
+                    var candidate = siblingsBefore[j];
+                    if (!ReferenceEquals(candidate, closingTab) &&
+                        string.Equals(candidate.EditorId, mruViewId, StringComparison.Ordinal))
+                    {
+                        mruMatch = candidate;
+                        break mruLookup;
+                    }
+                }
             }
+
+            if (mruMatch is not null)
+                return mruMatch;
         }
 
-        return siblingsBefore.ElementAtOrDefault(oldIndex + 1) ?? siblingsBefore.ElementAtOrDefault(oldIndex - 1);
+        if (oldIndex + 1 >= 0 && oldIndex + 1 < siblingsBefore.Length && !ReferenceEquals(siblingsBefore[oldIndex + 1], closingTab))
+            return siblingsBefore[oldIndex + 1];
+        if (oldIndex - 1 >= 0 && oldIndex - 1 < siblingsBefore.Length && !ReferenceEquals(siblingsBefore[oldIndex - 1], closingTab))
+            return siblingsBefore[oldIndex - 1];
+
+        for (int i = 0; i < siblingsBefore.Length; i++)
+        {
+            if (!ReferenceEquals(siblingsBefore[i], closingTab))
+                return siblingsBefore[i];
+        }
+
+        return null;
     }
 
     private void CaptureAllTabViewStatesOnUi()
@@ -1055,6 +1322,237 @@ public sealed partial class Workbench
         }
 
         return null;
+    }
+
+    private bool TryReuseSynchronizedLayoutForRender(
+        EditorGridState baseState,
+        EditorGroup[] liveGroups,
+        EditorTab? activeTab,
+        out EditorGridState effectiveState,
+        out Dictionary<string, EditorGroup> renderGroupMap)
+    {
+        if (liveGroups.Length == 0 ||
+            layoutGroupsById.Count != liveGroups.Length ||
+            baseState.Groups.Count != liveGroups.Length)
+        {
+            effectiveState = baseState;
+            renderGroupMap = layoutGroupsById;
+            return false;
+        }
+
+        for (int i = 0; i < liveGroups.Length; i++)
+        {
+            if (!layoutGroupIdsByInstance.ContainsKey(liveGroups[i]))
+            {
+                effectiveState = baseState;
+                renderGroupMap = layoutGroupsById;
+                return false;
+            }
+        }
+
+        int leafCount = 0;
+        if (!ValidateAllLeavesMapped(baseState.Root, layoutGroupsById, baseState.Groups, ref leafCount) ||
+            leafCount != liveGroups.Length)
+        {
+            effectiveState = baseState;
+            renderGroupMap = layoutGroupsById;
+            return false;
+        }
+
+        string activeGroupId = activeTab?.Group is { } ag &&
+            layoutGroupIdsByInstance.TryGetValue(ag, out var agId) &&
+            baseState.Root.ContainsGroup(agId)
+            ? agId
+            : (baseState.Root.ContainsGroup(baseState.ActiveGroupId)
+                ? baseState.ActiveGroupId
+                : baseState.Root.GetFirstLeafGroupId());
+
+        string? maximizedGroupId = baseState.MaximizedGroupId is not null &&
+            baseState.Root.ContainsGroup(baseState.MaximizedGroupId)
+            ? baseState.MaximizedGroupId
+            : null;
+
+        renderGroupMap = layoutGroupsById;
+        effectiveState = string.Equals(baseState.ActiveGroupId, activeGroupId, StringComparison.Ordinal) &&
+                         string.Equals(baseState.MaximizedGroupId, maximizedGroupId, StringComparison.Ordinal)
+            ? baseState
+            : baseState with
+            {
+                ActiveGroupId = activeGroupId,
+                MaximizedGroupId = maximizedGroupId,
+            };
+        return true;
+    }
+
+    private bool IsLayoutStateSynchronized(
+        EditorGridState state,
+        EditorGroup[] liveGroups,
+        EditorTab[] liveTabs,
+        EditorTab? activeTab)
+    {
+        if (liveGroups.Length == 0 ||
+            layoutGroupsById.Count != liveGroups.Length ||
+            state.Groups.Count != liveGroups.Length)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < liveGroups.Length; i++)
+        {
+            if (!layoutGroupIdsByInstance.ContainsKey(liveGroups[i]))
+                return false;
+        }
+
+        int leafCount = 0;
+        if (!ValidateAllLeavesMapped(state.Root, layoutGroupsById, state.Groups, ref leafCount) ||
+            leafCount != liveGroups.Length)
+        {
+            return false;
+        }
+
+        string expectedActiveGroupId = activeTab?.Group is { } ag &&
+            layoutGroupIdsByInstance.TryGetValue(ag, out var agId) &&
+            state.Root.ContainsGroup(agId)
+            ? agId
+            : (state.Root.ContainsGroup(state.ActiveGroupId)
+                ? state.ActiveGroupId
+                : state.Root.GetFirstLeafGroupId());
+
+        if (!string.Equals(state.ActiveGroupId, expectedActiveGroupId, StringComparison.Ordinal))
+            return false;
+
+        string? expectedMaximizedId = state.MaximizedGroupId is not null &&
+            state.Root.ContainsGroup(state.MaximizedGroupId)
+            ? state.MaximizedGroupId
+            : null;
+
+        if (!string.Equals(state.MaximizedGroupId, expectedMaximizedId, StringComparison.Ordinal))
+            return false;
+
+        int liveActiveViewCount = 0;
+        for (int i = 0; i < liveTabs.Length; i++)
+        {
+            var tab = liveTabs[i];
+            if (!tab.Session.IsDisposed && layoutGroupIdsByInstance.ContainsKey(tab.Group))
+                liveActiveViewCount++;
+        }
+
+        if (liveActiveViewCount != state.Views.Count)
+            return false;
+
+        for (int g = 0; g < liveGroups.Length; g++)
+        {
+            var desktopGroup = liveGroups[g];
+            var groupId = layoutGroupIdsByInstance[desktopGroup];
+            if (!state.Groups.TryGetValue(groupId, out var gRec) || gRec.PreviewViewId is not null)
+                return false;
+
+            var ordered = gRec.OrderedViewIds;
+            int orderedIdx = 0;
+            for (int t = 0; t < liveTabs.Length; t++)
+            {
+                var tab = liveTabs[t];
+                if (!ReferenceEquals(tab.Group, desktopGroup) || tab.Session.IsDisposed)
+                    continue;
+
+                if (orderedIdx >= ordered.Count || !string.Equals(ordered[orderedIdx], tab.EditorId, StringComparison.Ordinal))
+                    return false;
+
+                if (!state.Views.TryGetValue(tab.EditorId, out var vRec) ||
+                    !vRec.IsPinned ||
+                    vRec.Input.Kind != EditorInputKind.Text ||
+                    vRec.Input.DocumentId is null ||
+                    !string.Equals(vRec.Input.ResourceUri, tab.Session.CanonicalUri.AbsoluteUri, StringComparison.Ordinal) ||
+                    !ViewStateMatchesTab(tab, vRec.ViewState))
+                {
+                    return false;
+                }
+
+                orderedIdx++;
+            }
+
+            if (orderedIdx != ordered.Count)
+                return false;
+
+            if (ordered.Count == 0)
+            {
+                if (gRec.SelectedViewId is not null || gRec.MruViewIds.Count != 0)
+                    return false;
+                continue;
+            }
+
+            string expectedSelectedId = desktopGroup.Selected.Peek() is { } sel && ContainsOrdinal(ordered, sel.EditorId)
+                ? sel.EditorId
+                : ordered[0];
+
+            if (!string.Equals(gRec.SelectedViewId, expectedSelectedId, StringComparison.Ordinal))
+                return false;
+
+            var mru = gRec.MruViewIds;
+            if (mru.Count != ordered.Count || !string.Equals(mru[0], expectedSelectedId, StringComparison.Ordinal))
+                return false;
+
+            for (int m = 1; m < mru.Count; m++)
+            {
+                if (!ContainsOrdinal(ordered, mru[m]))
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ValidateAllLeavesMapped(
+        LayoutNode node,
+        Dictionary<string, EditorGroup> mapById,
+        IReadOnlyDictionary<string, EditorGroupRecord> groups,
+        ref int leafCount) =>
+        node switch
+        {
+            LeafLayoutNode leaf => ValidateSingleLeafMapped(leaf, mapById, groups, ref leafCount),
+            SplitLayoutNode split => ValidateAllLeavesMapped(split.First, mapById, groups, ref leafCount) &&
+                                     ValidateAllLeavesMapped(split.Second, mapById, groups, ref leafCount),
+        };
+
+    private static bool ValidateSingleLeafMapped(
+        LeafLayoutNode leaf,
+        Dictionary<string, EditorGroup> mapById,
+        IReadOnlyDictionary<string, EditorGroupRecord> groups,
+        ref int leafCount)
+    {
+        leafCount++;
+        return mapById.ContainsKey(leaf.GroupId) && groups.ContainsKey(leaf.GroupId);
+    }
+
+    private static IReadOnlyDictionary<string, EditorGroupRecord> RemoveGroupRecord(
+        IReadOnlyDictionary<string, EditorGroupRecord> groups,
+        string groupId)
+    {
+        if (groups is ImmutableDictionary<string, EditorGroupRecord> imm)
+            return imm.Remove(groupId);
+
+        var builder = ImmutableDictionary.CreateBuilder<string, EditorGroupRecord>(StringComparer.Ordinal);
+        foreach (var (key, value) in groups)
+        {
+            if (!string.Equals(key, groupId, StringComparison.Ordinal))
+                builder[key] = value;
+        }
+        return builder.ToImmutable();
+    }
+
+    private static bool ViewStateMatchesTab(EditorTab tab, EditorViewSnapshot? viewState)
+    {
+        if (tab.Selections.Count == 0)
+            return viewState is null;
+        if (viewState is null)
+            return false;
+
+        var primary = tab.Selections[0];
+        int expectedLine = Math.Max(1, primary.PositionLineNumber);
+        int expectedCol = Math.Max(1, primary.PositionColumn);
+        return viewState.LineNumber == expectedLine &&
+               viewState.Column == expectedCol &&
+               viewState.TopLineNumber == expectedLine;
     }
 
     private EditorGridState ComputeSynchronizedGridState(
@@ -1090,13 +1588,16 @@ public sealed partial class Workbench
         }
         else
         {
-            var liveSet = new HashSet<EditorGroup>(liveGroups, ReferenceEqualityComparer.Instance);
+            HashSet<EditorGroup> liveSet = [with(liveGroups.Length, ReferenceEqualityComparer.Instance)];
+            for (int i = 0; i < liveGroups.Length; i++)
+                liveSet.Add(liveGroups[i]);
 
             // Collapse groups removed via legacy paths (e.g. CloseTabCore).
-            var currentLeaves = new List<string>();
+            List<string> currentLeaves = [with(capacity: Math.Max(1, mapById.Count))];
             root.CollectLeafGroupIds(currentLeaves);
-            foreach (var leafId in currentLeaves)
+            for (int i = 0; i < currentLeaves.Count; i++)
             {
+                var leafId = currentLeaves[i];
                 if (!mapById.TryGetValue(leafId, out var group) || !liveSet.Contains(group))
                 {
                     if (mapById.Count > 1 && CollapseLayoutLeaf(root, leafId, out var collapsed, out _) && collapsed is not null)
@@ -1109,8 +1610,9 @@ public sealed partial class Workbench
             }
 
             // Append groups added via legacy paths (e.g. ResolveTargetGroup / legacy Split).
-            foreach (var group in liveGroups)
+            for (int i = 0; i < liveGroups.Length; i++)
             {
+                var group = liveGroups[i];
                 if (mapByInst.ContainsKey(group))
                     continue;
                 string nextId = AllocateGroupId(mapById, mutateMappings);
@@ -1159,8 +1661,9 @@ public sealed partial class Workbench
         var groupsBuilder = ImmutableDictionary.CreateBuilder<string, EditorGroupRecord>(StringComparer.Ordinal);
         var viewsBuilder = ImmutableDictionary.CreateBuilder<string, EditorViewRecord>(StringComparer.Ordinal);
 
-        foreach (var groupId in leafIds)
+        for (int g = 0; g < leafIds.Count; g++)
         {
+            var groupId = leafIds[g];
             if (!mapById.TryGetValue(groupId, out var desktopGroup))
             {
                 groupsBuilder[groupId] = new EditorGroupRecord(
@@ -1172,11 +1675,31 @@ public sealed partial class Workbench
                 continue;
             }
 
-            var groupTabs = liveTabs.Where(t => ReferenceEquals(t.Group, desktopGroup) && !t.Session.IsDisposed).ToArray();
-            var orderedIds = ImmutableArray.CreateBuilder<string>(groupTabs.Length);
-
-            foreach (var tab in groupTabs)
+            int groupTabCount = 0;
+            for (int t = 0; t < liveTabs.Length; t++)
             {
+                if (ReferenceEquals(liveTabs[t].Group, desktopGroup) && !liveTabs[t].Session.IsDisposed)
+                    groupTabCount++;
+            }
+
+            if (groupTabCount == 0)
+            {
+                groupsBuilder[groupId] = new EditorGroupRecord(
+                    groupId,
+                    ImmutableArray<string>.Empty,
+                    null,
+                    null,
+                    ImmutableArray<string>.Empty);
+                continue;
+            }
+
+            var orderedIds = ImmutableArray.CreateBuilder<string>(groupTabCount);
+            for (int t = 0; t < liveTabs.Length; t++)
+            {
+                var tab = liveTabs[t];
+                if (!ReferenceEquals(tab.Group, desktopGroup) || tab.Session.IsDisposed)
+                    continue;
+
                 var docId = BuildRecoveryDocumentId(tab.Session.CanonicalUri);
                 var input = EditorInputRef.Text(docId, tab.Session.CanonicalUri.AbsoluteUri);
                 var viewSnapshot = ToLayoutViewSnapshot(tab);
@@ -1188,19 +1711,8 @@ public sealed partial class Workbench
                 orderedIds.Add(tab.EditorId);
             }
 
-            var ordered = orderedIds.ToImmutable();
-            if (ordered.Length == 0)
-            {
-                groupsBuilder[groupId] = new EditorGroupRecord(
-                    groupId,
-                    ImmutableArray<string>.Empty,
-                    null,
-                    null,
-                    ImmutableArray<string>.Empty);
-                continue;
-            }
-
-            string? selectedId = desktopGroup.Selected.Peek() is { } sel && ordered.Contains(sel.EditorId, StringComparer.Ordinal)
+            var ordered = orderedIds.MoveToImmutable();
+            string selectedId = desktopGroup.Selected.Peek() is { } sel && ContainsOrdinal(ordered, sel.EditorId)
                 ? sel.EditorId
                 : ordered[0];
 
@@ -1258,12 +1770,12 @@ public sealed partial class Workbench
 
     private void SyncLegacyGroupsFromTreeOnUi(LayoutNode root)
     {
-        var leafIds = new List<string>();
+        List<string> leafIds = [with(capacity: Math.Max(1, layoutGroupsById.Count))];
         root.CollectLeafGroupIds(leafIds);
-        var orderedGroups = new List<EditorGroup>(leafIds.Count);
-        foreach (var id in leafIds)
+        List<EditorGroup> orderedGroups = [with(capacity: leafIds.Count)];
+        for (int i = 0; i < leafIds.Count; i++)
         {
-            if (layoutGroupsById.TryGetValue(id, out var g))
+            if (layoutGroupsById.TryGetValue(leafIds[i], out var g))
                 orderedGroups.Add(g);
         }
 
@@ -1322,7 +1834,7 @@ public sealed partial class Workbench
 
     private string AllocateSplitId(LayoutNode root, bool mutateCounter)
     {
-        var existing = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> existing = [with(StringComparer.Ordinal)];
         root.CollectSplitIds(existing);
         int next = layoutSplitCounter + 1;
         while (existing.Contains($"s{next}"))
@@ -1332,24 +1844,37 @@ public sealed partial class Workbench
         return $"s{next}";
     }
 
-    private Ref<Element> GetOrCreateSplitRef(string splitId)
+    private SplitRenderEntry GetOrCreateSplitEntry(string splitId)
     {
-        if (!layoutSplitRefs.TryGetValue(splitId, out var r))
+        if (!layoutSplitRefs.TryGetValue(splitId, out var entry))
         {
-            r = new Ref<Element>();
-            layoutSplitRefs[splitId] = r;
+            entry = new SplitRenderEntry(splitId);
+            layoutSplitRefs[splitId] = entry;
         }
-        return r;
+        return entry;
     }
 
     private void PruneUnusedSplitRefs(LayoutNode root)
     {
-        var active = new HashSet<string>(StringComparer.Ordinal);
+        if (layoutSplitRefs.Count == 0)
+            return;
+
+        HashSet<string> active = [with(layoutSplitRefs.Count, StringComparer.Ordinal)];
         root.CollectSplitIds(active);
-        foreach (var key in layoutSplitRefs.Keys.ToArray())
+        List<string>? toRemove = null;
+        foreach (var key in layoutSplitRefs.Keys)
         {
             if (!active.Contains(key))
-                layoutSplitRefs.Remove(key);
+            {
+                toRemove ??= [with(capacity: 2)];
+                toRemove.Add(key);
+            }
+        }
+
+        if (toRemove is not null)
+        {
+            for (int i = 0; i < toRemove.Count; i++)
+                layoutSplitRefs.Remove(toRemove[i]);
         }
     }
 
@@ -1439,65 +1964,196 @@ public sealed partial class Workbench
         return false;
     }
 
+    private static string FormatSplitFlexStyle(double share) =>
+        share == 0.5
+            ? HalfFlexStyle
+            : string.Create(CultureInfo.InvariantCulture, $"flex:{share:0.0000} 1 0px;min-width:0;min-height:0;");
+
+    private static string FormatPercentValue(double share)
+    {
+        int rounded = (int)Math.Round(share * 100.0);
+        return (uint)rounded < (uint)PercentValueStrings.Length
+            ? PercentValueStrings[rounded]
+            : rounded.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static string GetDropHintClass(Edge edge) => edge switch
+    {
+        Edge.Left => "wb-drop wb-drop-left",
+        Edge.Right => "wb-drop wb-drop-right",
+        Edge.Top => "wb-drop wb-drop-top",
+        Edge.Bottom => "wb-drop wb-drop-bottom",
+        Edge.Center => "wb-drop wb-drop-center",
+        _ => "wb-drop wb-drop-center",
+    };
+
+    private static bool HasOtherTabForSession(EditorTab[] liveTabs, EditorTab excludedTab, EditorSession session)
+    {
+        for (int i = 0; i < liveTabs.Length; i++)
+        {
+            var candidate = liveTabs[i];
+            if (!ReferenceEquals(candidate, excludedTab) && ReferenceEquals(candidate.Session, session))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasAnyTabInGroup(EditorTab[] liveTabs, EditorGroup group)
+    {
+        for (int i = 0; i < liveTabs.Length; i++)
+        {
+            if (ReferenceEquals(liveTabs[i].Group, group))
+                return true;
+        }
+        return false;
+    }
+
+    private static EditorTab? FindFirstTabInGroup(IReadOnlyList<EditorTab> tabList, EditorGroup group)
+    {
+        for (int i = 0; i < tabList.Count; i++)
+        {
+            if (ReferenceEquals(tabList[i].Group, group))
+                return tabList[i];
+        }
+        return null;
+    }
+
+    private static EditorTab? FindFirstSelectedTab(EditorGroup[] liveGroups)
+    {
+        for (int i = 0; i < liveGroups.Length; i++)
+        {
+            if (liveGroups[i].Selected.Peek() is { } selected)
+                return selected;
+        }
+        return null;
+    }
+
+    private static EditorTab[] CollectTabsInGroup(EditorTab[] liveTabs, EditorGroup group)
+    {
+        int count = 0;
+        for (int i = 0; i < liveTabs.Length; i++)
+        {
+            if (ReferenceEquals(liveTabs[i].Group, group))
+                count++;
+        }
+
+        if (count == 0)
+            return [];
+
+        var result = new EditorTab[count];
+        int write = 0;
+        for (int i = 0; i < liveTabs.Length; i++)
+        {
+            if (ReferenceEquals(liveTabs[i].Group, group))
+                result[write++] = liveTabs[i];
+        }
+        return result;
+    }
+
+    private static void RemoveTabAndCollectSiblings(
+        EditorTab[] liveTabs,
+        EditorTab removedTab,
+        EditorGroup group,
+        out EditorTab[] remainingTabs,
+        out EditorTab[] siblings,
+        out int oldIndex)
+    {
+        int remainingCount = 0;
+        int siblingCount = 0;
+        for (int i = 0; i < liveTabs.Length; i++)
+        {
+            var t = liveTabs[i];
+            if (!ReferenceEquals(t, removedTab))
+                remainingCount++;
+            if (ReferenceEquals(t.Group, group))
+                siblingCount++;
+        }
+
+        remainingTabs = remainingCount == 0 ? [] : new EditorTab[remainingCount];
+        siblings = siblingCount == 0 ? [] : new EditorTab[siblingCount];
+        oldIndex = -1;
+
+        int remIdx = 0;
+        int sibIdx = 0;
+        for (int i = 0; i < liveTabs.Length; i++)
+        {
+            var t = liveTabs[i];
+            if (ReferenceEquals(t.Group, group))
+            {
+                if (ReferenceEquals(t, removedTab))
+                    oldIndex = sibIdx;
+                siblings[sibIdx++] = t;
+            }
+            if (!ReferenceEquals(t, removedTab))
+                remainingTabs[remIdx++] = t;
+        }
+    }
+
+    private static bool ContainsOrdinal(IReadOnlyList<string> list, string value)
+    {
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (string.Equals(list[i], value, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool AreStringListsEqual(IReadOnlyList<string> left, IReadOnlyList<string> right)
+    {
+        if (left.Count != right.Count)
+            return false;
+
+        for (int i = 0; i < left.Count; i++)
+        {
+            if (!string.Equals(left[i], right[i], StringComparison.Ordinal))
+                return false;
+        }
+        return true;
+    }
+
     private static bool CollapseLayoutLeaf(
         LayoutNode node,
         string removeGroupId,
         out LayoutNode? result,
         out LayoutNode? promotedSibling)
     {
-        switch (node)
+        (bool removed, result, promotedSibling) = CollapseLayoutLeafCore(node, removeGroupId);
+        return removed;
+    }
+
+    private static (bool Removed, LayoutNode? Result, LayoutNode? PromotedSibling) CollapseLayoutLeafCore(
+        LayoutNode node,
+        string removeGroupId) =>
+        node switch
         {
-            case LeafLayoutNode leaf:
-                if (string.Equals(leaf.GroupId, removeGroupId, StringComparison.Ordinal))
-                {
-                    result = null;
-                    promotedSibling = null;
-                    return true;
-                }
-                result = node;
-                promotedSibling = null;
-                return false;
+            LeafLayoutNode leaf => string.Equals(leaf.GroupId, removeGroupId, StringComparison.Ordinal)
+                ? (true, null, null)
+                : (false, node, null),
+            SplitLayoutNode split => CollapseLayoutLeafInSplit(split, removeGroupId),
+        };
 
-            case SplitLayoutNode split:
-                if (CollapseLayoutLeaf(split.First, removeGroupId, out var newFirst, out var firstSibling))
-                {
-                    if (newFirst is null)
-                    {
-                        result = split.Second;
-                        promotedSibling = split.Second;
-                    }
-                    else
-                    {
-                        result = split with { First = newFirst };
-                        promotedSibling = firstSibling;
-                    }
-                    return true;
-                }
-
-                if (CollapseLayoutLeaf(split.Second, removeGroupId, out var newSecond, out var secondSibling))
-                {
-                    if (newSecond is null)
-                    {
-                        result = split.First;
-                        promotedSibling = split.First;
-                    }
-                    else
-                    {
-                        result = split with { Second = newSecond };
-                        promotedSibling = secondSibling;
-                    }
-                    return true;
-                }
-
-                result = node;
-                promotedSibling = null;
-                return false;
-
-            default:
-                result = node;
-                promotedSibling = null;
-                return false;
+    private static (bool Removed, LayoutNode? Result, LayoutNode? PromotedSibling) CollapseLayoutLeafInSplit(
+        SplitLayoutNode split,
+        string removeGroupId)
+    {
+        var (firstRemoved, newFirst, firstSibling) = CollapseLayoutLeafCore(split.First, removeGroupId);
+        if (firstRemoved)
+        {
+            return newFirst is null
+                ? (true, split.Second, split.Second)
+                : (true, split with { First = newFirst }, firstSibling);
         }
+
+        var (secondRemoved, newSecond, secondSibling) = CollapseLayoutLeafCore(split.Second, removeGroupId);
+        if (secondRemoved)
+        {
+            return newSecond is null
+                ? (true, split.First, split.First)
+                : (true, split with { Second = newSecond }, secondSibling);
+        }
+
+        return (false, split, null);
     }
 
     private static ImmutableArray<string> MoveToFrontOfMru(
@@ -1505,10 +2161,40 @@ public sealed partial class Workbench
         string frontViewId,
         IReadOnlyList<string> validOrdered)
     {
-        var validSet = new HashSet<string>(validOrdered, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var builder = ImmutableArray.CreateBuilder<string>(validOrdered.Count);
+        int count = validOrdered.Count;
+        if (count == 0)
+            return ImmutableArray<string>.Empty;
 
+        var builder = ImmutableArray.CreateBuilder<string>(count);
+
+        // Zero-HashSet fast path for typical editor groups (<= 8 tabs).
+        if (count <= 8)
+        {
+            if (ContainsOrdinal(validOrdered, frontViewId))
+                builder.Add(frontViewId);
+
+            for (int i = 0; i < currentMru.Count; i++)
+            {
+                var id = currentMru[i];
+                if (ContainsOrdinal(validOrdered, id) && !ContainsOrdinal(builder, id))
+                    builder.Add(id);
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                var id = validOrdered[i];
+                if (!ContainsOrdinal(builder, id))
+                    builder.Add(id);
+            }
+
+            return builder.Count == count ? builder.MoveToImmutable() : builder.ToImmutable();
+        }
+
+        HashSet<string> validSet = [with(count, StringComparer.Ordinal)];
+        for (int i = 0; i < count; i++)
+            validSet.Add(validOrdered[i]);
+
+        HashSet<string> seen = [with(count, StringComparer.Ordinal)];
         if (validSet.Contains(frontViewId) && seen.Add(frontViewId))
             builder.Add(frontViewId);
 
@@ -1519,14 +2205,14 @@ public sealed partial class Workbench
                 builder.Add(id);
         }
 
-        for (int i = 0; i < validOrdered.Count; i++)
+        for (int i = 0; i < count; i++)
         {
             var id = validOrdered[i];
             if (seen.Add(id))
                 builder.Add(id);
         }
 
-        return builder.ToImmutable();
+        return builder.Count == count ? builder.MoveToImmutable() : builder.ToImmutable();
     }
 
     private static bool AreGridStatesEquivalent(EditorGridState left, EditorGridState right)
@@ -1545,8 +2231,8 @@ public sealed partial class Workbench
             if (!right.Groups.TryGetValue(gid, out var rg) ||
                 !string.Equals(lg.SelectedViewId, rg.SelectedViewId, StringComparison.Ordinal) ||
                 !string.Equals(lg.PreviewViewId, rg.PreviewViewId, StringComparison.Ordinal) ||
-                !lg.OrderedViewIds.SequenceEqual(rg.OrderedViewIds, StringComparer.Ordinal) ||
-                !lg.MruViewIds.SequenceEqual(rg.MruViewIds, StringComparer.Ordinal))
+                !AreStringListsEqual(lg.OrderedViewIds, rg.OrderedViewIds) ||
+                !AreStringListsEqual(lg.MruViewIds, rg.MruViewIds))
             {
                 return false;
             }

@@ -44,7 +44,7 @@ internal sealed class WelcomeView(Workbench owner) : Component
                 ariaLabel: "新建文件",
                 icon: ArcIcons.FilePlus,
                 text: "新建文件...",
-                onClick: () => owner.DispatchWelcomeCommandOnUi("explorer.newFile")),
+                onClick: () => owner.DispatchWelcomeCommandOnUi("workbench.action.files.newUntitledFile")),
             BuildStartLink(
                 slot: "welcome-open-file",
                 ariaLabel: "打开文件",
@@ -69,6 +69,12 @@ internal sealed class WelcomeView(Workbench owner) : Component
                 icon: ArcIcons.Settings,
                 text: settingsLabel,
                 onClick: owner.OpenSettingsOnUi),
+            BuildStartLink(
+                slot: "welcome-import-vscode",
+                ariaLabel: "从 VS Code 导入设置和快捷键",
+                icon: ArcIcons.Download,
+                text: "从 VS Code 导入设置...",
+                onClick: () => owner.OpenVsCodeImportDialogOnUi()),
         };
 
         var recentChildren = new NodeList

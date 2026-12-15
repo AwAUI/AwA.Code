@@ -1988,64 +1988,73 @@ public sealed class WorkspaceReferenceCodeLensProvider : ICodeEditorCodeLensProv
         if (!supportsLocal && lspCodeLensFetcher is null)
             return [];
 
-        // Capture document & open-workspace snapshot on the caller thread before offloading scanning.
-        var documentText = document.GetText();
-        if (string.IsNullOrEmpty(documentText))
-            return [];
+        // 1. Try active LSP CodeLens FIRST without eagerly snapshotting open documents or scanning 160 disk files.
+        // Resume on caller's SynchronizationContext (UI thread) so downstream fallback & Arc CodeLensController stay UI-safe.
+        List<CodeEditorCodeLens>? lspDeduped = null;
+        HashSet<(int Line, string Title)>? seenLenses = null;
+        bool lspProvidedReferenceLens = false;
 
-        var (workspaceRoot, openDocs) = contextProvider();
-
-        Task<IReadOnlyList<ReferenceCodeLensEntry>> localTask = supportsLocal
-            ? Task.Run(
-                () => WorkspaceReferenceCodeLensAnalyzer.AnalyzeDocument(
-                    documentText,
-                    documentUri,
-                    languageId,
-                    workspaceRoot,
-                    openDocs,
-                    cancellationToken),
-                cancellationToken)
-            : Task.FromResult<IReadOnlyList<ReferenceCodeLensEntry>>([]);
-
-        Task<IReadOnlyList<CodeEditorCodeLens>> lspTask = lspCodeLensFetcher is not null && documentUri.IsFile
-            ? FetchLspCodeLensesBoundedAsync(documentUri.LocalPath, cancellationToken)
-            : Task.FromResult<IReadOnlyList<CodeEditorCodeLens>>([]);
-
-        // Resume on the caller's SynchronizationContext (UI thread) so downstream Arc CodeLensController
-        // never mutates ViewModel / ViewModelEventDispatcher from a thread-pool thread.
-        var entries = await localTask;
-        var lspLenses = await lspTask;
-
-        if (cancellationToken.IsCancellationRequested)
-            return [];
-
-        if (entries.Count == 0 && lspLenses.Count == 0)
-            return [];
-
-        List<CodeEditorCodeLens> merged = [with(capacity: entries.Count + lspLenses.Count)];
-        HashSet<(int Line, string Title)> seenLineTitles = [with(capacity: entries.Count + lspLenses.Count)];
-        HashSet<int> lspRefLines = [with(capacity: lspLenses.Count)];
-
-        for (int i = 0; i < lspLenses.Count; i++)
+        if (lspCodeLensFetcher is not null && documentUri.IsFile)
         {
-            var lens = lspLenses[i];
-            if (lens.Command is not { Title.Length: > 0 } cmd)
-                continue;
-            int line = Math.Max(1, lens.Range.StartLineNumber);
-            if (!seenLineTitles.Add((line, cmd.Title)))
-                continue;
-            if (IsReferenceCountLabel(cmd.Title))
-                lspRefLines.Add(line);
-            merged.Add(lens);
+            var lspLenses = await FetchLspCodeLensesBoundedAsync(documentUri.LocalPath, cancellationToken);
+            if (cancellationToken.IsCancellationRequested || document.IsDisposed)
+                return [];
+
+            if (lspLenses.Count > 0)
+            {
+                lspDeduped = [with(capacity: lspLenses.Count)];
+                seenLenses = [with(capacity: lspLenses.Count)];
+                for (int i = 0; i < lspLenses.Count; i++)
+                {
+                    var lens = lspLenses[i];
+                    if (lens.Command is not { Title.Length: > 0 } cmd)
+                        continue;
+                    int line = Math.Max(1, lens.Range.StartLineNumber);
+                    if (seenLenses.Add((line, cmd.Title)))
+                    {
+                        lspDeduped.Add(lens);
+                        if (!lspProvidedReferenceLens && IsReferenceCodeLens(cmd))
+                            lspProvidedReferenceLens = true;
+                    }
+                }
+
+                // When LSP already supplies reference CodeLenses, skip the 160-file local scan completely.
+                if (lspProvidedReferenceLens && lspDeduped.Count > 0)
+                    return lspDeduped;
+            }
         }
 
+        if (!supportsLocal || cancellationToken.IsCancellationRequested || document.IsDisposed)
+            return lspDeduped ?? [];
+
+        // 2. Local reference fallback runs when LSP is unavailable or only returned non-reference action lenses.
+        var documentText = document.GetText();
+        if (string.IsNullOrEmpty(documentText))
+            return lspDeduped ?? [];
+
+        var (workspaceRoot, openDocs) = contextProvider();
+        var entries = await Task.Run(
+            () => WorkspaceReferenceCodeLensAnalyzer.AnalyzeDocument(
+                documentText,
+                documentUri,
+                languageId,
+                workspaceRoot,
+                openDocs,
+                cancellationToken),
+            cancellationToken);
+
+        if (cancellationToken.IsCancellationRequested || entries.Count == 0)
+            return lspDeduped ?? [];
+
+        List<CodeEditorCodeLens> merged = lspDeduped is { Count: > 0 }
+            ? [with(capacity: lspDeduped.Count + entries.Count), .. lspDeduped]
+            : [with(capacity: entries.Count)];
+        seenLenses ??= [with(capacity: entries.Count)];
         for (int i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
             var decl = entry.Declaration;
-            if (lspRefLines.Contains(decl.LineNumber))
-                continue;
-            if (!seenLineTitles.Add((decl.LineNumber, entry.Label)))
+            if (!seenLenses.Add((decl.LineNumber, entry.Label)))
                 continue;
 
             var range = new TextRange(decl.LineNumber, decl.StartColumn, decl.LineNumber, decl.EndColumn);
@@ -2060,6 +2069,24 @@ public sealed class WorkspaceReferenceCodeLensProvider : ICodeEditorCodeLensProv
         }
 
         return merged;
+    }
+
+    private static bool IsReferenceCodeLens(CodeEditorCommand command)
+    {
+        if (!string.IsNullOrEmpty(command.Id) &&
+            command.Id.Contains("reference", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrEmpty(command.Title) &&
+            (command.Title.Contains("reference", StringComparison.OrdinalIgnoreCase) ||
+             command.Title.Contains("个引用", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     private async Task<IReadOnlyList<CodeEditorCodeLens>> FetchLspCodeLensesBoundedAsync(
@@ -2132,8 +2159,4 @@ public sealed class WorkspaceReferenceCodeLensProvider : ICodeEditorCodeLensProv
             return [];
         }
     }
-
-    private static bool IsReferenceCountLabel(string title) =>
-        title.Contains("引用", StringComparison.Ordinal) ||
-        title.Contains("reference", StringComparison.OrdinalIgnoreCase);
 }

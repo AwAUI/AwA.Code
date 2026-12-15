@@ -4,6 +4,7 @@ using AwA.Code.Core;
 using AwA.Code.Core.Editing;
 using AwA.Code.Core.Extensions;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Workspace;
 using AwA.Code.Desktop.Foundation;
 using AwAUI.Platform;
 using AwAUI.Threading;
@@ -19,7 +20,7 @@ public readonly record struct NavigationHistoryEntry(string FilePath, int LineNu
 
 public sealed partial class Workbench : Component
 {
-    private enum View { Files, Search, Changes, Debug, Extensions, Settings }
+    private enum View { Files, Search, Changes, Debug, Testing, Extensions, Settings }
     private sealed record CloseRequest(EditorTab[] Targets, bool Window);
     private sealed record Comparison(EditorTab Tab, string Original, bool Conflict);
 
@@ -51,6 +52,7 @@ public sealed partial class Workbench : Component
     private readonly State<IReadOnlyList<string>> recentFilePaths = new(Array.Empty<string>());
     private IDispatcher? dispatcher;
     private Window? window;
+    private UIRoot? attachedUiRoot;
     private bool allowExit;
 
     public Workbench(string? path = null, ITextFiles? files = null)
@@ -149,6 +151,7 @@ public sealed partial class Workbench : Component
         "search" => View.Search,
         "changes" or "scm" => View.Changes,
         "debug" or "run" => View.Debug,
+        "testing" or "test" => View.Testing,
         "extensions" or "ext" => View.Extensions,
         "settings" => View.Settings,
         _ => null,
@@ -164,7 +167,12 @@ public sealed partial class Workbench : Component
 
     protected override void OnMount()
     {
-        if (Root is { } root) ArcTheme.Attach(root);
+        if (Root is { } root)
+        {
+            ArcTheme.Attach(root);
+            attachedUiRoot = root;
+            root.Input.PreviewKeyDown += OnRootPreviewKeyDown;
+        }
         wrappedByExternalSettingsHarness =
             workbenchRootRef.Current is { Parent: { } parent } el &&
             Root?.RootElement is { } rootEl &&
@@ -172,6 +180,8 @@ public sealed partial class Workbench : Component
             !ReferenceEquals(parent, rootEl);
         EnsureSettingsNotificationBridgeOnMount();
         EnsureExtensionUiBridgeOnMount();
+        InitializeExtensionLanguageBridge();
+        InitializeExtensionTerminalTestingDebugBridge();
         dispatcher = Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher;
         uiDispatcher.Attach(dispatcher, () => IsMounted);
         window = HostWindow;
@@ -191,10 +201,22 @@ public sealed partial class Workbench : Component
 
         _ = CommandService;
         StartConfigurationOnMount();
+        InitializeSecondarySideBarFromConfigOnUi();
         StartLanguageServicesOnMount();
         InitializeDebugService();
         InitializeMemoryTrimCoordinatorOnMount();
-        LoadWorkspace(ResolveExplorerPathForWorkspace(initialPath, ConfigurationSnapshot));
+        if (!options.StartEmptyWindow)
+        {
+            if (!string.IsNullOrWhiteSpace(initialPath) &&
+                IsCodeWorkspaceFile(initialPath) &&
+                File.Exists(initialPath))
+            {
+                var preloaded = CodeWorkspaceFile.LoadFromFileAsync(initialPath, CancellationToken.None).GetAwaiter().GetResult();
+                Volatile.Write(ref activeCodeWorkspace, preloaded);
+                currentCodeWorkspace.Value = preloaded;
+            }
+            LoadWorkspace(ResolveExplorerPathForWorkspace(initialPath, ConfigurationSnapshot));
+        }
         Tasks.Track(
             DiagnosticCategories.ExtensionHost,
             "catalog.mount_load",
@@ -215,6 +237,20 @@ public sealed partial class Workbench : Component
         // then run observable off-UI teardown without blocking the UI thread.
         DetachUiSynchronously();
         _ = BeginTeardownAsync();
+    }
+
+    private void OnRootPreviewKeyDown(KeyEvent e)
+    {
+        if (e.IsPropagationStopped || !WindowScope.IsActive || IsTeardownStarted)
+            return;
+
+        // When no descendant holds focus (e.g. Welcome page, after closing the last tab,
+        // or clicking blank chrome/sash), InputManager dispatches keys to Root.RootElement,
+        // bypassing workbenchRootRef.Current.OnKeyDownCapture. Handle global shortcuts here
+        // without double-dispatching when any element inside workbenchRootRef is focused.
+        var focused = attachedUiRoot?.FocusManager.FocusedElement;
+        if (focused is null || ReferenceEquals(focused, attachedUiRoot?.RootElement))
+            KeyDown(e);
     }
 
     internal void NotifyExtensionRuntimeChanged()
@@ -326,11 +362,18 @@ public sealed partial class Workbench : Component
             else
                 NotifyRecoveryDocumentSaved(session);
         }
-        ScheduleAutoSaveForSessionOnUi(session);
+
+        if (!IsSessionReloadingFromDisk(session.SessionId))
+        {
+            PromotePreviewTabsForSessionOnUi(session);
+            if (!session.Document.IsUntitled && !session.Document.IsLargeFileReadOnly)
+                ScheduleAutoSaveForSessionOnUi(session);
+        }
     }
 
     private void OnSessionSaved(EditorSession session, WorkingCopySave save)
     {
+        RecordSelfSavedPathForWatcher(session.Document.Path);
         CancelAutoSaveForSession(session.SessionId);
         extensions.NotifySessionSaved(session, save);
         if (sessionRegistry?.FindByUri(session.CanonicalUri) != session)

@@ -1673,8 +1673,7 @@ internal sealed class WorkbenchCommandService :
             {
                 if (!ctx.IsStillValid(out _))
                     return false;
-                var formatted = await owner.FormatTargetDocumentFromCommandAsync(ctx.Invocation.Target, ctx.CancellationToken).ConfigureAwait(false);
-                return formatted.Applied;
+                return await owner.FormatActiveDocumentWithFallbackAsync(ctx.Invocation.Target, ctx.CancellationToken).ConfigureAwait(false);
             });
         Keybindings.Register(KeybindingRule.FromRaw(
             owner: builtinOwner,
@@ -1924,6 +1923,72 @@ internal sealed class WorkbenchCommandService :
             "文件: 全部保存",
             _ => owner.SaveAllDirtyFromCommandOnUi(),
             enablement: "hasDirtyFiles");
+
+        RegisterUi(
+            "workbench.action.files.newUntitledFile",
+            "文件: 新建无标题文本文件",
+            _ => owner.CreateNewUntitledFileOnUi(),
+            keybinding: "primary+n",
+            keyWhen: noOverlay);
+
+        Commands.Register(
+            new CoreCommandDescriptor
+            {
+                Id = "workbench.action.files.saveAs",
+                Owner = builtinOwner,
+                Title = "文件: 另存为...",
+                Enablement = WhenExpression.ParseOptional("activeEditor"),
+            },
+            async ctx =>
+            {
+                if (!ctx.IsStillValid(out _))
+                    return false;
+                return await owner.SaveActiveTabAsAsync(explicitTab: null, ctx.CancellationToken).ConfigureAwait(false);
+            });
+        Keybindings.Register(KeybindingRule.FromRaw(
+            owner: builtinOwner,
+            rawCommandId: "workbench.action.files.saveAs",
+            key: "primary+shift+s",
+            mac: null,
+            win: null,
+            linux: null,
+            when: noOverlay,
+            source: KeybindingSource.Builtin,
+            targetPlatform: Keybindings.HostPlatform));
+
+        Commands.Register(
+            new CoreCommandDescriptor
+            {
+                Id = "workbench.action.files.revert",
+                Owner = builtinOwner,
+                Title = "文件: 恢复文件",
+                Enablement = WhenExpression.ParseOptional("activeEditor"),
+            },
+            async ctx =>
+            {
+                if (!ctx.IsStillValid(out _))
+                    return false;
+                return await owner.RevertActiveTabFromDiskAsync(explicitTab: null, ctx.CancellationToken).ConfigureAwait(false);
+            });
+
+        RegisterUi(
+            "workbench.action.reopenClosedEditor",
+            "视图: 重新打开已关闭的编辑器",
+            _ => owner.ReopenLastClosedTabOnUi(),
+            keybinding: "primary+shift+t",
+            keyWhen: noOverlay);
+
+        RegisterUi(
+            "workbench.action.pinEditor",
+            "视图: 固定编辑器",
+            ctx => owner.PinTargetTabFromCommandOnUi(ctx.Invocation.Target),
+            enablement: "activeEditor");
+
+        RegisterUi(
+            "workbench.action.unpinEditor",
+            "视图: 取消固定编辑器",
+            ctx => owner.UnpinTargetTabFromCommandOnUi(ctx.Invocation.Target),
+            enablement: "activeEditor");
 
         RegisterUi(
             "workbench.view.extensions",
@@ -2473,6 +2538,274 @@ internal sealed class WorkbenchCommandService :
                 return await owner.OpenCodeWorkspaceFileFromCommandAsync(ctx.Invocation.Arguments, ctx.CancellationToken)
                     .ConfigureAwait(false);
             });
+
+        // Wave 27 (Batch 2): Multi-Window, Secondary Side Bar, Multi-Root Workspace, Split Terminal & Per-Hunk Git Diff.
+        Commands.Register(
+            new CoreCommandDescriptor
+            {
+                Id = "workbench.action.newWindow",
+                Owner = builtinOwner,
+                Title = "文件: 新建窗口",
+            },
+            async ctx =>
+            {
+                if (!ctx.IsStillValid(out _))
+                    return null;
+                string? initialPathArg = ctx.Invocation.Arguments is { Count: > 0 } args && args[0] is string p && !string.IsNullOrWhiteSpace(p)
+                    ? p
+                    : null;
+                return await owner.OpenNewWindowAsync(initialPathArg, ctx.CancellationToken).ConfigureAwait(false);
+            });
+        Keybindings.Register(KeybindingRule.FromRaw(
+            owner: builtinOwner,
+            rawCommandId: "workbench.action.newWindow",
+            key: "primary+shift+n",
+            mac: null,
+            win: null,
+            linux: null,
+            when: noOverlay,
+            source: KeybindingSource.Builtin,
+            targetPlatform: Keybindings.HostPlatform));
+
+        RegisterUi(
+            "workbench.action.toggleAuxiliaryBar",
+            "视图: 切换辅助侧栏",
+            _ => owner.ToggleSecondarySideBarOnUi(),
+            keybinding: "ctrl+alt+b",
+            keyWhen: noOverlay);
+
+        RegisterUi(
+            "workbench.action.terminal.split",
+            "终端: 拆分终端",
+            _ => owner.TriggerSplitActiveTerminalFromUi(),
+            keybinding: "ctrl+shift+5",
+            keyWhen: noOverlay);
+
+        RegisterUi(
+            "workbench.action.terminal.rename",
+            "终端: 重命名当前终端",
+            _ =>
+            {
+                if (owner.ActiveTerminalId is { Length: > 0 } termId)
+                    owner.BeginRenameTerminalOnUi(termId);
+            });
+
+        RegisterUi(
+            "workbench.action.terminal.clear",
+            "终端: 清空终端",
+            _ => owner.ClearActiveTerminalOnUi());
+
+        Commands.Register(
+            new CoreCommandDescriptor
+            {
+                Id = "git.stageSelectedRanges",
+                Owner = builtinOwner,
+                Title = "Git: 暂存当前块",
+            },
+            async ctx =>
+            {
+                if (!ctx.IsStillValid(out _))
+                    return null;
+                return await owner.StageActiveGitDiffHunkAsync(hunkIndex: null, ctx.CancellationToken).ConfigureAwait(false);
+            });
+
+        Commands.Register(
+            new CoreCommandDescriptor
+            {
+                Id = "git.unstageSelectedRanges",
+                Owner = builtinOwner,
+                Title = "Git: 取消暂存当前块",
+            },
+            async ctx =>
+            {
+                if (!ctx.IsStillValid(out _))
+                    return null;
+                return await owner.UnstageActiveGitDiffHunkAsync(hunkIndex: null, ctx.CancellationToken).ConfigureAwait(false);
+            });
+
+        Commands.Register(
+            new CoreCommandDescriptor
+            {
+                Id = "git.revertSelectedRanges",
+                Owner = builtinOwner,
+                Title = "Git: 还原当前块",
+            },
+            async ctx =>
+            {
+                if (!ctx.IsStillValid(out _))
+                    return null;
+                return await owner.RevertActiveGitDiffHunkAsync(hunkIndex: null, ctx.CancellationToken).ConfigureAwait(false);
+            });
+
+        RegisterUi(
+            "workbench.action.addRootFolder",
+            "工作区: 将文件夹添加到工作区...",
+            _ => owner.PickAndAddFolderToWorkspaceOnUi());
+
+        RegisterUi(
+            "workbench.action.removeRootFolder",
+            "工作区: 从工作区移除文件夹",
+            _ => owner.OpenRemoveRootFolderQuickPickOnUi());
+
+        RegisterUi(
+            "workbench.action.saveWorkspaceAs",
+            "文件: 将工作区另存为...",
+            _ => owner.PickAndSaveWorkspaceAsOnUi());
+
+        // Wave 28: Daily-Driver UX (Git Gutter Peek Diff, Gutter Conditional/Logpoint Breakpoint, Explorer Filter, VS Code Importer).
+        RegisterUi(
+            "editor.action.dirtydiff.next",
+            "编辑器: 转到下一处更改 (Peek Diff)",
+            _ => owner.NavigateGitGutterPeekFromCommandOnUi(+1),
+            enablement: editorReadEnablement,
+            keybinding: "alt+f3",
+            keyWhen: $"{noOverlay} && activeEditor && !activeEditorIsDiff");
+
+        RegisterUi(
+            "editor.action.dirtydiff.previous",
+            "编辑器: 转到上一处更改 (Peek Diff)",
+            _ => owner.NavigateGitGutterPeekFromCommandOnUi(-1),
+            enablement: editorReadEnablement,
+            keybinding: "shift+alt+f3",
+            keyWhen: $"{noOverlay} && activeEditor && !activeEditorIsDiff");
+
+        RegisterUi(
+            "editor.debug.action.conditionalBreakpoint",
+            "调试: 添加/编辑条件断点...",
+            _ => owner.OpenGutterBreakpointEditorAtActiveEditorOnUi(GutterBreakpointEditMode.Condition),
+            enablement: editorReadEnablement);
+
+        RegisterUi(
+            "editor.debug.action.addLogPoint",
+            "调试: 添加日志点 (Logpoint)...",
+            _ => owner.OpenGutterBreakpointEditorAtActiveEditorOnUi(GutterBreakpointEditMode.LogMessage),
+            enablement: editorReadEnablement);
+
+        RegisterUi(
+            "explorer.filter",
+            "资源管理器: 筛选文件",
+            _ => owner.OpenExplorerFilterFromCommandOnUi());
+
+        RegisterUi(
+            "workbench.action.importVsCodeConfig",
+            "文件: 从 VS Code 导入设置和快捷键...",
+            _ => owner.OpenVsCodeImportDialogOnUi());
+
+        // Wave 29: Zen Mode, Centered Layout, 9-Theme Live Color Picker, Native Testing Explorer, Text Transforms & Clipboard Diff.
+        RegisterUi(
+            "workbench.action.selectTheme",
+            "首选项: 颜色主题",
+            _ => owner.OpenColorThemePickerOnUi(),
+            keybinding: "primary+k primary+t",
+            keyWhen: noOverlay);
+
+        RegisterUi(
+            "workbench.action.toggleZenMode",
+            "视图: 切换禅模式",
+            _ => owner.ToggleZenModeOnUi(),
+            keybinding: "primary+k z",
+            keyWhen: noOverlay);
+
+        RegisterUi(
+            "workbench.action.toggleCenteredLayout",
+            "视图: 切换居中布局",
+            _ => owner.ToggleCenteredEditorLayoutOnUi());
+
+        RegisterUi(
+            "workbench.files.action.compareWithClipboard",
+            "文件: 将活动文件与剪贴板比较",
+            _ => owner.CompareActiveFileWithClipboardOnUi(),
+            enablement: editorReadEnablement,
+            keybinding: "primary+k c",
+            keyWhen: $"{noOverlay} && activeEditor && !activeEditorIsDiff");
+
+        RegisterUi(
+            "workbench.view.testing",
+            "视图: 显示测试",
+            _ => owner.OpenTestingViewOnUi());
+
+        RegisterUi(
+            "testing.refreshTests",
+            "测试: 刷新测试",
+            _ => owner.TriggerRefreshWorkspaceTestsFromUi());
+
+        RegisterUi(
+            "testing.runAll",
+            "测试: 运行所有测试",
+            _ => owner.TriggerRunAllWorkspaceTestsFromUi());
+
+        RegisterUi(
+            "testing.reRunFailTests",
+            "测试: 重新运行失败的测试",
+            _ => owner.TriggerRunFailedWorkspaceTestsFromUi());
+
+        RegisterUi(
+            "testing.cancelRun",
+            "测试: 取消测试运行",
+            _ => owner.CancelWorkspaceTestRunOnUi());
+
+        RegisterUi(
+            "editor.action.sortLinesDescending",
+            "按降序排列行",
+            ctx => owner.ExecuteTextTransformOnUi(AwA.Code.Core.Editing.TextTransformKind.SortLinesDescending, ctx.Invocation.Target),
+            enablement: editorWriteEnablement,
+            requiresWrite: true);
+
+        RegisterUi(
+            "editor.action.deleteDuplicateLines",
+            "删除重复行",
+            ctx => owner.ExecuteTextTransformOnUi(AwA.Code.Core.Editing.TextTransformKind.DeleteDuplicateLines, ctx.Invocation.Target),
+            enablement: editorWriteEnablement,
+            requiresWrite: true);
+
+        RegisterUi(
+            "editor.action.reverseLines",
+            "反转行顺序",
+            ctx => owner.ExecuteTextTransformOnUi(AwA.Code.Core.Editing.TextTransformKind.ReverseLines, ctx.Invocation.Target),
+            enablement: editorWriteEnablement,
+            requiresWrite: true);
+
+        RegisterUi(
+            "editor.action.joinLines",
+            "合并行",
+            ctx => owner.ExecuteTextTransformOnUi(AwA.Code.Core.Editing.TextTransformKind.JoinLines, ctx.Invocation.Target),
+            enablement: editorWriteEnablement,
+            requiresWrite: true);
+
+        RegisterUi(
+            "editor.action.transformToUppercase",
+            "转换为大写",
+            ctx => owner.ExecuteTextTransformOnUi(AwA.Code.Core.Editing.TextTransformKind.TransformToUppercase, ctx.Invocation.Target),
+            enablement: editorWriteEnablement,
+            requiresWrite: true);
+
+        RegisterUi(
+            "editor.action.transformToLowercase",
+            "转换为小写",
+            ctx => owner.ExecuteTextTransformOnUi(AwA.Code.Core.Editing.TextTransformKind.TransformToLowercase, ctx.Invocation.Target),
+            enablement: editorWriteEnablement,
+            requiresWrite: true);
+
+        RegisterUi(
+            "editor.action.transformToTitleCase",
+            "转换为首字母大写 (Title Case)",
+            ctx => owner.ExecuteTextTransformOnUi(AwA.Code.Core.Editing.TextTransformKind.TransformToTitleCase, ctx.Invocation.Target),
+            enablement: editorWriteEnablement,
+            requiresWrite: true);
+
+        RegisterUi(
+            "editor.action.transformToSnakeCase",
+            "转换为蛇形命名 (snake_case)",
+            ctx => owner.ExecuteTextTransformOnUi(AwA.Code.Core.Editing.TextTransformKind.TransformToSnakeCase, ctx.Invocation.Target),
+            enablement: editorWriteEnablement,
+            requiresWrite: true);
+
+        RegisterUi(
+            "editor.action.transformToCamelCase",
+            "转换为小驼峰命名 (camelCase)",
+            ctx => owner.ExecuteTextTransformOnUi(AwA.Code.Core.Editing.TextTransformKind.TransformToCamelCase, ctx.Invocation.Target),
+            enablement: editorWriteEnablement,
+            requiresWrite: true);
 
         // Built-in editor/context menu items (grouped cleanly alongside any extension-contributed menus).
         Menus.RegisterItem(MenuContribution.ForCommand(

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime;
+using AwA.Code.Core;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.LanguageServices;
 using AwA.Code.Core.Terminal;
@@ -49,6 +50,11 @@ public sealed partial class Workbench
             return;
 
         tabMruOrder[tab.EditorId] = ++tabMruSequence;
+        if (TryGetNonTextTabPayloadOnUi(tab, out var nonText) &&
+            nonText.TryGetValue(out ImagePreviewDescriptor img))
+        {
+            ImagePreviewView.EnsureVisibleBitmapsLoadedOnUi(img.FilePath);
+        }
         if (tabMruOrder.Count > 64)
             PruneClosedTabMruEntriesOnUi();
     }
@@ -236,7 +242,7 @@ public sealed partial class Workbench
         if (!WindowScope.IsActive || IsTeardownStarted)
             return;
 
-        TrimInactiveEditorCachesOnUi();
+        TrimInactiveEditorCachesOnUi(includeWorkspaceCaches: true);
         TrimHostRenderAndTextCachesOnUi(aggressive: aggressiveHost);
 
         if (!compactGc)
@@ -248,8 +254,15 @@ public sealed partial class Workbench
             return;
 
         Volatile.Write(ref lastAutoGcTimestampTicks, nowTicks);
-        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-        GC.Collect(2, GCCollectionMode.Aggressive, blocking: false, compacting: true);
+        try
+        {
+            GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Forced, blocking: false, compacting: true);
+        }
+        catch
+        {
+            // Automatic background GC compaction is strictly best-effort.
+        }
     }
 
     /// <summary>
@@ -283,7 +296,7 @@ public sealed partial class Workbench
 
         if (uiDispatcher.CheckAccess())
         {
-            TrimInactiveEditorCachesOnUi();
+            TrimInactiveEditorCachesOnUi(includeWorkspaceCaches: true);
             TrimHostRenderAndTextCachesOnUi(aggressive: true);
             return;
         }
@@ -292,34 +305,40 @@ public sealed partial class Workbench
         {
             Post(() =>
             {
-                _ = TrimInactiveEditorCachesOnUi();
+                _ = TrimInactiveEditorCachesOnUi(includeWorkspaceCaches: true);
                 TrimHostRenderAndTextCachesOnUi(aggressive: true);
             });
         }
     }
 
     /// <summary>
-    /// Trims transient render caches on all open <see cref="EditorTab"/> views that are currently hidden
-    /// in every editor group, while never touching currently visible tabs in split groups and preserving
-    /// underlying <c>TextModel</c> and <c>ViewState</c> 100%.
+    /// Trims transient render caches on all open <see cref="EditorTab"/> views and hidden
+    /// <see cref="ImagePreviewView"/> bitmaps across every editor group, while never touching currently
+    /// visible tabs in split groups and preserving underlying <c>TextModel</c> and <c>ViewState</c> 100%.
     /// </summary>
-    internal int TrimInactiveEditorCachesOnUi()
+    internal int TrimInactiveEditorCachesOnUi(bool includeWorkspaceCaches = false)
     {
         if (!uiDispatcher.CheckAccess() && IsMounted)
             return 0;
 
         var allTabs = tabs.Peek();
-        if (allTabs.Length == 0)
-            return 0;
-
         var allGroups = groups.Peek();
         var visibleTabs = new HashSet<EditorTab>(allGroups.Length);
+        HashSet<string>? visibleImagePaths = null;
         var activeComparison = comparison.Peek();
         for (int i = 0; i < allGroups.Length; i++)
         {
             var selected = allGroups[i].Selected.Peek();
             if (selected is not null && activeComparison?.Tab != selected)
+            {
                 visibleTabs.Add(selected);
+                if (TryGetNonTextTabPayloadOnUi(selected, out var nonText) &&
+                    nonText.TryGetValue(out ImagePreviewDescriptor img))
+                {
+                    visibleImagePaths ??= [with(capacity: allGroups.Length, comparer: Documents.PathComparer)];
+                    visibleImagePaths.Add(img.FilePath);
+                }
+            }
         }
 
         int trimmed = 0;
@@ -339,6 +358,16 @@ public sealed partial class Workbench
             {
                 // Never allow a transient view cache trim failure to disrupt tab switching.
             }
+        }
+
+        // Trim hidden ImagePreviewView decoded bitmaps while preserving visible image tabs.
+        trimmed += ImagePreviewView.TrimHiddenBitmaps(visibleImagePaths);
+
+        if (includeWorkspaceCaches)
+        {
+            LanguageFeatures.WorkspaceSymbolNavigationAnalyzer.TrimFileCache();
+            InvalidateQuickOpenFileIndexIfClosedOnUi();
+            InvalidateProblemsSnapshotCache();
         }
 
         return trimmed;

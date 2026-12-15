@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Text;
 using AwA.Arc;
@@ -12,6 +13,21 @@ namespace AwA.Code.Desktop;
 
 public sealed partial class Workbench
 {
+    private sealed class PendingDeferredDraftSlot(string documentId)
+    {
+        public string DocumentId { get; } = documentId;
+        public EditorSession? Session;
+        public int DocumentVersion;
+        public DateTimeOffset? FirstDirtyAtUtc;
+        public ITimer? Timer;
+        public bool IsPending;
+    }
+
+    private const int MaxRecoveryDocumentIdCacheEntries = 1024;
+    private static readonly ConcurrentDictionary<string, string> RecoveryDocumentIdCache = new(StringComparer.Ordinal);
+    private static readonly DraftBackupSchedulerOptions ImmediateWriteSchedulerOptions =
+        new(DebounceDelay: TimeSpan.Zero, MaxWaitDelay: TimeSpan.Zero);
+
     private readonly Lock recoverySync = new();
     private readonly List<EditorSession> untitledRecoverySessions = [];
     private readonly HashSet<EditorSession> untitledRecoverySessionSet = new(ReferenceEqualityComparer.Instance);
@@ -19,6 +35,8 @@ public sealed partial class Workbench
     private readonly List<RecoveredDraftItem> recoveredConflictDrafts = [];
     private readonly List<RecoveredDraftItem> recoveredUntitledDrafts = [];
     private readonly Dictionary<string, long> recoveryRevisionFloors = new(StringComparer.Ordinal);
+    private readonly Dictionary<long, string> recoveryDocIdBySessionId = new();
+    private readonly Dictionary<string, PendingDeferredDraftSlot> pendingDeferredDrafts = new(StringComparer.Ordinal);
 
     private WorkspaceRecoveryStore? recoveryStore;
     private DraftBackupScheduler? recoveryScheduler;
@@ -26,9 +44,19 @@ public sealed partial class Workbench
     private string recoveryWorkspaceRoot = string.Empty;
     private string recoveryWorkspaceId = string.Empty;
     private WorkspaceRecoveryReport? lastRecoveryReport;
+    private long draftBackupMaterializeCount;
     private int recoveryInitialized;
     private int recoveryDetached;
     private int restoringWorkspaceState;
+
+    internal long DraftBackupMaterializeCountForTesting => Interlocked.Read(ref draftBackupMaterializeCount);
+
+    internal bool HasPendingDeferredDraftForTesting(Uri canonicalUri)
+    {
+        var docId = BuildRecoveryDocumentId(canonicalUri);
+        lock (recoverySync)
+            return pendingDeferredDrafts.TryGetValue(docId, out var slot) && slot.IsPending;
+    }
 
     public WorkspaceRecoveryReport? LastRecoveryReport
     {
@@ -83,9 +111,11 @@ public sealed partial class Workbench
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
         DraftBackupScheduler? oldScheduler;
+        List<ITimer>? timersToDispose;
         lock (recoverySync)
         {
             recoveryTimeProvider = timeProvider;
+            timersToDispose = ClearPendingDeferredDraftsLocked();
             oldScheduler = recoveryScheduler;
             recoveryScheduler = null;
             if (recoveryStore is not null)
@@ -97,10 +127,12 @@ public sealed partial class Workbench
                         recoveryStore,
                         recoveryWorkspaceId,
                         recoveryWorkspaceRoot,
-                        recoveryTimeProvider);
+                        recoveryTimeProvider,
+                        ImmediateWriteSchedulerOptions);
                 }
             }
         }
+        DisposeDeferredTimers(timersToDispose);
         oldScheduler?.Dispose();
     }
 
@@ -124,7 +156,8 @@ public sealed partial class Workbench
                 recoveryStore,
                 recoveryWorkspaceId,
                 recoveryWorkspaceRoot,
-                recoveryTimeProvider);
+                recoveryTimeProvider,
+                ImmediateWriteSchedulerOptions);
         }
 
         var registry = EnsureDocumentSessionsInitialized();
@@ -146,8 +179,11 @@ public sealed partial class Workbench
 
         DraftBackupScheduler? schedulerToDispose;
         EditorSession[] untitledToDispose;
+        List<ITimer>? timersToDispose;
         lock (recoverySync)
         {
+            timersToDispose = ClearPendingDeferredDraftsLocked();
+            recoveryDocIdBySessionId.Clear();
             schedulerToDispose = recoveryScheduler;
             recoveryScheduler = null;
             untitledToDispose = [.. untitledRecoverySessions];
@@ -155,6 +191,7 @@ public sealed partial class Workbench
             untitledRecoverySessionSet.Clear();
         }
 
+        DisposeDeferredTimers(timersToDispose);
         schedulerToDispose?.Dispose();
 
         foreach (var session in untitledToDispose)
@@ -174,6 +211,7 @@ public sealed partial class Workbench
         var nextWorkspaceId = ComputeRecoveryWorkspaceId(normalizedRoot);
 
         DraftBackupScheduler? oldScheduler = null;
+        List<ITimer>? timersToDispose = null;
         lock (recoverySync)
         {
             if (string.Equals(recoveryWorkspaceId, nextWorkspaceId, StringComparison.Ordinal))
@@ -185,15 +223,19 @@ public sealed partial class Workbench
             recoveryWorkspaceRoot = normalizedRoot;
             recoveryWorkspaceId = nextWorkspaceId;
             recoveryRevisionFloors.Clear();
+            recoveryDocIdBySessionId.Clear();
+            timersToDispose = ClearPendingDeferredDraftsLocked();
             oldScheduler = recoveryScheduler;
             recoveryStore ??= new WorkspaceRecoveryStore(ProfileDirectory, recoveryTimeProvider);
             recoveryScheduler = new DraftBackupScheduler(
                 recoveryStore,
                 recoveryWorkspaceId,
                 recoveryWorkspaceRoot,
-                recoveryTimeProvider);
+                recoveryTimeProvider,
+                ImmediateWriteSchedulerOptions);
         }
 
+        DisposeDeferredTimers(timersToDispose);
         oldScheduler?.Dispose();
     }
 
@@ -206,14 +248,170 @@ public sealed partial class Workbench
             return;
 
         EnsureLayoutTreeAndRecoveryInitialized();
-        DraftBackupScheduler? scheduler;
-        lock (recoverySync)
-            scheduler = recoveryScheduler;
+        DraftBackupScheduler? immediateScheduler = null;
+        int currentVersion = session.Document.Version;
 
-        if (scheduler is null)
+        lock (recoverySync)
+        {
+            if (Volatile.Read(ref recoveryDetached) != 0 || recoveryScheduler is null)
+                return;
+
+            var docId = GetOrCacheRecoveryDocumentIdLocked(session);
+            if (!pendingDeferredDrafts.TryGetValue(docId, out var slot))
+            {
+                slot = new PendingDeferredDraftSlot(docId);
+                slot.Timer = recoveryTimeProvider.CreateTimer(
+                    OnDeferredDraftDebounceTimerFired,
+                    slot,
+                    Timeout.InfiniteTimeSpan,
+                    Timeout.InfiniteTimeSpan);
+                pendingDeferredDrafts[docId] = slot;
+            }
+
+            var now = recoveryTimeProvider.GetUtcNow();
+            slot.Session = session;
+            slot.DocumentVersion = currentVersion;
+            slot.IsPending = true;
+            slot.FirstDirtyAtUtc ??= now;
+
+            var debounceDue = now + DraftBackupSchedulerOptions.DefaultDebounceDelay;
+            var maxWaitDue = slot.FirstDirtyAtUtc.Value + DraftBackupSchedulerOptions.DefaultMaxWaitDelay;
+            var targetDue = debounceDue <= maxWaitDue ? debounceDue : maxWaitDue;
+            var remaining = targetDue - now;
+
+            if (remaining <= TimeSpan.Zero)
+            {
+                slot.IsPending = false;
+                slot.Session = null;
+                slot.FirstDirtyAtUtc = null;
+                slot.Timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                immediateScheduler = recoveryScheduler;
+            }
+            else
+            {
+                slot.Timer?.Change(remaining, Timeout.InfiniteTimeSpan);
+                return;
+            }
+        }
+
+        if (immediateScheduler is not null && !session.IsDisposed && session.Document.Dirty)
+        {
+            var input = BuildDraftBackupInput(session);
+            lock (recoverySync)
+            {
+                if (Volatile.Read(ref recoveryDetached) != 0 || !ReferenceEquals(recoveryScheduler, immediateScheduler))
+                    return;
+            }
+            immediateScheduler.ScheduleDirty(input);
+        }
+    }
+
+    private void OnDeferredDraftDebounceTimerFired(object? state)
+    {
+        if (state is not PendingDeferredDraftSlot slot)
             return;
 
-        scheduler.ScheduleDirty(BuildDraftBackupInput(session));
+        EditorSession? session;
+        DraftBackupScheduler? scheduler;
+        lock (recoverySync)
+        {
+            if (Volatile.Read(ref recoveryDetached) != 0 ||
+                Volatile.Read(ref restoringWorkspaceState) != 0 ||
+                !slot.IsPending ||
+                slot.Session is null ||
+                recoveryScheduler is null)
+            {
+                return;
+            }
+
+            session = slot.Session;
+            scheduler = recoveryScheduler;
+            slot.IsPending = false;
+            slot.Session = null;
+            slot.FirstDirtyAtUtc = null;
+        }
+
+        if (session.IsDisposed || !session.Document.Dirty)
+            return;
+
+        DraftBackupInput input;
+        try
+        {
+            input = BuildDraftBackupInput(session);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        lock (recoverySync)
+        {
+            if (Volatile.Read(ref recoveryDetached) != 0 || !ReferenceEquals(recoveryScheduler, scheduler))
+                return;
+        }
+
+        try
+        {
+            scheduler.ScheduleDirty(input);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Scheduler disposed concurrently during teardown/workspace switch.
+        }
+    }
+
+    private void CancelPendingDeferredDraftLocked(string docId)
+    {
+        if (pendingDeferredDrafts.TryGetValue(docId, out var slot))
+        {
+            slot.IsPending = false;
+            slot.Session = null;
+            slot.FirstDirtyAtUtc = null;
+            slot.Timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private List<ITimer>? ClearPendingDeferredDraftsLocked()
+    {
+        if (pendingDeferredDrafts.Count == 0)
+            return null;
+
+        List<ITimer> timers = [with(capacity: pendingDeferredDrafts.Count)];
+        foreach (var slot in pendingDeferredDrafts.Values)
+        {
+            slot.IsPending = false;
+            slot.Session = null;
+            slot.FirstDirtyAtUtc = null;
+            if (slot.Timer is not null)
+                timers.Add(slot.Timer);
+            slot.Timer = null;
+        }
+        pendingDeferredDrafts.Clear();
+        return timers;
+    }
+
+    private static void DisposeDeferredTimers(List<ITimer>? timers)
+    {
+        if (timers is null)
+            return;
+
+        for (int i = 0; i < timers.Count; i++)
+        {
+            try { timers[i].Dispose(); }
+            catch { }
+        }
+    }
+
+    private string GetOrCacheRecoveryDocumentIdLocked(EditorSession session)
+    {
+        if (recoveryDocIdBySessionId.TryGetValue(session.SessionId, out var cached))
+            return cached;
+
+        var computed = BuildRecoveryDocumentId(session.CanonicalUri);
+        if (recoveryDocIdBySessionId.Count >= MaxRecoveryDocumentIdCacheEntries)
+            recoveryDocIdBySessionId.Clear();
+        recoveryDocIdBySessionId[session.SessionId] = computed;
+        return computed;
     }
 
     internal void NotifyRecoveryDocumentSaved(EditorSession session)
@@ -233,14 +431,18 @@ public sealed partial class Workbench
 
         EnsureLayoutTreeAndRecoveryInitialized();
         DraftBackupScheduler? scheduler;
+        string docId;
+        long monotonicRevision;
         lock (recoverySync)
+        {
             scheduler = recoveryScheduler;
+            if (scheduler is null)
+                return;
+            docId = GetOrCacheRecoveryDocumentIdLocked(session);
+            CancelPendingDeferredDraftLocked(docId);
+            monotonicRevision = ComputeMonotonicRecoveryRevisionLocked(docId, savedDocumentVersion);
+        }
 
-        if (scheduler is null)
-            return;
-
-        var docId = BuildRecoveryDocumentId(session.CanonicalUri);
-        var monotonicRevision = ComputeMonotonicRecoveryRevision(docId, savedDocumentVersion);
         scheduler.NotifySaved(docId, monotonicRevision);
     }
 
@@ -260,13 +462,17 @@ public sealed partial class Workbench
 
         EnsureLayoutTreeAndRecoveryInitialized();
         DraftBackupScheduler? scheduler;
+        string docId;
         lock (recoverySync)
+        {
             scheduler = recoveryScheduler;
+            if (scheduler is null)
+                return;
+            docId = GetOrCacheRecoveryDocumentIdLocked(session);
+            CancelPendingDeferredDraftLocked(docId);
+            recoveryDocIdBySessionId.Remove(session.SessionId);
+        }
 
-        if (scheduler is null)
-            return;
-
-        var docId = BuildRecoveryDocumentId(session.CanonicalUri);
         scheduler.NotifyDiscarded(docId);
     }
 
@@ -298,6 +504,14 @@ public sealed partial class Workbench
         string workspaceRoot;
         lock (recoverySync)
         {
+            foreach (var slot in pendingDeferredDrafts.Values)
+            {
+                slot.IsPending = false;
+                slot.Session = null;
+                slot.FirstDirtyAtUtc = null;
+                slot.Timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            }
+
             if (!string.IsNullOrWhiteSpace(captured.currentRoot))
             {
                 var normalized = NormalizeWorkspaceRootPath(captured.currentRoot);
@@ -451,7 +665,14 @@ public sealed partial class Workbench
     {
         ArgumentNullException.ThrowIfNull(canonicalUri);
         var key = WorkspaceEditTransactionCoordinator.CanonicalUriKey(canonicalUri);
-        return $"doc-{RecoveryHashing.ComputeUtf8Sha256Hex(key)[..16]}";
+        if (RecoveryDocumentIdCache.TryGetValue(key, out var cached))
+            return cached;
+
+        var computed = $"doc-{RecoveryHashing.ComputeUtf8Sha256Hex(key)[..16]}";
+        if (RecoveryDocumentIdCache.Count >= MaxRecoveryDocumentIdCacheEntries)
+            RecoveryDocumentIdCache.Clear();
+        RecoveryDocumentIdCache[key] = computed;
+        return computed;
     }
 
     internal bool IsUntitledRecoverySession(EditorSession session)
@@ -756,15 +977,24 @@ public sealed partial class Workbench
 
     private DraftBackupInput BuildDraftBackupInput(EditorSession session)
     {
+        Interlocked.Increment(ref draftBackupMaterializeCount);
         var doc = session.Document;
+        var snap = doc.CaptureSnapshot();
         var saved = doc.Saved;
         bool isUntitled = IsUntitledRecoverySession(session);
-        var docId = BuildRecoveryDocumentId(session.CanonicalUri);
+        string docId;
+        long monotonicRevision;
+        lock (recoverySync)
+        {
+            docId = GetOrCacheRecoveryDocumentIdLocked(session);
+            monotonicRevision = ComputeMonotonicRecoveryRevisionLocked(docId, snap.Version);
+        }
+
         return new DraftBackupInput(
             DocumentId: docId,
             ResourcePath: doc.Path,
-            Revision: ComputeMonotonicRecoveryRevision(docId, doc.Version),
-            Text: doc.Text,
+            Revision: monotonicRevision,
+            Text: snap.Text,
             EncodingName: saved.EncodingLabel,
             HasBom: !saved.Encoding.Preamble.IsEmpty,
             Eol: saved.Eol == "\r\n" ? "CRLF" : "LF",
@@ -772,13 +1002,10 @@ public sealed partial class Workbench
             BaseDiskMissing: isUntitled);
     }
 
-    private long ComputeMonotonicRecoveryRevision(string documentId, long documentVersion)
+    private long ComputeMonotonicRecoveryRevisionLocked(string documentId, long documentVersion)
     {
-        lock (recoverySync)
-        {
-            long floor = recoveryRevisionFloors.TryGetValue(documentId, out var existing) ? existing : 0;
-            return floor + Math.Max(1, documentVersion);
-        }
+        long floor = recoveryRevisionFloors.TryGetValue(documentId, out var existing) ? existing : 0;
+        return floor + Math.Max(1, documentVersion);
     }
 
     private async ValueTask<DiskFileSnapshot> ReadDiskSnapshotForRecoveryAsync(

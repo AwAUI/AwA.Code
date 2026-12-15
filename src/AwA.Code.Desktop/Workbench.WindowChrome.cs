@@ -54,6 +54,9 @@ public sealed partial class Workbench
     private long lastTitleBarPointerDownTick;
     private Point lastTitleBarPointerDownPos;
     private string? lastScheduledHostWindowTitle;
+    private string? lastAppliedHostClearColor;
+    private Element? lastAppliedHostClearRoot;
+    private Color? lastAppliedHostClearRgb;
 
     private Window? ActiveHostWindow => window ?? HostWindow;
 
@@ -74,6 +77,17 @@ public sealed partial class Workbench
                        w.Capabilities.HasFlag(WindowCapabilities.TransparentBackground);
             }
             return !OperatingSystem.IsWindows();
+        }
+    }
+
+    private bool IsNativeWindowsRoundedFrameActiveOnUi
+    {
+        get
+        {
+            if (!IsCustomWindowChromeEnabled) return false;
+            if (windowMaximized.Value || windowFullScreen.Value) return false;
+            if (IsRoundedFrameActiveOnUi) return false;
+            return OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
         }
     }
 
@@ -138,21 +152,33 @@ public sealed partial class Workbench
                 : w.Options.TransparentBackground &&
                   w.Capabilities.HasFlag(WindowCapabilities.TransparentBackground));
 
+        string cssColor;
+        Color clearColor;
         if (roundedTransparent)
         {
-            rootEl?.SetStyleOverride("background-color", "transparent");
-            if (w?.Host is { } host)
-                host.ClearColor = Color.Transparent;
+            cssColor = "transparent";
+            clearColor = Color.Transparent;
         }
         else
         {
-            rootEl?.SetStyleOverride("background-color", IsLightColorThemeOnUi ? "#f8f8f8" : "#181818");
-            if (w?.Host is { } host)
-            {
-                host.ClearColor = IsLightColorThemeOnUi
-                    ? new Color(248, 248, 248, 255)
-                    : new Color(24, 24, 24, 255);
-            }
+            var themeDesc = BuiltInColorThemeCatalog.ResolveDescriptor(ResolvedActiveColorThemeIdOnUi);
+            cssColor = themeDesc.Chrome;
+            clearColor = new Color(themeDesc.HostClearRgb.R, themeDesc.HostClearRgb.G, themeDesc.HostClearRgb.B, 255);
+        }
+
+        if (rootEl is not null &&
+            (!ReferenceEquals(lastAppliedHostClearRoot, rootEl) ||
+             !string.Equals(lastAppliedHostClearColor, cssColor, StringComparison.Ordinal)))
+        {
+            rootEl.SetStyleOverride("background-color", cssColor);
+            lastAppliedHostClearRoot = rootEl;
+            lastAppliedHostClearColor = cssColor;
+        }
+
+        if (w?.Host is { } host && lastAppliedHostClearRgb != clearColor)
+        {
+            host.ClearColor = clearColor;
+            lastAppliedHostClearRgb = clearColor;
         }
     }
 
@@ -375,17 +401,30 @@ public sealed partial class Workbench
         return grip;
     }
 
-    private string BuildWindowFrameRootClassesOnUi()
+    private string BuildWindowFrameRootClassesOnUi() =>
+        ResolveWindowFrameClasses(
+            customChrome: IsCustomWindowChromeEnabled,
+            transparentRounded: IsRoundedFrameActiveOnUi,
+            nativeWindowsRounded: IsNativeWindowsRoundedFrameActiveOnUi,
+            maximized: windowMaximized.Value || windowFullScreen.Value,
+            inactive: !windowActive.Value);
+
+    internal static string ResolveWindowFrameClasses(
+        bool customChrome,
+        bool transparentRounded,
+        bool nativeWindowsRounded,
+        bool maximized,
+        bool inactive)
     {
-        if (!IsCustomWindowChromeEnabled)
+        if (!customChrome)
             return string.Empty;
 
-        bool maximized = windowMaximized.Value || windowFullScreen.Value;
-        bool rounded = IsRoundedFrameActiveOnUi;
-        bool inactive = !windowActive.Value;
-
         var parts = new List<string>(4) { "wb-frame-custom" };
-        if (rounded) parts.Add("wb-frame-rounded");
+        if (!maximized)
+        {
+            if (transparentRounded) parts.Add("wb-frame-rounded");
+            else if (nativeWindowsRounded) parts.Add("wb-frame-rounded-win");
+        }
         if (maximized) parts.Add("wb-frame-maximized");
         if (inactive) parts.Add("wb-frame-inactive");
         return string.Join(' ', parts);

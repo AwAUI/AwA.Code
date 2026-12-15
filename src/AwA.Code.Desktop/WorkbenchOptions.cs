@@ -8,6 +8,11 @@ namespace AwA.Code.Desktop;
 public sealed record WorkbenchOptions
 {
     public string? InitialPath { get; init; }
+    /// <summary>
+    /// When <see langword="true"/>, opens a clean empty window without auto-loading <see cref="Environment.CurrentDirectory"/>
+    /// (used by <c>File &gt; New Window</c> / <c>Ctrl+Shift+N</c> when no target path is specified).
+    /// </summary>
+    public bool StartEmptyWindow { get; init; }
     public string? ProfileDirectory { get; init; }
     public string? ExtensionHostDirectory { get; init; }
     public bool DisableExtensionHost { get; init; }

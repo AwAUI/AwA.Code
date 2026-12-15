@@ -119,6 +119,7 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
     public bool IsFocused => isFocused;
     public readonly State<bool> Focused = new(false);
     public readonly State<string> Cursor = new("行 1，列 1");
+    public readonly State<int> CursorLine = new(1);
     public readonly State<EditorResolvedSettings> Settings = new(EditorResolvedSettings.Default);
     public string Language => Session.Buffer.LanguageId;
     public bool IsReadOnly => !Session.IsDisposed && (Session.Buffer.IsReadOnly || View?.IsReadOnly == true);
@@ -181,6 +182,8 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
                 selections = captured;
                 var primary = captured[0];
                 Cursor.Value = $"行 {primary.PositionLineNumber}，列 {primary.PositionColumn}";
+                if (CursorLine.Peek() != primary.PositionLineNumber)
+                    CursorLine.Value = primary.PositionLineNumber;
             }
         }
 
@@ -257,6 +260,8 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
         selections = clamped;
         var primary = clamped[0];
         Cursor.Value = $"行 {primary.PositionLineNumber}，列 {primary.PositionColumn}";
+        if (CursorLine.Peek() != primary.PositionLineNumber)
+            CursorLine.Value = primary.PositionLineNumber;
 
         if (View is { } editor)
         {
@@ -355,6 +360,8 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
         selections = list;
         var primary = list[0];
         Cursor.Value = $"行 {primary.PositionLineNumber}，列 {primary.PositionColumn}";
+        if (CursorLine.Peek() != primary.PositionLineNumber)
+            CursorLine.Value = primary.PositionLineNumber;
     }
 
     internal void AttachView(CodeEditor editor)
@@ -486,6 +493,20 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
     {
         if (tab.Session.IsDisposed)
             return;
+
+        if (((e.Button == PointerButtons.Left && (e.Modifiers & KeyModifiers.Shift) != 0) ||
+             e.Button == PointerButtons.Right) &&
+            e.LineNumber >= 1 &&
+            !string.IsNullOrWhiteSpace(tab.Document.Path))
+        {
+            var initialMode = (e.Modifiers & KeyModifiers.Alt) != 0
+                ? GutterBreakpointEditMode.LogMessage
+                : GutterBreakpointEditMode.Condition;
+            ResolveOwnerWorkbench()?.OpenGutterBreakpointEditorOnUi(tab.Document.Path, e.LineNumber, initialMode, tab);
+            e.Handled = true;
+            return;
+        }
+
         ResolveOwnerWorkbench()?.HandleEditorGutterClickOnUi(tab, e);
     }
 
@@ -523,8 +544,13 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         var current = element;
         while (current is not null)
         {
-            if (string.Equals(current.GetAttribute("data-slot"), "vscode-peek-view", StringComparison.Ordinal))
+            var slot = current.GetAttribute("data-slot");
+            if (string.Equals(slot, "vscode-peek-view", StringComparison.Ordinal) ||
+                string.Equals(slot, "git-gutter-peek", StringComparison.Ordinal) ||
+                string.Equals(slot, "gutter-breakpoint-editor", StringComparison.Ordinal))
+            {
                 return true;
+            }
             current = current.Parent;
         }
         return false;
@@ -556,14 +582,17 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
             _ = ownerWorkbench.GitProConflictsRevisionState.Value;
         }
         bool useDarkModernPalette = !(ownerWorkbench?.IsLightColorThemeOnUi ?? false);
+        bool isLargeReadOnly = !tab.Session.IsDisposed && tab.Document.IsLargeFileReadOnly;
         bool isMetadataReadOnly = !tab.Session.IsDisposed &&
-            (tab.Session.Buffer.IsReadOnly || (ownerWorkbench?.IsMetadataFile(tab.Document.Path) ?? false));
+            (isLargeReadOnly || tab.Session.Buffer.IsReadOnly || (ownerWorkbench?.IsMetadataFile(tab.Document.Path) ?? false));
+        var externalConflict = ownerWorkbench?.GetExternalFileConflictForTabOnUi(tab);
+        var largeFileNotice = isLargeReadOnly ? ownerWorkbench?.GetLargeFileNoticeForTabOnUi(tab) : null;
         UseEffect(() =>
         {
             ownerWorkbench?.AttachEditorPaneLanguageFeaturesOnUi(tab, this);
             return null;
         }, editorSettings.ConfigurationGeneration);
-        var effectiveMinimap = editorSettings.MinimapOverride ?? minimap.Value;
+        var effectiveMinimap = !isLargeReadOnly && (editorSettings.MinimapOverride ?? minimap.Value);
         var effectiveWrap = editorSettings.WordWrapOverride ?? wrap.Value;
         var effectiveFontFamily = editorSettings.FontFamily ?? CodeFontPreferences.DefaultFontFamilies;
         var zoomScale = ownerWorkbench?.EffectiveZoomScaleOnUi ?? 1.0;
@@ -580,11 +609,19 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
                 effectiveTabSize = detectedTabSize;
         }
         var suppressSuggest = SuppressSuggest is { } explicitSuppress
-            ? () => explicitSuppress() || (ownerWorkbench?.IsPeekViewOpenOnUi ?? false)
+            ? () => explicitSuppress() ||
+                    (ownerWorkbench?.IsPeekViewOpenOnUi ?? false) ||
+                    (ownerWorkbench?.IsGitGutterPeekOpen ?? false) ||
+                    (ownerWorkbench?.IsGutterBreakpointEditorOpen ?? false)
             : (ownerWorkbench is not null
-                ? () => ownerWorkbench.ShouldSuppressSuggestOnUi() || ownerWorkbench.IsPeekViewOpenOnUi
+                ? () => ownerWorkbench.ShouldSuppressSuggestOnUi() ||
+                        ownerWorkbench.IsPeekViewOpenOnUi ||
+                        ownerWorkbench.IsGitGutterPeekOpen ||
+                        ownerWorkbench.IsGutterBreakpointEditorOpen
                 : (Func<bool>?)null);
         var activePeek = ownerWorkbench?.ActivePeekViewState.Value;
+        var activeGitGutterPeek = ownerWorkbench?.ActiveGitGutterPeekState.Value;
+        var activeGutterBpEditor = ownerWorkbench?.ActiveGutterBreakpointEditorState.Value;
         var selectedInGroup = tab.Group.Selected.Value;
         if (activePeek is not null &&
             ReferenceEquals(activePeek.SourceTab, tab) &&
@@ -622,6 +659,12 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
             new EditorViewStateUnmountGuard(this),
         };
 
+        if (ownerWorkbench is not null && externalConflict is not null)
+            paneChildren.Add(BuildExternalConflictBar(ownerWorkbench, tab));
+
+        if (!string.IsNullOrEmpty(largeFileNotice))
+            paneChildren.Add(BuildLargeFileReadOnlyBar(largeFileNotice));
+
         if (ownerWorkbench is not null && mergeConflicts.Count > 0 && !isMetadataReadOnly)
             paneChildren.Add(BuildMergeConflictBar(ownerWorkbench, tab, mergeConflicts));
 
@@ -645,18 +688,18 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
                 LineNumbersMode = editorSettings.LineNumbersMode,
                 ShowIndentGuides = editorSettings.ShowIndentGuides,
                 SmoothScrolling = editorSettings.SmoothScrolling,
-                StickyScroll = editorSettings.StickyScroll,
+                StickyScroll = !isLargeReadOnly && editorSettings.StickyScroll,
                 StickyScrollMaxLineCount = editorSettings.StickyScrollMaxLineCount,
-                ShowCodeLens = editorSettings.ShowCodeLens,
+                ShowCodeLens = !isLargeReadOnly && editorSettings.ShowCodeLens,
                 CursorStyle = editorSettings.CursorStyle,
                 CursorBlinking = editorSettings.CursorBlinking,
                 CursorSmoothCaretAnimation = editorSettings.CursorSmoothCaretAnimation,
                 RenderWhitespace = editorSettings.RenderWhitespace,
-                BracketPairColorizationEnabled = editorSettings.BracketPairColorizationEnabled,
-                HoverEnabled = editorSettings.HoverEnabled,
+                BracketPairColorizationEnabled = !isLargeReadOnly && editorSettings.BracketPairColorizationEnabled,
+                HoverEnabled = !isLargeReadOnly && editorSettings.HoverEnabled,
                 HoverDelayMs = editorSettings.HoverDelayMs,
-                QuickSuggestions = editorSettings.QuickSuggestions,
-                SuggestOnTriggerCharacters = editorSettings.SuggestOnTriggerCharacters,
+                QuickSuggestions = !isLargeReadOnly && editorSettings.QuickSuggestions,
+                SuggestOnTriggerCharacters = !isLargeReadOnly && editorSettings.SuggestOnTriggerCharacters,
                 AcceptSuggestionOnEnter = editorSettings.AcceptSuggestionOnEnter,
                 FindSeedSearchStringFromSelection = editorSettings.FindSeedSearchStringFromSelection,
                 FindAutoFindInSelection = editorSettings.FindAutoFindInSelection,
@@ -740,6 +783,8 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
                 OnCursorPositionChanged = e =>
                 {
                     tab.Cursor.Value = $"行 {e.Position.LineNumber}，列 {e.Position.Column}";
+                    if (tab.CursorLine.Peek() != e.Position.LineNumber)
+                        tab.CursorLine.Value = e.Position.LineNumber;
                     ResolveOwnerWorkbench()?.OnEditorCursorLineChangedForGitBlameOnUi(tab, e.Position.LineNumber);
                 },
                 OnCursorSelectionChanged = tab.HandleSelectionChanged,
@@ -791,6 +836,32 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
             paneChildren.Add(new PeekViewOverlay(ownerWorkbench, activePeek, useDarkModernPalette)
             {
                 Key = $"vscode-peek:{activePeek.SessionId}",
+            });
+        }
+
+        if (ownerWorkbench is not null &&
+            activeGitGutterPeek is not null &&
+            ReferenceEquals(activeGitGutterPeek.SourceTab, tab) &&
+            ReferenceEquals(selectedInGroup, tab) &&
+            !tab.Session.IsDisposed)
+        {
+            paneChildren.Add(new GitGutterPeekView(ownerWorkbench, activeGitGutterPeek)
+            {
+                Key = $"git-gutter-peek:{activeGitGutterPeek.SessionId}",
+            });
+        }
+
+        if (ownerWorkbench is not null &&
+            activeGutterBpEditor is not null &&
+            ReferenceEquals(selectedInGroup, tab) &&
+            !tab.Session.IsDisposed &&
+            (ReferenceEquals(activeGutterBpEditor.SourceTab, tab) ||
+             (activeGutterBpEditor.SourceTab is null &&
+              Documents.PathComparer.Equals(activeGutterBpEditor.FilePath, tab.Document.Path))))
+        {
+            paneChildren.Add(new GutterBreakpointPopover(ownerWorkbench, tab, activeGutterBpEditor)
+            {
+                Key = $"gutter-bp:{activeGutterBpEditor.SessionId}",
             });
         }
 
@@ -863,6 +934,58 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         return bar;
     }
 
+    private static Node BuildExternalConflictBar(Workbench owner, EditorTab tab)
+    {
+        var reloadBtn = CreateConflictActionButton(
+            "从磁盘重新加载",
+            "external-conflict-reload",
+            () => owner.ReloadExternalConflictOnUi(tab));
+        var compareBtn = CreateConflictActionButton(
+            "对比差异",
+            "external-conflict-compare",
+            () => owner.CompareExternalConflictOnUi(tab));
+        var keepBtn = CreateConflictActionButton(
+            "保留本地",
+            "external-conflict-dismiss",
+            () => owner.DismissExternalConflictOnUi(tab));
+
+        var bar = new Div
+        {
+            Key = "external-conflict-bar",
+            Class = "wb-conflict-banner",
+            Children =
+            [
+                Workbench.Glyph(ArcIcons.TriangleAlert, 13),
+                new Text("磁盘上的文件已被外部修改，当前标签页包含未保存的更改")
+                {
+                    Class = "wb-truncate wb-conflict-banner-text",
+                },
+                new Div { Class = "wb-fill" },
+                reloadBtn,
+                compareBtn,
+                keepBtn,
+            ],
+        };
+        bar.Attributes["data-slot"] = "external-conflict-banner";
+        return bar;
+    }
+
+    private static Node BuildLargeFileReadOnlyBar(string notice)
+    {
+        var bar = new Div
+        {
+            Key = "large-file-readonly-bar",
+            Class = "wb-large-file-banner",
+            Children =
+            [
+                Workbench.Glyph(ArcIcons.Info, 13),
+                new Text(notice) { Class = "wb-truncate" },
+            ],
+        };
+        bar.Attributes["data-slot"] = "large-file-readonly-banner";
+        return bar;
+    }
+
     private static AwAUI.UI.Button CreateConflictActionButton(string label, string slot, Action onClick)
     {
         var btn = Workbench.ActionButton(label, "wb-ext-btn", onClick, new Text(label));
@@ -876,6 +999,8 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         tab.FocusChanged -= HandleFocusChanged;
         var wb = ResolveOwnerWorkbench();
         wb?.OnEditorPaneUnmountedForPeekViewOnUi(tab);
+        wb?.OnEditorPaneUnmountedForGitGutterPeekOnUi(tab);
+        wb?.OnEditorPaneUnmountedForGutterBreakpointEditorOnUi(tab);
         wb?.DetachEditorPaneLanguageFeaturesOnUi(tab, this);
         wb?.OnEditorPaneUnmountForGitProOnUi(tab, this);
         if (mountedEditor is not null)

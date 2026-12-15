@@ -1,4 +1,4 @@
-using System.Text;
+using System.Buffers;
 using AwA.Code.Core;
 using AwA.Code.Core.Extensions;
 using AwA.Code.Core.Foundation;
@@ -8,18 +8,236 @@ namespace AwA.Code.Desktop;
 
 /// <summary>
 /// Immutable reactive snapshot of a VS Code extension output channel for UI binding.
+/// Stores bounded <see cref="Lines"/> directly and materializes <see cref="Content"/> lazily on demand.
 /// </summary>
-public sealed record ExtensionOutputChannelSnapshot(
-    string ChannelId,
-    string Label,
-    string Content,
-    long Version,
-    DateTimeOffset UpdatedAtUtc)
+public sealed record ExtensionOutputChannelSnapshot
 {
-    public IReadOnlyList<string> GetLines() =>
-        string.IsNullOrEmpty(Content)
+    private string? cachedContent;
+
+    public string ChannelId { get; init; }
+    public string Label { get; init; }
+    public IReadOnlyList<string> Lines { get; init; }
+    public long Version { get; init; }
+    public DateTimeOffset UpdatedAtUtc { get; init; }
+
+    public ExtensionOutputChannelSnapshot(
+        string ChannelId,
+        string Label,
+        string Content,
+        long Version,
+        DateTimeOffset UpdatedAtUtc)
+    {
+        this.ChannelId = ChannelId;
+        this.Label = Label;
+        this.Version = Version;
+        this.UpdatedAtUtc = UpdatedAtUtc;
+        cachedContent = Content ?? string.Empty;
+        Lines = string.IsNullOrEmpty(cachedContent)
             ? []
-            : Content.Replace("\r\n", "\n").Split('\n');
+            : cachedContent.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+    }
+
+    internal ExtensionOutputChannelSnapshot(
+        string channelId,
+        string label,
+        IReadOnlyList<string> lines,
+        long version,
+        DateTimeOffset updatedAtUtc)
+    {
+        ChannelId = channelId;
+        Label = label;
+        Lines = lines ?? [];
+        Version = version;
+        UpdatedAtUtc = updatedAtUtc;
+    }
+
+    private ExtensionOutputChannelSnapshot(ExtensionOutputChannelSnapshot original)
+    {
+        ChannelId = original.ChannelId;
+        Label = original.Label;
+        Lines = original.Lines;
+        Version = original.Version;
+        UpdatedAtUtc = original.UpdatedAtUtc;
+        cachedContent = null;
+    }
+
+    /// <summary>Lazily materialized full channel content (computed only when explicitly accessed).</summary>
+    public string Content => cachedContent ??= Lines.Count == 0 ? string.Empty : string.Join('\n', Lines);
+
+    public IReadOnlyList<string> GetLines() => Lines;
+}
+
+/// <summary>
+/// Bounded line ring buffer for VS Code extension output channels.
+/// Caps both line count and total characters, and immediately releases its backing array on <see cref="Clear"/>.
+/// </summary>
+internal sealed class ExtensionOutputLineRingBuffer
+{
+    internal const int DefaultMaxLines = 10_000;
+    internal const int DefaultMaxChars = 1024 * 1024;
+
+    private static readonly SearchValues<char> LineBreakChars = SearchValues.Create(['\r', '\n']);
+
+    private readonly int maxLines;
+    private readonly int maxChars;
+    private string[] buffer = [];
+    private int head;
+    private int count;
+    private int totalChars;
+    private bool pendingCr;
+
+    public ExtensionOutputLineRingBuffer(int maxLines = DefaultMaxLines, int maxChars = DefaultMaxChars)
+    {
+        this.maxLines = Math.Max(1, maxLines);
+        this.maxChars = Math.Max(1, maxChars);
+    }
+
+    public int Count => count;
+    public int Capacity => buffer.Length;
+    public int TotalChars => totalChars;
+
+    public void Append(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return;
+
+        ReadOnlySpan<char> remaining = text.AsSpan();
+        if (pendingCr)
+        {
+            pendingCr = false;
+            if (remaining[0] == '\n')
+            {
+                remaining = remaining[1..];
+                if (remaining.IsEmpty)
+                    return;
+            }
+        }
+
+        while (true)
+        {
+            int breakIdx = remaining.IndexOfAny(LineBreakChars);
+            ReadOnlySpan<char> segment = breakIdx < 0 ? remaining : remaining[..breakIdx];
+
+            if (count == 0)
+            {
+                PushLine(segment.IsEmpty ? string.Empty : segment.ToString());
+            }
+            else if (!segment.IsEmpty)
+            {
+                int tailIdx = (head + count - 1) % buffer.Length;
+                string existing = buffer[tailIdx];
+                buffer[tailIdx] = existing.Length == 0
+                    ? segment.ToString()
+                    : string.Concat(existing, segment);
+                totalChars += segment.Length;
+                EnforceCharBound();
+            }
+
+            if (breakIdx < 0)
+                break;
+
+            int nextStart = breakIdx + 1;
+            if (remaining[breakIdx] == '\r')
+            {
+                if (nextStart < remaining.Length && remaining[nextStart] == '\n')
+                    nextStart++;
+                else if (nextStart == remaining.Length)
+                    pendingCr = true;
+            }
+
+            PushLine(string.Empty);
+            EnforceCharBound();
+
+            remaining = remaining[nextStart..];
+            if (remaining.IsEmpty)
+                break;
+        }
+    }
+
+    public void Clear()
+    {
+        buffer = [];
+        head = 0;
+        count = 0;
+        totalChars = 0;
+        pendingCr = false;
+    }
+
+    public string[] SnapshotLines()
+    {
+        if (count == 0)
+            return [];
+
+        var result = new string[count];
+        int firstPart = Math.Min(count, buffer.Length - head);
+        Array.Copy(buffer, head, result, 0, firstPart);
+        int secondPart = count - firstPart;
+        if (secondPart > 0)
+            Array.Copy(buffer, 0, result, firstPart, secondPart);
+        return result;
+    }
+
+    private void PushLine(string line)
+    {
+        if (count == maxLines)
+            DropOldestLine();
+
+        if (buffer.Length == 0)
+        {
+            buffer = new string[Math.Min(16, maxLines)];
+            head = 0;
+        }
+        else if (count == buffer.Length)
+        {
+            int newCap = Math.Min(maxLines, buffer.Length * 2);
+            var resized = new string[newCap];
+            int firstPart = Math.Min(count, buffer.Length - head);
+            Array.Copy(buffer, head, resized, 0, firstPart);
+            int secondPart = count - firstPart;
+            if (secondPart > 0)
+                Array.Copy(buffer, 0, resized, firstPart, secondPart);
+            buffer = resized;
+            head = 0;
+        }
+
+        int tailIdx = (head + count) % buffer.Length;
+        buffer[tailIdx] = line;
+        if (count > 0)
+            totalChars++;
+        totalChars += line.Length;
+        count++;
+    }
+
+    private void EnforceCharBound()
+    {
+        while (count > 1 && totalChars > maxChars)
+            DropOldestLine();
+
+        if (count == 1 && totalChars > maxChars)
+        {
+            string only = buffer[head];
+            int excess = only.Length - maxChars;
+            if (excess > 0)
+            {
+                buffer[head] = only[excess..];
+                totalChars = buffer[head].Length;
+            }
+        }
+    }
+
+    private void DropOldestLine()
+    {
+        if (count == 0)
+            return;
+
+        string removed = buffer[head];
+        buffer[head] = null!;
+        head = (head + 1) % buffer.Length;
+        count--;
+        totalChars -= removed.Length + (count > 0 ? 1 : 0);
+        if (totalChars < 0)
+            totalChars = 0;
+    }
 }
 
 /// <summary>
@@ -29,18 +247,28 @@ public sealed record ExtensionOutputChannelSnapshot(
 /// </summary>
 internal sealed partial class ExtensionRuntime
 {
-    private const int MaxOutputChannelChars = 2 * 1024 * 1024;
+    internal const int MaxOutputChannelLines = ExtensionOutputLineRingBuffer.DefaultMaxLines;
+    internal const int MaxOutputChannelChars = ExtensionOutputLineRingBuffer.DefaultMaxChars;
 
     private sealed class MutableOutputChannel(string channelId, string label)
     {
+        private ExtensionOutputChannelSnapshot? cachedSnapshot;
+
         public string ChannelId { get; } = channelId;
         public string Label { get; set; } = label;
-        public StringBuilder Buffer { get; } = new();
+        public ExtensionOutputLineRingBuffer Ring { get; } = new(MaxOutputChannelLines, MaxOutputChannelChars);
         public long Version { get; set; } = 1;
         public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 
-        public ExtensionOutputChannelSnapshot ToSnapshot() =>
-            new(ChannelId, Label, Buffer.ToString(), Version, UpdatedAtUtc);
+        public void InvalidateSnapshot() => cachedSnapshot = null;
+
+        public ExtensionOutputChannelSnapshot GetOrBuildSnapshot() =>
+            cachedSnapshot ??= new ExtensionOutputChannelSnapshot(
+                ChannelId,
+                Label,
+                Ring.SnapshotLines(),
+                Version,
+                UpdatedAtUtc);
     }
 
     private readonly Lock uiContribLock = new();
@@ -53,6 +281,7 @@ internal sealed partial class ExtensionRuntime
     private long activeUiGeneration;
     private long treeViewRevisionCounter;
     private int nextTreeViewOrder;
+    private int outputChannelsPublishScheduled;
     private Func<ExtensionMessageRequest, CancellationToken, Task<int?>>? messagePresenter;
 
     /// <summary>
@@ -415,9 +644,10 @@ internal sealed partial class ExtensionRuntime
                     }
 
                     if (!string.IsNullOrEmpty(update.Content))
-                        AppendBounded(channel.Buffer, update.Content);
+                        channel.Ring.Append(update.Content);
                     channel.Version++;
                     channel.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                    channel.InvalidateSnapshot();
                     break;
                 }
                 case "append":
@@ -428,24 +658,27 @@ internal sealed partial class ExtensionRuntime
                         outputChannelsById[update.ChannelId] = channel;
                     }
                     if (!string.IsNullOrEmpty(update.Content))
-                        AppendBounded(channel.Buffer, update.Content);
+                        channel.Ring.Append(update.Content);
                     channel.Version++;
                     channel.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                    channel.InvalidateSnapshot();
                     break;
                 }
                 case "clear":
                 {
                     if (outputChannelsById.TryGetValue(update.ChannelId, out var channel))
                     {
-                        channel.Buffer.Clear();
+                        channel.Ring.Clear();
                         channel.Version++;
                         channel.UpdatedAtUtc = DateTimeOffset.UtcNow;
+                        channel.InvalidateSnapshot();
                     }
                     break;
                 }
                 case "dispose":
                 {
-                    outputChannelsById.Remove(update.ChannelId);
+                    if (outputChannelsById.Remove(update.ChannelId, out var removed))
+                        removed.Ring.Clear();
                     break;
                 }
             }
@@ -471,6 +704,7 @@ internal sealed partial class ExtensionRuntime
 
     private void PublishAllUiSnapshotsOnUi()
     {
+        Interlocked.Exchange(ref outputChannelsPublishScheduled, 0);
         DispatchToUi("exthost.ui.reset", () =>
         {
             var (statusBar, treeViews, treeVersions, treeRevision, progress, outputs) = CaptureAllSnapshots();
@@ -512,10 +746,21 @@ internal sealed partial class ExtensionRuntime
 
     private void PublishOutputChannelsOnUi()
     {
-        DispatchToUi("exthost.ui.output_channels", () =>
+        if (Interlocked.Exchange(ref outputChannelsPublishScheduled, 1) != 0)
+            return;
+
+        if (!owner.UiDispatcher.TryPost(
+            () =>
+            {
+                Interlocked.Exchange(ref outputChannelsPublishScheduled, 0);
+                ExtensionOutputChannels.Value = CaptureOutputChannelsSnapshot();
+            },
+            expectedEpoch: null,
+            category: DiagnosticCategories.ExtensionHost,
+            operationName: "exthost.ui.output_channels"))
         {
-            ExtensionOutputChannels.Value = CaptureOutputChannelsSnapshot();
-        });
+            Interlocked.Exchange(ref outputChannelsPublishScheduled, 0);
+        }
     }
 
     private void DispatchToUi(string operationName, Action action)
@@ -633,14 +878,7 @@ internal sealed partial class ExtensionRuntime
 
         var dict = new Dictionary<string, ExtensionOutputChannelSnapshot>(outputChannelsById.Count, StringComparer.Ordinal);
         foreach (var (id, channel) in outputChannelsById)
-            dict[id] = channel.ToSnapshot();
+            dict[id] = channel.GetOrBuildSnapshot();
         return dict;
-    }
-
-    private static void AppendBounded(StringBuilder buffer, string text)
-    {
-        buffer.Append(text);
-        if (buffer.Length > MaxOutputChannelChars)
-            buffer.Remove(0, buffer.Length - MaxOutputChannelChars);
     }
 }

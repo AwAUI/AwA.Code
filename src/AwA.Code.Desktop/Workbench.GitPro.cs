@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Globalization;
+using System.Text;
 using AwA.Arc;
 using AwA.Arc.Editor;
 using AwA.Code.Core;
@@ -73,12 +75,15 @@ public sealed partial class Workbench
 {
     private const int MaxGitBlameCacheEntries = 16;
     private const int MaxBlameSummaryChars = 36;
+    private const int ConflictScanDebounceMs = 120;
+
+    private static readonly SearchValues<char> ConflictMarkerTriggerChars = SearchValues.Create("<=>");
 
     internal const string ConflictAcceptCurrentCommandId = "awacode.git.conflict.acceptCurrent";
     internal const string ConflictAcceptIncomingCommandId = "awacode.git.conflict.acceptIncoming";
     internal const string ConflictAcceptBothCommandId = "awacode.git.conflict.acceptBoth";
 
-    private readonly record struct GitBlameCacheKey(string RealPathKey, string HeadOid, long LastWriteUtcTicks);
+    private readonly record struct GitBlameCacheKey(string RealPathKey, string HeadOid);
 
     private sealed record GitBlameCacheEntry(GitBlameCacheKey Key, IReadOnlyList<GitBlameLine> Lines);
 
@@ -88,7 +93,10 @@ public sealed partial class Workbench
         private readonly EditorSession session;
         private readonly Action<EditorSession, EditorDocumentContentChangedEvent> contentChangedHandler;
         private readonly IDisposable? registration;
+        private CancellationTokenSource? debounceCts;
+        private long debounceSequence;
         private int cachedVersion = -1;
+        private bool hasActiveConflicts;
         private IReadOnlyList<GitMergeConflictBlock> cachedBlocks = Array.Empty<GitMergeConflictBlock>();
         private bool disposed;
 
@@ -116,31 +124,141 @@ public sealed partial class Workbench
             if (version == cachedVersion)
                 return cachedBlocks;
 
-            var text = session.Buffer.GetText();
-            cachedBlocks = GitMergeConflictParser.ParseConflicts(text);
+            cachedBlocks = ScanConflictsLineByLine(session.Buffer);
+            hasActiveConflicts = cachedBlocks.Count > 0;
             cachedVersion = version;
             return cachedBlocks;
         }
 
         public void InvalidateAndNotify()
         {
+            CancelPendingDebounce();
             cachedVersion = -1;
             Provider.NotifyChanged();
         }
 
-        private void OnSessionContentChanged(EditorSession _, EditorDocumentContentChangedEvent __)
+        private void OnSessionContentChanged(EditorSession _, EditorDocumentContentChangedEvent e)
         {
-            if (disposed)
+            if (disposed || session.IsDisposed || session.Buffer.IsDisposed)
                 return;
 
-            bool hadConflicts = cachedBlocks.Count > 0;
+            // Zero-LOH hot-path fast-skip: when no active conflicts exist, skip scanning unless
+            // the edited text or touched line(s) contain a conflict marker trigger character ('<', '=', '>').
+            if (!hasActiveConflicts && !e.IsFlush && !EditMayIntroduceConflictMarker(session.Buffer, e))
+            {
+                cachedVersion = session.Buffer.Version;
+                return;
+            }
+
+            cachedVersion = -1;
+            ScheduleDebouncedConflictScan();
+        }
+
+        private static bool EditMayIntroduceConflictMarker(EditorDocument buffer, EditorDocumentContentChangedEvent e)
+        {
+            var changes = e.Changes;
+            if (changes is null || changes.Count == 0)
+                return true;
+
+            int lineCount = buffer.LineCount;
+            for (int i = 0; i < changes.Count; i++)
+            {
+                var change = changes[i];
+                var insertedSpan = change.Text.AsSpan();
+                if (insertedSpan.ContainsAny(ConflictMarkerTriggerChars))
+                    return true;
+
+                int startLine = Math.Clamp(change.Range.StartLineNumber, 1, Math.Max(1, lineCount));
+                int extraLines = CountLineBreaks(insertedSpan);
+                int endLine = Math.Clamp(startLine + extraLines, startLine, Math.Max(1, lineCount));
+                for (int line = startLine; line <= endLine; line++)
+                {
+                    if (buffer.GetLineContent(line).AsSpan().ContainsAny(ConflictMarkerTriggerChars))
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static int CountLineBreaks(ReadOnlySpan<char> span)
+        {
+            int count = 0;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (span[i] == '\n')
+                    count++;
+                else if (span[i] == '\r' && (i + 1 >= span.Length || span[i + 1] != '\n'))
+                    count++;
+            }
+            return count;
+        }
+
+        private void ScheduleDebouncedConflictScan()
+        {
+            CancelPendingDebounce();
+
+            if (!owner.UiDispatcher.IsAlive)
+            {
+                RunConflictScanAndNotifyOnUi();
+                return;
+            }
+
+            var cts = new CancellationTokenSource();
+            debounceCts = cts;
+            long seq = Interlocked.Increment(ref debounceSequence);
+            var token = cts.Token;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(ConflictScanDebounceMs, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                if (disposed || token.IsCancellationRequested || Volatile.Read(ref debounceSequence) != seq)
+                    return;
+
+                owner.RunSourceControlUiMutation(() =>
+                {
+                    if (disposed || token.IsCancellationRequested || Volatile.Read(ref debounceSequence) != seq)
+                        return;
+
+                    RunConflictScanAndNotifyOnUi();
+                });
+            }, CancellationToken.None);
+        }
+
+        private void RunConflictScanAndNotifyOnUi()
+        {
+            if (disposed || session.IsDisposed || session.Buffer.IsDisposed)
+                return;
+
+            bool hadConflicts = hasActiveConflicts;
             cachedVersion = -1;
             var currentBlocks = GetConflicts();
-            bool hasConflicts = currentBlocks.Count > 0;
-            if (hadConflicts || hasConflicts)
+            bool nowHasConflicts = currentBlocks.Count > 0;
+            if (hadConflicts || nowHasConflicts)
             {
                 Provider.NotifyChanged();
                 owner.BumpGitProConflictsRevisionOnUi();
+            }
+        }
+
+        private void CancelPendingDebounce()
+        {
+            Interlocked.Increment(ref debounceSequence);
+            var previous = Interlocked.Exchange(ref debounceCts, null);
+            if (previous is not null)
+            {
+                try { previous.Cancel(); }
+                catch { }
+                try { previous.Dispose(); }
+                catch { }
             }
         }
 
@@ -149,6 +267,7 @@ public sealed partial class Workbench
             if (disposed)
                 return;
             disposed = true;
+            CancelPendingDebounce();
             try { session.ContentChanged -= contentChangedHandler; }
             catch { }
             try { registration?.Dispose(); }
@@ -218,6 +337,8 @@ public sealed partial class Workbench
     private readonly List<GitBlameCacheEntry> gitBlameCache = [];
     private readonly Dictionary<string, long> gitGutterSeqByEditorId = new(StringComparer.Ordinal);
     private readonly Dictionary<long, SessionConflictAttachment> conflictAttachments = new();
+    private readonly Dictionary<long, (string RawPath, string NormalizedKey)> gitBlamePathKeyBySessionId = new();
+    private (long SessionId, int LineNumber) lastRenderedBlameTarget = (-1, -1);
     private long gitBlameRequestSequence;
 
     internal State<GitBlameLine?> ActiveGitBlameLineState => activeGitBlameLine;
@@ -265,8 +386,13 @@ public sealed partial class Workbench
             {
                 conflictAttachments.Remove(tab.Session.SessionId);
                 attachment.Dispose();
+                lock (gitProSync)
+                    gitBlamePathKeyBySessionId.Remove(tab.Session.SessionId);
             }
         }
+
+        if (lastRenderedBlameTarget.SessionId == tab.Session.SessionId)
+            lastRenderedBlameTarget = (-1, -1);
 
         lock (gitProSync)
             gitGutterSeqByEditorId.Remove(tab.EditorId);
@@ -279,6 +405,7 @@ public sealed partial class Workbench
 
         if (!CurrentGitEnabled)
         {
+            lastRenderedBlameTarget = (-1, -1);
             if (activeGitBlameLine.Peek() is not null)
                 activeGitBlameLine.Value = null;
             return;
@@ -288,49 +415,33 @@ public sealed partial class Workbench
         if (active is not null && !ReferenceEquals(active, tab))
             return;
 
-        // Fast path: serve immediately from the bounded blame cache when head & disk mtime match.
-        if (TryLookupCachedBlameLine(tab.Document.Path, lineNumber, out var cachedLine))
+        int targetLine = Math.Max(1, lineNumber);
+        long sessionId = tab.Session.SessionId;
+        if (lastRenderedBlameTarget.SessionId == sessionId &&
+            lastRenderedBlameTarget.LineNumber == targetLine)
         {
+            return;
+        }
+
+        // Fast path: serve immediately from the bounded blame cache with ZERO filesystem syscalls.
+        if (TryLookupCachedBlameLineNoSyscall(tab.Session, targetLine, out var cachedLine))
+        {
+            lastRenderedBlameTarget = (sessionId, targetLine);
             if (activeGitBlameLine.Peek() != cachedLine)
                 activeGitBlameLine.Value = cachedLine;
             return;
         }
 
-        RefreshEditorGitBlameTrackedOnUi(tab, lineNumber, invalidateCache: false);
+        lastRenderedBlameTarget = (sessionId, targetLine);
+        RefreshEditorGitBlameTrackedOnUi(tab, targetLine, invalidateCache: false);
     }
 
     internal void HandleEditorGitGutterChangeClickOnUi(EditorTab tab, CodeEditorGitChangeClickEventArgs e)
     {
-        _ = e;
         if (Volatile.Read(ref sourceControlDetached) != 0 || !CurrentGitEnabled || tab.Session.IsDisposed)
             return;
 
-        var filePath = tab.Document.Path;
-        if (string.IsNullOrWhiteSpace(filePath))
-            return;
-
-        var status = gitStatus.Peek();
-        if (status.IsRepository &&
-            !string.IsNullOrWhiteSpace(status.RepositoryRoot) &&
-            TryResolveRepoRelativePath(status.RepositoryRoot, filePath, out var relPath, out _, out _))
-        {
-            TriggerOpenGitWorkingTreeDiff(relPath);
-            return;
-        }
-
-        TrackSourceControlUiOperation("scm.gutter_diff", async ct =>
-        {
-            var service = GetGitService();
-            if (!service.IsGitAvailable)
-                return;
-            var repoRoot = await service.DiscoverRepositoryRootAsync(Path.GetDirectoryName(filePath) ?? filePath, ct)
-                .ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(repoRoot) &&
-                TryResolveRepoRelativePath(repoRoot, filePath, out var discoveredRel, out _, out _))
-            {
-                await OpenGitWorkingTreeDiffAsync(discoveredRel, ct).ConfigureAwait(false);
-            }
-        });
+        OpenGitGutterPeekOnUi(tab, e?.LineNumber);
     }
 
     internal void HandleStatusBarGitBlameClickOnUi(GitBlameLine blame)
@@ -365,6 +476,8 @@ public sealed partial class Workbench
             return;
         }
 
+        ClearGitBlameCache();
+        lastRenderedBlameTarget = (-1, -1);
         RefreshAllOpenEditorsGitGutterAndBlameOnUi(invalidateBlameCache: false);
     }
 
@@ -379,12 +492,16 @@ public sealed partial class Workbench
             return;
         }
 
+        lastRenderedBlameTarget = (-1, -1);
         RefreshActiveEditorGitGutterAndBlameOnUi(invalidateBlameCache: true);
     }
 
     internal void OnGitProWorkspaceChangedOnUi()
     {
         ClearGitBlameCache();
+        lastRenderedBlameTarget = (-1, -1);
+        lock (gitProSync)
+            gitBlamePathKeyBySessionId.Clear();
         Interlocked.Increment(ref gitBlameRequestSequence);
         ClearAllEditorsGitGutterAndBlameOnUi();
     }
@@ -392,9 +509,13 @@ public sealed partial class Workbench
     internal void DetachGitProOnTeardown()
     {
         ClearGitBlameCache();
+        lastRenderedBlameTarget = (-1, -1);
         Interlocked.Increment(ref gitBlameRequestSequence);
         lock (gitProSync)
+        {
             gitGutterSeqByEditorId.Clear();
+            gitBlamePathKeyBySessionId.Clear();
+        }
 
         foreach (var attachment in conflictAttachments.Values)
             attachment.Dispose();
@@ -404,6 +525,7 @@ public sealed partial class Workbench
     internal void ClearAllEditorsGitGutterAndBlameOnUi() => RunSourceControlUiMutation(() =>
     {
         ClearGitBlameCache();
+        lastRenderedBlameTarget = (-1, -1);
         Interlocked.Increment(ref gitBlameRequestSequence);
         if (activeGitBlameLine.Peek() is not null)
             activeGitBlameLine.Value = null;
@@ -575,11 +697,11 @@ public sealed partial class Workbench
         var service = GetGitService();
         if (!CurrentGitEnabled || !service.IsGitAvailable || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
-            await ApplyBlameLineOnUiAsync(null, tab, reqSeq, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            await ApplyBlameLineOnUiAsync(null, tab, targetLine, reqSeq, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return null;
         }
 
-        var pathKey = NormalizeRealPathKey(filePath);
+        var pathKey = GetOrCacheSessionBlamePathKey(tab.Session, filePath);
         if (invalidateCache)
             EvictBlameCacheForPath(pathKey);
 
@@ -589,21 +711,27 @@ public sealed partial class Workbench
         GitBlameLine? resolvedLine = null;
         try
         {
-            var repoRoot = await ResolveRepositoryRootForPathAsync(service, filePath, token).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(repoRoot) &&
-                TryResolveRepoRelativePath(repoRoot, filePath, out var relPath, out _, out _))
+            var headOid = gitStatus.Peek().HeadOid ?? string.Empty;
+            var cacheKey = new GitBlameCacheKey(pathKey, headOid);
+
+            if (TryGetCachedBlameLines(cacheKey, out var cachedBlameLines))
             {
-                var headOid = gitStatus.Peek().HeadOid ?? string.Empty;
-                long lastWriteTicks = GetLastWriteUtcTicksSafe(filePath);
-                var cacheKey = new GitBlameCacheKey(pathKey, headOid, lastWriteTicks);
-
-                if (!TryGetCachedBlameLines(cacheKey, out var blameLines))
+                resolvedLine = FindBlameLineForNumber(cachedBlameLines, targetLine);
+            }
+            else
+            {
+                var repoRoot = await ResolveRepositoryRootForPathAsync(service, filePath, token).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(repoRoot) &&
+                    TryResolveRepoRelativePath(repoRoot, filePath, out var relPath, out _, out _))
                 {
-                    blameLines = await service.GetFileBlameAsync(repoRoot, relPath, token).ConfigureAwait(false);
+                    var blameLines = await service.GetFileBlameAsync(repoRoot, relPath, token).ConfigureAwait(false);
                     PutCachedBlameLines(cacheKey, blameLines);
+                    resolvedLine = FindBlameLineForNumber(blameLines, targetLine);
                 }
-
-                resolvedLine = FindBlameLineForNumber(blameLines, targetLine);
+                else
+                {
+                    PutCachedBlameLines(cacheKey, Array.Empty<GitBlameLine>());
+                }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -620,7 +748,7 @@ public sealed partial class Workbench
             resolvedLine = null;
         }
 
-        await ApplyBlameLineOnUiAsync(resolvedLine, tab, reqSeq, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+        await ApplyBlameLineOnUiAsync(resolvedLine, tab, targetLine, reqSeq, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
         return resolvedLine;
     }
 
@@ -664,6 +792,7 @@ public sealed partial class Workbench
     private async Task ApplyBlameLineOnUiAsync(
         GitBlameLine? line,
         EditorTab tab,
+        int targetLine,
         long reqSeq,
         WorkspaceId? capturedWorkspaceId,
         long capturedEpoch,
@@ -680,23 +809,51 @@ public sealed partial class Workbench
             if (active is not null && !ReferenceEquals(active, tab))
                 return;
 
+            lastRenderedBlameTarget = (tab.Session.SessionId, targetLine);
             var effective = CurrentGitEnabled ? line : null;
             if (activeGitBlameLine.Peek() != effective)
                 activeGitBlameLine.Value = effective;
         }, ct).ConfigureAwait(false);
     }
 
-    private bool TryLookupCachedBlameLine(string? filePath, int lineNumber, out GitBlameLine? blameLine)
+    private string GetOrCacheSessionBlamePathKey(EditorSession session, string filePath)
+    {
+        lock (gitProSync)
+        {
+            if (gitBlamePathKeyBySessionId.TryGetValue(session.SessionId, out var existing) &&
+                string.Equals(existing.RawPath, filePath, StringComparison.Ordinal))
+            {
+                return existing.NormalizedKey;
+            }
+        }
+
+        var normalized = NormalizeRealPathKey(filePath);
+        lock (gitProSync)
+            gitBlamePathKeyBySessionId[session.SessionId] = (filePath, normalized);
+        return normalized;
+    }
+
+    private bool TryLookupCachedBlameLineNoSyscall(EditorSession session, int lineNumber, out GitBlameLine? blameLine)
     {
         blameLine = null;
-        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        var rawPath = session.Document.Path;
+        if (string.IsNullOrWhiteSpace(rawPath))
             return false;
 
-        var key = new GitBlameCacheKey(
-            NormalizeRealPathKey(filePath),
-            gitStatus.Peek().HeadOid ?? string.Empty,
-            GetLastWriteUtcTicksSafe(filePath));
+        string? pathKey = null;
+        lock (gitProSync)
+        {
+            if (gitBlamePathKeyBySessionId.TryGetValue(session.SessionId, out var cached) &&
+                string.Equals(cached.RawPath, rawPath, StringComparison.Ordinal))
+            {
+                pathKey = cached.NormalizedKey;
+            }
+        }
 
+        if (pathKey is null)
+            return false;
+
+        var key = new GitBlameCacheKey(pathKey, gitStatus.Peek().HeadOid ?? string.Empty);
         if (!TryGetCachedBlameLines(key, out var lines))
             return false;
 
@@ -790,18 +947,6 @@ public sealed partial class Workbench
     private static int GetPrimaryCursorLineNumber(EditorTab tab) =>
         tab.Selections.Count > 0 ? Math.Max(1, tab.Selections[0].PositionLineNumber) : 1;
 
-    private static long GetLastWriteUtcTicksSafe(string filePath)
-    {
-        try
-        {
-            return File.GetLastWriteTimeUtc(filePath).Ticks;
-        }
-        catch
-        {
-            return 0;
-        }
-    }
-
     private static CodeEditorGitChangeKind MapGitLineChangeKind(GitLineChangeKind kind) => kind switch
     {
         GitLineChangeKind.Added => CodeEditorGitChangeKind.Added,
@@ -869,7 +1014,163 @@ public sealed partial class Workbench
         if (conflictAttachments.TryGetValue(tab.Session.SessionId, out var attachment))
             return attachment.GetConflicts();
 
-        return GitMergeConflictParser.ParseConflicts(tab.Session.Buffer.GetText());
+        return ScanConflictsLineByLine(tab.Session.Buffer);
+    }
+
+    /// <summary>
+    /// Zero-LOH line-by-line Git merge conflict scanner reading directly via <see cref="EditorDocument.GetLineContent"/>
+    /// instead of allocating a full-file <c>GetText()</c> string. Matches <see cref="GitMergeConflictParser"/> semantics.
+    /// </summary>
+    internal static IReadOnlyList<GitMergeConflictBlock> ScanConflictsLineByLine(EditorDocument buffer)
+    {
+        if (buffer.IsDisposed)
+            return Array.Empty<GitMergeConflictBlock>();
+
+        int lineCount = buffer.LineCount;
+        if (lineCount <= 0)
+            return Array.Empty<GitMergeConflictBlock>();
+
+        List<GitMergeConflictBlock>? blocks = null;
+        int state = 0; // 0 = outside, 1 = in current, 2 = in base, 3 = in incoming
+        int startLine = -1;
+        int? baseLine = null;
+        int separatorLine = -1;
+        string currentLabel = string.Empty;
+
+        for (int line = 1; line <= lineCount; line++)
+        {
+            var content = buffer.GetLineContent(line);
+            if (content.Length < 7)
+                continue;
+
+            char first = content[0];
+            if (first == '<' && IsConflictStartMarker(content, out var parsedCurrentLabel))
+            {
+                startLine = line;
+                baseLine = null;
+                separatorLine = -1;
+                currentLabel = parsedCurrentLabel;
+                state = 1;
+                continue;
+            }
+
+            if (state == 1)
+            {
+                if (first == '|' && IsConflictBaseMarker(content))
+                {
+                    baseLine = line;
+                    state = 2;
+                    continue;
+                }
+
+                if (first == '=' && IsConflictSeparatorMarker(content))
+                {
+                    separatorLine = line;
+                    state = 3;
+                    continue;
+                }
+            }
+            else if (state == 2)
+            {
+                if (first == '=' && IsConflictSeparatorMarker(content))
+                {
+                    separatorLine = line;
+                    state = 3;
+                    continue;
+                }
+            }
+            else if (state == 3)
+            {
+                if (first == '>' && IsConflictEndMarker(content, out var incomingLabel))
+                {
+                    var eol = buffer.EndOfLine;
+                    int currentEndExclusive = baseLine ?? separatorLine;
+                    string currentContent = JoinBufferLines(buffer, startLine + 1, currentEndExclusive - 1, eol);
+                    string? baseContent = baseLine.HasValue
+                        ? JoinBufferLines(buffer, baseLine.Value + 1, separatorLine - 1, eol)
+                        : null;
+                    string incomingContent = JoinBufferLines(buffer, separatorLine + 1, line - 1, eol);
+
+                    blocks ??= [with(capacity: 4)];
+                    blocks.Add(new GitMergeConflictBlock(
+                        Index: blocks.Count,
+                        StartLine: startLine,
+                        SeparatorLine: separatorLine,
+                        EndLine: line,
+                        BaseSeparatorLine: baseLine,
+                        CurrentLabel: currentLabel,
+                        IncomingLabel: incomingLabel,
+                        CurrentContent: currentContent,
+                        IncomingContent: incomingContent,
+                        BaseContent: baseContent));
+
+                    state = 0;
+                    startLine = -1;
+                    baseLine = null;
+                    separatorLine = -1;
+                    currentLabel = string.Empty;
+                }
+            }
+        }
+
+        return blocks is { Count: > 0 } ? blocks : Array.Empty<GitMergeConflictBlock>();
+
+        static bool IsConflictStartMarker(string content, out string label)
+        {
+            if (content.StartsWith("<<<<<<<", StringComparison.Ordinal) &&
+                (content.Length == 7 || content[7] == ' '))
+            {
+                label = content.Length > 7 ? content[7..].Trim() : string.Empty;
+                return true;
+            }
+            label = string.Empty;
+            return false;
+        }
+
+        static bool IsConflictBaseMarker(string content) =>
+            content.StartsWith("|||||||", StringComparison.Ordinal) &&
+            (content.Length == 7 || content[7] == ' ');
+
+        static bool IsConflictSeparatorMarker(string content)
+        {
+            if (!content.StartsWith("=======", StringComparison.Ordinal))
+                return false;
+            for (int i = 7; i < content.Length; i++)
+            {
+                if (!char.IsWhiteSpace(content[i]))
+                    return false;
+            }
+            return true;
+        }
+
+        static bool IsConflictEndMarker(string content, out string label)
+        {
+            if (content.StartsWith(">>>>>>>", StringComparison.Ordinal) &&
+                (content.Length == 7 || content[7] == ' '))
+            {
+                label = content.Length > 7 ? content[7..].Trim() : string.Empty;
+                return true;
+            }
+            label = string.Empty;
+            return false;
+        }
+
+        static string JoinBufferLines(EditorDocument doc, int startInclusive, int endInclusive, string eol)
+        {
+            if (startInclusive > endInclusive)
+                return string.Empty;
+            if (startInclusive == endInclusive)
+                return doc.GetLineContent(startInclusive);
+
+            var sb = new StringBuilder();
+            for (int l = startInclusive; l < endInclusive; l++)
+            {
+                sb.Append(doc.GetLineContent(l));
+                sb.Append(eol);
+            }
+            sb.Append(doc.GetLineContent(endInclusive));
+            return sb.ToString();
+        }
     }
 
     internal bool ResolveGitConflictOnUi(EditorTab tab, int conflictIndex, GitConflictResolutionKind resolution)
@@ -930,7 +1231,7 @@ public sealed partial class Workbench
         return ResolveGitConflictOnUi(tab, conflictIndex, kind.Value);
     }
 
-    private bool ApplyUndoableFullBufferEditOnUi(EditorTab tab, string nextText, string source)
+    internal bool ApplyUndoableFullBufferEditOnUi(EditorTab tab, string nextText, string source)
     {
         var buffer = tab.Session.Buffer;
         if (string.Equals(buffer.GetText(), nextText, StringComparison.Ordinal))

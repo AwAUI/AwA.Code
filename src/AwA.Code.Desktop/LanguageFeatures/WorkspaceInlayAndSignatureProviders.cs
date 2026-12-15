@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text;
 using System.Text.Json;
 using AwA.Arc;
@@ -34,6 +35,7 @@ internal sealed class WorkspaceInlayHintsProvider : ICodeEditorInlayHintsProvide
         this.queryOverride = queryOverride;
         this.owner.ConfigurationChanged += OnOwnerConfigurationChanged;
         this.owner.DebugInlineValuesChanged += OnDebugInlineValuesChanged;
+        this.owner.ExtensionDecorationsOrFeaturesChanged += OnDebugInlineValuesChanged;
     }
 
     public event Action? Changed;
@@ -132,11 +134,27 @@ internal sealed class WorkspaceInlayHintsProvider : ICodeEditorInlayHintsProvide
 
         // Debug inline values are controlled independently by `debug.inlineValues` (NOT `editor.inlayHints.enabled`).
         var debugEntries = owner.GetDebugInlineValuesForUri(document.Resource);
-        if (rawHints.Count == 0 && debugEntries.Count == 0)
+        IReadOnlyList<CodeEditorInlayHint> extensionHints = [];
+        try
+        {
+            using var extCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            extCts.CancelAfter(lspTimeoutMs);
+            extensionHints = await owner.QueryExtensionInlayHintsAndDecorationsAsync(document, range, extCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return [];
+        }
+        catch
+        {
+            extensionHints = [];
+        }
+
+        if (rawHints.Count == 0 && debugEntries.Count == 0 && extensionHints.Count == 0)
             return [];
 
         int lineCount = Math.Max(1, document.LineCount);
-        var mapped = new List<CodeEditorInlayHint>(rawHints.Count + debugEntries.Count);
+        var mapped = new List<CodeEditorInlayHint>(rawHints.Count + debugEntries.Count + extensionHints.Count);
         for (int i = 0; i < rawHints.Count; i++)
         {
             var hint = rawHints[i];
@@ -188,6 +206,9 @@ internal sealed class WorkspaceInlayHintsProvider : ICodeEditorInlayHintsProvide
                 PaddingRight: false,
                 Tooltip: entry.Text));
         }
+
+        for (int i = 0; i < extensionHints.Count; i++)
+            mapped.Add(extensionHints[i]);
 
         return mapped;
     }
@@ -245,6 +266,7 @@ internal sealed class WorkspaceInlayHintsProvider : ICodeEditorInlayHintsProvide
 
         owner.ConfigurationChanged -= OnOwnerConfigurationChanged;
         owner.DebugInlineValuesChanged -= OnDebugInlineValuesChanged;
+        owner.ExtensionDecorationsOrFeaturesChanged -= OnDebugInlineValuesChanged;
         Changed = null;
     }
 }
@@ -261,26 +283,37 @@ internal sealed class WorkspaceSignatureHelpProvider : ICodeEditorSignatureHelpP
     private static readonly string[] DefaultTriggerCharacters = ["(", ","];
     private static readonly string[] DefaultRetriggerCharacters = [",", ")"];
 
-    private static readonly HashSet<string> NonCallableKeywords = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string> NonCallableKeywords = new[]
     {
         "if", "else", "elif", "for", "foreach", "while", "do", "switch", "case",
         "catch", "except", "finally", "lock", "using", "with", "return", "yield",
         "throw", "typeof", "sizeof", "nameof", "default", "fixed", "checked",
         "unchecked", "when", "await", "new", "delete", "in", "is", "as", "and", "or", "not",
-    };
+    }.ToFrozenSet(StringComparer.Ordinal);
 
-    private static readonly HashSet<string> StatementStarterKeywords = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> NonCallableKeywordsLookup =
+        NonCallableKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
+
+    private static readonly FrozenSet<string> StatementStarterKeywords = new[]
     {
         "return", "await", "throw", "new", "yield", "case", "typeof", "nameof", "sizeof",
-    };
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> StatementStarterKeywordsLookup =
+        StatementStarterKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
 
     private readonly Workbench owner;
     private readonly int lspTimeoutMs;
+    private readonly Func<Uri, int, int, string?, CancellationToken, Task<LanguageClientSignatureHelp?>>? lspQueryOverride;
 
-    public WorkspaceSignatureHelpProvider(Workbench owner, int lspTimeoutMs = DefaultLspTimeoutMs)
+    public WorkspaceSignatureHelpProvider(
+        Workbench owner,
+        int lspTimeoutMs = DefaultLspTimeoutMs,
+        Func<Uri, int, int, string?, CancellationToken, Task<LanguageClientSignatureHelp?>>? lspQueryOverride = null)
     {
         this.owner = owner ?? throw new ArgumentNullException(nameof(owner));
         this.lspTimeoutMs = Math.Max(100, lspTimeoutMs);
+        this.lspQueryOverride = lspQueryOverride;
     }
 
     public IReadOnlyList<string>? TriggerCharacters => DefaultTriggerCharacters;
@@ -297,17 +330,25 @@ internal sealed class WorkspaceSignatureHelpProvider : ICodeEditorSignatureHelpP
         if (document.IsDisposed || cancellationToken.IsCancellationRequested)
             return null;
 
-        // 1. Try real LSP textDocument/signatureHelp first (bounded timeout).
+        // 1. Try real LSP textDocument/signatureHelp first (bounded timeout) WITHOUT snapshotting open documents.
+        // Resume on caller's SynchronizationContext so any local fallback reads open sessions safely on UI thread.
         try
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(lspTimeoutMs);
-            var lspHelp = await owner.RequestLspSignatureHelpAsync(
-                document.Resource,
-                position.LineNumber,
-                position.Column,
-                triggerCharacter,
-                timeoutCts.Token).ConfigureAwait(false);
+            var lspHelp = lspQueryOverride is not null
+                ? await lspQueryOverride(
+                    document.Resource,
+                    position.LineNumber,
+                    position.Column,
+                    triggerCharacter,
+                    timeoutCts.Token)
+                : await owner.RequestLspSignatureHelpAsync(
+                    document.Resource,
+                    position.LineNumber,
+                    position.Column,
+                    triggerCharacter,
+                    timeoutCts.Token);
 
             if (lspHelp is { Signatures.Count: > 0 })
                 return MapLspSignatureHelp(lspHelp);
@@ -328,7 +369,7 @@ internal sealed class WorkspaceSignatureHelpProvider : ICodeEditorSignatureHelpP
         if (document.IsDisposed || cancellationToken.IsCancellationRequested)
             return null;
 
-        // 2. Instant local & open-document method/function/constructor fallback.
+        // 2. Lazily snapshot current & compatible open documents ONLY when LSP returned null/empty.
         return TryBuildLocalSignatureHelp(document, position, owner);
     }
 
@@ -383,13 +424,21 @@ internal sealed class WorkspaceSignatureHelpProvider : ICodeEditorSignatureHelpP
         var currentText = document.GetText();
         CollectCallableSignaturesFromText(currentText, calleeName, languageId, isConstructorCall, seenLabels, collected);
 
-        // Also scan other open documents (capped for bounded latency).
+        // Also scan other open documents lazily (skip large/incompatible files before materializing GetText()).
+        bool targetIsPython = IsPythonLanguage(languageId);
+        bool targetIsJsTs = IsJsTsLanguage(languageId);
         var openSessions = owner.GetAllOpenSessionsCore();
         int scannedOthers = 0;
         for (int i = 0; i < openSessions.Count && scannedOthers < 20; i++)
         {
             var session = openSessions[i];
             if (session.IsDisposed || session.Buffer.IsDisposed || ReferenceEquals(session.Buffer, document))
+                continue;
+            if (session.Document.IsLargeFileReadOnly || session.Document.TextLength == 0 || session.Document.TextLength > 512 * 1024)
+                continue;
+
+            var otherLang = session.Buffer.LanguageId ?? languageId;
+            if (IsPythonLanguage(otherLang) != targetIsPython || IsJsTsLanguage(otherLang) != targetIsJsTs)
                 continue;
 
             var otherText = session.Buffer.GetText();
@@ -403,7 +452,7 @@ internal sealed class WorkspaceSignatureHelpProvider : ICodeEditorSignatureHelpP
             CollectCallableSignaturesFromText(
                 otherText,
                 calleeName,
-                session.Buffer.LanguageId ?? languageId,
+                otherLang,
                 isConstructorCall,
                 seenLabels,
                 collected);
@@ -477,7 +526,7 @@ internal sealed class WorkspaceSignatureHelpProvider : ICodeEditorSignatureHelpP
         int commaCount = 0;
         int openParenIndex = -1;
 
-        for (int i = masked.Length - 1; i >= 0; i--)
+        scanLoop: for (int i = masked.Length - 1; i >= 0; i--)
         {
             char ch = masked[i];
             switch (ch)
@@ -489,7 +538,7 @@ internal sealed class WorkspaceSignatureHelpProvider : ICodeEditorSignatureHelpP
                     if (parenDepth == 0 && bracketDepth == 0 && braceDepth == 0)
                     {
                         openParenIndex = i;
-                        goto FoundOpenParen;
+                        break scanLoop;
                     }
                     if (parenDepth > 0)
                         parenDepth--;
@@ -523,7 +572,6 @@ internal sealed class WorkspaceSignatureHelpProvider : ICodeEditorSignatureHelpP
             }
         }
 
-    FoundOpenParen:
         if (openParenIndex < 0)
             return false;
 
@@ -692,8 +740,13 @@ internal sealed class WorkspaceSignatureHelpProvider : ICodeEditorSignatureHelpP
     {
         if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(calleeName))
             return;
+        if (!text.AsSpan().Contains(calleeName.AsSpan(), StringComparison.Ordinal))
+            return;
 
-        var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
+        var normalized = text.IndexOf('\r') >= 0
+            ? text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n')
+            : text;
+        var lines = normalized.Split('\n');
         bool isPython = IsPythonLanguage(languageId);
         bool isTsJs = IsJsTsLanguage(languageId);
 
@@ -927,8 +980,8 @@ internal sealed class WorkspaceSignatureHelpProvider : ICodeEditorSignatureHelpP
         if (last is '=' or '.' or '(' or ',' or '+' or '-' or '*' or '/' or '?' or ':' or '&' or '|' or '!' or '>')
             return false;
 
-        var lastWord = ExtractTrailingWord(before);
-        if (StatementStarterKeywords.Contains(lastWord) || NonCallableKeywords.Contains(lastWord))
+        var lastWord = ExtractTrailingWordSpan(before);
+        if (StatementStarterKeywordsLookup.Contains(lastWord) || NonCallableKeywordsLookup.Contains(lastWord))
             return false;
 
         return true;
@@ -944,8 +997,8 @@ internal sealed class WorkspaceSignatureHelpProvider : ICodeEditorSignatureHelpP
         if (last is '=' or '.' or '(' or ',' or '+' or '-' or '*' or '/' or '&' or '|' or '!' or ';')
             return false;
 
-        var lastWord = ExtractTrailingWord(before);
-        if (lastWord.Length > 0 && (StatementStarterKeywords.Contains(lastWord) || NonCallableKeywords.Contains(lastWord)))
+        var lastWord = ExtractTrailingWordSpan(before);
+        if (!lastWord.IsEmpty && (StatementStarterKeywordsLookup.Contains(lastWord) || NonCallableKeywordsLookup.Contains(lastWord)))
             return false;
 
         // `fn name(` (Rust), `func ... name(` (Go), `class/record/struct name(` (C# primary ctor),
@@ -1317,7 +1370,7 @@ internal sealed class WorkspaceSignatureHelpProvider : ICodeEditorSignatureHelpP
         return -1;
     }
 
-    private static string ExtractTrailingWord(ReadOnlySpan<char> span)
+    private static ReadOnlySpan<char> ExtractTrailingWordSpan(ReadOnlySpan<char> span)
     {
         int end = span.Length;
         while (end > 0 && char.IsWhiteSpace(span[end - 1]))
@@ -1325,7 +1378,7 @@ internal sealed class WorkspaceSignatureHelpProvider : ICodeEditorSignatureHelpP
         int start = end;
         while (start > 0 && IsIdentPart(span[start - 1]))
             start--;
-        return start < end ? span.Slice(start, end - start).ToString() : string.Empty;
+        return start < end ? span.Slice(start, end - start) : ReadOnlySpan<char>.Empty;
     }
 
     private static string NormalizeWhitespace(string value)

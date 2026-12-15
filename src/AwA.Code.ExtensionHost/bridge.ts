@@ -11,7 +11,7 @@ import * as readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { VSBuffer } from '@code-oss/vs/base/common/buffer.js';
-import type { CancellationToken } from '@code-oss/vs/base/common/cancellation.js';
+import { CancellationToken } from '@code-oss/vs/base/common/cancellation.js';
 import type { IMarkdownString } from '@code-oss/vs/base/common/htmlContent.js';
 import { URI, type UriComponents } from '@code-oss/vs/base/common/uri.js';
 import { PersistentProtocol } from '@code-oss/vs/base/parts/ipc/common/ipc.net.js';
@@ -19,25 +19,40 @@ import { NodeSocket } from '@code-oss/vs/base/parts/ipc/node/ipc.net.js';
 import type { ISingleEditOperation } from '@code-oss/vs/editor/common/core/editOperation.js';
 import type { IRange } from '@code-oss/vs/editor/common/core/range.js';
 import { type ISelection, Selection } from '@code-oss/vs/editor/common/core/selection.js';
+import type {
+	IContentDecorationRenderOptions,
+	IDecorationOptions,
+	IDecorationRenderOptions,
+} from '@code-oss/vs/editor/common/editorCommon.js';
 import type { ISerializedModelContentChangedEvent } from '@code-oss/vs/editor/common/textModelEvents.js';
 import type { IAccessibilityInformation } from '@code-oss/vs/platform/accessibility/common/accessibility.js';
 import type { IConfigurationChange, IConfigurationModel, IOverrides } from '@code-oss/vs/platform/configuration/common/configuration.js';
 import { ExtensionIdentifier, type IExtensionDescription, TargetPlatform } from '@code-oss/vs/platform/extensions/common/extensions.js';
 import { type ILoggerOptions, LogLevel } from '@code-oss/vs/platform/log/common/log.js';
+import type { IMarkerData } from '@code-oss/vs/platform/markers/common/markers.js';
 import type { IPickOptions } from '@code-oss/vs/platform/quickinput/common/quickInput.js';
 import { WorkbenchMode } from '@code-oss/vs/platform/workspace/common/workspace.js';
 import {
 	ExtHostContext,
 	type IApplyEditsOptions,
+	type ICodeActionListDto,
+	type ICodeActionProviderMetadataDto,
+	type ICodeLensListDto,
 	type ICommandDto,
 	type IConfigurationInitData,
+	type IDocumentFilterDto,
 	type IDocumentsAndEditorsDelta,
 	type IEditorPropertiesChangeData,
+	type IInlayHintsDto,
 	type IInputBoxOptions,
+	type ILocationLinkDto,
+	type IMarkerChange,
 	type IModelAddedData,
 	type IProgressOptionsDto,
 	type IProgressStepDto,
 	type IResolvedTextEditorConfiguration,
+	type ISuggestDataDto,
+	type ISuggestResultDto,
 	type ITextDocumentShowOptions,
 	type ITextEditorAddData,
 	type ITextEditorPositionData,
@@ -86,6 +101,12 @@ const BRIDGE_CAPABILITIES = [
 	'messages',
 	'progress',
 	'outputChannels',
+	'diagnostics',
+	'languageFeatures',
+	'decorations',
+	'terminalService',
+	'testing',
+	'debugService',
 ] as const;
 
 const CAPABILITY_SET = new Set<string>(BRIDGE_CAPABILITIES);
@@ -99,6 +120,29 @@ const OUTPUT_UPDATE_APPEND = 1; // OutputChannelUpdateMode.Append
 const OUTPUT_UPDATE_REPLACE = 2; // OutputChannelUpdateMode.Replace
 const OUTPUT_UPDATE_CLEAR = 3; // OutputChannelUpdateMode.Clear
 const MAX_OUTPUT_CHANNEL_BUFFER_BYTES = 2 * 1024 * 1024;
+const CODE_ACTION_TRIGGER_INVOKE = 1; // languages.CodeActionTriggerType.Invoke
+const COMPLETION_TRIGGER_INVOKE = 0; // languages.CompletionTriggerKind.Invoke
+const COMPLETION_TRIGGER_CHARACTER = 1; // languages.CompletionTriggerKind.TriggerCharacter
+const SUGGEST_RESULT_COMPLETIONS = 'b'; // ISuggestResultDtoField.completions
+const SUGGEST_RESULT_IS_INCOMPLETE = 'c'; // ISuggestResultDtoField.isIncomplete
+const SUGGEST_DATA_LABEL = 'a'; // ISuggestDataDtoField.label
+const SUGGEST_DATA_KIND = 'b'; // ISuggestDataDtoField.kind
+const SUGGEST_DATA_DETAIL = 'c'; // ISuggestDataDtoField.detail
+const SUGGEST_DATA_DOCUMENTATION = 'd'; // ISuggestDataDtoField.documentation
+const SUGGEST_DATA_SORT_TEXT = 'e'; // ISuggestDataDtoField.sortText
+const SUGGEST_DATA_FILTER_TEXT = 'f'; // ISuggestDataDtoField.filterText
+const SUGGEST_DATA_PRESELECT = 'g'; // ISuggestDataDtoField.preselect
+const SUGGEST_DATA_INSERT_TEXT = 'h'; // ISuggestDataDtoField.insertText
+const TERMINAL_EXIT_REASON_EXTENSION = 4; // TerminalExitReason.Extension
+const TEST_ID_DELIMITER = '\0'; // TestIdPathParts.Delimiter
+const TEST_CAPABILITY_REFRESH = 1 << 1; // TestControllerCapability.Refresh
+const TEST_PROFILE_BITSET_RUN = 1 << 1; // TestRunProfileBitset.Run
+const TEST_PROFILE_BITSET_DEBUG = 1 << 2; // TestRunProfileBitset.Debug
+const TEST_PROFILE_BITSET_COVERAGE = 1 << 3; // TestRunProfileBitset.Coverage
+const TEST_DIFF_OP_ADD = 0; // TestDiffOpType.Add
+const TEST_DIFF_OP_UPDATE = 1; // TestDiffOpType.Update
+const TEST_DIFF_OP_DOCUMENT_SYNCED = 2; // TestDiffOpType.DocumentSynced
+const TEST_DIFF_OP_REMOVE = 3; // TestDiffOpType.Remove
 
 const bridgeDir = fileURLToPath(new URL('.', import.meta.url));
 const defaultExtHostScript = resolve(bridgeDir, 'extHostProcess.mjs');
@@ -449,6 +493,105 @@ interface OutputChannelRecord {
 	chunks: Buffer[];
 	baseByteOffset: number;
 	totalBytes: number;
+}
+
+interface WireDiagnosticMarker {
+	severity: number;
+	message: string;
+	startLineNumber: number;
+	startColumn: number;
+	endLineNumber: number;
+	endColumn: number;
+	code: string | null;
+	codeTarget: string | null;
+	source: string | null;
+}
+
+interface WireDocumentSelectorFilter {
+	language: string | null;
+	scheme: string | null;
+	pattern: string | null;
+}
+
+interface WireLanguageFeatureRegistration {
+	handle: number;
+	kind: string;
+	selectors: WireDocumentSelectorFilter[];
+	triggerCharacters: string[];
+	displayName: string | null;
+	supportsResolve: boolean;
+}
+
+interface WireDecorationAttachment {
+	contentText: string | null;
+	color: string | null;
+	backgroundColor: string | null;
+	margin: string | null;
+}
+
+interface WireDecorationTypeOptions {
+	key: string;
+	color: string | null;
+	backgroundColor: string | null;
+	border: string | null;
+	isWholeLine: boolean;
+	overviewRulerColor: string | null;
+	before: WireDecorationAttachment | null;
+	after: WireDecorationAttachment | null;
+}
+
+interface WireDecorationRange {
+	startLineNumber: number;
+	startColumn: number;
+	endLineNumber: number;
+	endColumn: number;
+	hoverMessage: string | null;
+	before: WireDecorationAttachment | null;
+	after: WireDecorationAttachment | null;
+}
+
+interface ExtensionTerminalRecord {
+	id: string;
+	numericId: number;
+	extHostTerminalId: string;
+	name: string;
+	cwd: string | null;
+	shellPath: string | null;
+	shellArgs: string[] | null;
+	env: Record<string, string | null> | null;
+	disposed: boolean;
+}
+
+interface WireTestItem {
+	id: string;
+	localId: string;
+	label: string;
+	parentId: string | null;
+	uri: string | null;
+	range: IRange | null;
+	description: string | null;
+	busy: boolean;
+	error: string | null;
+	sortText: string | null;
+	tags: string[];
+}
+
+interface WireTestRunProfile {
+	controllerId: string;
+	profileId: number;
+	label: string;
+	kind: number; // 1 = Run, 2 = Debug, 3 = Coverage
+	isDefault: boolean;
+	tag: string | null;
+	supportsContinuousRun: boolean;
+}
+
+interface TestControllerRecord {
+	controllerId: string;
+	label: string;
+	canRefresh: boolean;
+	items: Map<string, WireTestItem>;
+	profiles: Map<number, WireTestRunProfile>;
 }
 
 class BridgeCodedError extends Error {
@@ -1208,6 +1351,139 @@ function extractCommandWire(command: unknown): {
 	return { commandId, commandTitle, commandArgumentsJson };
 }
 
+function extractCommandWireForReleased(command: unknown): {
+	commandId: string | null;
+	commandTitle: string | null;
+	commandArgumentsJson: string | null;
+} {
+	const wire = extractCommandWire(command);
+	if (command && typeof command === 'object') {
+		const c = command as { $ident?: unknown; id?: unknown };
+		if (
+			typeof c.$ident === 'string' &&
+			c.$ident.length > 0 &&
+			typeof c.id === 'string' &&
+			c.id.startsWith('__vsc')
+		) {
+			const resolvedId = c.$ident.replace(/ \/\d+$/, '');
+			return {
+				commandId: resolvedId.length > 0 ? resolvedId : wire.commandId,
+				commandTitle: wire.commandTitle,
+				commandArgumentsJson: null,
+			};
+		}
+	}
+	return wire;
+}
+
+function normalizeDiagnosticMarker(raw: IMarkerData): WireDiagnosticMarker {
+	let code: string | null = null;
+	let codeTarget: string | null = null;
+	const rawCode = raw?.code as unknown;
+	if (typeof rawCode === 'string') {
+		code = rawCode.length > 0 ? rawCode : null;
+	} else if (typeof rawCode === 'number') {
+		code = String(rawCode);
+	} else if (rawCode && typeof rawCode === 'object') {
+		const obj = rawCode as { value?: unknown; target?: unknown };
+		if (typeof obj.value === 'string' || typeof obj.value === 'number') {
+			code = String(obj.value);
+		}
+		if (obj.target && typeof obj.target === 'object') {
+			try {
+				codeTarget = URI.revive(obj.target as UriComponents).toString();
+			} catch {
+				codeTarget = null;
+			}
+		} else if (typeof obj.target === 'string' && obj.target.length > 0) {
+			codeTarget = obj.target;
+		}
+	}
+
+	const severity = typeof raw?.severity === 'number' && Number.isInteger(raw.severity) ? raw.severity : 8;
+	const startLineNumber = typeof raw?.startLineNumber === 'number' && Number.isFinite(raw.startLineNumber)
+		? Math.max(1, Math.floor(raw.startLineNumber))
+		: 1;
+	const startColumn = typeof raw?.startColumn === 'number' && Number.isFinite(raw.startColumn)
+		? Math.max(1, Math.floor(raw.startColumn))
+		: 1;
+	const endLineNumber = typeof raw?.endLineNumber === 'number' && Number.isFinite(raw.endLineNumber)
+		? Math.max(startLineNumber, Math.floor(raw.endLineNumber))
+		: startLineNumber;
+	const endColumn = typeof raw?.endColumn === 'number' && Number.isFinite(raw.endColumn)
+		? Math.max(1, Math.floor(raw.endColumn))
+		: startColumn;
+
+	return {
+		severity,
+		message: typeof raw?.message === 'string' ? raw.message : String(raw?.message ?? ''),
+		startLineNumber,
+		startColumn,
+		endLineNumber,
+		endColumn,
+		code,
+		codeTarget,
+		source: typeof raw?.source === 'string' && raw.source.length > 0 ? raw.source : null,
+	};
+}
+
+function normalizeDocumentSelectors(selector: readonly IDocumentFilterDto[] | undefined): WireDocumentSelectorFilter[] {
+	if (!Array.isArray(selector) || selector.length === 0) {
+		return [];
+	}
+	const out: WireDocumentSelectorFilter[] = [];
+	for (const raw of selector) {
+		if (!raw || typeof raw !== 'object') {
+			continue;
+		}
+		const language = typeof raw.language === 'string' && raw.language.length > 0 ? raw.language : null;
+		const scheme = typeof raw.scheme === 'string' && raw.scheme.length > 0 ? raw.scheme : null;
+		let pattern: string | null = null;
+		if (typeof raw.pattern === 'string' && raw.pattern.length > 0) {
+			pattern = raw.pattern;
+		} else if (raw.pattern && typeof raw.pattern === 'object') {
+			const pat = (raw.pattern as { pattern?: unknown }).pattern;
+			if (typeof pat === 'string' && pat.length > 0) {
+				pattern = pat;
+			}
+		}
+		out.push({ language, scheme, pattern });
+	}
+	return out;
+}
+
+function normalizeDecorationAttachment(raw: IContentDecorationRenderOptions | undefined): WireDecorationAttachment | null {
+	if (!raw || typeof raw !== 'object') {
+		return null;
+	}
+	const contentText = typeof raw.contentText === 'string' ? raw.contentText : null;
+	const color = extractThemeOrColorString(raw.color);
+	const backgroundColor = extractThemeOrColorString(raw.backgroundColor);
+	const margin = typeof raw.margin === 'string' && raw.margin.length > 0 ? raw.margin : null;
+	if (contentText === null && color === null && backgroundColor === null && margin === null) {
+		return null;
+	}
+	return { contentText, color, backgroundColor, margin };
+}
+
+function extractDecorationHoverMessage(hoverMessage: unknown): string | null {
+	if (hoverMessage === null || hoverMessage === undefined) {
+		return null;
+	}
+	if (Array.isArray(hoverMessage)) {
+		const parts: string[] = [];
+		for (const item of hoverMessage) {
+			const text = extractMarkdownOrString(item);
+			if (text && text.length > 0) {
+				parts.push(text);
+			}
+		}
+		return parts.length > 0 ? parts.join('\n\n') : null;
+	}
+	const text = extractMarkdownOrString(hoverMessage);
+	return text && text.length > 0 ? text : null;
+}
+
 function normalizeProgressLocation(location: unknown): string | null {
 	if (typeof location === 'string') {
 		return location.length > 0 ? location : null;
@@ -1424,6 +1700,17 @@ class CodeOssHostSession {
 	private readonly outputChannelsById = new Map<string, OutputChannelRecord>();
 	private readonly outputChannelsByFile = new Map<string, OutputChannelRecord>();
 	private readonly outputChannelCounters = new Map<string, number>();
+	private readonly languageFeatureRegistrations = new Map<number, WireLanguageFeatureRegistration>();
+	private readonly decorationTypes = new Map<string, WireDecorationTypeOptions>();
+	private nextTerminalId = 1;
+	private readonly terminalsByNumericId = new Map<number, ExtensionTerminalRecord>();
+	private readonly terminalNumericIdByExtHostId = new Map<string, number>();
+	private nextTestRunId = 1;
+	private readonly testControllers = new Map<string, TestControllerRecord>();
+	private readonly pendingTestMessages = new Map<string, string>();
+	private readonly registeredDebugTypes = new Set<string>();
+	private readonly debugConfigProviders = new Map<number, { type: string; triggerKind: number; hasProvide: boolean; hasResolve: boolean; hasResolve2: boolean }>();
+	private readonly debugAdapterFactories = new Map<number, { type: string }>();
 	private readonly cancelledRequests = new Set<number>();
 
 	private readonly registeredCommands = new Set<string>();
@@ -1767,14 +2054,213 @@ class CodeOssHostSession {
 			},
 		}) as never);
 
+		const resolveTerminalRecord = (rawId: number | string): ExtensionTerminalRecord | undefined => {
+			if (typeof rawId === 'number') {
+				return this.terminalsByNumericId.get(rawId);
+			}
+			const mappedNumeric = this.terminalNumericIdByExtHostId.get(String(rawId));
+			return mappedNumeric !== undefined ? this.terminalsByNumericId.get(mappedNumeric) : undefined;
+		};
+
+		const resolveTerminalWireId = (rawId: number | string): string => {
+			const rec = resolveTerminalRecord(rawId);
+			return rec ? rec.id : String(rawId);
+		};
+
 		rpc.set(MainContext.MainThreadTerminalService, this.createPartialActor('MainThreadTerminalService', {
-			$registerProcessSupport: (isSupported: boolean) => {
+			$createTerminal: async (extHostTerminalId: string, config: Record<string, any> | undefined): Promise<void> => {
+				this.recordCall('MainThreadTerminalService', '$createTerminal');
+				const numericId = this.nextTerminalId++;
+				const extId = typeof extHostTerminalId === 'string' && extHostTerminalId.length > 0
+					? extHostTerminalId
+					: `ext-term-${numericId}`;
+				const name = typeof config?.name === 'string' ? config.name : '';
+				let cwd: string | null = null;
+				if (typeof config?.cwd === 'string' && config.cwd.length > 0) {
+					cwd = config.cwd;
+				} else if (config?.cwd && typeof config.cwd === 'object') {
+					try {
+						const revived = URI.revive(config.cwd as UriComponents);
+						cwd = revived.fsPath || revived.toString();
+					} catch {
+						cwd = null;
+					}
+				}
+				const shellPath = typeof config?.shellPath === 'string' && config.shellPath.length > 0
+					? config.shellPath
+					: null;
+				let shellArgs: string[] | null = null;
+				if (Array.isArray(config?.shellArgs)) {
+					shellArgs = config.shellArgs.map(a => String(a));
+				} else if (typeof config?.shellArgs === 'string') {
+					shellArgs = [config.shellArgs];
+				}
+				let env: Record<string, string | null> | null = null;
+				if (config?.env && typeof config.env === 'object' && !Array.isArray(config.env)) {
+					const outEnv: Record<string, string | null> = {};
+					for (const [k, v] of Object.entries(config.env as Record<string, unknown>)) {
+						if (FORBIDDEN_PATH_SEGMENTS.has(k)) continue;
+						outEnv[k] = typeof v === 'string' ? v : v === null ? null : String(v);
+					}
+					env = outEnv;
+				}
+
+				const record: ExtensionTerminalRecord = {
+					id: extId,
+					numericId,
+					extHostTerminalId: extId,
+					name,
+					cwd,
+					shellPath,
+					shellArgs,
+					env,
+					disposed: false,
+				};
+				this.terminalsByNumericId.set(numericId, record);
+				this.terminalNumericIdByExtHostId.set(extId, numericId);
+
+				this.emitEvent('terminalCreated', {
+					id: record.id,
+					name: record.name,
+					cwd: record.cwd,
+					shellPath: record.shellPath,
+					shellArgs: record.shellArgs,
+					env: record.env,
+				});
+
+				const extHostTerminal = rpc.getProxy(ExtHostContext.ExtHostTerminalService);
+				await Promise.resolve(
+					extHostTerminal.$acceptTerminalOpened(
+						numericId,
+						extId,
+						record.name,
+						{
+							name: record.name || undefined,
+							executable: record.shellPath ?? undefined,
+							args: record.shellArgs ?? undefined,
+							cwd: record.cwd ?? undefined,
+							env: record.env ?? undefined,
+							isExtensionOwnedTerminal: true,
+						}
+					)
+				).catch(() => {});
+			},
+			$sendText: (id: number | string, text: string, shouldExecute: boolean): void => {
+				this.recordCall('MainThreadTerminalService', '$sendText');
+				this.emitEvent('terminalSendText', {
+					id: resolveTerminalWireId(id),
+					text: typeof text === 'string' ? text : String(text ?? ''),
+					addNewLine: shouldExecute !== false,
+				});
+			},
+			$show: (id: number | string, preserveFocus: boolean): void => {
+				this.recordCall('MainThreadTerminalService', '$show');
+				this.emitEvent('terminalShow', {
+					id: resolveTerminalWireId(id),
+					preserveFocus: Boolean(preserveFocus),
+				});
+			},
+			$hide: (id: number | string): void => {
+				this.recordCall('MainThreadTerminalService', '$hide');
+				this.emitEvent('terminalHide', {
+					id: resolveTerminalWireId(id),
+				});
+			},
+			$dispose: (id: number | string): void => {
+				this.recordCall('MainThreadTerminalService', '$dispose');
+				const rec = resolveTerminalRecord(id);
+				const wireId = rec ? rec.id : String(id);
+				this.emitEvent('terminalDisposed', { id: wireId });
+				if (rec && !rec.disposed) {
+					rec.disposed = true;
+					const extHostTerminal = rpc.getProxy(ExtHostContext.ExtHostTerminalService);
+					void Promise.resolve(
+						extHostTerminal.$acceptTerminalClosed(rec.numericId, 0, TERMINAL_EXIT_REASON_EXTENSION as never)
+					).catch(() => {});
+				}
+			},
+			$renameWithTitle: (id: number | string, title: string): void => {
+				this.recordCall('MainThreadTerminalService', '$renameWithTitle');
+				const rec = resolveTerminalRecord(id);
+				const nextName = typeof title === 'string' ? title : String(title ?? '');
+				if (rec) {
+					rec.name = nextName;
+				}
+				this.emitEvent('terminalRenamed', { id: rec ? rec.id : String(id), name: nextName });
+			},
+			$setName: (id: number | string, name: string): void => {
+				this.recordCall('MainThreadTerminalService', '$setName');
+				const rec = resolveTerminalRecord(id);
+				const nextName = typeof name === 'string' ? name : String(name ?? '');
+				if (rec) {
+					rec.name = nextName;
+				}
+				this.emitEvent('terminalRenamed', { id: rec ? rec.id : String(id), name: nextName });
+			},
+			$registerProcessSupport: (isSupported: boolean): void => {
 				this.recordCall('MainThreadTerminalService', '$registerProcessSupport');
 				this.startupRegistrations.push({
 					actor: 'MainThreadTerminalService',
 					method: '$registerProcessSupport',
 					detail: { isSupported },
 				});
+			},
+			$registerProfileProvider: (_id: string, _extensionIdentifier: string): void => {
+				this.recordCall('MainThreadTerminalService', '$registerProfileProvider');
+			},
+			$unregisterProfileProvider: (_id: string): void => {
+				this.recordCall('MainThreadTerminalService', '$unregisterProfileProvider');
+			},
+			$registerCompletionProvider: (_id: string, _extensionIdentifier: string, ..._triggerCharacters: string[]): void => {
+				this.recordCall('MainThreadTerminalService', '$registerCompletionProvider');
+			},
+			$unregisterCompletionProvider: (_id: string): void => {
+				this.recordCall('MainThreadTerminalService', '$unregisterCompletionProvider');
+			},
+			$registerQuickFixProvider: (_id: string, _extensionIdentifier: string): void => {
+				this.recordCall('MainThreadTerminalService', '$registerQuickFixProvider');
+			},
+			$unregisterQuickFixProvider: (_id: string): void => {
+				this.recordCall('MainThreadTerminalService', '$unregisterQuickFixProvider');
+			},
+			$setEnvironmentVariableCollection: (): void => {
+				this.recordCall('MainThreadTerminalService', '$setEnvironmentVariableCollection');
+			},
+			$startSendingDataEvents: (): void => {
+				this.recordCall('MainThreadTerminalService', '$startSendingDataEvents');
+			},
+			$stopSendingDataEvents: (): void => {
+				this.recordCall('MainThreadTerminalService', '$stopSendingDataEvents');
+			},
+			$startSendingCommandEvents: (): void => {
+				this.recordCall('MainThreadTerminalService', '$startSendingCommandEvents');
+			},
+			$stopSendingCommandEvents: (): void => {
+				this.recordCall('MainThreadTerminalService', '$stopSendingCommandEvents');
+			},
+			$startLinkProvider: (): void => {
+				this.recordCall('MainThreadTerminalService', '$startLinkProvider');
+			},
+			$stopLinkProvider: (): void => {
+				this.recordCall('MainThreadTerminalService', '$stopLinkProvider');
+			},
+			$sendProcessData: (_terminalId: number, _data: string): void => {
+				this.recordCall('MainThreadTerminalService', '$sendProcessData');
+			},
+			$sendProcessReady: (_terminalId: number, _pid: number, _cwd: string, _windowsPty: unknown): void => {
+				this.recordCall('MainThreadTerminalService', '$sendProcessReady');
+			},
+			$sendProcessProperty: (_terminalId: number, _property: unknown): void => {
+				this.recordCall('MainThreadTerminalService', '$sendProcessProperty');
+			},
+			$sendProcessExit: (_terminalId: number, _exitCode: number | undefined): void => {
+				this.recordCall('MainThreadTerminalService', '$sendProcessExit');
+			},
+		}) as never);
+
+		rpc.set(MainContext.MainThreadTerminalShellIntegration, this.createPartialActor('MainThreadTerminalShellIntegration', {
+			$executeCommand: (_terminalId: number, _commandLine: string): void => {
+				this.recordCall('MainThreadTerminalShellIntegration', '$executeCommand');
 			},
 		}) as never);
 
@@ -1809,13 +2295,142 @@ class CodeOssHostSession {
 		}) as never);
 
 		rpc.set(MainContext.MainThreadDebugService, this.createPartialActor('MainThreadDebugService', {
-			$registerDebugTypes: (debugTypes: string[]) => {
+			$registerDebugTypes: (debugTypes: string[]): void => {
 				this.recordCall('MainThreadDebugService', '$registerDebugTypes');
+				const list = Array.isArray(debugTypes)
+					? debugTypes.filter((t): t is string => typeof t === 'string' && t.length > 0)
+					: [];
 				this.startupRegistrations.push({
 					actor: 'MainThreadDebugService',
 					method: '$registerDebugTypes',
-					detail: { debugTypes },
+					detail: { debugTypes: list },
 				});
+				for (const t of list) {
+					this.registeredDebugTypes.add(t);
+				}
+				this.emitEvent('debugTypesRegistered', { debugTypes: [...this.registeredDebugTypes] });
+			},
+			$sessionCached: (_sessionID: string): void => {
+				this.recordCall('MainThreadDebugService', '$sessionCached');
+			},
+			$acceptDAMessage: (_handle: number, _message: unknown): void => {
+				this.recordCall('MainThreadDebugService', '$acceptDAMessage');
+			},
+			$acceptDAError: (_handle: number, _name: string, _message: string, _stack: string | undefined): void => {
+				this.recordCall('MainThreadDebugService', '$acceptDAError');
+			},
+			$acceptDAExit: (_handle: number, _code: number | undefined, _signal: string | undefined): void => {
+				this.recordCall('MainThreadDebugService', '$acceptDAExit');
+			},
+			$registerDebugConfigurationProvider: async (
+				type: string,
+				triggerKind: number,
+				hasProvideMethod: boolean,
+				hasResolveMethod: boolean,
+				hasResolve2Method: boolean,
+				handle: number
+			): Promise<void> => {
+				this.recordCall('MainThreadDebugService', '$registerDebugConfigurationProvider');
+				this.debugConfigProviders.set(handle, {
+					type: typeof type === 'string' ? type : '',
+					triggerKind: typeof triggerKind === 'number' ? triggerKind : 1,
+					hasProvide: Boolean(hasProvideMethod),
+					hasResolve: Boolean(hasResolveMethod),
+					hasResolve2: Boolean(hasResolve2Method),
+				});
+				if (typeof type === 'string' && type.length > 0 && !this.registeredDebugTypes.has(type)) {
+					this.registeredDebugTypes.add(type);
+					this.emitEvent('debugTypesRegistered', { debugTypes: [...this.registeredDebugTypes] });
+				}
+			},
+			$unregisterDebugConfigurationProvider: (handle: number): void => {
+				this.recordCall('MainThreadDebugService', '$unregisterDebugConfigurationProvider');
+				this.debugConfigProviders.delete(handle);
+			},
+			$registerDebugAdapterDescriptorFactory: async (type: string, handle: number): Promise<void> => {
+				this.recordCall('MainThreadDebugService', '$registerDebugAdapterDescriptorFactory');
+				this.debugAdapterFactories.set(handle, { type: typeof type === 'string' ? type : '' });
+				if (typeof type === 'string' && type.length > 0 && !this.registeredDebugTypes.has(type)) {
+					this.registeredDebugTypes.add(type);
+					this.emitEvent('debugTypesRegistered', { debugTypes: [...this.registeredDebugTypes] });
+				}
+			},
+			$unregisterDebugAdapterDescriptorFactory: (handle: number): void => {
+				this.recordCall('MainThreadDebugService', '$unregisterDebugAdapterDescriptorFactory');
+				this.debugAdapterFactories.delete(handle);
+			},
+			$startDebugging: async (
+				folder: UriComponents | undefined,
+				nameOrConfig: string | Record<string, unknown>,
+				_options: unknown
+			): Promise<boolean> => {
+				this.recordCall('MainThreadDebugService', '$startDebugging');
+				let folderUri: string | null = null;
+				if (folder && typeof folder === 'object') {
+					try {
+						folderUri = URI.revive(folder).toString();
+					} catch {
+						folderUri = null;
+					}
+				}
+				let name: string | null = null;
+				let configJson: string | null = null;
+				if (typeof nameOrConfig === 'string') {
+					name = nameOrConfig;
+				} else if (nameOrConfig && typeof nameOrConfig === 'object') {
+					name = typeof nameOrConfig.name === 'string' ? nameOrConfig.name : null;
+					configJson = JSON.stringify(nameOrConfig);
+				}
+				this.emitEvent('debugStartRequested', {
+					folderUri,
+					name,
+					configJson,
+				});
+				return true;
+			},
+			$stopDebugging: async (sessionId: string | undefined): Promise<void> => {
+				this.recordCall('MainThreadDebugService', '$stopDebugging');
+				this.emitEvent('debugStopRequested', {
+					sessionId: typeof sessionId === 'string' && sessionId.length > 0 ? sessionId : null,
+				});
+			},
+			$setDebugSessionName: (_id: string, _name: string): void => {
+				this.recordCall('MainThreadDebugService', '$setDebugSessionName');
+			},
+			$customDebugAdapterRequest: async (_id: string, _command: string, _args: unknown): Promise<undefined> => {
+				this.recordCall('MainThreadDebugService', '$customDebugAdapterRequest');
+				return undefined;
+			},
+			$getDebugProtocolBreakpoint: async (_id: string, _breakpointId: string): Promise<undefined> => {
+				this.recordCall('MainThreadDebugService', '$getDebugProtocolBreakpoint');
+				return undefined;
+			},
+			$appendDebugConsole: (value: string): void => {
+				this.recordCall('MainThreadDebugService', '$appendDebugConsole');
+				this.emitEvent('debugConsoleAppend', {
+					value: typeof value === 'string' ? value : String(value ?? ''),
+				});
+			},
+			$registerBreakpoints: async (_breakpoints: unknown[]): Promise<void> => {
+				this.recordCall('MainThreadDebugService', '$registerBreakpoints');
+			},
+			$unregisterBreakpoints: async (_breakpointIds: string[], _functionBreakpointIds: string[], _dataBreakpointIds: string[]): Promise<void> => {
+				this.recordCall('MainThreadDebugService', '$unregisterBreakpoints');
+			},
+			$startBreakpointEvents: (): void => {
+				this.recordCall('MainThreadDebugService', '$startBreakpointEvents');
+			},
+			$registerDebugVisualizer: (_extensionId: string, _id: string): void => {
+				this.recordCall('MainThreadDebugService', '$registerDebugVisualizer');
+			},
+			$unregisterDebugVisualizer: (_extensionId: string, _id: string): void => {
+				this.recordCall('MainThreadDebugService', '$unregisterDebugVisualizer');
+			},
+			$registerDebugVisualizerTree: (_treeId: string, _canEdit: boolean): void => {
+				this.recordCall('MainThreadDebugService', '$registerDebugVisualizerTree');
+			},
+			$unregisterDebugVisualizerTree: (_treeId: string): void => {
+				this.recordCall('MainThreadDebugService', '$unregisterDebugVisualizerTree');
 			},
 		}) as never);
 
@@ -2153,6 +2768,91 @@ class CodeOssHostSession {
 					}
 					throw err;
 				}
+			},
+			$registerTextEditorDecorationType: (
+				_extensionId: ExtensionIdentifier,
+				key: string,
+				options: IDecorationRenderOptions
+			): void => {
+				this.recordCall('MainThreadTextEditors', '$registerTextEditorDecorationType');
+				const opts = options ?? {};
+				const borderRaw = opts.border ?? opts.dark?.border ?? opts.light?.border;
+				const wireOpts: WireDecorationTypeOptions = {
+					key: String(key),
+					color: extractThemeOrColorString(opts.color ?? opts.dark?.color ?? opts.light?.color),
+					backgroundColor: extractThemeOrColorString(opts.backgroundColor ?? opts.dark?.backgroundColor ?? opts.light?.backgroundColor),
+					border: typeof borderRaw === 'string' && borderRaw.length > 0 ? borderRaw : null,
+					isWholeLine: Boolean(opts.isWholeLine),
+					overviewRulerColor: extractThemeOrColorString(opts.overviewRulerColor ?? opts.dark?.overviewRulerColor ?? opts.light?.overviewRulerColor),
+					before: normalizeDecorationAttachment(opts.before ?? opts.dark?.before ?? opts.light?.before),
+					after: normalizeDecorationAttachment(opts.after ?? opts.dark?.after ?? opts.light?.after),
+				};
+				this.decorationTypes.set(wireOpts.key, wireOpts);
+				this.emitEvent('decorationTypeRegistered', { ...wireOpts });
+			},
+			$removeTextEditorDecorationType: (key: string): void => {
+				this.recordCall('MainThreadTextEditors', '$removeTextEditorDecorationType');
+				const k = String(key);
+				this.decorationTypes.delete(k);
+				this.emitEvent('decorationTypeRemoved', { key: k });
+			},
+			$trySetDecorations: async (id: string, key: string, ranges: IDecorationOptions[]): Promise<void> => {
+				this.recordCall('MainThreadTextEditors', '$trySetDecorations');
+				const editor = this.syncedEditors.get(id);
+				if (!editor) {
+					throw new Error(`Illegal argument: TextEditor(${id})`);
+				}
+				const wireRanges: WireDecorationRange[] = [];
+				if (Array.isArray(ranges)) {
+					for (const item of ranges) {
+						if (!item || !item.range) {
+							continue;
+						}
+						const ro = item.renderOptions;
+						wireRanges.push({
+							startLineNumber: item.range.startLineNumber,
+							startColumn: item.range.startColumn,
+							endLineNumber: item.range.endLineNumber,
+							endColumn: item.range.endColumn,
+							hoverMessage: extractDecorationHoverMessage(item.hoverMessage),
+							before: normalizeDecorationAttachment(ro?.before ?? ro?.dark?.before ?? ro?.light?.before),
+							after: normalizeDecorationAttachment(ro?.after ?? ro?.dark?.after ?? ro?.light?.after),
+						});
+					}
+				}
+				this.emitEvent('editorDecorationsChanged', {
+					editorId: id,
+					documentUri: editor.documentUri,
+					decorationKey: String(key),
+					ranges: wireRanges,
+				});
+			},
+			$trySetDecorationsFast: async (id: string, key: string, ranges: number[]): Promise<void> => {
+				this.recordCall('MainThreadTextEditors', '$trySetDecorationsFast');
+				const editor = this.syncedEditors.get(id);
+				if (!editor) {
+					throw new Error(`Illegal argument: TextEditor(${id})`);
+				}
+				const wireRanges: WireDecorationRange[] = [];
+				if (Array.isArray(ranges)) {
+					for (let i = 0; i + 3 < ranges.length; i += 4) {
+						wireRanges.push({
+							startLineNumber: ranges[i],
+							startColumn: ranges[i + 1],
+							endLineNumber: ranges[i + 2],
+							endColumn: ranges[i + 3],
+							hoverMessage: null,
+							before: null,
+							after: null,
+						});
+					}
+				}
+				this.emitEvent('editorDecorationsChanged', {
+					editorId: id,
+					documentUri: editor.documentUri,
+					decorationKey: String(key),
+					ranges: wireRanges,
+				});
 			},
 		}) as never);
 
@@ -2987,6 +3687,722 @@ class CodeOssHostSession {
 					kind: 'dispose',
 					content: null,
 				});
+			},
+		}) as never);
+
+		// --- MainThreadDiagnostics ($changeMany / $clear) ---
+		rpc.set(MainContext.MainThreadDiagnostics, this.createPartialActor('MainThreadDiagnostics', {
+			$changeMany: (owner: string, entries: IMarkerChange[]): void => {
+				this.recordCall('MainThreadDiagnostics', '$changeMany');
+				const ownerId = typeof owner === 'string' ? owner : String(owner ?? '');
+				const wireEntries: Array<{ uri: string; markers: WireDiagnosticMarker[] }> = [];
+				if (Array.isArray(entries)) {
+					for (const entry of entries) {
+						if (!Array.isArray(entry) || !entry[0]) {
+							continue;
+						}
+						const uriStr = URI.revive(entry[0]).toString();
+						const rawMarkers = entry[1];
+						const markers: WireDiagnosticMarker[] = Array.isArray(rawMarkers)
+							? rawMarkers.map(normalizeDiagnosticMarker)
+							: [];
+						wireEntries.push({ uri: uriStr, markers });
+					}
+				}
+				this.emitEvent('diagnosticsChanged', {
+					owner: ownerId,
+					entries: wireEntries,
+				});
+			},
+			$clear: (owner: string): void => {
+				this.recordCall('MainThreadDiagnostics', '$clear');
+				const ownerId = typeof owner === 'string' ? owner : String(owner ?? '');
+				this.emitEvent('diagnosticsCleared', { owner: ownerId });
+			},
+		}) as never);
+
+		// --- MainThreadLanguageFeatures ---
+		const registerFeature = (
+			method: string,
+			handle: number,
+			kind: string,
+			selector?: readonly IDocumentFilterDto[],
+			triggerCharacters?: readonly string[],
+			displayName?: string | null,
+			supportsResolve = false
+		): void => {
+			this.recordCall('MainThreadLanguageFeatures', method);
+			const reg: WireLanguageFeatureRegistration = {
+				handle,
+				kind,
+				selectors: normalizeDocumentSelectors(selector),
+				triggerCharacters: Array.isArray(triggerCharacters)
+					? triggerCharacters.filter((c): c is string => typeof c === 'string' && c.length > 0)
+					: [],
+				displayName: typeof displayName === 'string' && displayName.length > 0 ? displayName : null,
+				supportsResolve: Boolean(supportsResolve),
+			};
+			this.languageFeatureRegistrations.set(handle, reg);
+			this.emitEvent('languageFeatureRegistered', { ...reg });
+		};
+
+		rpc.set(MainContext.MainThreadLanguageFeatures, this.createPartialActor('MainThreadLanguageFeatures', {
+			$unregister: (handle: number): void => {
+				this.recordCall('MainThreadLanguageFeatures', '$unregister');
+				this.languageFeatureRegistrations.delete(handle);
+				this.emitEvent('languageFeatureUnregistered', { handle });
+			},
+			$registerHoverProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerHoverProvider', handle, 'hover', selector);
+			},
+			$registerDocumentFormattingSupport: (
+				handle: number,
+				selector: IDocumentFilterDto[],
+				_extensionId: ExtensionIdentifier,
+				displayName: string
+			): void => {
+				registerFeature('$registerDocumentFormattingSupport', handle, 'documentFormatting', selector, undefined, displayName);
+			},
+			$registerRangeFormattingSupport: (
+				handle: number,
+				selector: IDocumentFilterDto[],
+				_extensionId: ExtensionIdentifier,
+				displayName: string,
+				_supportRanges?: boolean
+			): void => {
+				registerFeature('$registerRangeFormattingSupport', handle, 'rangeFormatting', selector, undefined, displayName);
+			},
+			$registerCodeActionSupport: (
+				handle: number,
+				selector: IDocumentFilterDto[],
+				_metadata: ICodeActionProviderMetadataDto,
+				displayName: string,
+				_extensionID: string,
+				supportsResolve: boolean
+			): void => {
+				registerFeature('$registerCodeActionSupport', handle, 'codeActions', selector, undefined, displayName, supportsResolve);
+			},
+			$registerQuickFixSupport: (
+				handle: number,
+				selector: IDocumentFilterDto[],
+				_metadata: ICodeActionProviderMetadataDto,
+				displayName: string,
+				_documentation?: unknown,
+				supportsResolve?: boolean
+			): void => {
+				registerFeature('$registerQuickFixSupport', handle, 'codeActions', selector, undefined, displayName, Boolean(supportsResolve));
+			},
+			$registerCompletionsProvider: (
+				handle: number,
+				selector: IDocumentFilterDto[],
+				triggerCharacters: string[],
+				supportsResolveDetails: boolean,
+				_extensionId: ExtensionIdentifier
+			): void => {
+				registerFeature('$registerCompletionsProvider', handle, 'completion', selector, triggerCharacters, null, supportsResolveDetails);
+			},
+			$registerSuggestSupport: (
+				handle: number,
+				selector: IDocumentFilterDto[],
+				triggerCharacters: string[],
+				supportsResolveDetails: boolean,
+				displayName?: string
+			): void => {
+				registerFeature('$registerSuggestSupport', handle, 'completion', selector, triggerCharacters, displayName ?? null, supportsResolveDetails);
+			},
+			$registerDefinitionSupport: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerDefinitionSupport', handle, 'definition', selector);
+			},
+			$registerCodeLensSupport: (handle: number, selector: IDocumentFilterDto[], _eventHandle: number | undefined): void => {
+				registerFeature('$registerCodeLensSupport', handle, 'codeLens', selector);
+			},
+			$emitCodeLensEvent: (eventHandle: number, _event?: unknown): void => {
+				this.recordCall('MainThreadLanguageFeatures', '$emitCodeLensEvent');
+				this.emitEvent('languageFeatureEvent', { kind: 'codeLens', eventHandle });
+			},
+			$registerInlayHintsProvider: (
+				handle: number,
+				selector: IDocumentFilterDto[],
+				supportsResolve: boolean,
+				_eventHandle: number | undefined,
+				displayName: string | undefined
+			): void => {
+				registerFeature('$registerInlayHintsProvider', handle, 'inlayHints', selector, undefined, displayName ?? null, supportsResolve);
+			},
+			$emitInlayHintsEvent: (eventHandle: number): void => {
+				this.recordCall('MainThreadLanguageFeatures', '$emitInlayHintsEvent');
+				this.emitEvent('languageFeatureEvent', { kind: 'inlayHints', eventHandle });
+			},
+			// Safe stubs for remaining MainThreadLanguageFeatures providers so real extensions never hit Unsupported RPC traps
+			$registerReferenceSupport: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerReferenceSupport', handle, 'other', selector);
+			},
+			$registerTypeDefinitionSupport: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerTypeDefinitionSupport', handle, 'other', selector);
+			},
+			$registerImplementationSupport: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerImplementationSupport', handle, 'other', selector);
+			},
+			$registerDeclarationSupport: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerDeclarationSupport', handle, 'other', selector);
+			},
+			$registerDocumentSymbolProvider: (handle: number, selector: IDocumentFilterDto[], label: string): void => {
+				registerFeature('$registerDocumentSymbolProvider', handle, 'other', selector, undefined, label);
+			},
+			$registerDocumentSymbolSupport: (handle: number, selector: IDocumentFilterDto[], label?: string): void => {
+				registerFeature('$registerDocumentSymbolSupport', handle, 'other', selector, undefined, label ?? null);
+			},
+			$registerSignatureHelpProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerSignatureHelpProvider', handle, 'other', selector);
+			},
+			$registerDocumentSemanticTokensProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerDocumentSemanticTokensProvider', handle, 'other', selector);
+			},
+			$emitDocumentSemanticTokensEvent: (_eventHandle: number): void => {
+				this.recordCall('MainThreadLanguageFeatures', '$emitDocumentSemanticTokensEvent');
+			},
+			$registerDocumentRangeSemanticTokensProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerDocumentRangeSemanticTokensProvider', handle, 'other', selector);
+			},
+			$emitDocumentRangeSemanticTokensEvent: (_eventHandle: number): void => {
+				this.recordCall('MainThreadLanguageFeatures', '$emitDocumentRangeSemanticTokensEvent');
+			},
+			$registerFoldingRangeProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerFoldingRangeProvider', handle, 'other', selector);
+			},
+			$emitFoldingRangeEvent: (_eventHandle: number): void => {
+				this.recordCall('MainThreadLanguageFeatures', '$emitFoldingRangeEvent');
+			},
+			$registerRenameSupport: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerRenameSupport', handle, 'other', selector);
+			},
+			$registerDocumentHighlightProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerDocumentHighlightProvider', handle, 'other', selector);
+			},
+			$registerMultiDocumentHighlightProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerMultiDocumentHighlightProvider', handle, 'other', selector);
+			},
+			$registerDocumentLinkProvider: (handle: number, selector: IDocumentFilterDto[], supportsResolve?: boolean): void => {
+				registerFeature('$registerDocumentLinkProvider', handle, 'other', selector, undefined, null, Boolean(supportsResolve));
+			},
+			$registerDocumentColorProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerDocumentColorProvider', handle, 'other', selector);
+			},
+			$registerColorProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerColorProvider', handle, 'other', selector);
+			},
+			$registerCallHierarchyProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerCallHierarchyProvider', handle, 'other', selector);
+			},
+			$registerCallHierarchySupport: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerCallHierarchySupport', handle, 'other', selector);
+			},
+			$registerTypeHierarchyProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerTypeHierarchyProvider', handle, 'other', selector);
+			},
+			$registerTypeHierarchySupport: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerTypeHierarchySupport', handle, 'other', selector);
+			},
+			$registerOnTypeFormattingSupport: (handle: number, selector: IDocumentFilterDto[], triggerCharacters: string[]): void => {
+				registerFeature('$registerOnTypeFormattingSupport', handle, 'other', selector, triggerCharacters);
+			},
+			$registerNavigateTypeSupport: (handle: number, supportsResolve?: boolean): void => {
+				registerFeature('$registerNavigateTypeSupport', handle, 'other', undefined, undefined, null, Boolean(supportsResolve));
+			},
+			$registerWorkspaceSymbolSupport: (handle: number, supportsResolve?: boolean): void => {
+				registerFeature('$registerWorkspaceSymbolSupport', handle, 'other', undefined, undefined, null, Boolean(supportsResolve));
+			},
+			$registerSelectionRangeProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerSelectionRangeProvider', handle, 'other', selector);
+			},
+			$registerLinkedEditingRangeProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerLinkedEditingRangeProvider', handle, 'other', selector);
+			},
+			$registerEvaluatableExpressionProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerEvaluatableExpressionProvider', handle, 'other', selector);
+			},
+			$registerInlineValuesProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerInlineValuesProvider', handle, 'other', selector);
+			},
+			$emitInlineValuesEvent: (_eventHandle: number): void => {
+				this.recordCall('MainThreadLanguageFeatures', '$emitInlineValuesEvent');
+			},
+			$registerInlineCompletionsSupport: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerInlineCompletionsSupport', handle, 'other', selector);
+			},
+			$emitInlineCompletionsChange: (_handle: number): void => {
+				this.recordCall('MainThreadLanguageFeatures', '$emitInlineCompletionsChange');
+			},
+			$emitInlineCompletionModelInfoChange: (_handle: number): void => {
+				this.recordCall('MainThreadLanguageFeatures', '$emitInlineCompletionModelInfoChange');
+			},
+			$emitInlineCompletionProviderOptionsChange: (_handle: number): void => {
+				this.recordCall('MainThreadLanguageFeatures', '$emitInlineCompletionProviderOptionsChange');
+			},
+			$registerPasteEditProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerPasteEditProvider', handle, 'other', selector);
+			},
+			$registerDocumentOnDropEditProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerDocumentOnDropEditProvider', handle, 'other', selector);
+			},
+			$registerNewSymbolNamesProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerNewSymbolNamesProvider', handle, 'other', selector);
+			},
+			$registerStructuralDiffProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
+				registerFeature('$registerStructuralDiffProvider', handle, 'other', selector);
+			},
+			$setLanguageConfiguration: (handle: number, languageId: string): void => {
+				registerFeature('$setLanguageConfiguration', handle, 'other', [{ $serialized: true, language: languageId }]);
+			},
+		}) as never);
+
+		// --- MainThreadTesting ---
+		const decodeTestBufferOrString = (raw: unknown): string => {
+			if (typeof raw === 'string') {
+				return raw;
+			}
+			if (raw instanceof VSBuffer) {
+				return raw.toString();
+			}
+			if (raw instanceof Uint8Array) {
+				return Buffer.from(raw).toString('utf8');
+			}
+			if (raw && typeof raw === 'object' && 'buffer' in raw) {
+				const inner = (raw as { buffer?: unknown }).buffer;
+				if (inner instanceof Uint8Array) {
+					return Buffer.from(inner).toString('utf8');
+				}
+			}
+			return String(raw ?? '');
+		};
+
+		const extractTestMessageText = (raw: unknown): string | null => {
+			if (raw === null || raw === undefined) {
+				return null;
+			}
+			if (typeof raw === 'string') {
+				return raw;
+			}
+			if (Array.isArray(raw)) {
+				const parts: string[] = [];
+				for (const item of raw) {
+					const text = extractTestMessageText(item);
+					if (text) {
+						parts.push(text);
+					}
+				}
+				return parts.length > 0 ? parts.join('\n') : null;
+			}
+			if (typeof raw === 'object') {
+				const rec = raw as { message?: unknown; value?: unknown };
+				if (rec.message !== undefined) {
+					return extractMarkdownOrString(rec.message);
+				}
+				return extractMarkdownOrString(rec);
+			}
+			return String(raw);
+		};
+
+		const mapTestProfileGroupToKind = (group: unknown): number => {
+			if (typeof group !== 'number') {
+				return 1;
+			}
+			if (group === TEST_PROFILE_BITSET_DEBUG) {
+				return 2;
+			}
+			if (group === TEST_PROFILE_BITSET_COVERAGE) {
+				return 3;
+			}
+			if (group === TEST_PROFILE_BITSET_RUN) {
+				return 1;
+			}
+			if (group === 1 || group === 2 || group === 3) {
+				return group;
+			}
+			return 1;
+		};
+
+		const getOrCreateController = (controllerId: string): TestControllerRecord => {
+			let rec = this.testControllers.get(controllerId);
+			if (!rec) {
+				rec = {
+					controllerId,
+					label: controllerId,
+					canRefresh: false,
+					items: new Map<string, WireTestItem>(),
+					profiles: new Map<number, WireTestRunProfile>(),
+				};
+				this.testControllers.set(controllerId, rec);
+			}
+			return rec;
+		};
+
+		const extractRangeOrNull = (raw: unknown): IRange | null => {
+			if (!raw || typeof raw !== 'object') {
+				return null;
+			}
+			const r = raw as Partial<IRange>;
+			if (typeof r.startLineNumber === 'number' && typeof r.startColumn === 'number') {
+				return {
+					startLineNumber: r.startLineNumber,
+					startColumn: r.startColumn,
+					endLineNumber: typeof r.endLineNumber === 'number' ? r.endLineNumber : r.startLineNumber,
+					endColumn: typeof r.endColumn === 'number' ? r.endColumn : r.startColumn,
+				};
+			}
+			return null;
+		};
+
+		const extractUriStringOrNull = (raw: unknown): string | null => {
+			if (!raw) {
+				return null;
+			}
+			if (typeof raw === 'string') {
+				return raw;
+			}
+			if (typeof raw === 'object') {
+				try {
+					return URI.revive(raw as UriComponents).toString();
+				} catch {
+					return null;
+				}
+			}
+			return null;
+		};
+
+		const emitTestRunOutput = (
+			runId: string,
+			taskId: string,
+			outputRaw: unknown,
+			locationRaw?: unknown,
+			testId?: string
+		): void => {
+			const loc = locationRaw && typeof locationRaw === 'object' ? (locationRaw as { uri?: unknown; range?: unknown }) : null;
+			this.emitEvent('testRunOutput', {
+				runId,
+				taskId: taskId ?? '',
+				output: decodeTestBufferOrString(outputRaw),
+				testId: typeof testId === 'string' && testId.length > 0 ? testId : null,
+				locationUri: loc ? extractUriStringOrNull(loc.uri) : null,
+				locationRange: loc ? extractRangeOrNull(loc.range) : null,
+			});
+		};
+
+		const emitTestStateUpdate = (
+			runId: string,
+			taskId: string,
+			testId: string,
+			state: number,
+			duration?: number
+		): void => {
+			const msgKey = `${runId}:${testId}`;
+			const bufferedMessage = this.pendingTestMessages.get(msgKey) ?? null;
+			if (bufferedMessage !== null) {
+				this.pendingTestMessages.delete(msgKey);
+			}
+			this.emitEvent('testStateUpdated', {
+				runId,
+				taskId: taskId ?? '',
+				testId,
+				state: typeof state === 'number' ? state : 0,
+				duration: typeof duration === 'number' && Number.isFinite(duration) ? duration : null,
+				message: bufferedMessage,
+			});
+		};
+
+		rpc.set(MainContext.MainThreadTesting, this.createPartialActor('MainThreadTesting', {
+			$registerTestController: (controllerId: string, label: string, capabilityOrCanRefresh: number | boolean): void => {
+				this.recordCall('MainThreadTesting', '$registerTestController');
+				const canRefresh = typeof capabilityOrCanRefresh === 'boolean'
+					? capabilityOrCanRefresh
+					: Boolean(typeof capabilityOrCanRefresh === 'number' && (capabilityOrCanRefresh & TEST_CAPABILITY_REFRESH));
+				const rec = getOrCreateController(controllerId);
+				rec.label = typeof label === 'string' && label.length > 0 ? label : controllerId;
+				rec.canRefresh = canRefresh;
+				this.emitEvent('testControllerRegistered', {
+					controllerId: rec.controllerId,
+					label: rec.label,
+					canRefresh: rec.canRefresh,
+				});
+			},
+			$updateController: (controllerId: string, patch: { label?: string; capabilities?: number }): void => {
+				this.recordCall('MainThreadTesting', '$updateController');
+				const rec = getOrCreateController(controllerId);
+				if (typeof patch?.label === 'string') {
+					rec.label = patch.label;
+				}
+				if (typeof patch?.capabilities === 'number') {
+					rec.canRefresh = Boolean(patch.capabilities & TEST_CAPABILITY_REFRESH);
+				}
+				this.emitEvent('testControllerRegistered', {
+					controllerId: rec.controllerId,
+					label: rec.label,
+					canRefresh: rec.canRefresh,
+				});
+			},
+			$unregisterTestController: (controllerId: string): void => {
+				this.recordCall('MainThreadTesting', '$unregisterTestController');
+				this.testControllers.delete(controllerId);
+				this.emitEvent('testControllerUnregistered', { controllerId });
+			},
+			$subscribeToDiffs: (): void => {
+				this.recordCall('MainThreadTesting', '$subscribeToDiffs');
+			},
+			$unsubscribeFromDiffs: (): void => {
+				this.recordCall('MainThreadTesting', '$unsubscribeFromDiffs');
+			},
+			$publishDiff: (controllerId: string, diff: Array<Record<string, any>>): void => {
+				this.recordCall('MainThreadTesting', '$publishDiff');
+				const ctrl = getOrCreateController(controllerId);
+				const addedOrUpdated: WireTestItem[] = [];
+				const removedIds: string[] = [];
+
+				if (Array.isArray(diff)) {
+					for (const op of diff) {
+						if (!op || typeof op !== 'object') {
+							continue;
+						}
+						if (op.op === TEST_DIFF_OP_ADD) {
+							const rawItem = op.item?.item;
+							if (!rawItem || typeof rawItem.extId !== 'string') {
+								continue;
+							}
+							const extId: string = rawItem.extId;
+							// Skip synthetic controller root node (extId === controllerId) from user-facing item list.
+							if (extId === controllerId) {
+								continue;
+							}
+							const sepIdx = extId.lastIndexOf(TEST_ID_DELIMITER);
+							const localId = sepIdx >= 0 ? extId.slice(sepIdx + 1) : extId;
+							const rawParent = sepIdx >= 0 ? extId.slice(0, sepIdx) : null;
+							const parentId = rawParent && rawParent !== controllerId ? rawParent : null;
+							const wire: WireTestItem = {
+								id: extId,
+								localId,
+								label: typeof rawItem.label === 'string' ? rawItem.label : localId,
+								parentId,
+								uri: extractUriStringOrNull(rawItem.uri),
+								range: extractRangeOrNull(rawItem.range),
+								description: typeof rawItem.description === 'string' ? rawItem.description : null,
+								busy: Boolean(rawItem.busy),
+								error: extractMarkdownOrString(rawItem.error),
+								sortText: typeof rawItem.sortText === 'string' ? rawItem.sortText : null,
+								tags: Array.isArray(rawItem.tags)
+									? rawItem.tags.filter((t: unknown): t is string => typeof t === 'string')
+									: [],
+							};
+							ctrl.items.set(extId, wire);
+							addedOrUpdated.push(wire);
+						} else if (op.op === TEST_DIFF_OP_UPDATE) {
+							const patch = op.item;
+							if (!patch || typeof patch.extId !== 'string') {
+								continue;
+							}
+							const existing = ctrl.items.get(patch.extId);
+							if (!existing) {
+								continue;
+							}
+							const pItem = patch.item;
+							if (pItem && typeof pItem === 'object') {
+								if (typeof pItem.label === 'string') existing.label = pItem.label;
+								if (pItem.uri !== undefined) existing.uri = extractUriStringOrNull(pItem.uri);
+								if (pItem.range !== undefined) existing.range = extractRangeOrNull(pItem.range);
+								if (pItem.description !== undefined) {
+									existing.description = typeof pItem.description === 'string' ? pItem.description : null;
+								}
+								if (typeof pItem.busy === 'boolean') existing.busy = pItem.busy;
+								if (pItem.error !== undefined) existing.error = extractMarkdownOrString(pItem.error);
+								if (pItem.sortText !== undefined) {
+									existing.sortText = typeof pItem.sortText === 'string' ? pItem.sortText : null;
+								}
+								if (Array.isArray(pItem.tags)) {
+									existing.tags = pItem.tags.filter((t: unknown): t is string => typeof t === 'string');
+								}
+							}
+							addedOrUpdated.push({ ...existing });
+						} else if (op.op === TEST_DIFF_OP_REMOVE) {
+							const itemId = typeof op.itemId === 'string' ? op.itemId : '';
+							if (!itemId) {
+								continue;
+							}
+							const prefix = itemId + TEST_ID_DELIMITER;
+							for (const key of [...ctrl.items.keys()]) {
+								if (key === itemId || key.startsWith(prefix)) {
+									ctrl.items.delete(key);
+									removedIds.push(key);
+								}
+							}
+						} else if (op.op === TEST_DIFF_OP_DOCUMENT_SYNCED) {
+							// Document range sync acknowledged cleanly.
+						}
+					}
+				}
+
+				if (addedOrUpdated.length > 0 || removedIds.length > 0) {
+					this.emitEvent('testItemsChanged', {
+						controllerId,
+						addedOrUpdated,
+						removedIds,
+					});
+				}
+			},
+			$getCoverageDetails: async (): Promise<unknown[]> => {
+				this.recordCall('MainThreadTesting', '$getCoverageDetails');
+				return [];
+			},
+			$publishTestRunProfile: (config: Record<string, any>): void => {
+				this.recordCall('MainThreadTesting', '$publishTestRunProfile');
+				if (!config || typeof config.controllerId !== 'string' || typeof config.profileId !== 'number') {
+					return;
+				}
+				const ctrl = getOrCreateController(config.controllerId);
+				const profile: WireTestRunProfile = {
+					controllerId: config.controllerId,
+					profileId: config.profileId,
+					label: typeof config.label === 'string' ? config.label : '',
+					kind: mapTestProfileGroupToKind(config.group),
+					isDefault: Boolean(config.isDefault),
+					tag: typeof config.tag === 'string' ? config.tag : null,
+					supportsContinuousRun: Boolean(config.supportsContinuousRun),
+				};
+				ctrl.profiles.set(profile.profileId, profile);
+				this.emitEvent('testProfilePublished', { ...profile });
+			},
+			$updateTestRunConfig: (controllerId: string, configId: number, update: Record<string, any>): void => {
+				this.recordCall('MainThreadTesting', '$updateTestRunConfig');
+				const ctrl = this.testControllers.get(controllerId);
+				const existing = ctrl?.profiles.get(configId);
+				if (!existing) {
+					return;
+				}
+				if (typeof update?.label === 'string') existing.label = update.label;
+				if (update?.group !== undefined) existing.kind = mapTestProfileGroupToKind(update.group);
+				if (typeof update?.isDefault === 'boolean') existing.isDefault = update.isDefault;
+				if (update?.tag !== undefined) existing.tag = typeof update.tag === 'string' ? update.tag : null;
+				if (typeof update?.supportsContinuousRun === 'boolean') {
+					existing.supportsContinuousRun = update.supportsContinuousRun;
+				}
+				this.emitEvent('testProfilePublished', { ...existing });
+			},
+			$removeTestProfile: (controllerId: string, configId: number): void => {
+				this.recordCall('MainThreadTesting', '$removeTestProfile');
+				this.testControllers.get(controllerId)?.profiles.delete(configId);
+				this.emitEvent('testProfileRemoved', { controllerId, profileId: configId });
+			},
+			$applyTestRunUpdates: (_controllerId: string, runId: string, updatesWrapper: unknown): void => {
+				this.recordCall('MainThreadTesting', '$applyTestRunUpdates');
+				const updates = updatesWrapper instanceof SerializableObjectWithBuffers
+					? updatesWrapper.value
+					: Array.isArray(updatesWrapper)
+						? updatesWrapper
+						: (updatesWrapper as { value?: unknown } | null)?.value;
+				if (!Array.isArray(updates)) {
+					return;
+				}
+				for (const rawUpdate of updates) {
+					if (!rawUpdate || typeof rawUpdate !== 'object') {
+						continue;
+					}
+					const u = rawUpdate as Record<string, any>;
+					if (u.type === 'messages') {
+						const msgText = extractTestMessageText(u.messages);
+						if (msgText && typeof u.testId === 'string') {
+							const msgKey = `${runId}:${u.testId}`;
+							const prev = this.pendingTestMessages.get(msgKey);
+							this.pendingTestMessages.set(msgKey, prev ? `${prev}\n${msgText}` : msgText);
+						}
+					} else if (u.type === 'state' && typeof u.testId === 'string') {
+						emitTestStateUpdate(runId, String(u.taskId ?? ''), u.testId, Number(u.state ?? 0), u.duration);
+					} else if (u.type === 'output') {
+						emitTestRunOutput(runId, String(u.taskId ?? ''), u.output, u.location, u.testId);
+					}
+				}
+			},
+			$runTests: async (req: Record<string, any>): Promise<string> => {
+				this.recordCall('MainThreadTesting', '$runTests');
+				const firstTarget = Array.isArray(req?.targets) && req.targets.length > 0 ? req.targets[0] : null;
+				if (!firstTarget || typeof firstTarget.controllerId !== 'string') {
+					return `ext-run-${this.nextTestRunId++}`;
+				}
+				const res = await this.runExtensionTests({
+					controllerId: firstTarget.controllerId,
+					profileId: typeof firstTarget.profileId === 'number' ? firstTarget.profileId : 0,
+					includeTestIds: Array.isArray(firstTarget.testIds) ? firstTarget.testIds : null,
+					excludeTestIds: Array.isArray(req?.exclude) ? req.exclude : null,
+				});
+				return String(res.runId ?? '');
+			},
+			$addTestsToRun: (_controllerId: string, _runId: string, _tests: unknown[]): void => {
+				this.recordCall('MainThreadTesting', '$addTestsToRun');
+			},
+			$updateTestStateInRun: (runId: string, taskId: string, testId: string, state: number, duration?: number): void => {
+				this.recordCall('MainThreadTesting', '$updateTestStateInRun');
+				emitTestStateUpdate(runId, taskId, testId, state, duration);
+			},
+			$appendTestMessagesInRun: (runId: string, _taskId: string, testId: string, messages: unknown[]): void => {
+				this.recordCall('MainThreadTesting', '$appendTestMessagesInRun');
+				const msgText = extractTestMessageText(messages);
+				if (msgText) {
+					const msgKey = `${runId}:${testId}`;
+					const prev = this.pendingTestMessages.get(msgKey);
+					this.pendingTestMessages.set(msgKey, prev ? `${prev}\n${msgText}` : msgText);
+				}
+			},
+			$appendMessageToRun: (runId: string, _taskId: string, testId: string, message: unknown): void => {
+				this.recordCall('MainThreadTesting', '$appendMessageToRun');
+				const msgText = extractTestMessageText(message);
+				if (msgText) {
+					const msgKey = `${runId}:${testId}`;
+					const prev = this.pendingTestMessages.get(msgKey);
+					this.pendingTestMessages.set(msgKey, prev ? `${prev}\n${msgText}` : msgText);
+				}
+			},
+			$appendOutputToRun: (runId: string, taskId: string, output: unknown, location?: unknown, testId?: string): void => {
+				this.recordCall('MainThreadTesting', '$appendOutputToRun');
+				emitTestRunOutput(runId, taskId, output, location, testId);
+			},
+			$appendOutputToRunV1: (runId: string, taskId: string, output: unknown, location?: unknown, testId?: string): void => {
+				this.recordCall('MainThreadTesting', '$appendOutputToRunV1');
+				emitTestRunOutput(runId, taskId, output, location, testId);
+			},
+			$appendCoverage: (_runId: string, _taskId: string, _coverage: unknown): void => {
+				this.recordCall('MainThreadTesting', '$appendCoverage');
+			},
+			$startedTestRunTask: (_runId: string, _task: unknown): void => {
+				this.recordCall('MainThreadTesting', '$startedTestRunTask');
+			},
+			$finishedTestRunTask: (_runId: string, _taskId: string): void => {
+				this.recordCall('MainThreadTesting', '$finishedTestRunTask');
+			},
+			$startedExtensionTestRun: (req: Record<string, any>): void => {
+				this.recordCall('MainThreadTesting', '$startedExtensionTestRun');
+				const runId = typeof req?.id === 'string' ? req.id : `ext-run-${this.nextTestRunId++}`;
+				const controllerId = typeof req?.controllerId === 'string' ? req.controllerId : '';
+				const profileId = typeof req?.profile?.id === 'number' ? req.profile.id : null;
+				const includeIds = Array.isArray(req?.include)
+					? req.include.filter((s: unknown): s is string => typeof s === 'string')
+					: [];
+				const excludeIds = Array.isArray(req?.exclude)
+					? req.exclude.filter((s: unknown): s is string => typeof s === 'string')
+					: [];
+				this.emitEvent('testRunStarted', {
+					runId,
+					controllerId,
+					profileId,
+					includeIds,
+					excludeIds,
+				});
+			},
+			$finishedExtensionTestRun: (runId: string): void => {
+				this.recordCall('MainThreadTesting', '$finishedExtensionTestRun');
+				this.emitEvent('testRunFinished', {
+					runId: typeof runId === 'string' ? runId : '',
+					controllerId: null,
+					errors: [],
+				});
+			},
+			$markTestRetired: (_testIds: string[] | undefined): void => {
+				this.recordCall('MainThreadTesting', '$markTestRetired');
 			},
 		}) as never);
 	}
@@ -4004,6 +5420,511 @@ class CodeOssHostSession {
 		return { handle, cancelled: true };
 	}
 
+	async provideHover(params: {
+		handle: number;
+		uri: string;
+		lineNumber: number;
+		column: number;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const hover = await extHostLang.$provideHover(
+			params.handle,
+			uri,
+			{ lineNumber: params.lineNumber, column: params.column },
+			undefined,
+			CancellationToken.None
+		);
+		if (!hover) {
+			return { hover: null };
+		}
+		try {
+			const contents: string[] = [];
+			if (Array.isArray(hover.contents)) {
+				for (const item of hover.contents) {
+					const text = extractMarkdownOrString(item);
+					if (text !== null && text.length > 0) {
+						contents.push(text);
+					}
+				}
+			} else {
+				const text = extractMarkdownOrString(hover.contents);
+				if (text !== null && text.length > 0) {
+					contents.push(text);
+				}
+			}
+			if (contents.length === 0) {
+				return { hover: null };
+			}
+			const range = hover.range
+				? {
+						startLineNumber: hover.range.startLineNumber,
+						startColumn: hover.range.startColumn,
+						endLineNumber: hover.range.endLineNumber,
+						endColumn: hover.range.endColumn,
+					}
+				: null;
+			return { hover: { contents, range } };
+		} finally {
+			if (typeof hover.id === 'number') {
+				extHostLang.$releaseHover(params.handle, hover.id);
+			}
+		}
+	}
+
+	async provideDocumentFormattingEdits(params: {
+		handle: number;
+		uri: string;
+		tabSize: number;
+		insertSpaces: boolean;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const rawEdits = await extHostLang.$provideDocumentFormattingEdits(
+			params.handle,
+			uri,
+			{
+				tabSize: typeof params.tabSize === 'number' && params.tabSize > 0 ? params.tabSize : 4,
+				insertSpaces: Boolean(params.insertSpaces),
+			},
+			CancellationToken.None
+		);
+		const edits: Array<{
+			startLineNumber: number;
+			startColumn: number;
+			endLineNumber: number;
+			endColumn: number;
+			text: string;
+		}> = [];
+		if (Array.isArray(rawEdits)) {
+			for (const edit of rawEdits) {
+				if (!edit || !edit.range) continue;
+				edits.push({
+					startLineNumber: edit.range.startLineNumber,
+					startColumn: edit.range.startColumn,
+					endLineNumber: edit.range.endLineNumber,
+					endColumn: edit.range.endColumn,
+					text: typeof edit.text === 'string' ? edit.text : '',
+				});
+			}
+		}
+		return { edits };
+	}
+
+	async provideCodeActions(params: {
+		handle: number;
+		uri: string;
+		startLineNumber: number;
+		startColumn: number;
+		endLineNumber: number;
+		endColumn: number;
+		only?: string | null;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const dto: ICodeActionListDto | undefined = await extHostLang.$provideCodeActions(
+			params.handle,
+			uri,
+			{
+				startLineNumber: params.startLineNumber,
+				startColumn: params.startColumn,
+				endLineNumber: params.endLineNumber,
+				endColumn: params.endColumn,
+			},
+			{
+				trigger: CODE_ACTION_TRIGGER_INVOKE,
+				only: typeof params.only === 'string' && params.only.length > 0 ? params.only : undefined,
+			},
+			CancellationToken.None
+		);
+		if (!dto) {
+			return { actions: [] };
+		}
+		try {
+			const actions: Array<Record<string, unknown>> = [];
+			for (const action of dto.actions ?? []) {
+				if (!action) continue;
+				const cmd = extractCommandWireForReleased(action.command);
+				const edits: Array<{
+					uri: string;
+					startLineNumber: number;
+					startColumn: number;
+					endLineNumber: number;
+					endColumn: number;
+					text: string;
+				}> = [];
+				const rawWsEdits = action.edit?.edits;
+				if (Array.isArray(rawWsEdits)) {
+					for (const rawEntry of rawWsEdits) {
+						const entry = rawEntry as Record<string, any>;
+						if (!entry || !entry.resource || !entry.textEdit || !entry.textEdit.range) {
+							continue;
+						}
+						const targetUri = URI.revive(entry.resource).toString();
+						const r = entry.textEdit.range as IRange;
+						edits.push({
+							uri: targetUri,
+							startLineNumber: r.startLineNumber,
+							startColumn: r.startColumn,
+							endLineNumber: r.endLineNumber,
+							endColumn: r.endColumn,
+							text: typeof entry.textEdit.text === 'string' ? entry.textEdit.text : '',
+						});
+					}
+				}
+				actions.push({
+					title: typeof action.title === 'string' ? action.title : '',
+					kind: typeof action.kind === 'string' && action.kind.length > 0 ? action.kind : null,
+					isPreferred: Boolean(action.isPreferred),
+					disabledReason: typeof action.disabled === 'string' && action.disabled.length > 0 ? action.disabled : null,
+					commandId: cmd.commandId,
+					commandTitle: cmd.commandTitle,
+					commandArgumentsJson: cmd.commandArgumentsJson,
+					edits,
+				});
+			}
+			return { actions };
+		} finally {
+			if (typeof dto.cacheId === 'number') {
+				extHostLang.$releaseCodeActions(params.handle, dto.cacheId);
+			}
+		}
+	}
+
+	async provideCompletionItems(params: {
+		handle: number;
+		uri: string;
+		lineNumber: number;
+		column: number;
+		triggerCharacter?: string | null;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const triggerChar =
+			typeof params.triggerCharacter === 'string' && params.triggerCharacter.length > 0
+				? params.triggerCharacter
+				: undefined;
+		const dto: ISuggestResultDto | undefined = await extHostLang.$provideCompletionItems(
+			params.handle,
+			uri,
+			{ lineNumber: params.lineNumber, column: params.column },
+			{
+				triggerKind: triggerChar ? COMPLETION_TRIGGER_CHARACTER : COMPLETION_TRIGGER_INVOKE,
+				triggerCharacter: triggerChar,
+			},
+			CancellationToken.None
+		);
+		if (!dto) {
+			return { isIncomplete: false, items: [] };
+		}
+		try {
+			const rawItems: ISuggestDataDto[] = Array.isArray((dto as Record<string, any>)[SUGGEST_RESULT_COMPLETIONS])
+				? ((dto as Record<string, any>)[SUGGEST_RESULT_COMPLETIONS] as ISuggestDataDto[])
+				: [];
+			const items: Array<Record<string, unknown>> = [];
+			for (const raw of rawItems) {
+				if (!raw || typeof raw !== 'object') continue;
+				const rec = raw as Record<string, any>;
+				const rawLabel = rec[SUGGEST_DATA_LABEL];
+				let label = '';
+				let labelDetail: string | null = null;
+				if (typeof rawLabel === 'string') {
+					label = rawLabel;
+				} else if (rawLabel && typeof rawLabel === 'object') {
+					label = typeof rawLabel.label === 'string' ? rawLabel.label : '';
+					if (typeof rawLabel.detail === 'string' && rawLabel.detail.length > 0) {
+						labelDetail = rawLabel.detail;
+					} else if (typeof rawLabel.description === 'string' && rawLabel.description.length > 0) {
+						labelDetail = rawLabel.description;
+					}
+				}
+				const detail =
+					typeof rec[SUGGEST_DATA_DETAIL] === 'string' && rec[SUGGEST_DATA_DETAIL].length > 0
+						? rec[SUGGEST_DATA_DETAIL]
+						: labelDetail;
+				const kind = typeof rec[SUGGEST_DATA_KIND] === 'number' && Number.isInteger(rec[SUGGEST_DATA_KIND])
+					? rec[SUGGEST_DATA_KIND]
+					: 18;
+				items.push({
+					label,
+					kind,
+					detail,
+					documentation: extractMarkdownOrString(rec[SUGGEST_DATA_DOCUMENTATION]),
+					insertText: typeof rec[SUGGEST_DATA_INSERT_TEXT] === 'string' ? rec[SUGGEST_DATA_INSERT_TEXT] : null,
+					filterText: typeof rec[SUGGEST_DATA_FILTER_TEXT] === 'string' ? rec[SUGGEST_DATA_FILTER_TEXT] : null,
+					sortText: typeof rec[SUGGEST_DATA_SORT_TEXT] === 'string' ? rec[SUGGEST_DATA_SORT_TEXT] : null,
+					preselect: Boolean(rec[SUGGEST_DATA_PRESELECT]),
+				});
+			}
+			return {
+				isIncomplete: Boolean((dto as Record<string, any>)[SUGGEST_RESULT_IS_INCOMPLETE]),
+				items,
+			};
+		} finally {
+			if (typeof dto.x === 'number') {
+				extHostLang.$releaseCompletionItems(params.handle, dto.x);
+			}
+		}
+	}
+
+	async provideDefinition(params: {
+		handle: number;
+		uri: string;
+		lineNumber: number;
+		column: number;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const rawLocations: ILocationLinkDto[] | undefined = await extHostLang.$provideDefinition(
+			params.handle,
+			uri,
+			{ lineNumber: params.lineNumber, column: params.column },
+			CancellationToken.None
+		);
+		const locations: Array<{
+			uri: string;
+			startLineNumber: number;
+			startColumn: number;
+			endLineNumber: number;
+			endColumn: number;
+		}> = [];
+		const list = Array.isArray(rawLocations) ? rawLocations : rawLocations ? [rawLocations] : [];
+		for (const raw of list) {
+			if (!raw || typeof raw !== 'object') continue;
+			const rec = raw as Record<string, any>;
+			const uriComp = rec.uri ?? rec.targetUri;
+			const range = (rec.range ?? rec.targetRange ?? rec.targetSelectionRange) as IRange | undefined;
+			if (!uriComp || !range) continue;
+			locations.push({
+				uri: URI.revive(uriComp as UriComponents).toString(),
+				startLineNumber: range.startLineNumber,
+				startColumn: range.startColumn,
+				endLineNumber: range.endLineNumber,
+				endColumn: range.endColumn,
+			});
+		}
+		return { locations };
+	}
+
+	async provideCodeLenses(params: {
+		handle: number;
+		uri: string;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const dto: ICodeLensListDto | undefined = await extHostLang.$provideCodeLenses(
+			params.handle,
+			uri,
+			CancellationToken.None
+		);
+		if (!dto) {
+			return { lenses: [] };
+		}
+		try {
+			const lenses: Array<Record<string, unknown>> = [];
+			for (const rawLens of dto.lenses ?? []) {
+				if (!rawLens || !rawLens.range) continue;
+				let effective = rawLens;
+				if (!effective.command && effective.cacheId) {
+					try {
+						const resolved = await extHostLang.$resolveCodeLens(params.handle, effective, CancellationToken.None);
+						if (resolved) {
+							effective = resolved;
+						}
+					} catch {
+						// Ignore resolve errors for individual lenses.
+					}
+				}
+				const cmd = extractCommandWireForReleased(effective.command);
+				lenses.push({
+					startLineNumber: effective.range.startLineNumber,
+					startColumn: effective.range.startColumn,
+					endLineNumber: effective.range.endLineNumber,
+					endColumn: effective.range.endColumn,
+					commandId: cmd.commandId,
+					commandTitle: cmd.commandTitle,
+					commandArgumentsJson: cmd.commandArgumentsJson,
+				});
+			}
+			return { lenses };
+		} finally {
+			if (typeof dto.cacheId === 'number') {
+				extHostLang.$releaseCodeLenses(params.handle, dto.cacheId);
+			}
+		}
+	}
+
+	async provideInlayHints(params: {
+		handle: number;
+		uri: string;
+		startLineNumber: number;
+		startColumn: number;
+		endLineNumber: number;
+		endColumn: number;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const dto: IInlayHintsDto | undefined = await extHostLang.$provideInlayHints(
+			params.handle,
+			uri,
+			{
+				startLineNumber: params.startLineNumber,
+				startColumn: params.startColumn,
+				endLineNumber: params.endLineNumber,
+				endColumn: params.endColumn,
+			},
+			CancellationToken.None
+		);
+		if (!dto) {
+			return { hints: [] };
+		}
+		try {
+			const hints: Array<Record<string, unknown>> = [];
+			for (const hint of dto.hints ?? []) {
+				if (!hint || !hint.position) continue;
+				let label = '';
+				let partTooltip: string | null = null;
+				if (typeof hint.label === 'string') {
+					label = hint.label;
+				} else if (Array.isArray(hint.label)) {
+					const labelParts: string[] = [];
+					const tooltipParts: string[] = [];
+					for (const part of hint.label) {
+						if (!part || typeof part !== 'object') continue;
+						const partRec = part as { label?: unknown; value?: unknown; tooltip?: unknown };
+						if (typeof partRec.label === 'string') {
+							labelParts.push(partRec.label);
+						} else if (typeof partRec.value === 'string') {
+							labelParts.push(partRec.value);
+						}
+						const pt = extractMarkdownOrString(partRec.tooltip);
+						if (pt) tooltipParts.push(pt);
+					}
+					label = labelParts.join('');
+					if (tooltipParts.length > 0) {
+						partTooltip = tooltipParts.join('\n');
+					}
+				}
+				const tooltip = extractMarkdownOrString(hint.tooltip) ?? partTooltip;
+				hints.push({
+					lineNumber: hint.position.lineNumber,
+					column: hint.position.column,
+					label,
+					kind: typeof hint.kind === 'number' && Number.isInteger(hint.kind) ? hint.kind : 0,
+					tooltip,
+					paddingLeft: Boolean(hint.paddingLeft),
+					paddingRight: Boolean(hint.paddingRight),
+				});
+			}
+			return { hints };
+		} finally {
+			if (typeof dto.cacheId === 'number') {
+				extHostLang.$releaseInlayHints(params.handle, dto.cacheId);
+			}
+		}
+	}
+
+	async runExtensionTests(params: {
+		controllerId: string;
+		profileId: number;
+		includeTestIds?: string[] | null;
+		excludeTestIds?: string[] | null;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const controllerId = typeof params.controllerId === 'string' ? params.controllerId : '';
+		if (!controllerId) {
+			throw new BridgeCodedError('INVALID_TEST_CONTROLLER_ID', 'controllerId is required.');
+		}
+		const profileId = typeof params.profileId === 'number' && Number.isInteger(params.profileId)
+			? params.profileId
+			: 0;
+		const extHostTesting = rpc.getProxy(ExtHostContext.ExtHostTesting);
+		await extHostTesting.$syncTests();
+
+		const ctrl = this.testControllers.get(controllerId);
+		const resolveTestId = (rawId: string): string => {
+			if (rawId === controllerId || rawId.includes(TEST_ID_DELIMITER)) {
+				return rawId;
+			}
+			if (ctrl) {
+				if (ctrl.items.has(rawId)) {
+					return rawId;
+				}
+				const directChild = `${controllerId}${TEST_ID_DELIMITER}${rawId}`;
+				if (ctrl.items.has(directChild)) {
+					return directChild;
+				}
+				for (const item of ctrl.items.values()) {
+					if (item.localId === rawId) {
+						return item.id;
+					}
+				}
+			}
+			return `${controllerId}${TEST_ID_DELIMITER}${rawId}`;
+		};
+
+		const rawIncludes = Array.isArray(params.includeTestIds)
+			? params.includeTestIds.filter((s): s is string => typeof s === 'string' && s.length > 0)
+			: [];
+		const testIds = rawIncludes.length > 0 ? rawIncludes.map(resolveTestId) : [controllerId];
+		const excludeExtIds = Array.isArray(params.excludeTestIds)
+			? params.excludeTestIds
+					.filter((s): s is string => typeof s === 'string' && s.length > 0)
+					.map(resolveTestId)
+			: [];
+
+		const runId = `ext-run-${this.nextTestRunId++}`;
+		this.emitEvent('testRunStarted', {
+			runId,
+			controllerId,
+			profileId,
+			includeIds: testIds,
+			excludeIds: excludeExtIds,
+		});
+
+		const results = await extHostTesting.$runControllerTests(
+			[
+				{
+					runId,
+					controllerId,
+					profileId,
+					testIds,
+					excludeExtIds,
+				},
+			],
+			CancellationToken.None
+		);
+
+		const errors: string[] = [];
+		if (Array.isArray(results)) {
+			for (const r of results) {
+				if (r && typeof r.error === 'string' && r.error.length > 0) {
+					errors.push(r.error);
+				}
+			}
+		}
+
+		this.emitEvent('testRunFinished', {
+			runId,
+			controllerId,
+			errors,
+		});
+
+		return {
+			runId,
+			controllerId,
+			profileId,
+			errors,
+		};
+	}
+
 	getDiagnostics(): Record<string, unknown> {
 		return {
 			protocolVersion: PROTOCOL_VERSION,
@@ -4016,6 +5937,11 @@ class CodeOssHostSession {
 			registeredTreeViews: [...this.registeredTreeViews.keys()],
 			activeProgressCount: this.activeProgress.size,
 			outputChannelCount: this.outputChannelsById.size,
+			languageFeatureCount: this.languageFeatureRegistrations.size,
+			decorationTypeCount: this.decorationTypes.size,
+			terminalCount: this.terminalsByNumericId.size,
+			testControllerCount: this.testControllers.size,
+			registeredDebugTypes: [...this.registeredDebugTypes],
 			syncedDocuments: [...this.syncedDocuments.values()].map(d => ({
 				uri: d.uriString,
 				versionId: d.versionId,
@@ -4187,6 +6113,70 @@ async function handleRequest(req: InboundRequestMessage): Promise<boolean> {
 				break;
 			case 'progress/cancel':
 				result = await session.progressCancel((req.params ?? {}) as unknown as { handle: number });
+				break;
+			case 'provideHover':
+				result = await session.provideHover(
+					(req.params ?? {}) as unknown as { handle: number; uri: string; lineNumber: number; column: number }
+				);
+				break;
+			case 'provideDocumentFormattingEdits':
+				result = await session.provideDocumentFormattingEdits(
+					(req.params ?? {}) as unknown as { handle: number; uri: string; tabSize: number; insertSpaces: boolean }
+				);
+				break;
+			case 'provideCodeActions':
+				result = await session.provideCodeActions(
+					(req.params ?? {}) as unknown as {
+						handle: number;
+						uri: string;
+						startLineNumber: number;
+						startColumn: number;
+						endLineNumber: number;
+						endColumn: number;
+						only?: string | null;
+					}
+				);
+				break;
+			case 'provideCompletionItems':
+				result = await session.provideCompletionItems(
+					(req.params ?? {}) as unknown as {
+						handle: number;
+						uri: string;
+						lineNumber: number;
+						column: number;
+						triggerCharacter?: string | null;
+					}
+				);
+				break;
+			case 'provideDefinition':
+				result = await session.provideDefinition(
+					(req.params ?? {}) as unknown as { handle: number; uri: string; lineNumber: number; column: number }
+				);
+				break;
+			case 'provideCodeLenses':
+				result = await session.provideCodeLenses((req.params ?? {}) as unknown as { handle: number; uri: string });
+				break;
+			case 'provideInlayHints':
+				result = await session.provideInlayHints(
+					(req.params ?? {}) as unknown as {
+						handle: number;
+						uri: string;
+						startLineNumber: number;
+						startColumn: number;
+						endLineNumber: number;
+						endColumn: number;
+					}
+				);
+				break;
+			case 'runExtensionTests':
+				result = await session.runExtensionTests(
+					(req.params ?? {}) as unknown as {
+						controllerId: string;
+						profileId: number;
+						includeTestIds?: string[] | null;
+						excludeTestIds?: string[] | null;
+					}
+				);
 				break;
 			case 'getDiagnostics':
 				result = session.getDiagnostics();

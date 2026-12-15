@@ -709,41 +709,58 @@ public sealed partial class Workbench
         if (!ConfigurationSnapshot.Get<bool>(KeyFormatOnSave, uri, languageId, fallback: false))
             return false;
 
-        if (languageServices is not { } mgr)
-            return false;
+        if (languageServices is { } mgr &&
+            mgr.TryGetReadySessionStatusForDocument(tab.Session, out var status) &&
+            status.SupportsFormatting)
+        {
+            var timeout = FormatOnSaveTimeout > TimeSpan.Zero ? FormatOnSaveTimeout : TimeSpan.FromSeconds(2);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            linkedCts.CancelAfter(timeout);
 
-        if (!mgr.TryGetReadySessionStatusForDocument(tab.Session, out var status) || !status.SupportsFormatting)
-            return false;
+            try
+            {
+                var result = await FormatDocumentWithLspAsync(uri, linkedCts.Token).ConfigureAwait(false);
+                if (result.Applied && result.TotalEditCount > 0)
+                    return true;
+            }
+            catch (OperationCanceledException)
+            {
+                Diagnostics.RecordEvent(
+                    DiagnosticCategories.Workspace,
+                    "editor.format_on_save.timeout",
+                    AwA.Code.Core.Foundation.DiagnosticSeverity.Warning,
+                    WindowId.Value,
+                    WorkspaceEpoch,
+                    anonymousTargetId: DiagnosticSanitizer.AnonymizePath(uri.IsFile ? uri.LocalPath : uri.ToString()));
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.RecordException(
+                    DiagnosticCategories.Workspace,
+                    "editor.format_on_save.failed",
+                    ex,
+                    WindowId.Value,
+                    WorkspaceEpoch,
+                    anonymousTargetId: DiagnosticSanitizer.AnonymizePath(uri.IsFile ? uri.LocalPath : uri.ToString()));
+                return false;
+            }
+        }
 
-        var timeout = FormatOnSaveTimeout > TimeSpan.Zero ? FormatOnSaveTimeout : TimeSpan.FromSeconds(2);
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        linkedCts.CancelAfter(timeout);
+        if (!AwA.Code.Core.Formatting.LocalDocumentFormatter.CanFormat(languageId, tab.Document.Path))
+            return false;
 
         try
         {
-            var result = await FormatDocumentWithLspAsync(uri, linkedCts.Token).ConfigureAwait(false);
-            return result.Applied;
+            return await InvokeOnUiAsync(() =>
+            {
+                if (tab.Session.IsDisposed || !WindowScope.IsActive || IsTeardownStarted)
+                    return false;
+                return TryFormatTabLocallyOnUi(tab, out var localRes) && localRes.Changed;
+            }, ct).ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
+        catch
         {
-            Diagnostics.RecordEvent(
-                DiagnosticCategories.Workspace,
-                "editor.format_on_save.timeout",
-                AwA.Code.Core.Foundation.DiagnosticSeverity.Warning,
-                WindowId.Value,
-                WorkspaceEpoch,
-                anonymousTargetId: DiagnosticSanitizer.AnonymizePath(uri.IsFile ? uri.LocalPath : uri.ToString()));
-            return false;
-        }
-        catch (Exception ex)
-        {
-            Diagnostics.RecordException(
-                DiagnosticCategories.Workspace,
-                "editor.format_on_save.failed",
-                ex,
-                WindowId.Value,
-                WorkspaceEpoch,
-                anonymousTargetId: DiagnosticSanitizer.AnonymizePath(uri.IsFile ? uri.LocalPath : uri.ToString()));
             return false;
         }
     }
@@ -2974,8 +2991,19 @@ public sealed partial class Workbench
         ArgumentNullException.ThrowIfNull(keepTab);
         UpdateOnUiOrInline(() =>
         {
-            var siblings = tabs.Peek().Where(t => t.Group == keepTab.Group && t != keepTab).ToArray();
-            for (int i = 0; i < siblings.Length; i++)
+            var allTabs = tabs.Peek();
+            List<EditorTab> siblings = [with(capacity: allTabs.Length)];
+            for (int i = 0; i < allTabs.Length; i++)
+            {
+                var candidate = allTabs[i];
+                if (ReferenceEquals(candidate.Group, keepTab.Group) &&
+                    !ReferenceEquals(candidate, keepTab) &&
+                    !IsTabPinnedOnUi(candidate))
+                {
+                    siblings.Add(candidate);
+                }
+            }
+            for (int i = 0; i < siblings.Count; i++)
             {
                 var status = CloseTabCore(siblings[i], discard: false);
                 if (status is DocumentReleaseStatus.Dirty or DocumentReleaseStatus.SaveInProgress)
@@ -2992,13 +3020,25 @@ public sealed partial class Workbench
         ArgumentNullException.ThrowIfNull(anchorTab);
         UpdateOnUiOrInline(() =>
         {
-            var groupTabs = tabs.Peek().Where(t => t.Group == anchorTab.Group).ToArray();
-            var anchorIndex = Array.IndexOf(groupTabs, anchorTab);
-            if (anchorIndex < 0 || anchorIndex + 1 >= groupTabs.Length)
+            var allTabs = tabs.Peek();
+            List<EditorTab> groupTabs = [with(capacity: allTabs.Length)];
+            int anchorIndex = -1;
+            for (int i = 0; i < allTabs.Length; i++)
+            {
+                if (ReferenceEquals(allTabs[i].Group, anchorTab.Group))
+                {
+                    if (ReferenceEquals(allTabs[i], anchorTab))
+                        anchorIndex = groupTabs.Count;
+                    groupTabs.Add(allTabs[i]);
+                }
+            }
+            if (anchorIndex < 0 || anchorIndex + 1 >= groupTabs.Count)
                 return;
 
-            for (int i = anchorIndex + 1; i < groupTabs.Length; i++)
+            for (int i = anchorIndex + 1; i < groupTabs.Count; i++)
             {
+                if (IsTabPinnedOnUi(groupTabs[i]))
+                    continue;
                 var status = CloseTabCore(groupTabs[i], discard: false);
                 if (status is DocumentReleaseStatus.Dirty or DocumentReleaseStatus.SaveInProgress)
                     break;
@@ -3011,11 +3051,16 @@ public sealed partial class Workbench
         ArgumentNullException.ThrowIfNull(group);
         UpdateOnUiOrInline(() =>
         {
-            var savedTabs = tabs.Peek()
-                .Where(t => t.Group == group && !t.Session.IsDisposed && !t.Document.Dirty)
-                .ToArray();
+            var allTabs = tabs.Peek();
+            List<EditorTab> savedTabs = [with(capacity: allTabs.Length)];
+            for (int i = 0; i < allTabs.Length; i++)
+            {
+                var t = allTabs[i];
+                if (ReferenceEquals(t.Group, group) && !t.Session.IsDisposed && !t.Document.Dirty && !IsTabPinnedOnUi(t))
+                    savedTabs.Add(t);
+            }
 
-            for (int i = 0; i < savedTabs.Length; i++)
+            for (int i = 0; i < savedTabs.Count; i++)
             {
                 CloseTabCore(savedTabs[i], discard: false);
             }
@@ -3613,8 +3658,11 @@ public sealed partial class Workbench
             return false;
         }
 
-        var realRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(workspaceRoot);
         var realCandidate = LanguageServerConfigParser.NormalizePathWithRealTarget(candidateFull);
+        if (TryFindOwningWorkspaceRoot(candidateFull, out var owningRoot) && owningRoot is not null)
+            workspaceRoot = owningRoot;
+
+        var realRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(workspaceRoot);
 
         if (string.Equals(realCandidate, realRoot, SettingsPathComparison))
         {
@@ -4764,11 +4812,34 @@ public sealed partial class Workbench
             [
                 new("Default Dark Modern", "Default Dark Modern"),
                 new("Default Dark+", "Default Dark+"),
+                new("One Dark Pro", "One Dark Pro"),
+                new("GitHub Dark Default", "GitHub Dark Default"),
+                new("Tokyo Night", "Tokyo Night"),
+                new("Catppuccin Mocha", "Catppuccin Mocha"),
+                new("Monokai Pro", "Monokai Pro"),
                 new("Default Light Modern", "Default Light Modern"),
                 new("Default High Contrast", "Default High Contrast"),
             ],
             FallbackDefaultValue: AotJson.Element("Default Dark Modern"),
             CategoryId: "workbench.appearance", EnglishTitle: "Color Theme", CategoryPrefix: "Workbench", IsCommonlyUsed: true),
+
+        new(
+            Key: "zenMode.centerLayout",
+            Title: "禅模式: 居中布局",
+            Description: "进入禅模式时自动启用居中编辑器布局。",
+            Category: "工作台 › 外观",
+            ControlKind: SettingControlKind.Boolean,
+            FallbackDefaultValue: AotJson.Element(true),
+            CategoryId: "workbench.appearance", EnglishTitle: "Zen Mode: Center Layout", CategoryPrefix: "Zen Mode"),
+
+        new(
+            Key: "zenMode.hideStatusBar",
+            Title: "禅模式: 隐藏状态栏",
+            Description: "进入禅模式时自动隐藏底部状态栏。",
+            Category: "工作台 › 外观",
+            ControlKind: SettingControlKind.Boolean,
+            FallbackDefaultValue: AotJson.Element(true),
+            CategoryId: "workbench.appearance", EnglishTitle: "Zen Mode: Hide Status Bar", CategoryPrefix: "Zen Mode"),
 
         new(
             Key: "workbench.layoutDensity",
@@ -4815,6 +4886,15 @@ public sealed partial class Workbench
             ],
             FallbackDefaultValue: AotJson.Element("multiple"),
             CategoryId: "workbench.appearance", EnglishTitle: "Editor: Show Tabs", CategoryPrefix: "Workbench"),
+
+        new(
+            Key: "workbench.editor.enablePreview",
+            Title: "启用预览标签页",
+            Description: "控制资源管理器单击文件时是否以斜体预览标签页打开；双击、编辑或固定后自动转为常驻标签页。",
+            Category: "工作台 › 外观",
+            ControlKind: SettingControlKind.Boolean,
+            FallbackDefaultValue: AotJson.Element(true),
+            CategoryId: "workbench.appearance", EnglishTitle: "Editor: Enable Preview", CategoryPrefix: "Workbench"),
 
         new(
             Key: "breadcrumbs.enabled",

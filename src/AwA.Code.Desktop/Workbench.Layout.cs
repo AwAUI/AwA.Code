@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using AwA.Arc;
 using AwA.Arc.Editor.Lsp;
@@ -29,6 +30,12 @@ public sealed partial class Workbench
     private readonly State<long> appearanceRevision = new(0);
     private bool wrappedByExternalSettingsHarness;
     private bool startupReadmeAttempted;
+    private GitRepositorySnapshot? cachedGitVisualSnapshot;
+    private string? cachedGitVisualWorkspaceRoot;
+    private FrozenDictionary<string, string> cachedGitVisualStatusByPath = FrozenDictionary<string, string>.Empty;
+    private FrozenDictionary<string, (int Errors, int Warnings)>? cachedDiagVisualSource;
+    private string? cachedDiagVisualWorkspaceRoot;
+    private FrozenDictionary<string, (int Errors, int Warnings)> cachedDiagVisualByPath = FrozenDictionary<string, (int Errors, int Warnings)>.Empty;
 
     internal State<long> AppearanceRevisionState => appearanceRevision;
 
@@ -37,7 +44,7 @@ public sealed partial class Workbench
     public double EffectiveZoomLevelOnUi => Math.Clamp(liveZoomLevelOverride.Value ?? CurrentZoomLevel, -3, 3);
     internal double EffectiveZoomScaleOnUi => Math.Round(Math.Pow(1.1, EffectiveZoomLevelOnUi), 3);
     internal bool IsLightColorThemeOnUi =>
-        string.Equals(EffectiveColorThemeIdOnUi, "Default Light Modern", StringComparison.OrdinalIgnoreCase);
+        BuiltInColorThemeCatalog.ResolveDescriptor(EffectivePreviewOrConfiguredThemeIdOnUi).IsLight;
 
     public void ZoomInOnUi() => AdjustZoomLevelOnUi(1.0);
     public void ZoomOutOnUi() => AdjustZoomLevelOnUi(-1.0);
@@ -95,14 +102,14 @@ public sealed partial class Workbench
 
     internal void SyncArcThemeForAppearanceOnUi(string themeId, string densityId, string motionLevel)
     {
-        bool isLight = string.Equals(themeId, "Default Light Modern", StringComparison.OrdinalIgnoreCase);
+        var descriptor = BuiltInColorThemeCatalog.ResolveDescriptor(themeId);
         bool isCompact = string.Equals(densityId, "compact", StringComparison.OrdinalIgnoreCase);
         var arcMotion = ParseConfiguredMotionLevel(motionLevel);
         ArcTheme.Apply(t =>
         {
-            if (isLight) t.Light();
+            if (descriptor.IsLight) t.Light();
             else t.Dark();
-            t.Accent("#0078d4").Compact(isCompact).HalfCorners().Motion(arcMotion);
+            t.Accent(descriptor.Accent).Compact(isCompact).HalfCorners().Motion(arcMotion);
         });
     }
 
@@ -124,13 +131,8 @@ public sealed partial class Workbench
         return ArcMotionLevel.Full;
     }
 
-    private static string ResolveThemeRootClass(string themeId) => themeId.Trim() switch
-    {
-        var t when string.Equals(t, "Default Dark+", StringComparison.OrdinalIgnoreCase) => "wb-theme-dark-plus",
-        var t when string.Equals(t, "Default Light Modern", StringComparison.OrdinalIgnoreCase) => "wb-theme-light-modern",
-        var t when string.Equals(t, "Default High Contrast", StringComparison.OrdinalIgnoreCase) => "wb-theme-hc-dark",
-        _ => "wb-theme-dark-modern",
-    };
+    private static string ResolveThemeRootClass(string themeId) =>
+        BuiltInColorThemeCatalog.ResolveRootCssClass(themeId);
 
     private static string ResolveDensityRootClass(string densityId) => densityId.Trim().ToLowerInvariant() switch
     {
@@ -139,7 +141,9 @@ public sealed partial class Workbench
         _ => "wb-density-compact",
     };
 
-    protected override string GlobalStyleSheet { get; } = Styles();
+    private static readonly string SharedGlobalStyleSheet = Styles();
+
+    protected override string GlobalStyleSheet => SharedGlobalStyleSheet;
 
     private static string Styles()
     {
@@ -197,6 +201,12 @@ public sealed partial class Workbench
         }
 
         var ext = Path.GetExtension(fileName);
+        if (Core.LocalTextFiles.IsImageExtension(fileName.AsSpan()))
+        {
+            var icon = Glyph(ArcIcons.Image, 14);
+            icon.Style = "width:14px;height:14px;flex-shrink:0;pointer-events:none;color:#c586c0;";
+            return icon;
+        }
         if (ext.Equals(".csproj", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".fsproj", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".vbproj", StringComparison.OrdinalIgnoreCase) ||
@@ -245,60 +255,209 @@ public sealed partial class Workbench
         _ = problemsStoreRevision.Value;
         var scmStatus = gitStatus.Value;
 
+        if (string.IsNullOrWhiteSpace(filePath))
+            return default;
+
         int errorCount = 0;
         int warningCount = 0;
+        string? fastKey = null;
 
-        if (problemCounts.Value.Total > 0 && !string.IsNullOrWhiteSpace(filePath))
+        if (problemCounts.Value.Total > 0)
         {
-            Uri? uri = null;
-            if (tab is not null && !tab.Session.IsDisposed)
+            var perFile = GetCachedDiagnosticsPerFileMapOnUi();
+            if (perFile.Count > 0)
             {
-                uri = tab.Session.CanonicalUri;
-            }
-            else
-            {
-                try { uri = new Uri(Path.GetFullPath(filePath)); }
-                catch { uri = null; }
-            }
-
-            if (uri is not null)
-            {
-                var items = (subscribedDiagnosticStore ?? DiagnosticStore).GetDocumentDiagnostics(uri);
-                for (int i = 0; i < items.Count; i++)
+                fastKey = NormalizeFastPathKeyForVisualLookup(filePath);
+                if (perFile.TryGetValue(fastKey, out var counts))
                 {
-                    if (items[i].Severity == WorkspaceDiagnosticSeverity.Error)
-                        errorCount++;
-                    else if (items[i].Severity == WorkspaceDiagnosticSeverity.Warning)
-                        warningCount++;
+                    errorCount = counts.Errors;
+                    warningCount = counts.Warnings;
+                }
+                else
+                {
+                    Uri? uri = null;
+                    if (tab is not null && !tab.Session.IsDisposed)
+                    {
+                        uri = tab.Session.CanonicalUri;
+                    }
+                    else
+                    {
+                        try { uri = new Uri(Path.GetFullPath(filePath)); }
+                        catch { uri = null; }
+                    }
+
+                    if (uri is not null &&
+                        perFile.TryGetValue(WorkspaceDiagnosticStore.NormalizeUriKey(uri), out var resolvedCounts))
+                    {
+                        errorCount = resolvedCounts.Errors;
+                        warningCount = resolvedCounts.Warnings;
+                    }
                 }
             }
         }
 
         string? gitLetter = null;
-        if (scmStatus.IsRepository && scmStatus.HasChanges && !string.IsNullOrWhiteSpace(filePath))
+        if (scmStatus.IsRepository && scmStatus.HasChanges)
         {
-            var targetKey = NormalizeRealPathKey(filePath);
-            if (ContainsGitFile(scmStatus.MergeConflicts, targetKey))
-                gitLetter = "C";
-            else if (ContainsGitFile(scmStatus.WorkingTreeChanges, targetKey))
-                gitLetter = "M";
-            else if (ContainsGitFile(scmStatus.StagedChanges, targetKey))
-                gitLetter = "A";
-            else if (ContainsGitFile(scmStatus.UntrackedFiles, targetKey))
-                gitLetter = "U";
+            var gitMap = GetCachedGitVisualStatusMapOnUi(scmStatus);
+            if (gitMap.Count > 0)
+            {
+                fastKey ??= NormalizeFastPathKeyForVisualLookup(filePath);
+                gitMap.TryGetValue(fastKey, out gitLetter);
+            }
         }
 
         return new FileVisualStatus(errorCount, warningCount, gitLetter);
+    }
 
-        static bool ContainsGitFile(IReadOnlyList<GitFileChange> changes, string normalizedPathKey)
+    private FrozenDictionary<string, (int Errors, int Warnings)> GetCachedDiagnosticsPerFileMapOnUi()
+    {
+        var raw = (subscribedDiagnosticStore ?? DiagnosticStore).GetPerFileCountsSnapshot();
+        var workspaceRoot = folder.Peek();
+        if (ReferenceEquals(cachedDiagVisualSource, raw) &&
+            string.Equals(cachedDiagVisualWorkspaceRoot, workspaceRoot, StringComparison.Ordinal))
+        {
+            return cachedDiagVisualByPath;
+        }
+
+        cachedDiagVisualSource = raw;
+        cachedDiagVisualWorkspaceRoot = workspaceRoot;
+
+        if (raw.Count == 0)
+        {
+            cachedDiagVisualByPath = FrozenDictionary<string, (int Errors, int Warnings)>.Empty;
+            return cachedDiagVisualByPath;
+        }
+
+        string? fastWsPrefix = null;
+        string? realWsPrefix = null;
+        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        {
+            var f = NormalizeFastPathKeyForVisualLookup(workspaceRoot);
+            var r = NormalizeRealPathKey(workspaceRoot);
+            if (!string.Equals(f, r, StringComparison.Ordinal))
+            {
+                fastWsPrefix = f;
+                realWsPrefix = r;
+            }
+        }
+
+        if (fastWsPrefix is null || realWsPrefix is null)
+        {
+            cachedDiagVisualByPath = raw;
+            return cachedDiagVisualByPath;
+        }
+
+        var expanded = new Dictionary<string, (int Errors, int Warnings)>(raw.Count * 2, StringComparer.Ordinal);
+        foreach (var kv in raw)
+        {
+            expanded[kv.Key] = kv.Value;
+            if (kv.Key.StartsWith(realWsPrefix, StringComparison.Ordinal) &&
+                (kv.Key.Length == realWsPrefix.Length || kv.Key[realWsPrefix.Length] == Path.DirectorySeparatorChar || kv.Key[realWsPrefix.Length] == Path.AltDirectorySeparatorChar))
+            {
+                expanded[string.Concat(fastWsPrefix, kv.Key.AsSpan(realWsPrefix.Length))] = kv.Value;
+            }
+        }
+
+        cachedDiagVisualByPath = expanded.ToFrozenDictionary(StringComparer.Ordinal);
+        return cachedDiagVisualByPath;
+    }
+
+    private FrozenDictionary<string, string> GetCachedGitVisualStatusMapOnUi(GitRepositorySnapshot scmStatus)
+    {
+        var workspaceRoot = folder.Peek();
+        if (ReferenceEquals(cachedGitVisualSnapshot, scmStatus) &&
+            string.Equals(cachedGitVisualWorkspaceRoot, workspaceRoot, StringComparison.Ordinal))
+        {
+            return cachedGitVisualStatusByPath;
+        }
+
+        cachedGitVisualSnapshot = scmStatus;
+        cachedGitVisualWorkspaceRoot = workspaceRoot;
+
+        int total = scmStatus.MergeConflicts.Count + scmStatus.WorkingTreeChanges.Count +
+                    scmStatus.StagedChanges.Count + scmStatus.UntrackedFiles.Count;
+        if (total == 0)
+        {
+            cachedGitVisualStatusByPath = FrozenDictionary<string, string>.Empty;
+            return cachedGitVisualStatusByPath;
+        }
+
+        string? fastWsPrefix = null;
+        string? realWsPrefix = null;
+        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        {
+            var f = NormalizeFastPathKeyForVisualLookup(workspaceRoot);
+            var r = NormalizeRealPathKey(workspaceRoot);
+            if (!string.Equals(f, r, StringComparison.Ordinal))
+            {
+                fastWsPrefix = f;
+                realWsPrefix = r;
+            }
+        }
+
+        var map = new Dictionary<string, string>(total * 2, StringComparer.Ordinal);
+        // Priority order: C > M > A > U (write lowest priority first so higher priority wins).
+        AddGitVisualEntries(map, scmStatus.UntrackedFiles, "U", fastWsPrefix, realWsPrefix);
+        AddGitVisualEntries(map, scmStatus.StagedChanges, "A", fastWsPrefix, realWsPrefix);
+        AddGitVisualEntries(map, scmStatus.WorkingTreeChanges, "M", fastWsPrefix, realWsPrefix);
+        AddGitVisualEntries(map, scmStatus.MergeConflicts, "C", fastWsPrefix, realWsPrefix);
+
+        cachedGitVisualStatusByPath = map.ToFrozenDictionary(StringComparer.Ordinal);
+        return cachedGitVisualStatusByPath;
+
+        static void AddGitVisualEntries(
+            Dictionary<string, string> target,
+            IReadOnlyList<GitFileChange> changes,
+            string letter,
+            string? fastPrefix,
+            string? realPrefix)
         {
             for (int i = 0; i < changes.Count; i++)
             {
-                if (string.Equals(NormalizeRealPathKey(changes[i].FullPath), normalizedPathKey, StringComparison.Ordinal))
-                    return true;
+                var fullPath = changes[i].FullPath;
+                if (string.IsNullOrWhiteSpace(fullPath))
+                    continue;
+
+                var fastKey = NormalizeFastPathKeyForVisualLookup(fullPath);
+                target[fastKey] = letter;
+
+                var realKey = NormalizeRealPathKey(fullPath);
+                if (!string.Equals(realKey, fastKey, StringComparison.Ordinal))
+                    target[realKey] = letter;
+
+                if (fastPrefix is not null && realPrefix is not null)
+                {
+                    if (realKey.StartsWith(realPrefix, StringComparison.Ordinal) &&
+                        (realKey.Length == realPrefix.Length || realKey[realPrefix.Length] == Path.DirectorySeparatorChar || realKey[realPrefix.Length] == Path.AltDirectorySeparatorChar))
+                    {
+                        target[string.Concat(fastPrefix, realKey.AsSpan(realPrefix.Length))] = letter;
+                    }
+                    else if (fastKey.StartsWith(fastPrefix, StringComparison.Ordinal) &&
+                             (fastKey.Length == fastPrefix.Length || fastKey[fastPrefix.Length] == Path.DirectorySeparatorChar || fastKey[fastPrefix.Length] == Path.AltDirectorySeparatorChar))
+                    {
+                        target[string.Concat(realPrefix, fastKey.AsSpan(fastPrefix.Length))] = letter;
+                    }
+                }
             }
-            return false;
         }
+    }
+
+    private static string NormalizeFastPathKeyForVisualLookup(string path)
+    {
+        string full;
+        try
+        {
+            full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        }
+        catch
+        {
+            full = path;
+        }
+
+        return OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? full.ToLowerInvariant()
+            : full;
     }
 
     private Node TitleBar()
@@ -329,7 +488,10 @@ public sealed partial class Workbench
         if (!canForward)
             forwardBtn.Attributes["aria-disabled"] = "true";
 
-        var commandCenterLabel = FolderName is { Length: > 0 } workspaceTitle ? workspaceTitle : "搜索";
+        var activeWs = currentCodeWorkspace.Value;
+        var commandCenterLabel = activeWs is { FilePath.Length: > 0 } && workspaceRoots.Value.Count > 1
+            ? Path.GetFileNameWithoutExtension(activeWs.FilePath) + " (工作区)"
+            : (FolderName is { Length: > 0 } workspaceTitle ? workspaceTitle : "搜索");
         var searchShortcutLabel = OperatingSystem.IsMacOS() ? "⌘P" : "Ctrl+P";
         var searchGlyph = Glyph(ArcIcons.Search, 13);
         searchGlyph.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;color:currentColor;opacity:0.78;";
@@ -377,6 +539,16 @@ public sealed partial class Workbench
             leftBrandChildren.Add(titleLogo);
         }
         leftBrandChildren.Add(new Text("AwA.Code") { Class = "wb-title-brand" });
+        if (BuildTopMenuBarOnUi() is { } topMenuBar)
+            leftBrandChildren.Add(topMenuBar);
+
+        var secondarySideBarBtn = ActionButton(
+            "切换辅助侧栏",
+            IsSecondarySideBarVisible ? "wb-tool wb-tool-active" : "wb-tool",
+            () => DispatchUiCommand("workbench.action.toggleAuxiliaryBar", CommandOrigin.Toolbar),
+            Glyph(ArcIcons.PanelRight, 15));
+        secondarySideBarBtn.Attributes["data-slot"] = "titlebar-toggle-secondary-sidebar";
+        secondarySideBarBtn.Attributes["aria-pressed"] = IsSecondarySideBarVisible ? "true" : "false";
 
         var layoutTools = new Div
         {
@@ -392,7 +564,8 @@ public sealed partial class Workbench
                     else
                         ToggleBottomPanel();
                 }),
-                Tool("切换缩略图", ArcIcons.PanelRight, () => DispatchUiCommand("editor.action.toggleMinimap", CommandOrigin.Toolbar)),
+                new Tooltip { Key = "切换辅助侧栏", Content = "切换辅助侧栏", Side = Side.Bottom, Children = [secondarySideBarBtn] },
+                Tool("切换缩略图", ArcIcons.Columns2, () => DispatchUiCommand("editor.action.toggleMinimap", CommandOrigin.Toolbar)),
                 Tool("命令面板", ArcIcons.Command, () => DispatchUiCommand("workbench.action.showCommands", CommandOrigin.Toolbar)),
             ],
         };
@@ -498,7 +671,7 @@ public sealed partial class Workbench
         int gitChangeCount = scmStatus.IsRepository
             ? scmStatus.MergeConflicts.Count + scmStatus.StagedChanges.Count + scmStatus.WorkingTreeChanges.Count + scmStatus.UntrackedFiles.Count
             : 0;
-        int dirtyCount = UniqueFiles.Count(t => t.Dirty.Value);
+        int dirtyCount = CountDirtyUniqueSessionsOnUi();
         int scmBadgeCount = gitChangeCount > 0 ? gitChangeCount : dirtyCount;
 
         _ = DebugBreakpointsRevisionState.Value;
@@ -532,12 +705,27 @@ public sealed partial class Workbench
             Children = [manageBtn],
         };
 
+        _ = NativeTestSnapshotState.Value;
+        _ = ExtensionTestingRevisionState.Value;
+        int testingBadgeCount = GetTestingActivityBadgeCountOnUi();
+
         var railChildren = new NodeList
         {
             Activity(View.Files, ArcIcons.Copy, "资源管理器"),
             Activity(View.Search, ArcIcons.Search, "搜索"),
             Activity(View.Changes, ArcIcons.GitCompareArrows, "源代码管理", badgeCount: scmBadgeCount, badgeSlot: "activity-scm-badge", onActivated: TriggerRefreshGitStatus),
             Activity(View.Debug, ArcIcons.Play, "运行和调试", badgeCount: debugBadgeCount, badgeSlot: "activity-debug-badge", badgeDot: debugSessionActive),
+            Activity(
+                View.Testing,
+                ExtensionIconResolver.BeakerIcon,
+                "测试",
+                badgeCount: testingBadgeCount,
+                badgeSlot: "activity-testing-badge",
+                onActivated: () =>
+                {
+                    if (NativeTestSnapshot.Roots.Count == 0 && !IsTestingDiscovering)
+                        TriggerRefreshWorkspaceTestsFromUi();
+                }),
             Activity(View.Extensions, ArcIcons.Package, "扩展"),
         };
         AppendCustomActivityBarContainersOnUi(railChildren);
@@ -550,14 +738,60 @@ public sealed partial class Workbench
         return rail;
     }
 
+    private int CountDirtyUniqueSessionsOnUi()
+    {
+        var openTabs = tabs.Value;
+        if (openTabs.Length == 0)
+            return 0;
+
+        int dirtyCount = 0;
+        for (int i = 0; i < openTabs.Length; i++)
+        {
+            var session = openTabs[i].Session;
+            bool seen = false;
+            for (int j = 0; j < i; j++)
+            {
+                if (ReferenceEquals(openTabs[j].Session, session))
+                {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen && openTabs[i].Dirty.Value)
+                dirtyCount++;
+        }
+        return dirtyCount;
+    }
+
     private Node Tab(EditorTab tab)
     {
-        var name = tab.Document.Name;
-        var title = tabs.Value.Any(t => t.Session != tab.Session && t.Document.Name == name)
-            ? Path.GetRelativePath(folder.Value, tab.Document.Path) : name;
-        var visual = GetFileVisualStatusOnUi(tab.Document.Path, tab);
+        _ = FileLifecycleRevisionState.Value;
+        var reorderTarget = TabReorderDropState.Value;
 
-        var titleClass = "wb-truncate";
+        var name = tab.Document.Name;
+        var allTabs = tabs.Value;
+        bool hasDuplicateName = false;
+        for (int i = 0; i < allTabs.Length; i++)
+        {
+            var other = allTabs[i];
+            if (!ReferenceEquals(other.Session, tab.Session) &&
+                string.Equals(other.Document.Name, name, StringComparison.Ordinal))
+            {
+                hasDuplicateName = true;
+                break;
+            }
+        }
+        var title = hasDuplicateName && !tab.Document.IsUntitled && !string.IsNullOrWhiteSpace(folder.Value)
+            ? Path.GetRelativePath(folder.Value, tab.Document.Path)
+            : name;
+        var visual = tab.Document.IsUntitled
+            ? default
+            : GetFileVisualStatusOnUi(tab.Document.Path, tab);
+        bool isPinned = IsTabPinnedOnUi(tab);
+        bool isPreview = IsTabPreviewOnUi(tab);
+        bool isDirty = tab.Dirty.Value;
+
+        var titleClass = isPreview ? "wb-truncate wb-tab-preview" : "wb-truncate";
         if (visual.ErrorCount > 0)
             titleClass += " wb-diag-error";
         else if (visual.WarningCount > 0)
@@ -566,16 +800,16 @@ public sealed partial class Workbench
             titleClass += " wb-diag-error";
         else if (visual.GitStatusLetter == "U")
             titleClass += " wb-git-untracked";
-        else if (visual.GitStatusLetter is "M" or "A" or "D" || tab.Dirty.Value)
+        else if (visual.GitStatusLetter is "M" or "A" or "D" || isDirty)
             titleClass += " wb-git-modified";
 
-        var tabLabelChildren = new NodeList
+        var tabLabelChildren = new NodeList(4)
         {
             FileIcon(name),
             new Text(title) { Class = titleClass },
         };
 
-        if (IsMetadataFile(tab.Document.Path))
+        if (!tab.Document.IsUntitled && IsMetadataFile(tab.Document.Path))
         {
             var metaBadge = new Text("[from metadata]") { Class = "wb-metadata-badge" };
             metaBadge.Attributes["data-slot"] = "tab-metadata-badge";
@@ -607,7 +841,7 @@ public sealed partial class Workbench
             tabLabelChildren.Add(warnBadge);
         }
 
-        var button = ActionButton(title, "wb-tab-name", () => Activate(tab), [.. tabLabelChildren]);
+        var button = ActionButton(title, "wb-tab-name", () => HandleTabButtonClickOnUi(tab), [.. tabLabelChildren]);
         button.OnPointerDown = e =>
         {
             if (e.Button == PointerButtons.Right)
@@ -621,12 +855,42 @@ public sealed partial class Workbench
         button.OnPointerMove = DragTab;
         button.OnPointerUp = e => EndDrag(e, false);
         button.OnPointerCancel = e => EndDrag(e, true);
+
         bool isActiveTab = current.Value == tab;
-        var active = isActiveTab ? " wb-active" : tab.Group.Selected.Value == tab ? " wb-inactive" : "";
+        var tabClass = "wb-tab";
+        if (isActiveTab) tabClass += " wb-active";
+        else if (tab.Group.Selected.Value == tab) tabClass += " wb-inactive";
+        if (isPinned) tabClass += " wb-tab-pinned";
+        if (isPreview) tabClass += " wb-tab-is-preview";
+        if (reorderTarget is { } rt && ReferenceEquals(rt.TargetTab, tab))
+            tabClass += rt.InsertAfter ? " wb-tab-drop-after" : " wb-tab-drop-before";
+
+        Button actionTrailingBtn;
+        if (isPinned && !isDirty)
+        {
+            actionTrailingBtn = ActionButton(
+                "取消固定 " + title,
+                "wb-close wb-tab-pin-btn",
+                () => UnpinTabOnUi(tab),
+                Glyph(TabPinIcon, 13));
+            actionTrailingBtn.Attributes["data-slot"] = "editor-tab-unpin";
+        }
+        else
+        {
+            actionTrailingBtn = ActionButton(
+                "关闭 " + title,
+                "wb-close",
+                () => DispatchUiCommand("workbench.action.closeActiveEditor", CommandOrigin.Toolbar, CaptureTabTarget(tab)),
+                Glyph(isDirty ? ArcIcons.CircleDot : ArcIcons.X, 14));
+        }
+
+        var tabRef = GetOrCreateTabElementRefOnUi(tab);
+
         var tabDiv = new Div
         {
             Key = tab,
-            Class = "wb-tab" + active,
+            Ref = tabRef,
+            Class = tabClass,
             OnPointerDownCapture = e =>
             {
                 if (e.Button == PointerButtons.Right)
@@ -635,43 +899,46 @@ public sealed partial class Workbench
                     OpenTabContextMenuOnUi(tab, e.Position);
                 }
             },
-            Children =
-            [
-                button,
-                ActionButton("关闭 " + title, "wb-close", () => DispatchUiCommand("workbench.action.closeActiveEditor", CommandOrigin.Toolbar, CaptureTabTarget(tab)), Glyph(tab.Dirty.Value ? ArcIcons.CircleDot : ArcIcons.X, 14)),
-            ],
+            Children = [button, actionTrailingBtn],
         };
         tabDiv.Attributes["data-slot"] = "editor-tab";
         tabDiv.Attributes["data-tab-path"] = tab.Document.Path;
         tabDiv.Attributes["data-active"] = isActiveTab ? "true" : "false";
+        tabDiv.Attributes["data-pinned"] = isPinned ? "true" : "false";
+        tabDiv.Attributes["data-preview"] = isPreview ? "true" : "false";
         return tabDiv;
     }
 
     private Node TabStrip(EditorGroup group, EditorTab? tab, string showTabsMode)
     {
-        var actions = new NodeList();
+        var actions = new NodeList(6);
         if (tab is not null)
         {
+            bool isNonText = TryGetNonTextTabPayloadOnUi(tab, out _);
             if (comparison.Value?.Tab != tab)
             {
-                actions.Add(Tool("保存", ArcIcons.Download, () => DispatchUiCommand("workbench.action.files.save", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
-                actions.Add(Tool("查找", ArcIcons.Search, () => DispatchUiCommand("actions.find", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
-                actions.Add(Tool("与已保存版本比较", ArcIcons.GitCompareArrows, () => DispatchUiCommand("workbench.action.compareSaved", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
-                if (IsMarkdownFilePath(tab.Document.Path))
+                if (!isNonText)
                 {
-                    var previewBtn = ActionButton(
-                        "打开侧边预览",
-                        "wb-tool",
-                        () => DispatchUiCommand("markdown.showPreviewToSide", CommandOrigin.Toolbar, CaptureTabTarget(tab)),
-                        Glyph(ArcIcons.BookOpen, 14));
-                    previewBtn.Attributes["data-slot"] = "tabstrip-markdown-preview";
-                    actions.Add(new Tooltip
+                    actions.Add(Tool("保存", ArcIcons.Download, () => DispatchUiCommand("workbench.action.files.save", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+                    actions.Add(Tool("查找", ArcIcons.Search, () => DispatchUiCommand("actions.find", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+                    if (!tab.Document.IsUntitled)
+                        actions.Add(Tool("与已保存版本比较", ArcIcons.GitCompareArrows, () => DispatchUiCommand("workbench.action.compareSaved", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+                    if (IsMarkdownFilePath(tab.Document.Path))
                     {
-                        Key = "打开侧边预览",
-                        Content = "打开侧边预览",
-                        Side = Side.Bottom,
-                        Children = [previewBtn],
-                    });
+                        var previewBtn = ActionButton(
+                            "打开侧边预览",
+                            "wb-tool",
+                            () => DispatchUiCommand("markdown.showPreviewToSide", CommandOrigin.Toolbar, CaptureTabTarget(tab)),
+                            Glyph(ArcIcons.BookOpen, 14));
+                        previewBtn.Attributes["data-slot"] = "tabstrip-markdown-preview";
+                        actions.Add(new Tooltip
+                        {
+                            Key = "打开侧边预览",
+                            Content = "打开侧边预览",
+                            Side = Side.Bottom,
+                            Children = [previewBtn],
+                        });
+                    }
                 }
                 if (groups.Value.Length < 8)
                 {
@@ -682,13 +949,25 @@ public sealed partial class Workbench
             else actions.Add(Tool("返回编辑器", ArcIcons.FileCode, () => DispatchUiCommand("workbench.action.returnToEditor", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
         }
 
-        IEnumerable<EditorTab> visibleTabs = string.Equals(showTabsMode, "single", StringComparison.OrdinalIgnoreCase)
-            ? (tab is not null ? [tab] : [])
-            : tabs.Value.Where(t => t.Group == group);
+        var allTabs = tabs.Value;
+        NodeList tabNodes;
+        if (string.Equals(showTabsMode, "single", StringComparison.OrdinalIgnoreCase))
+        {
+            tabNodes = tab is not null ? [Tab(tab)] : [];
+        }
+        else
+        {
+            tabNodes = new NodeList(allTabs.Length);
+            for (int i = 0; i < allTabs.Length; i++)
+            {
+                if (ReferenceEquals(allTabs[i].Group, group))
+                    tabNodes.Add(Tab(allTabs[i]));
+            }
+        }
 
         var strip = new Div { Class = "wb-strip", Children =
         [
-            new Div { Class = "wb-tabs", Children = [.. visibleTabs.Select(Tab)] },
+            new Div { Class = "wb-tabs", Children = tabNodes },
             new Div { Key = tab, Class = "wb-actions", Children = actions },
         ] };
         strip.Attributes["data-slot"] = "editor-tab-strip";
@@ -701,20 +980,49 @@ public sealed partial class Workbench
         var groupIndex = Array.IndexOf(groups.Value, group);
         var panes = new NodeList();
         var mountedTabs = SelectMountedTabsForGroupOnUi(group, active);
+        bool isDarkTheme = !IsLightColorThemeOnUi;
         for (int i = 0; i < mountedTabs.Count; i++)
         {
             var tab = mountedTabs[i];
-            var pane = new EditorPane(tab, minimap, wrap)
+            Node paneContent;
+            if (TryGetNonTextTabPayloadOnUi(tab, out var nonTextPayload))
             {
-                OnContextMenuRequested = HandleEditorPaneContextMenuRequested,
-                OnFocusChanged = HandleEditorPaneFocusChanged,
-                IsActiveTab = t => current.Peek() == t,
-            };
+                paneContent = nonTextPayload switch
+                {
+                    ImagePreviewDescriptor img => new ImagePreviewView(
+                        img,
+                        isDarkTheme,
+                        onOpenSvgSource: img.IsSvg ? () => OpenSvgSourceFromPreviewOnUi(tab) : null,
+                        onRevealInOs: () => RevealInOsFileManagerOnUi(img.FilePath),
+                        onOpenInSystem: () => OpenFileInSystemAppOnUi(img.FilePath))
+                    {
+                        Key = $"img-preview:{tab.Session.SessionId}",
+                    },
+                    BinaryPlaceholderDescriptor bin => new BinaryFilePlaceholderView(
+                        bin,
+                        isDarkTheme,
+                        onOpenInSystem: () => OpenFileInSystemAppOnUi(bin.FilePath),
+                        onRevealInOs: () => RevealInOsFileManagerOnUi(bin.FilePath))
+                    {
+                        Key = $"bin-placeholder:{tab.Session.SessionId}",
+                    },
+                    null => new Div(),
+                };
+            }
+            else
+            {
+                paneContent = new EditorPane(tab, minimap, wrap)
+                {
+                    OnContextMenuRequested = HandleEditorPaneContextMenuRequested,
+                    OnFocusChanged = HandleEditorPaneFocusChanged,
+                    IsActiveTab = t => current.Peek() == t,
+                };
+            }
             var container = new Div
             {
                 Key = tab,
                 Class = tab == active && comparison.Value?.Tab != tab ? "wb-pane" : "wb-hidden",
-                Children = [pane],
+                Children = [paneContent],
             };
             container.Attributes["data-slot"] = "editor-pane";
             container.Attributes["data-editor-id"] = tab.EditorId;
@@ -740,6 +1048,7 @@ public sealed partial class Workbench
                         LanguageId = diff.Tab.Language, IsReadOnly = true,
                         RenderSideBySide = sideBySide,
                         IgnoreTrimWhitespace = ignoreTrimWs,
+                        HideUnchangedRegions = GitDiffHideUnchangedRegionsState.Value,
                         OnReady = RegisterActiveDiffEditorOnUi,
                         InlineStyle = "flex:1;min-height:0;height:100%;width:100%;border-width:0;border-radius:0",
                     },
@@ -838,7 +1147,7 @@ public sealed partial class Workbench
         _ = statusPickerRevision.Value;
         var baseline = tab?.Document.Saved;
         var host = extensionHostStatus.Value;
-        var dirtyCount = UniqueFiles.Count(t => t.Dirty.Value);
+        var dirtyCount = CountDirtyUniqueSessionsOnUi();
         bool hasInstalledExtensions = extensionCatalog.Value.Extensions.Count > 0;
         bool hasExtensionHostError = !options.DisableExtensionHost &&
             !string.IsNullOrWhiteSpace(host.ErrorMessage) &&
@@ -1107,11 +1416,16 @@ public sealed partial class Workbench
             QueryCodeActionOrRenameOverlayOpen(ref codeActionOrRenameOpen);
             if (!codeActionOrRenameOpen &&
                 !IsQuickOpenOpenOnUi &&
+                !IsTopMenuOpenOnUi &&
                 !manageMenuOpen.Peek() &&
                 !SettingsModalOpenState.Peek() &&
                 !SettingsEditorTabOpenState.Peek() &&
                 !KeybindingsEditorTabOpenState.Peek() &&
                 !IsExplorerOrTabContextMenuOpen &&
+                !IsExplorerFilterOpen &&
+                !IsVsCodeImportDialogOpenOnUi &&
+                !IsGitGutterPeekOpen &&
+                !IsGutterBreakpointEditorOpen &&
                 prompt.Peek() is null &&
                 trustPrompt.Peek() is null &&
                 !IsWorkspaceTrustPromptOpenOnUi &&
@@ -1122,6 +1436,24 @@ public sealed partial class Workbench
             }
             return null;
         }, current.Value, comparison.Value, prompt.Value, trustPrompt.Value, workspaceTrustPrompt.Value, quickPick.Value, contextMenu.Value, KeybindingsEditorTabOpenState.Value);
+
+        UseEffect(() =>
+        {
+            if (!explorerFilterOpen.Peek())
+                return null;
+
+            bool cancelled = false;
+            Post(() =>
+            {
+                if (cancelled || !explorerFilterOpen.Peek())
+                    return;
+                if (explorerFilterInputRef.Current is { IsAttached: true } inputEl)
+                    inputEl.Focus();
+                else
+                    FocusMountedSlotElementOnUi("explorer-filter-input");
+            });
+            return () => cancelled = true;
+        }, explorerFilterOpen.Value);
 
         UseEffect(() =>
         {
@@ -1185,27 +1517,36 @@ public sealed partial class Workbench
         if (BuildBottomPanel() is { } bottomPanel)
             centerChildren.Add(bottomPanel);
 
-        var children = new NodeList
+        bool isZenMode = ZenModeActiveState.Value;
+        bool isCenteredLayout = CenteredEditorLayoutState.Value;
+
+        var mainChildren = new NodeList(4);
+        if (!isZenMode)
+            mainChildren.Add(Rail());
+        mainChildren.Add(Sidebar());
+        if (RenderPrimarySidebarSashOnUi() is { } sidebarSash)
+            mainChildren.Add(sidebarSash);
+        mainChildren.Add(new Div { Class = "wb-center", Ref = centerAreaRef, Children = centerChildren });
+        if (BuildSecondarySideBarOnUi() is { } secondarySideBar)
+            mainChildren.Add(secondarySideBar);
+
+        var children = new NodeList();
+        if (!isZenMode)
+            children.Add(TitleBar());
+        children.Add(new Div
         {
-            TitleBar(),
-            new Div
-            {
-                Class = "wb-main",
-                Children =
-                [
-                    Rail(),
-                    Sidebar(),
-                    new Div { Class = "wb-center", Ref = centerAreaRef, Children = centerChildren },
-                ],
-            },
-        };
+            Class = "wb-main",
+            Children = mainChildren,
+        });
         if (error.Value is { } message) children.Add(new Div { Class = "wb-error", Children =
         [
             Glyph(ArcIcons.CircleAlert), new Text(message) { Class = "wb-truncate" },
             new Div { Class = "wb-fill" }, ActionButton("关闭消息", "wb-tool", () => error.Value = null, Glyph(ArcIcons.X)),
         ] });
-        if (CurrentStatusBarVisible)
+        if (CurrentStatusBarVisible && !ShouldHideStatusBarForZenModeOnUi)
             children.Add(Status(current.Value));
+        if (BuildZenModeExitBadgeOnUi() is { } zenBadge)
+            children.Add(zenBadge);
         if (palette.Value) children.Add(new CommandPalette(this));
         if (quickPick.Value is { } activeQuickInput)
         {
@@ -1221,6 +1562,7 @@ public sealed partial class Workbench
         AppendCodeActionAndRenameOverlays(children);
         AppendQuickOpenOverlayOnUi(children);
         if (RenderFloatingDebugToolbarOnUi() is { } floatingDebugToolbar) children.Add(floatingDebugToolbar);
+        if (BuildTopMenuDropdownOverlayOnUi() is { } topMenuOverlay) children.Add(topMenuOverlay);
         if (RenderManageMenuOverlayOnUi() is { } manageMenuOverlay) children.Add(manageMenuOverlay);
         if (RenderExplorerAndTabContextMenuOverlayForWorkbenchRootOnUi() is { } explorerOrTabContextOverlay)
             children.Add(explorerOrTabContextOverlay);
@@ -1229,10 +1571,13 @@ public sealed partial class Workbench
         if (prompt.Value is { } question) children.Add(CloseDialog(question));
         if (trustPrompt.Value is { } trust) children.Add(TrustDialog(trust));
         if (RenderWorkspaceTrustDialogOnUi() is { } wsTrustDialog) children.Add(wsTrustDialog);
+        if (RenderVsCodeImportDialogOnUi() is { } vsCodeImportDialog) children.Add(vsCodeImportDialog);
+        children.Add(BuildChordGuideOverlayOnUi());
         if (RenderNotificationCenterOverlayOnUi() is { } notifOverlay) children.Add(notifOverlay);
+        if (RenderExternalFileDropOverlayOnUi() is { } externalDropOverlay) children.Add(externalDropOverlay);
         AppendWindowResizeGripsOnUi(children);
 
-        var effectiveTheme = EffectiveColorThemeIdOnUi;
+        var effectiveTheme = EffectivePreviewOrConfiguredThemeIdOnUi;
         var effectiveDensity = EffectiveLayoutDensityOnUi;
         var effectiveZoom = EffectiveZoomLevelOnUi;
         var zoomScale = EffectiveZoomScaleOnUi;
@@ -1243,18 +1588,33 @@ public sealed partial class Workbench
         var frameClasses = BuildWindowFrameRootClassesOnUi();
         SyncHostClearColorOnUi();
         SyncHostWindowTitleOnUi();
-        var rootClassParts = new List<string>(6) { "wb-root", themeClass, densityClass };
+        var rootClassParts = new List<string>(8) { "wb-root", themeClass, densityClass };
         if (!string.IsNullOrEmpty(motionClass)) rootClassParts.Add(motionClass);
         if (!string.IsNullOrEmpty(frameClasses)) rootClassParts.Add(frameClasses);
+        if (isZenMode) rootClassParts.Add("wb-zen-mode");
+        if (isCenteredLayout) rootClassParts.Add("wb-centered-layout");
         var rootClass = string.Join(' ', rootClassParts);
         var rootFontPx = Math.Round(13.0 * zoomScale, 2);
         var rootStyle = string.Create(
             CultureInfo.InvariantCulture,
             $"--wb-zoom:{zoomScale:0.###};font-size:{rootFontPx:0.##}px;");
-        var rootDiv = new Div { Ref = workbenchRootRef, Class = rootClass, Style = rootStyle, OnKeyDownCapture = KeyDown, Children = children };
+        var rootDiv = new Div
+        {
+            Ref = workbenchRootRef,
+            Class = rootClass,
+            Style = rootStyle,
+            OnKeyDownCapture = KeyDown,
+            OnDragEnter = HandleWorkbenchDragEnterOnUi,
+            OnDragOver = HandleWorkbenchDragOverOnUi,
+            OnDragLeave = HandleWorkbenchDragLeaveOnUi,
+            OnDrop = HandleWorkbenchDropOnUi,
+            Children = children,
+        };
         rootDiv.Attributes["data-theme"] = effectiveTheme;
         rootDiv.Attributes["data-density"] = effectiveDensity;
         rootDiv.Attributes["data-motion"] = effectiveMotion.ToString().ToLowerInvariant();
+        rootDiv.Attributes["data-zen-mode"] = isZenMode ? "true" : "false";
+        rootDiv.Attributes["data-centered-layout"] = isCenteredLayout ? "true" : "false";
         rootDiv.Attributes["data-window-frame"] = IsCustomWindowChromeEnabled
             ? (windowMaximized.Value || windowFullScreen.Value ? "custom-maximized" : "custom")
             : "system";
@@ -1277,6 +1637,9 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
     private Workbench owner = owner;
     private EditorTab tab = tab;
     private string caption = caption;
+    private string? cachedWorkspaceRoot;
+    private string? cachedFilePath;
+    private string[] cachedDirSegments = [];
 
     protected override bool CanAdoptProps(Component other) =>
         other is BreadcrumbsBar b && ReferenceEquals(owner, b.owner) && ReferenceEquals(tab, b.tab);
@@ -1291,7 +1654,7 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
 
     protected override Node Build()
     {
-        _ = tab.Cursor.Value;
+        int cursorLine = Math.Max(1, tab.CursorLine.Value);
         var workspaceRoot = owner.WorkspaceFolderState.Value;
         var symbols = owner.OutlineSymbolsState.Value;
 
@@ -1299,7 +1662,14 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
         var filePath = tab.Document.Path;
         var fileName = tab.Document.Name;
 
-        var dirSegments = ResolveRelativeDirectorySegments(workspaceRoot, filePath);
+        if (!string.Equals(cachedWorkspaceRoot, workspaceRoot, StringComparison.Ordinal) ||
+            !string.Equals(cachedFilePath, filePath, StringComparison.Ordinal))
+        {
+            cachedWorkspaceRoot = workspaceRoot;
+            cachedFilePath = filePath;
+            cachedDirSegments = ResolveRelativeDirectorySegments(workspaceRoot, filePath);
+        }
+        var dirSegments = cachedDirSegments;
         string runningFolderPath = workspaceRoot;
         for (int i = 0; i < dirSegments.Length; i++)
         {
@@ -1344,7 +1714,6 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
         fileNode.Attributes["data-slot"] = "breadcrumb-file";
         items.Add(fileNode);
 
-        int cursorLine = tab.Selections.Count > 0 ? Math.Max(1, tab.Selections[0].PositionLineNumber) : 1;
         bool hasMatchingOutline = owner.OutlineDocumentUri is not null &&
             !tab.Session.IsDisposed &&
             string.Equals(

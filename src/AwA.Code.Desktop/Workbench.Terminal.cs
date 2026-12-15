@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
@@ -7,10 +8,16 @@ using AwA.Arc.Terminal;
 using AwA.Code.Core;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.Terminal;
+using AwAUI;
 using AwAUI.Platform;
 using AwAUI.UI;
 
 namespace AwA.Code.Desktop;
+
+/// <summary>
+/// Request payload for opening the integrated terminal right-click context menu.
+/// </summary>
+public sealed record TerminalContextMenuRequest(string TerminalId, Point Position);
 
 /// <summary>
 /// Detected clickable file location link extracted from terminal output text.
@@ -55,10 +62,13 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
 {
     private const int MaxCoalescedFeedBatchBytes = 64 * 1024;
     private const int MaxBatchesPerUiDrain = 4;
+    internal const int MaxPendingOutputBytes = 4 * 1024 * 1024;
     private const int WriteChannelCapacity = 256;
     private const int MaxSanitizedTitleLength = 80;
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
+
+    private readonly record struct PooledChunk(byte[] Buffer, int Length);
 
     private readonly record struct SerializedWriteItem(
         byte[] Payload,
@@ -68,17 +78,20 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
     private readonly Workbench owner;
     private readonly Lock backendGate = new();
     private readonly Lock metadataGate = new();
-    private readonly ConcurrentQueue<byte[]> pendingOutputChunks = new();
+    private readonly ConcurrentQueue<PooledChunk> pendingOutputChunks = new();
     private readonly Channel<SerializedWriteItem> writeChannel;
     private readonly CancellationTokenSource instanceCts = new();
     private readonly Task writePumpTask;
 
     private string currentTitle;
+    private bool hasCustomTitle;
     private TerminalSessionState currentState;
     private int? currentExitCode;
     private int outputDrainScheduled;
     private int eventsDetached;
     private int backendDisposed;
+    private long pendingOutputBytes;
+    private int droppedOutputChunkCount;
     private long outputSequence;
     private long lastNotifiedOutputSequence;
     private Task? disposeTask;
@@ -141,6 +154,8 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
     public bool IsPty => Session.IsPty;
     public int? ProcessId => Session.ProcessId;
     public long OutputSequence => Volatile.Read(ref outputSequence);
+    internal long PendingOutputBytes => Volatile.Read(ref pendingOutputBytes);
+    internal int DroppedOutputChunkCount => Volatile.Read(ref droppedOutputChunkCount);
 
     public string CurrentTitle
     {
@@ -443,6 +458,87 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
         }
     }
 
+    public void SelectAllOnUi()
+    {
+        if (Volatile.Read(ref backendDisposed) != 0)
+            return;
+
+        if (owner.UiDispatcher.CheckAccess() || !owner.UiDispatcher.IsAlive)
+            DrainPendingOutputIntoBackend(drainAll: true);
+
+        lock (backendGate)
+        {
+            if (Volatile.Read(ref backendDisposed) == 0)
+                Backend.Select(SelectionRequest.All());
+        }
+    }
+
+    public string GetSelectedOrActiveLineTextOnUi()
+    {
+        if (Volatile.Read(ref backendDisposed) != 0)
+            return string.Empty;
+
+        if (owner.UiDispatcher.CheckAccess() || !owner.UiDispatcher.IsAlive)
+            DrainPendingOutputIntoBackend(drainAll: true);
+
+        lock (backendGate)
+        {
+            if (Volatile.Read(ref backendDisposed) != 0)
+                return string.Empty;
+
+            var selected = Backend.GetSelectedText(TextFormat.Plain);
+            if (!string.IsNullOrEmpty(selected))
+                return selected;
+
+            var frame = Backend.CaptureFrame();
+            if (frame.Rows.Length == 0)
+                return string.Empty;
+
+            int cursorRow = Math.Clamp(frame.Cursor.Row, 0, frame.Rows.Length - 1);
+            for (int r = cursorRow; r >= 0; r--)
+            {
+                var lineText = frame.Rows[r].GetPlainText().TrimEnd();
+                if (lineText.Length > 0)
+                    return lineText;
+            }
+
+            return string.Empty;
+        }
+    }
+
+    public void SetCustomTitleOnUi(string? newTitle)
+    {
+        var sanitized = SanitizeUntrustedTitle(newTitle);
+        string resolvedTitle;
+        lock (metadataGate)
+        {
+            if (string.IsNullOrEmpty(sanitized))
+            {
+                hasCustomTitle = false;
+                resolvedTitle = SequenceNumber <= 1
+                    ? BaseTitle
+                    : $"{BaseTitle} ({SequenceNumber.ToString(CultureInfo.InvariantCulture)})";
+            }
+            else
+            {
+                hasCustomTitle = true;
+                resolvedTitle = sanitized;
+            }
+
+            currentTitle = resolvedTitle;
+        }
+
+        owner.RunTerminalUiMutation(() =>
+        {
+            if (Volatile.Read(ref eventsDetached) != 0)
+                return;
+
+            if (!string.Equals(Title.Peek(), resolvedTitle, StringComparison.Ordinal))
+                Title.Value = resolvedTitle;
+            owner.NotifyTerminalListChangedOnUi();
+        });
+    }
+
     public string CaptureScreenText()
     {
         if (Volatile.Read(ref backendDisposed) != 0)
@@ -450,7 +546,15 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
 
         // Flush queued PTY output immediately when called on the UI thread (or before UI mount).
         if (owner.UiDispatcher.CheckAccess() || !owner.UiDispatcher.IsAlive)
+        {
             DrainPendingOutputIntoBackend(drainAll: true);
+            if (owner.UiDispatcher.CheckAccess())
+            {
+                long currentSeq = Volatile.Read(ref outputSequence);
+                if (currentSeq != Interlocked.Exchange(ref lastNotifiedOutputSequence, currentSeq))
+                    owner.OnTerminalOutputChangedOnUi(TerminalId);
+            }
+        }
 
         FrameSnapshot frame;
         lock (backendGate)
@@ -485,6 +589,24 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
         }
 
         return sb.ToString();
+    }
+
+    public string CaptureRowPlainText(int rowIndex)
+    {
+        if (rowIndex < 0 || Volatile.Read(ref backendDisposed) != 0)
+            return string.Empty;
+
+        lock (backendGate)
+        {
+            if (Volatile.Read(ref backendDisposed) != 0)
+                return string.Empty;
+
+            var frame = Backend.CaptureFrame();
+            if ((uint)rowIndex >= (uint)frame.Rows.Length)
+                return string.Empty;
+
+            return frame.Rows[rowIndex].GetPlainText();
+        }
     }
 
     public void DetachCallbacksSynchronously()
@@ -576,6 +698,8 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
                 Backend.Dispose();
         }
 
+        DiscardPendingOutputChunks();
+
         try { instanceCts.Dispose(); } catch { }
     }
 
@@ -584,7 +708,21 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
         if (chunk.IsEmpty || Volatile.Read(ref eventsDetached) != 0 || Volatile.Read(ref backendDisposed) != 0)
             return;
 
-        pendingOutputChunks.Enqueue(chunk.ToArray());
+        var span = chunk.Span;
+        if (span.Length > MaxPendingOutputBytes)
+            span = span.Slice(span.Length - MaxPendingOutputBytes);
+
+        var rented = ArrayPool<byte>.Shared.Rent(span.Length);
+        span.CopyTo(rented.AsSpan(0, span.Length));
+        pendingOutputChunks.Enqueue(new PooledChunk(rented, span.Length));
+
+        long totalBytes = Interlocked.Add(ref pendingOutputBytes, span.Length);
+        while (totalBytes > MaxPendingOutputBytes && pendingOutputChunks.TryDequeue(out var dropped))
+        {
+            totalBytes = Interlocked.Add(ref pendingOutputBytes, -dropped.Length);
+            ArrayPool<byte>.Shared.Return(dropped.Buffer);
+            Interlocked.Increment(ref droppedOutputChunkCount);
+        }
 
         if (owner.UiDispatcher.IsAlive)
         {
@@ -636,18 +774,38 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
             if (!drainAll && batches >= MaxBatchesPerUiDrain)
                 return true;
 
-            var coalesced = DequeueCoalescedBatch(MaxCoalescedFeedBatchBytes);
-            if (coalesced.Length == 0)
-                break;
-
+            int batchBytes = 0;
+            bool fedAny = false;
             lock (backendGate)
             {
                 if (Volatile.Read(ref backendDisposed) != 0)
+                {
+                    DiscardPendingOutputChunks();
                     return false;
+                }
 
-                Backend.Feed(coalesced);
-                Interlocked.Increment(ref outputSequence);
+                while (batchBytes < MaxCoalescedFeedBatchBytes &&
+                       pendingOutputChunks.TryDequeue(out var chunk))
+                {
+                    Interlocked.Add(ref pendingOutputBytes, -chunk.Length);
+                    try
+                    {
+                        Backend.Feed(chunk.Buffer.AsSpan(0, chunk.Length));
+                        batchBytes += chunk.Length;
+                        fedAny = true;
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(chunk.Buffer);
+                    }
+                }
+
+                if (fedAny)
+                    Interlocked.Increment(ref outputSequence);
             }
+
+            if (!fedAny)
+                break;
 
             batches++;
         }
@@ -655,23 +813,13 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
         return !pendingOutputChunks.IsEmpty;
     }
 
-    private byte[] DequeueCoalescedBatch(int maxBytes)
+    private void DiscardPendingOutputChunks()
     {
-        if (!pendingOutputChunks.TryDequeue(out var first))
-            return [];
-
-        if (pendingOutputChunks.IsEmpty || first.Length >= maxBytes)
-            return first;
-
-        using var ms = new MemoryStream(Math.Min(maxBytes, first.Length * 2));
-        ms.Write(first, 0, first.Length);
-
-        while (ms.Length < maxBytes && pendingOutputChunks.TryDequeue(out var next))
+        while (pendingOutputChunks.TryDequeue(out var leftover))
         {
-            ms.Write(next, 0, next.Length);
+            Interlocked.Add(ref pendingOutputBytes, -leftover.Length);
+            ArrayPool<byte>.Shared.Return(leftover.Buffer);
         }
-
-        return ms.ToArray();
     }
 
     private void OnBackendOutputReady(object? sender, byte[] replyBytes)
@@ -696,6 +844,9 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
         bool changed;
         lock (metadataGate)
         {
+            if (hasCustomTitle)
+                return;
+
             changed = !string.Equals(currentTitle, sanitized, StringComparison.Ordinal);
             currentTitle = sanitized;
         }
@@ -855,30 +1006,37 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
 public sealed partial class Workbench
 {
     private const int DefaultTerminalScrollbackLines = 4000;
+    private const int MaxTerminalsPerSplitGroup = 4;
     private const int MaxTerminalLinkScanLineLength = 2048;
     private const int MaxTerminalLinksPerLine = 16;
     private const int MaxVisibleTerminalLinks = 6;
-    private static readonly TimeSpan TerminalLinkRegexTimeout = TimeSpan.FromMilliseconds(150);
+    internal const int TerminalLinkScanDebounceMs = 300;
+    internal const double MinTerminalSplitPaneWeight = 0.15;
+    internal const double MaxTerminalSplitPaneWeight = 0.85;
 
-    private static readonly Regex PythonFileLineRegex = new(
+    [GeneratedRegex(
         @"File\s+[""'](?<path>[^""'\r\n]+)[""'],\s*line\s+(?<line>\d+)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        TerminalLinkRegexTimeout);
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 150)]
+    private static partial Regex PythonFileLineRegex();
 
-    private static readonly Regex DotnetStackTraceRegex = new(
+    [GeneratedRegex(
         @"\bin\s+(?<path>(?:[A-Za-z]:[\\/]|[\\/\.])?[^\s:*?""<>|\r\n]+?\.[A-Za-z0-9_]{1,12}):line\s+(?<line>\d+)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        TerminalLinkRegexTimeout);
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 150)]
+    private static partial Regex DotnetStackTraceRegex();
 
-    private static readonly Regex MsBuildParenRegex = new(
+    [GeneratedRegex(
         @"(?<![A-Za-z0-9_./\\-])(?<path>(?:[A-Za-z]:[\\/]|[\\/]|\.{1,2}[\\/])?(?:[^\s():*?""<>|\r\n]+[\\/])*[^\s():*?""<>|\r\n]+\.[A-Za-z0-9_]{1,12})\((?<line>\d+)(?:,(?<col>\d+)(?:,\d+,\d+)?)?\)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        TerminalLinkRegexTimeout);
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 150)]
+    private static partial Regex MsBuildParenRegex();
 
-    private static readonly Regex ColonFileLineRegex = new(
+    [GeneratedRegex(
         @"(?<![A-Za-z0-9_./\\:-])(?<path>(?:[A-Za-z]:[\\/]|[\\/]|\.{1,2}[\\/])?(?:[^\s():*?""<>|\r\n]+[\\/])*[^\s():*?""<>|\r\n]+\.[A-Za-z0-9_]{1,12}):(?<line>\d+)(?::(?<col>\d+))?(?![A-Za-z0-9_])",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant,
-        TerminalLinkRegexTimeout);
+        RegexOptions.CultureInvariant,
+        matchTimeoutMilliseconds: 150)]
+    private static partial Regex ColonFileLineRegex();
 
     private static readonly TerminalPalette VsCodeDarkModernTerminalPalette = CreateVsCodeDarkModernTerminalPalette();
     private static readonly TerminalPalette VsCodeLightModernTerminalPalette = CreateVsCodeLightModernTerminalPalette();
@@ -886,15 +1044,25 @@ public sealed partial class Workbench
 
     private readonly Lock terminalSync = new();
     private readonly List<ManagedTerminalInstance> terminalInstances = [];
+    private readonly List<List<string>> terminalSplitGroups = [];
+    private readonly Dictionary<string, double[]> terminalSplitWeightsByGroupKey = new(StringComparer.Ordinal);
     private readonly State<long> terminalListRevision = new(0);
     private readonly State<string?> activeTerminalIdState = new((string?)null);
+    private readonly State<IReadOnlyList<IReadOnlyList<string>>> terminalSplitGroupsState = new(Array.Empty<IReadOnlyList<string>>());
+    private readonly State<long> terminalSplitRatiosRevision = new(0);
+    private readonly State<string?> renamingTerminalId = new((string?)null);
+    private readonly State<string> renamingTerminalDraft = new("");
+    private readonly State<TerminalContextMenuRequest?> terminalContextMenu = new((TerminalContextMenuRequest?)null);
     private readonly State<bool> terminalFindOpen = new(false);
     private readonly State<string> terminalFindQuery = new("");
     private readonly State<int> terminalFindMatchCount = new(0);
     private readonly State<int> terminalFindSelectedIndex = new(-1);
     private readonly State<long> terminalOutputRevision = new(0);
     private readonly State<long> terminalFocusRequestRevision = new(0);
-    private (string TerminalId, long OutputSeq, string? WorkspaceRoot, IReadOnlyList<TerminalFileLink> Links)? cachedTerminalFileLinks;
+    private readonly State<IReadOnlyList<TerminalFileLink>> activeTerminalFileLinks = new(Array.Empty<TerminalFileLink>());
+    private readonly Dictionary<string, (long OutputSeq, string? WorkspaceRoot, IReadOnlyList<TerminalFileLink> Links)> terminalFileLinksById = new(StringComparer.Ordinal);
+    private CancellationTokenSource? terminalLinkScanDebounceCts;
+    private long terminalLinkScanSequence;
 
     private Func<TerminalSessionOptions, ITerminalSession>? terminalSessionFactoryOverride;
     private TerminalSessionFactory? defaultTerminalSessionFactory;
@@ -932,27 +1100,15 @@ public sealed partial class Workbench
     internal int ResolveTerminalScrollbackOnUi() =>
         Math.Clamp(ConfigurationSnapshot.Get<int>("terminal.integrated.scrollback", fallback: 1000), 100, 50000);
 
-    internal static string ResolveTerminalThemeKind(string? themeId)
-    {
-        var trimmed = themeId?.Trim();
-        if (string.Equals(trimmed, "Default Light Modern", StringComparison.OrdinalIgnoreCase))
-            return "light";
-        if (string.Equals(trimmed, "Default High Contrast", StringComparison.OrdinalIgnoreCase))
-            return "hc";
-        return "dark";
-    }
+    internal static string ResolveTerminalThemeKind(string? themeId) =>
+        BuiltInColorThemeCatalog.ResolveDescriptor(themeId).BaseKind;
 
     internal TerminalPalette ResolveTerminalPaletteForTheme(string? themeId) =>
-        ResolveTerminalThemeKind(themeId) switch
-        {
-            "light" => VsCodeLightModernTerminalPalette,
-            "hc" => VsCodeHighContrastTerminalPalette,
-            _ => VsCodeDarkModernTerminalPalette,
-        };
+        BuiltInColorThemeCatalog.ResolveTerminalPalette(themeId);
 
     internal void SyncTerminalPalettesForCurrentThemeOnUi()
     {
-        var expectedPalette = ResolveTerminalPaletteForTheme(EffectiveColorThemeIdOnUi);
+        var expectedPalette = ResolveTerminalPaletteForTheme(ResolvedActiveColorThemeIdOnUi);
         var snapshot = GetTerminalInstancesSnapshot();
         for (int i = 0; i < snapshot.Count; i++)
         {
@@ -964,7 +1120,7 @@ public sealed partial class Workbench
     {
         var style = ResolveTerminalCursorStyleOnUi();
         var blinking = ResolveTerminalCursorBlinkingOnUi();
-        var palette = ResolveTerminalPaletteForTheme(EffectiveColorThemeIdOnUi);
+        var palette = ResolveTerminalPaletteForTheme(ResolvedActiveColorThemeIdOnUi);
         var snapshot = GetTerminalInstancesSnapshot();
         for (int i = 0; i < snapshot.Count; i++)
         {
@@ -1005,17 +1161,28 @@ public sealed partial class Workbench
 
     internal State<long> TerminalListRevisionState => terminalListRevision;
     internal State<string?> ActiveTerminalIdState => activeTerminalIdState;
+    internal State<IReadOnlyList<IReadOnlyList<string>>> TerminalSplitGroupsState => terminalSplitGroupsState;
+    internal State<long> TerminalSplitRatiosRevisionState => terminalSplitRatiosRevision;
+    internal State<string?> RenamingTerminalIdState => renamingTerminalId;
+    internal State<string> RenamingTerminalDraftState => renamingTerminalDraft;
+    internal State<TerminalContextMenuRequest?> TerminalContextMenuState => terminalContextMenu;
     internal State<bool> TerminalFindOpenState => terminalFindOpen;
     internal State<string> TerminalFindQueryState => terminalFindQuery;
     internal State<int> TerminalFindMatchCountState => terminalFindMatchCount;
     internal State<int> TerminalFindSelectedIndexState => terminalFindSelectedIndex;
     internal State<long> TerminalOutputRevisionState => terminalOutputRevision;
     internal State<long> TerminalFocusRequestRevisionState => terminalFocusRequestRevision;
+    internal State<IReadOnlyList<TerminalFileLink>> ActiveTerminalFileLinksState => activeTerminalFileLinks;
+
+    public IReadOnlyList<TerminalFileLink> ActiveTerminalFileLinks => activeTerminalFileLinks.Peek();
 
     public bool IsTerminalFindOpen => terminalFindOpen.Peek();
     public string TerminalFindQuery => terminalFindQuery.Peek();
     public int TerminalFindMatchCount => terminalFindMatchCount.Peek();
     public int TerminalFindSelectedMatchIndex => terminalFindSelectedIndex.Peek();
+    public IReadOnlyList<IReadOnlyList<string>> TerminalSplitGroups => terminalSplitGroupsState.Peek();
+    public string? RenamingTerminalId => renamingTerminalId.Peek();
+    public TerminalContextMenuRequest? ActiveTerminalContextMenu => terminalContextMenu.Peek();
 
     // ---- Public reflection-free Terminal API ----
 
@@ -1089,7 +1256,7 @@ public sealed partial class Workbench
             rows: TerminalSessionOptions.ClampRows(session.Rows),
             maxScrollback: ResolveTerminalScrollbackOnUi())
         {
-            Palette = ResolveTerminalPaletteForTheme(EffectiveColorThemeIdOnUi),
+            Palette = ResolveTerminalPaletteForTheme(ResolvedActiveColorThemeIdOnUi),
         };
         ApplyTerminalCursorStyleToBackend(backend, ResolveTerminalCursorStyleOnUi(), ResolveTerminalCursorBlinkingOnUi());
 
@@ -1120,12 +1287,15 @@ public sealed partial class Workbench
         instance.MarkStarted();
 
         bool accepted = false;
+        IReadOnlyList<IReadOnlyList<string>> splitGroupsSnapshot = Array.Empty<IReadOnlyList<string>>();
         lock (terminalSync)
         {
             if (WindowScope.IsActive && Volatile.Read(ref terminalServiceDetached) == 0)
             {
                 terminalInstances.Add(instance);
+                terminalSplitGroups.Add([instance.TerminalId]);
                 activeTerminalId = instance.TerminalId;
+                splitGroupsSnapshot = CaptureSplitGroupsSnapshotLocked();
                 accepted = true;
             }
         }
@@ -1142,12 +1312,160 @@ public sealed partial class Workbench
                 return;
 
             activeTerminalIdState.Value = instance.TerminalId;
+            terminalSplitGroupsState.Value = splitGroupsSnapshot;
+            SyncActiveTerminalFileLinksAfterSwitchOnUi(instance.TerminalId);
             NotifyTerminalListChangedOnUi();
             RequestTerminalViewportFocusOnUi();
         });
 
         return instance.TerminalId;
     }
+
+    public Task<string?> SplitActiveTerminalAsync(CancellationToken ct = default) =>
+        SplitTerminalAsync(sourceTerminalId: null, ct);
+
+    public async Task<string?> SplitTerminalAsync(string? sourceTerminalId = null, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        EnsureTerminalServiceInitialized();
+
+        if (!WindowScope.IsActive || Volatile.Read(ref terminalServiceDetached) != 0)
+            return null;
+
+        ManagedTerminalInstance? sourceInstance = null;
+        bool atSplitLimit = false;
+        lock (terminalSync)
+        {
+            var resolvedSourceId = !string.IsNullOrWhiteSpace(sourceTerminalId)
+                ? sourceTerminalId
+                : activeTerminalId;
+            if (!string.IsNullOrWhiteSpace(resolvedSourceId))
+            {
+                int idx = FindTerminalIndexLocked(resolvedSourceId);
+                if (idx >= 0)
+                    sourceInstance = terminalInstances[idx];
+            }
+
+            if (sourceInstance is null && terminalInstances.Count > 0)
+                sourceInstance = terminalInstances[^1];
+
+            if (sourceInstance is not null)
+            {
+                var group = FindSplitGroupContainingLocked(sourceInstance.TerminalId);
+                if (group is not null && group.Count >= MaxTerminalsPerSplitGroup)
+                    atSplitLimit = true;
+            }
+        }
+
+        if (atSplitLimit)
+            return null;
+
+        if (sourceInstance is null)
+            return await CreateTerminalSessionAsync(options: null, ct).ConfigureAwait(false);
+
+        var splitOptions = sourceInstance.LaunchOptions with
+        {
+            TerminalId = null,
+            Title = null,
+            WorkingDirectory = sourceInstance.WorkingDirectory,
+        };
+
+        var sequence = Interlocked.Increment(ref nextTerminalSequence);
+        var normalizedOptions = BuildNormalizedTerminalOptions(splitOptions, sequence);
+        var session = CreateTerminalSessionFromFactory(normalizedOptions);
+        var backend = new ManagedVtBackend(
+            columns: TerminalSessionOptions.ClampColumns(session.Columns),
+            rows: TerminalSessionOptions.ClampRows(session.Rows),
+            maxScrollback: ResolveTerminalScrollbackOnUi())
+        {
+            Palette = ResolveTerminalPaletteForTheme(ResolvedActiveColorThemeIdOnUi),
+        };
+        ApplyTerminalCursorStyleToBackend(backend, ResolveTerminalCursorStyleOnUi(), ResolveTerminalCursorBlinkingOnUi());
+
+        var baseTitle = ResolveBaseTerminalTitle(normalizedOptions, session);
+        var displayTitle = FormatInitialTerminalTitle(baseTitle, sequence, explicitTitle: false);
+
+        var instance = new ManagedTerminalInstance(
+            owner: this,
+            terminalId: session.TerminalId,
+            sequenceNumber: sequence,
+            baseTitle: baseTitle,
+            initialDisplayTitle: displayTitle,
+            workingDirectory: session.WorkingDirectory,
+            launchOptions: normalizedOptions,
+            session: session,
+            backend: backend);
+
+        try
+        {
+            await session.StartAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await instance.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+
+        instance.MarkStarted();
+
+        bool accepted = false;
+        IReadOnlyList<IReadOnlyList<string>> splitGroupsSnapshot = Array.Empty<IReadOnlyList<string>>();
+        lock (terminalSync)
+        {
+            if (WindowScope.IsActive && Volatile.Read(ref terminalServiceDetached) == 0)
+            {
+                var group = FindSplitGroupContainingLocked(sourceInstance.TerminalId);
+                if (group is not null && group.Count >= MaxTerminalsPerSplitGroup)
+                {
+                    accepted = false;
+                }
+                else
+                {
+                    terminalInstances.Add(instance);
+                    if (group is not null)
+                    {
+                        int srcPos = group.IndexOf(sourceInstance.TerminalId);
+                        int insertPos = srcPos >= 0 ? srcPos + 1 : group.Count;
+                        group.Insert(insertPos, instance.TerminalId);
+                    }
+                    else
+                    {
+                        terminalSplitGroups.Add([instance.TerminalId]);
+                    }
+
+                    activeTerminalId = instance.TerminalId;
+                    PruneTerminalSplitWeightsLocked();
+                    splitGroupsSnapshot = CaptureSplitGroupsSnapshotLocked();
+                    accepted = true;
+                }
+            }
+        }
+
+        if (!accepted)
+        {
+            await instance.DisposeAsync().ConfigureAwait(false);
+            return null;
+        }
+
+        RunTerminalUiMutation(() =>
+        {
+            if (Volatile.Read(ref terminalServiceDetached) != 0)
+                return;
+
+            activeTerminalIdState.Value = instance.TerminalId;
+            terminalSplitGroupsState.Value = splitGroupsSnapshot;
+            if (terminalContextMenu.Peek() is not null)
+                terminalContextMenu.Value = null;
+            SyncActiveTerminalFileLinksAfterSwitchOnUi(instance.TerminalId);
+            NotifyTerminalListChangedOnUi();
+            RequestTerminalViewportFocusOnUi();
+        });
+
+        return instance.TerminalId;
+    }
+
+    public Task<bool> CloseTerminalAsync(string terminalId, CancellationToken ct = default) =>
+        KillTerminalSessionAsync(terminalId, ct);
 
     public void SelectTerminalSession(string terminalId)
     {
@@ -1178,6 +1496,7 @@ public sealed partial class Workbench
 
             if (!string.Equals(activeTerminalIdState.Peek(), resolvedId, StringComparison.Ordinal))
                 activeTerminalIdState.Value = resolvedId;
+            SyncActiveTerminalFileLinksAfterSwitchOnUi(resolvedId);
             if (terminalFindOpen.Peek())
                 SyncTerminalFindOnActiveInstanceOnUi();
             NotifyTerminalListChangedOnUi();
@@ -1225,6 +1544,7 @@ public sealed partial class Workbench
 
         ManagedTerminalInstance? removed = null;
         string? nextActiveId = null;
+        IReadOnlyList<IReadOnlyList<string>> splitGroupsSnapshot = Array.Empty<IReadOnlyList<string>>();
 
         lock (terminalSync)
         {
@@ -1235,9 +1555,34 @@ public sealed partial class Workbench
             removed = terminalInstances[idx];
             terminalInstances.RemoveAt(idx);
 
+            string? adjacentSplitSiblingId = null;
+            for (int g = 0; g < terminalSplitGroups.Count; g++)
+            {
+                var group = terminalSplitGroups[g];
+                int posInGroup = group.IndexOf(removed.TerminalId);
+                if (posInGroup < 0)
+                    continue;
+
+                group.RemoveAt(posInGroup);
+                if (group.Count == 0)
+                {
+                    terminalSplitGroups.RemoveAt(g);
+                }
+                else
+                {
+                    int siblingIdx = Math.Min(posInGroup, group.Count - 1);
+                    adjacentSplitSiblingId = group[siblingIdx];
+                }
+                break;
+            }
+
             if (string.Equals(activeTerminalId, removed.TerminalId, StringComparison.Ordinal))
             {
-                if (terminalInstances.Count == 0)
+                if (adjacentSplitSiblingId is not null)
+                {
+                    activeTerminalId = adjacentSplitSiblingId;
+                }
+                else if (terminalInstances.Count == 0)
                 {
                     activeTerminalId = null;
                 }
@@ -1249,6 +1594,8 @@ public sealed partial class Workbench
             }
 
             nextActiveId = activeTerminalId;
+            PruneTerminalSplitWeightsLocked();
+            splitGroupsSnapshot = CaptureSplitGroupsSnapshotLocked();
         }
 
         RunTerminalUiMutation(() =>
@@ -1256,7 +1603,23 @@ public sealed partial class Workbench
             if (Volatile.Read(ref terminalServiceDetached) != 0)
                 return;
 
+            terminalFileLinksById.Remove(removed.TerminalId);
+
+            if (terminalContextMenu.Peek() is { } ctx &&
+                string.Equals(ctx.TerminalId, removed.TerminalId, StringComparison.Ordinal))
+            {
+                terminalContextMenu.Value = null;
+            }
+
+            if (string.Equals(renamingTerminalId.Peek(), removed.TerminalId, StringComparison.Ordinal))
+            {
+                renamingTerminalId.Value = null;
+                renamingTerminalDraft.Value = "";
+            }
+
             activeTerminalIdState.Value = nextActiveId;
+            terminalSplitGroupsState.Value = splitGroupsSnapshot;
+            SyncActiveTerminalFileLinksAfterSwitchOnUi(nextActiveId);
             NotifyTerminalListChangedOnUi();
         });
 
@@ -1302,7 +1665,7 @@ public sealed partial class Workbench
             rows: TerminalSessionOptions.ClampRows(session.Rows),
             maxScrollback: ResolveTerminalScrollbackOnUi())
         {
-            Palette = ResolveTerminalPaletteForTheme(EffectiveColorThemeIdOnUi),
+            Palette = ResolveTerminalPaletteForTheme(ResolvedActiveColorThemeIdOnUi),
         };
         ApplyTerminalCursorStyleToBackend(backend, ResolveTerminalCursorStyleOnUi(), ResolveTerminalCursorBlinkingOnUi());
 
@@ -1334,6 +1697,7 @@ public sealed partial class Workbench
 
         bool accepted = false;
         ManagedTerminalInstance? toDispose = null;
+        IReadOnlyList<IReadOnlyList<string>> splitGroupsSnapshot = Array.Empty<IReadOnlyList<string>>();
         lock (terminalSync)
         {
             if (WindowScope.IsActive && Volatile.Read(ref terminalServiceDetached) == 0)
@@ -1349,7 +1713,25 @@ public sealed partial class Workbench
                     terminalInstances.Add(replacement);
                 }
 
+                bool replacedInGroup = false;
+                for (int g = 0; g < terminalSplitGroups.Count; g++)
+                {
+                    var group = terminalSplitGroups[g];
+                    int pos = group.IndexOf(oldInstance.TerminalId);
+                    if (pos >= 0)
+                    {
+                        group[pos] = replacement.TerminalId;
+                        replacedInGroup = true;
+                        break;
+                    }
+                }
+
+                if (!replacedInGroup)
+                    terminalSplitGroups.Add([replacement.TerminalId]);
+
                 activeTerminalId = replacement.TerminalId;
+                PruneTerminalSplitWeightsLocked();
+                splitGroupsSnapshot = CaptureSplitGroupsSnapshotLocked();
                 accepted = true;
             }
         }
@@ -1365,7 +1747,10 @@ public sealed partial class Workbench
             if (Volatile.Read(ref terminalServiceDetached) != 0)
                 return;
 
+            terminalFileLinksById.Remove(oldInstance.TerminalId);
             activeTerminalIdState.Value = replacement.TerminalId;
+            terminalSplitGroupsState.Value = splitGroupsSnapshot;
+            SyncActiveTerminalFileLinksAfterSwitchOnUi(replacement.TerminalId);
             NotifyTerminalListChangedOnUi();
         });
 
@@ -1374,6 +1759,8 @@ public sealed partial class Workbench
 
         return replacement.TerminalId;
     }
+
+    public void ClearActiveTerminalOnUi() => ClearActiveTerminal();
 
     public void ClearActiveTerminal()
     {
@@ -1384,13 +1771,195 @@ public sealed partial class Workbench
         void DoClear()
         {
             active.ClearScreenOnUi();
-            OnTerminalOutputChangedOnUi(active.TerminalId);
+            CancelPendingTerminalLinkScan();
+            terminalFileLinksById.Remove(active.TerminalId);
+            if (activeTerminalFileLinks.Peek().Count > 0)
+                activeTerminalFileLinks.Value = Array.Empty<TerminalFileLink>();
+
+            terminalOutputRevision.Value = terminalOutputRevision.Peek() + 1;
+            if (terminalFindOpen.Peek() && !string.IsNullOrEmpty(terminalFindQuery.Peek()))
+                SyncTerminalFindOnActiveInstanceOnUi();
         }
 
         if (uiDispatcher.CheckAccess() || !uiDispatcher.IsAlive)
             DoClear();
         else
             RunTerminalUiMutation(DoClear);
+    }
+
+    // ---- Wave 27: Inline Terminal Rename, Context Menu & Clipboard ----
+
+    public void RenameTerminalOnUi(string terminalId, string newTitle)
+    {
+        if (string.IsNullOrWhiteSpace(terminalId))
+            return;
+
+        var instance = FindTerminalInstance(terminalId);
+        if (instance is null)
+            return;
+
+        instance.SetCustomTitleOnUi(newTitle);
+        RunTerminalUiMutation(() =>
+        {
+            if (string.Equals(renamingTerminalId.Peek(), terminalId, StringComparison.Ordinal))
+            {
+                renamingTerminalId.Value = null;
+                renamingTerminalDraft.Value = "";
+            }
+        });
+    }
+
+    public void BeginRenameTerminalOnUi(string terminalId)
+    {
+        if (string.IsNullOrWhiteSpace(terminalId))
+            return;
+
+        var instance = FindTerminalInstance(terminalId);
+        if (instance is null)
+            return;
+
+        RunTerminalUiMutation(() =>
+        {
+            if (Volatile.Read(ref terminalServiceDetached) != 0)
+                return;
+
+            if (terminalContextMenu.Peek() is not null)
+                terminalContextMenu.Value = null;
+
+            renamingTerminalDraft.Value = instance.CurrentTitle;
+            renamingTerminalId.Value = instance.TerminalId;
+        });
+    }
+
+    internal void SetRenamingTerminalDraftOnUi(string? draft) => RunTerminalUiMutation(() =>
+    {
+        var normalized = draft ?? string.Empty;
+        if (!string.Equals(renamingTerminalDraft.Peek(), normalized, StringComparison.Ordinal))
+            renamingTerminalDraft.Value = normalized;
+    });
+
+    public void CommitRenameTerminalOnUi() => RunTerminalUiMutation(() =>
+    {
+        var id = renamingTerminalId.Peek();
+        var draft = renamingTerminalDraft.Peek();
+        renamingTerminalId.Value = null;
+        renamingTerminalDraft.Value = "";
+        if (!string.IsNullOrWhiteSpace(id))
+            RenameTerminalOnUi(id, draft);
+    });
+
+    public void CancelRenameTerminalOnUi() => RunTerminalUiMutation(() =>
+    {
+        if (renamingTerminalId.Peek() is not null)
+            renamingTerminalId.Value = null;
+        if (renamingTerminalDraft.Peek().Length > 0)
+            renamingTerminalDraft.Value = "";
+    });
+
+    public void OpenTerminalContextMenuOnUi(string terminalId, Point position)
+    {
+        if (string.IsNullOrWhiteSpace(terminalId))
+            return;
+
+        var instance = FindTerminalInstance(terminalId);
+        if (instance is null)
+            return;
+
+        SelectTerminalSession(instance.TerminalId);
+        RunTerminalUiMutation(() =>
+        {
+            if (Volatile.Read(ref terminalServiceDetached) != 0)
+                return;
+
+            terminalContextMenu.Value = new TerminalContextMenuRequest(instance.TerminalId, position);
+        });
+    }
+
+    public void CloseTerminalContextMenuOnUi() => RunTerminalUiMutation(() =>
+    {
+        if (terminalContextMenu.Peek() is not null)
+            terminalContextMenu.Value = null;
+    });
+
+    public string CopyTerminalSelectionOnUi(string? terminalId = null)
+    {
+        var target = string.IsNullOrWhiteSpace(terminalId)
+            ? GetActiveTerminalInstance()
+            : FindTerminalInstance(terminalId);
+        if (target is null)
+            return string.Empty;
+
+        var text = target.GetSelectedOrActiveLineTextOnUi();
+        if (text.Length == 0)
+            return string.Empty;
+
+        LastCopiedClipboardText = text;
+        try
+        {
+            if (Root?.Input.Clipboard is { } clipboard)
+                _ = clipboard.SetTextAsync(text);
+        }
+        catch
+        {
+            // Headless test hosts may not expose a native OS clipboard.
+        }
+
+        return text;
+    }
+
+    public async Task<bool> PasteIntoTerminalAsync(
+        string? terminalId = null,
+        string? fallbackText = null,
+        CancellationToken ct = default)
+    {
+        var target = string.IsNullOrWhiteSpace(terminalId)
+            ? GetActiveTerminalInstance()
+            : FindTerminalInstance(terminalId);
+        if (target is null)
+            return false;
+
+        string? textToPaste = null;
+        try
+        {
+            if (Root?.Input.Clipboard is { } clipboard)
+                textToPaste = await clipboard.GetTextAsync().WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // Headless test hosts may not expose a native OS clipboard.
+        }
+
+        if (string.IsNullOrEmpty(textToPaste))
+            textToPaste = !string.IsNullOrEmpty(fallbackText) ? fallbackText : LastCopiedClipboardText;
+
+        if (string.IsNullOrEmpty(textToPaste))
+            return false;
+
+        return await target.WriteTextAsync(textToPaste, ct).ConfigureAwait(false);
+    }
+
+    public void SelectAllTerminalOnUi(string? terminalId = null)
+    {
+        var target = string.IsNullOrWhiteSpace(terminalId)
+            ? GetActiveTerminalInstance()
+            : FindTerminalInstance(terminalId);
+        if (target is null)
+            return;
+
+        void DoSelectAll()
+        {
+            target.SelectAllOnUi();
+            terminalOutputRevision.Value = terminalOutputRevision.Peek() + 1;
+        }
+
+        if (uiDispatcher.CheckAccess() || !uiDispatcher.IsAlive)
+            DoSelectAll();
+        else
+            RunTerminalUiMutation(DoSelectAll);
     }
 
     // ---- Pro Terminal: Output Find, Clickable file:line(:col) Links & Shell Profiles ----
@@ -1507,11 +2076,12 @@ public sealed partial class Workbench
             return;
 
         terminalOutputRevision.Value = terminalOutputRevision.Peek() + 1;
-        if (terminalFindOpen.Peek() &&
-            !string.IsNullOrEmpty(terminalFindQuery.Peek()) &&
-            string.Equals(ActiveTerminalId, terminalId, StringComparison.Ordinal))
+        bool isActive = string.Equals(ActiveTerminalId, terminalId, StringComparison.Ordinal);
+        if (isActive)
         {
-            SyncTerminalFindOnActiveInstanceOnUi();
+            ScheduleActiveTerminalFileLinksScanOnUi(terminalId);
+            if (terminalFindOpen.Peek() && !string.IsNullOrEmpty(terminalFindQuery.Peek()))
+                SyncTerminalFindOnActiveInstanceOnUi();
         }
     }
 
@@ -1616,10 +2186,10 @@ public sealed partial class Workbench
         }
 
         // Priority order prevents partial colon matches from shadowing richer Python/.NET/MSBuild formats.
-        TryCollect(PythonFileLineRegex, includeColGroup: false);
-        TryCollect(DotnetStackTraceRegex, includeColGroup: false);
-        TryCollect(MsBuildParenRegex, includeColGroup: true);
-        TryCollect(ColonFileLineRegex, includeColGroup: true);
+        TryCollect(PythonFileLineRegex(), includeColGroup: false);
+        TryCollect(DotnetStackTraceRegex(), includeColGroup: false);
+        TryCollect(MsBuildParenRegex(), includeColGroup: true);
+        TryCollect(ColonFileLineRegex(), includeColGroup: true);
 
         if (links.Count > 1)
             links.Sort(static (a, b) => a.StartIndex.CompareTo(b.StartIndex));
@@ -1662,28 +2232,171 @@ public sealed partial class Workbench
         return rawPath;
     }
 
+    /// <summary>
+    /// Returns the cached reactive detected file links for <paramref name="active"/> without performing
+    /// any screen capture, regex matching, or filesystem syscalls inside <c>Build()</c>.
+    /// </summary>
     internal IReadOnlyList<TerminalFileLink> GetActiveTerminalFileLinksOnUi(ManagedTerminalInstance active)
     {
-        var outputSeq = active.OutputSequence;
+        _ = active;
+        return activeTerminalFileLinks.Value;
+    }
+
+    /// <summary>
+    /// Synchronously scans the active terminal's screen buffer for clickable file:line(:col) links and publishes
+    /// the updated reactive link list immediately (useful for deterministic synchronous callers/tests).
+    /// </summary>
+    public IReadOnlyList<TerminalFileLink> RefreshActiveTerminalFileLinksNowOnUi()
+    {
+        CancelPendingTerminalLinkScan();
+
+        var active = GetActiveTerminalInstance();
+        if (active is null)
+        {
+            if (activeTerminalFileLinks.Peek().Count > 0)
+                activeTerminalFileLinks.Value = Array.Empty<TerminalFileLink>();
+            return Array.Empty<TerminalFileLink>();
+        }
+
         var wsRoot = !string.IsNullOrWhiteSpace(active.WorkingDirectory)
             ? active.WorkingDirectory
             : WorkspaceFolderPath;
+        var screenText = active.CaptureScreenText();
+        var outputSeq = active.OutputSequence;
+        var result = ScanTerminalScreenTextForFileLinks(screenText, wsRoot);
 
-        if (cachedTerminalFileLinks is { } cached &&
-            string.Equals(cached.TerminalId, active.TerminalId, StringComparison.Ordinal) &&
-            cached.OutputSeq == outputSeq &&
+        terminalFileLinksById[active.TerminalId] = (outputSeq, wsRoot, result);
+        if (!AreTerminalFileLinksEqual(activeTerminalFileLinks.Peek(), result))
+            activeTerminalFileLinks.Value = result;
+
+        return result;
+    }
+
+    private void SyncActiveTerminalFileLinksAfterSwitchOnUi(string? nextActiveTerminalId)
+    {
+        CancelPendingTerminalLinkScan();
+
+        if (string.IsNullOrWhiteSpace(nextActiveTerminalId))
+        {
+            if (activeTerminalFileLinks.Peek().Count > 0)
+                activeTerminalFileLinks.Value = Array.Empty<TerminalFileLink>();
+            return;
+        }
+
+        var active = FindTerminalInstance(nextActiveTerminalId);
+        if (active is null)
+        {
+            if (activeTerminalFileLinks.Peek().Count > 0)
+                activeTerminalFileLinks.Value = Array.Empty<TerminalFileLink>();
+            return;
+        }
+
+        var wsRoot = !string.IsNullOrWhiteSpace(active.WorkingDirectory)
+            ? active.WorkingDirectory
+            : WorkspaceFolderPath;
+        var currentSeq = active.OutputSequence;
+
+        if (terminalFileLinksById.TryGetValue(nextActiveTerminalId, out var cached) &&
+            cached.OutputSeq == currentSeq &&
             string.Equals(cached.WorkspaceRoot, wsRoot, StringComparison.Ordinal))
         {
-            return cached.Links;
+            if (!AreTerminalFileLinksEqual(activeTerminalFileLinks.Peek(), cached.Links))
+                activeTerminalFileLinks.Value = cached.Links;
+            return;
         }
 
-        var screenText = active.CaptureScreenText();
-        outputSeq = active.OutputSequence;
-        if (string.IsNullOrWhiteSpace(screenText))
+        if (activeTerminalFileLinks.Peek().Count > 0)
+            activeTerminalFileLinks.Value = Array.Empty<TerminalFileLink>();
+
+        if (currentSeq > 0)
+            ScheduleActiveTerminalFileLinksScanOnUi(nextActiveTerminalId);
+    }
+
+    private void ScheduleActiveTerminalFileLinksScanOnUi(string terminalId)
+    {
+        if (Volatile.Read(ref terminalServiceDetached) != 0 || !WindowScope.IsActive)
+            return;
+
+        CancelPendingTerminalLinkScan();
+
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(WindowScope.LifetimeToken);
+        terminalLinkScanDebounceCts = cts;
+        long seq = Interlocked.Increment(ref terminalLinkScanSequence);
+        var token = cts.Token;
+
+        _ = Task.Run(async () =>
         {
-            cachedTerminalFileLinks = (active.TerminalId, outputSeq, wsRoot, Array.Empty<TerminalFileLink>());
-            return Array.Empty<TerminalFileLink>();
+            try
+            {
+                await Task.Delay(TerminalLinkScanDebounceMs, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (token.IsCancellationRequested ||
+                Volatile.Read(ref terminalServiceDetached) != 0 ||
+                Volatile.Read(ref terminalLinkScanSequence) != seq ||
+                !WindowScope.IsActive)
+            {
+                return;
+            }
+
+            if (!string.Equals(ActiveTerminalId, terminalId, StringComparison.Ordinal))
+                return;
+
+            var instance = FindTerminalInstance(terminalId);
+            if (instance is null)
+                return;
+
+            var wsRoot = !string.IsNullOrWhiteSpace(instance.WorkingDirectory)
+                ? instance.WorkingDirectory
+                : WorkspaceFolderPath;
+            var outputSeq = instance.OutputSequence;
+            var screenText = instance.CaptureScreenText();
+            var scanned = ScanTerminalScreenTextForFileLinks(screenText, wsRoot);
+
+            if (token.IsCancellationRequested ||
+                Volatile.Read(ref terminalServiceDetached) != 0 ||
+                Volatile.Read(ref terminalLinkScanSequence) != seq)
+            {
+                return;
+            }
+
+            RunTerminalUiMutation(() =>
+            {
+                if (Volatile.Read(ref terminalServiceDetached) != 0 ||
+                    Volatile.Read(ref terminalLinkScanSequence) != seq ||
+                    !string.Equals(ActiveTerminalId, terminalId, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                terminalFileLinksById[terminalId] = (outputSeq, wsRoot, scanned);
+                if (!AreTerminalFileLinksEqual(activeTerminalFileLinks.Peek(), scanned))
+                    activeTerminalFileLinks.Value = scanned;
+            });
+        }, CancellationToken.None);
+    }
+
+    private void CancelPendingTerminalLinkScan()
+    {
+        Interlocked.Increment(ref terminalLinkScanSequence);
+        var previous = Interlocked.Exchange(ref terminalLinkScanDebounceCts, null);
+        if (previous is not null)
+        {
+            try { previous.Cancel(); }
+            catch { }
+            try { previous.Dispose(); }
+            catch { }
         }
+    }
+
+    internal static IReadOnlyList<TerminalFileLink> ScanTerminalScreenTextForFileLinks(string? screenText, string? workspaceRoot)
+    {
+        if (string.IsNullOrWhiteSpace(screenText))
+            return Array.Empty<TerminalFileLink>();
 
         var lines = screenText.Split('\n');
         var collected = new List<TerminalFileLink>();
@@ -1691,7 +2404,7 @@ public sealed partial class Workbench
 
         for (int i = 0; i < lines.Length; i++)
         {
-            var parsed = TryParseTerminalFileLinks(lines[i], wsRoot);
+            var parsed = TryParseTerminalFileLinks(lines[i], workspaceRoot);
             for (int j = 0; j < parsed.Count; j++)
             {
                 var link = parsed[j];
@@ -1700,18 +2413,46 @@ public sealed partial class Workbench
 
                 var fullResolved = Path.GetFullPath(link.ResolvedPath);
                 if (seen.Add((fullResolved, link.Line, link.Column)))
-                {
                     collected.Add(link with { ResolvedPath = fullResolved });
-                }
             }
         }
 
-        IReadOnlyList<TerminalFileLink> result = collected.Count <= MaxVisibleTerminalLinks
+        return collected.Count <= MaxVisibleTerminalLinks
             ? collected
             : collected.GetRange(collected.Count - MaxVisibleTerminalLinks, MaxVisibleTerminalLinks);
+    }
 
-        cachedTerminalFileLinks = (active.TerminalId, outputSeq, wsRoot, result);
-        return result;
+    private static bool AreTerminalFileLinksEqual(
+        IReadOnlyList<TerminalFileLink> a,
+        IReadOnlyList<TerminalFileLink> b)
+    {
+        if (ReferenceEquals(a, b))
+            return true;
+        if (a.Count != b.Count)
+            return false;
+
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (a[i] != b[i])
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Opens a detected <see cref="TerminalFileLink"/> in the editor and reveals its exact <c>(Line, Column)</c> location.
+    /// </summary>
+    public Task<bool> OpenTerminalFileLinkAsync(TerminalFileLink link, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        return OpenTerminalFileLinkCoreAsync(link.ResolvedPath, link.Line, link.Column, ct);
+    }
+
+    internal void OpenTerminalFileLinkOnUi(TerminalFileLink link)
+    {
+        if (link is null)
+            return;
+        OpenTerminalFileLinkOnUi(link.ResolvedPath, link.Line, link.Column);
     }
 
     internal void OpenTerminalFileLinkOnUi(string resolvedPath, int line, int column)
@@ -1719,28 +2460,196 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(resolvedPath) || !WindowScope.IsActive || !uiDispatcher.IsAlive)
             return;
 
+        Tasks.Track(
+            UnixPtyTerminalSession.DiagnosticCategory,
+            "terminal.open_file_link",
+            OpenTerminalFileLinkCoreAsync(resolvedPath, line, column, WindowScope.LifetimeToken),
+            WorkspaceEpoch);
+    }
+
+    private Task<bool> OpenTerminalFileLinkCoreAsync(
+        string resolvedPath,
+        int line,
+        int column,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(resolvedPath) || !WindowScope.IsActive || !uiDispatcher.IsAlive)
+            return Task.FromResult(false);
+
         string fullPath;
         try { fullPath = Path.GetFullPath(resolvedPath); }
-        catch { return; }
+        catch { return Task.FromResult(false); }
 
         if (!File.Exists(fullPath))
-            return;
+            return Task.FromResult(false);
 
         int safeLine = Math.Max(1, line);
         int safeCol = Math.Max(1, column);
 
-        Tasks.Track(
-            UnixPtyTerminalSession.DiagnosticCategory,
-            "terminal.open_file_link",
-            NavigateToFileRangeAsync(
-                new Uri(fullPath),
-                startLineNumber: safeLine,
-                startColumn: safeCol,
-                endLineNumber: safeLine,
-                endColumn: safeCol,
-                selectionSource: "terminal.file_link",
-                ct: WindowScope.LifetimeToken),
-            WorkspaceEpoch);
+        return NavigateToFileRangeAsync(
+            new Uri(fullPath),
+            startLineNumber: safeLine,
+            startColumn: safeCol,
+            endLineNumber: safeLine,
+            endColumn: safeCol,
+            selectionSource: "terminal.file_link",
+            ct: ct);
+    }
+
+    // ---- Wave 28: Draggable Split Terminal Pane Ratios ----
+
+    internal static string BuildTerminalSplitGroupKey(IReadOnlyList<string> groupTerminalIds)
+    {
+        if (groupTerminalIds.Count == 0)
+            return string.Empty;
+        if (groupTerminalIds.Count == 1)
+            return groupTerminalIds[0];
+        return string.Join('|', groupTerminalIds);
+    }
+
+    /// <summary>
+    /// Returns normalized flex weights summing to <c>1.0</c> for each terminal pane in <paramref name="groupTerminalIds"/>
+    /// (defaulting to equal weights <c>1.0 / count</c>).
+    /// </summary>
+    public IReadOnlyList<double> GetTerminalSplitWeightsOnUi(IReadOnlyList<string> groupTerminalIds)
+    {
+        ArgumentNullException.ThrowIfNull(groupTerminalIds);
+        int count = groupTerminalIds.Count;
+        if (count <= 0)
+            return Array.Empty<double>();
+        if (count == 1)
+            return [1.0];
+
+        var key = BuildTerminalSplitGroupKey(groupTerminalIds);
+        lock (terminalSync)
+        {
+            if (terminalSplitWeightsByGroupKey.TryGetValue(key, out var existing) && existing.Length == count)
+                return existing;
+        }
+
+        return CreateEqualTerminalSplitWeights(count);
+    }
+
+    /// <summary>
+    /// Adjusts the adjacent pane weights on either side of <paramref name="dividerIndex"/> inside a split terminal group,
+    /// clamping each resized pane cleanly within <c>[0.15, 0.85]</c>.
+    /// </summary>
+    public void SetTerminalSplitPairRatioOnUi(
+        IReadOnlyList<string> groupTerminalIds,
+        int dividerIndex,
+        double desiredLeftWeight,
+        double desiredRightWeight)
+    {
+        ArgumentNullException.ThrowIfNull(groupTerminalIds);
+        int count = groupTerminalIds.Count;
+        if (count < 2 || dividerIndex < 0 || dividerIndex >= count - 1)
+            return;
+
+        if (!double.IsFinite(desiredLeftWeight) || !double.IsFinite(desiredRightWeight))
+            return;
+
+        var key = BuildTerminalSplitGroupKey(groupTerminalIds);
+        bool changed = false;
+
+        lock (terminalSync)
+        {
+            if (!terminalSplitWeightsByGroupKey.TryGetValue(key, out var existing) || existing.Length != count)
+                existing = CreateEqualTerminalSplitWeights(count);
+
+            double pairSum = existing[dividerIndex] + existing[dividerIndex + 1];
+            if (pairSum <= 0.0001)
+                pairSum = 2.0 / count;
+
+            double minPane = Math.Min(MinTerminalSplitPaneWeight, pairSum * 0.45);
+            double minLeft = Math.Max(minPane, pairSum - MaxTerminalSplitPaneWeight);
+            double maxLeft = Math.Min(MaxTerminalSplitPaneWeight, pairSum - minPane);
+            if (maxLeft < minLeft)
+            {
+                minLeft = pairSum * 0.5;
+                maxLeft = minLeft;
+            }
+
+            double nextLeft = Math.Clamp(desiredLeftWeight, minLeft, maxLeft);
+            double nextRight = Math.Max(minPane, pairSum - nextLeft);
+
+            if (Math.Abs(existing[dividerIndex] - nextLeft) > 0.0005 ||
+                Math.Abs(existing[dividerIndex + 1] - nextRight) > 0.0005)
+            {
+                var updated = (double[])existing.Clone();
+                updated[dividerIndex] = nextLeft;
+                updated[dividerIndex + 1] = nextRight;
+                terminalSplitWeightsByGroupKey[key] = updated;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            RunTerminalUiMutation(() =>
+            {
+                if (Volatile.Read(ref terminalServiceDetached) == 0)
+                    terminalSplitRatiosRevision.Value = terminalSplitRatiosRevision.Peek() + 1;
+            });
+        }
+    }
+
+    /// <summary>
+    /// Resets all pane flex weights for the given split terminal group back to equal proportions (<c>1.0 / count</c>).
+    /// </summary>
+    public void ResetTerminalSplitWeightsOnUi(IReadOnlyList<string> groupTerminalIds)
+    {
+        ArgumentNullException.ThrowIfNull(groupTerminalIds);
+        if (groupTerminalIds.Count < 2)
+            return;
+
+        var key = BuildTerminalSplitGroupKey(groupTerminalIds);
+        bool removed;
+        lock (terminalSync)
+            removed = terminalSplitWeightsByGroupKey.Remove(key);
+
+        if (removed)
+        {
+            RunTerminalUiMutation(() =>
+            {
+                if (Volatile.Read(ref terminalServiceDetached) == 0)
+                    terminalSplitRatiosRevision.Value = terminalSplitRatiosRevision.Peek() + 1;
+            });
+        }
+    }
+
+    private static double[] CreateEqualTerminalSplitWeights(int count)
+    {
+        var weights = new double[count];
+        double each = 1.0 / count;
+        for (int i = 0; i < count; i++)
+            weights[i] = each;
+        return weights;
+    }
+
+    private void PruneTerminalSplitWeightsLocked()
+    {
+        if (terminalSplitWeightsByGroupKey.Count == 0)
+            return;
+
+        HashSet<string> activeGroupKeys = [with(capacity: terminalSplitGroups.Count, comparer: StringComparer.Ordinal)];
+        for (int g = 0; g < terminalSplitGroups.Count; g++)
+        {
+            if (terminalSplitGroups[g].Count >= 2)
+                activeGroupKeys.Add(BuildTerminalSplitGroupKey(terminalSplitGroups[g]));
+        }
+
+        List<string>? stale = null;
+        foreach (var existingKey in terminalSplitWeightsByGroupKey.Keys)
+        {
+            if (!activeGroupKeys.Contains(existingKey))
+                (stale ??= []).Add(existingKey);
+        }
+
+        if (stale is not null)
+        {
+            for (int i = 0; i < stale.Count; i++)
+                terminalSplitWeightsByGroupKey.Remove(stale[i]);
+        }
     }
 
     /// <summary>
@@ -1923,6 +2832,8 @@ public sealed partial class Workbench
         if (Interlocked.Exchange(ref terminalServiceDetached, 1) != 0)
             return;
 
+        CancelPendingTerminalLinkScan();
+
         ManagedTerminalInstance[] snapshot;
         lock (terminalSync)
         {
@@ -2035,6 +2946,93 @@ public sealed partial class Workbench
 
         var instance = FindTerminalInstance(terminalId);
         instance?.Resize(columns, rows);
+    }
+
+    internal IReadOnlyList<ManagedTerminalInstance> GetActiveTerminalSplitGroupOnUi()
+    {
+        lock (terminalSync)
+        {
+            if (terminalInstances.Count == 0)
+                return Array.Empty<ManagedTerminalInstance>();
+
+            ManagedTerminalInstance? active = null;
+            if (!string.IsNullOrEmpty(activeTerminalId))
+            {
+                int idx = FindTerminalIndexLocked(activeTerminalId);
+                if (idx >= 0)
+                    active = terminalInstances[idx];
+            }
+
+            active ??= terminalInstances[0];
+            var group = FindSplitGroupContainingLocked(active.TerminalId);
+            if (group is null || group.Count <= 1)
+                return [active];
+
+            List<ManagedTerminalInstance> result = [with(capacity: group.Count)];
+            for (int i = 0; i < group.Count; i++)
+            {
+                int idx = FindTerminalIndexLocked(group[i]);
+                if (idx >= 0)
+                    result.Add(terminalInstances[idx]);
+            }
+
+            return result.Count > 0 ? result : [active];
+        }
+    }
+
+    internal bool CanSplitTerminalOnUi(string terminalId)
+    {
+        if (string.IsNullOrWhiteSpace(terminalId))
+            return false;
+
+        lock (terminalSync)
+        {
+            var group = FindSplitGroupContainingLocked(terminalId);
+            return group is null || group.Count < MaxTerminalsPerSplitGroup;
+        }
+    }
+
+    internal bool IsTerminalInMultiPaneSplitGroupOnUi(string terminalId)
+    {
+        if (string.IsNullOrWhiteSpace(terminalId))
+            return false;
+
+        lock (terminalSync)
+        {
+            var group = FindSplitGroupContainingLocked(terminalId);
+            return group is { Count: >= 2 };
+        }
+    }
+
+    internal void TriggerSplitActiveTerminalFromUi()
+    {
+        var activeId = ActiveTerminalId;
+        if (!string.IsNullOrEmpty(activeId))
+            TriggerSplitTerminalFromUi(activeId);
+    }
+
+    internal void TriggerSplitTerminalFromUi(string terminalId)
+    {
+        if (string.IsNullOrWhiteSpace(terminalId) || !WindowScope.IsActive || !uiDispatcher.IsAlive || Volatile.Read(ref terminalServiceDetached) != 0)
+            return;
+
+        Tasks.Track(
+            UnixPtyTerminalSession.DiagnosticCategory,
+            "terminal.split",
+            SplitTerminalSafeAsync(terminalId),
+            WorkspaceEpoch);
+    }
+
+    internal void TriggerPasteIntoTerminalFromUi(string terminalId)
+    {
+        if (string.IsNullOrWhiteSpace(terminalId) || !WindowScope.IsActive || !uiDispatcher.IsAlive || Volatile.Read(ref terminalServiceDetached) != 0)
+            return;
+
+        Tasks.Track(
+            UnixPtyTerminalSession.DiagnosticCategory,
+            "terminal.paste",
+            PasteIntoTerminalSafeAsync(terminalId),
+            WorkspaceEpoch);
     }
 
     internal void TriggerCreateTerminalSessionFromUi() =>
@@ -2186,6 +3184,79 @@ public sealed partial class Workbench
                 scopeId: terminalId);
             Post(() => error.Value = $"终止终端失败: {ex.Message}");
         }
+    }
+
+    private async Task SplitTerminalSafeAsync(string sourceTerminalId)
+    {
+        try
+        {
+            await SplitTerminalAsync(sourceTerminalId, WindowScope.LifetimeToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.RecordException(
+                UnixPtyTerminalSession.DiagnosticCategory,
+                "terminal.split.failed",
+                ex,
+                scopeId: sourceTerminalId,
+                epoch: WorkspaceEpoch);
+            Post(() => error.Value = $"拆分终端失败: {ex.Message}");
+        }
+    }
+
+    private async Task PasteIntoTerminalSafeAsync(string terminalId)
+    {
+        try
+        {
+            await PasteIntoTerminalAsync(terminalId, fallbackText: null, WindowScope.LifetimeToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.RecordException(
+                UnixPtyTerminalSession.DiagnosticCategory,
+                "terminal.paste.failed",
+                ex,
+                scopeId: terminalId,
+                epoch: WorkspaceEpoch);
+        }
+    }
+
+    private List<string>? FindSplitGroupContainingLocked(string terminalId)
+    {
+        for (int g = 0; g < terminalSplitGroups.Count; g++)
+        {
+            var group = terminalSplitGroups[g];
+            for (int i = 0; i < group.Count; i++)
+            {
+                if (string.Equals(group[i], terminalId, StringComparison.Ordinal))
+                    return group;
+            }
+        }
+
+        return null;
+    }
+
+    private IReadOnlyList<IReadOnlyList<string>> CaptureSplitGroupsSnapshotLocked()
+    {
+        if (terminalSplitGroups.Count == 0)
+            return Array.Empty<IReadOnlyList<string>>();
+
+        var result = new IReadOnlyList<string>[terminalSplitGroups.Count];
+        for (int g = 0; g < terminalSplitGroups.Count; g++)
+            result[g] = terminalSplitGroups[g].ToArray();
+        return result;
     }
 
     private async Task RestartTerminalSessionSafeAsync(string terminalId)
@@ -2392,14 +3463,18 @@ public sealed partial class Workbench
     private async Task DisposeAllTerminalsCoreAsync()
     {
         Interlocked.Exchange(ref terminalServiceDetached, 1);
+        CancelPendingTerminalLinkScan();
 
         ManagedTerminalInstance[] toDispose;
         lock (terminalSync)
         {
             toDispose = terminalInstances.ToArray();
             terminalInstances.Clear();
+            terminalSplitGroups.Clear();
+            terminalSplitWeightsByGroupKey.Clear();
             activeTerminalId = null;
         }
+        terminalFileLinksById.Clear();
 
         if (toDispose.Length == 0)
             return;

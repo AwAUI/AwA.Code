@@ -417,12 +417,16 @@ public sealed partial class Workbench
         var group = tab.Group;
         var groupTabs = tabs.Peek().Where(t => t.Group == group).ToArray();
         var tabIndex = Array.IndexOf(groupTabs, tab);
-        bool hasOthers = groupTabs.Length > 1;
-        bool hasToRight = tabIndex >= 0 && tabIndex + 1 < groupTabs.Length;
-        bool hasSaved = groupTabs.Any(t => !t.Session.IsDisposed && !t.Document.Dirty);
-        bool canRevealInExplorer = IsPathInsideActiveWorkspace(tab.Document.Path);
+        bool isPinned = IsTabPinnedOnUi(tab);
+        bool isUntitled = tab.Document.IsUntitled;
+        bool isNonText = TryGetNonTextTabPayloadOnUi(tab, out _);
+        bool hasOthers = groupTabs.Any(t => !ReferenceEquals(t, tab) && !IsTabPinnedOnUi(t));
+        bool hasToRight = tabIndex >= 0 && groupTabs.Skip(tabIndex + 1).Any(t => !IsTabPinnedOnUi(t));
+        bool hasSaved = groupTabs.Any(t => !t.Session.IsDisposed && !t.Document.Dirty && !IsTabPinnedOnUi(t));
+        bool canRevealInExplorer = !isUntitled && IsPathInsideActiveWorkspace(tab.Document.Path);
         bool canSplit = groups.Peek().Length < 8;
         var filePath = tab.Document.Path;
+        var saveAsShortcut = isMac ? "⇧⌘S" : "Ctrl+Shift+S";
 
         return
         [
@@ -450,20 +454,39 @@ public sealed partial class Workbench
                 "tab.closeAll",
                 "全部关闭",
                 Invoke: () => CloseAllTabsInGroupOnUi(group)),
+            ExplorerContextMenuItem.Separator("sep.tab.pin"),
+            new ExplorerContextMenuItem(
+                isPinned ? "tab.unpin" : "tab.pin",
+                isPinned ? "取消固定" : "固定标签页",
+                Invoke: () => TogglePinTabOnUi(tab)),
+            new ExplorerContextMenuItem(
+                "tab.saveAs",
+                "另存为...",
+                IsDisabled: isNonText,
+                ShortcutText: saveAsShortcut,
+                Invoke: () => _ = SaveActiveTabAsAsync(tab)),
+            new ExplorerContextMenuItem(
+                "tab.revert",
+                "恢复文件",
+                IsDisabled: isUntitled || isNonText,
+                Invoke: () => _ = RevertActiveTabFromDiskAsync(tab)),
             ExplorerContextMenuItem.Separator("sep.tab.1"),
             new ExplorerContextMenuItem(
                 "tab.copyPath",
                 "复制路径",
+                IsDisabled: isUntitled,
                 ShortcutText: copyPathShortcut,
                 Invoke: () => CopyPathToClipboardOnUi(filePath, relative: false)),
             new ExplorerContextMenuItem(
                 "tab.copyRelativePath",
                 "复制相对路径",
+                IsDisabled: isUntitled,
                 ShortcutText: copyRelPathShortcut,
                 Invoke: () => CopyPathToClipboardOnUi(filePath, relative: true)),
             new ExplorerContextMenuItem(
                 "tab.revealInOs",
                 revealOsLabel,
+                IsDisabled: isUntitled,
                 Invoke: () => RevealInOsFileManagerOnUi(filePath)),
             new ExplorerContextMenuItem(
                 "tab.revealInExplorer",

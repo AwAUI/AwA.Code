@@ -43,7 +43,16 @@ internal readonly record struct TerminalChromeColors(
     string LinkBg,
     string LinkBorder,
     string LinkText,
-    string PrimaryBtnText)
+    string PrimaryBtnText,
+    string MenuBg,
+    string MenuBorder,
+    string MenuShadow,
+    string MenuSep,
+    string MenuItemText,
+    string MenuHoverBg,
+    string MenuHoverText,
+    string SplitHeaderBg,
+    string SplitActiveAccent)
 {
     public static readonly TerminalChromeColors DarkModern = new(
         SurfaceBg: "#1f1f1f",
@@ -74,7 +83,16 @@ internal readonly record struct TerminalChromeColors(
         LinkBg: "#1f2a38",
         LinkBorder: "#2b4c73",
         LinkText: "#4daafc",
-        PrimaryBtnText: "#ffffff");
+        PrimaryBtnText: "#ffffff",
+        MenuBg: "#252526",
+        MenuBorder: "#454545",
+        MenuShadow: "0 4px 16px rgba(0,0,0,0.45)",
+        MenuSep: "#3c3c3c",
+        MenuItemText: "#dcdcdc",
+        MenuHoverBg: "#04395e",
+        MenuHoverText: "#ffffff",
+        SplitHeaderBg: "#1c1c1d",
+        SplitActiveAccent: "#0078d4");
 
     public static readonly TerminalChromeColors LightModern = new(
         SurfaceBg: "#ffffff",
@@ -105,7 +123,16 @@ internal readonly record struct TerminalChromeColors(
         LinkBg: "#eef6ff",
         LinkBorder: "#b3d7f7",
         LinkText: "#005fb8",
-        PrimaryBtnText: "#ffffff");
+        PrimaryBtnText: "#ffffff",
+        MenuBg: "#ffffff",
+        MenuBorder: "#d4d4d4",
+        MenuShadow: "0 4px 16px rgba(0,0,0,0.16)",
+        MenuSep: "#e5e5e5",
+        MenuItemText: "#1f1f1f",
+        MenuHoverBg: "#0060c0",
+        MenuHoverText: "#ffffff",
+        SplitHeaderBg: "#f3f3f3",
+        SplitActiveAccent: "#005fb8");
 
     public static readonly TerminalChromeColors HighContrast = new(
         SurfaceBg: "#000000",
@@ -136,7 +163,16 @@ internal readonly record struct TerminalChromeColors(
         LinkBg: "#000000",
         LinkBorder: "#6fc3df",
         LinkText: "#75beff",
-        PrimaryBtnText: "#ffffff");
+        PrimaryBtnText: "#ffffff",
+        MenuBg: "#000000",
+        MenuBorder: "#6fc3df",
+        MenuShadow: "none",
+        MenuSep: "#6fc3df",
+        MenuItemText: "#ffffff",
+        MenuHoverBg: "#264f78",
+        MenuHoverText: "#ffffff",
+        SplitHeaderBg: "#000000",
+        SplitActiveAccent: "#f38518");
 
     public static TerminalChromeColors ForThemeKind(string themeKind) => themeKind switch
     {
@@ -163,8 +199,9 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
     protected override Node Build()
     {
         _ = owner.TerminalListRevisionState.Value;
+        _ = owner.TerminalSplitGroupsState.Value;
         _ = owner.AppearanceRevisionState.Value;
-        var effectiveTheme = owner.EffectiveColorThemeIdOnUi;
+        var effectiveTheme = owner.EffectivePreviewOrConfiguredThemeIdOnUi;
         var terminalTheme = Workbench.ResolveTerminalThemeKind(effectiveTheme);
         owner.SyncTerminalPalettesForCurrentThemeOnUi();
         var chrome = TerminalChromeColors.ForThemeKind(terminalTheme);
@@ -185,6 +222,25 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
             owner.TriggerCreateTerminalSessionFromUi,
             Workbench.Glyph(ArcIcons.Plus, 15));
         newButton.Attributes["data-slot"] = "terminal-action-new";
+
+        bool canSplit = activeInstance is not null && owner.CanSplitTerminalOnUi(activeInstance.TerminalId);
+        var splitButton = Workbench.ActionButton(
+            hasActive
+                ? (canSplit ? "拆分终端" : "拆分终端（当前终端组已达上限）")
+                : "拆分终端（当前无活动终端）",
+            "wb-tool",
+            () =>
+            {
+                if (hasActive && canSplit)
+                    owner.TriggerSplitActiveTerminalFromUi();
+            },
+            Workbench.Glyph(ArcIcons.Columns2, 14));
+        splitButton.Attributes["data-slot"] = "terminal-split";
+        if (!hasActive || !canSplit)
+        {
+            splitButton.Attributes["aria-disabled"] = "true";
+            splitButton.Style = "opacity:0.4;cursor:default;";
+        }
 
         var profilesButton = Workbench.ActionButton(
             "选择终端配置文件",
@@ -246,7 +302,7 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
             killButton.Style = "opacity:0.4;cursor:default;";
         }
 
-        var headerChildren = new NodeList(8);
+        var headerChildren = new NodeList(9);
         if (activeInstance is not null)
         {
             var capturedActiveId = activeInstance.TerminalId;
@@ -263,6 +319,7 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
             headerChildren.Add(shellPill);
         }
         headerChildren.Add(new Tooltip { Key = "term-new", Content = "新建终端", Side = Side.Top, Children = [newButton] });
+        headerChildren.Add(new Tooltip { Key = "term-split", Content = "拆分终端", Side = Side.Top, Children = [splitButton] });
         headerChildren.Add(new Tooltip { Key = "term-profiles", Content = "选择终端配置文件", Side = Side.Top, Children = [profilesButton] });
         headerChildren.Add(new Tooltip { Key = "term-find", Content = "查找终端输出 (⌘F)", Side = Side.Top, Children = [findButton] });
         headerChildren.Add(new Tooltip { Key = "term-clear", Content = "清空终端", Side = Side.Top, Children = [clearButton] });
@@ -295,16 +352,32 @@ internal sealed class TerminalPanel(Workbench owner) : Component
     private const float TerminalPadding = 0f;
     private const float ViewportPaddingHorizontal = 26f; // 14px left + 12px right
     private const float ViewportPaddingVertical = 12f;   // 8px top + 4px bottom
+    private const long SplitDividerDoubleClickMs = 400;
 
     private Workbench owner = owner;
     private readonly Ref<Element> viewportRef = new();
+    private readonly Ref<Element> splitRowRef = new();
     private readonly Ref<Element> findInputRef = new();
+    private readonly Ref<Element> renameInputRef = new();
+    private readonly Ref<Element> contextMenuRef = new();
     private readonly State<bool> isViewportFocused = new(false);
+    private readonly State<int> draggingSplitDividerIndex = new(-1);
 
-    private string? realMetricsReportedForTerminalId;
-    private string? lastSyncedTerminalId;
-    private int lastSyncedCols;
-    private int lastSyncedRows;
+    private readonly HashSet<string> realMetricsReportedIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (int Cols, int Rows)> lastSyncedGrids = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Ref<Element>> splitPaneViewportRefs = new(StringComparer.Ordinal);
+    private string? activeRenderedTerminalId;
+    private bool activeRenderedIsSplit;
+    private bool isSplitDividerPointerActive;
+    private int activeSplitDividerIndex = -1;
+    private long splitDividerPointerId;
+    private double splitDividerStartX;
+    private double splitDividerRowWidth;
+    private double splitDividerStartLeftWeight;
+    private double splitDividerStartRightWeight;
+    private string[] splitDividerGroupIds = [];
+    private int lastSplitDividerClickIndex = -1;
+    private long lastSplitDividerClickTicks;
 
     protected override bool CanAdoptProps(Component other) =>
         other is TerminalPanel p && ReferenceEquals(owner, p.owner);
@@ -314,12 +387,13 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
     protected override Node Build()
     {
-        _ = owner.TerminalListRevisionState.Value;
+        var listRev = owner.TerminalListRevisionState.Value;
         _ = owner.ActiveTerminalIdState.Value;
+        _ = owner.TerminalSplitGroupsState.Value;
+        _ = owner.TerminalSplitRatiosRevisionState.Value;
         _ = owner.AppearanceRevisionState.Value;
         _ = owner.SettingsUiRevisionState.Value;
-        _ = owner.TerminalOutputRevisionState.Value;
-        var effectiveTheme = owner.EffectiveColorThemeIdOnUi;
+        var effectiveTheme = owner.EffectivePreviewOrConfiguredThemeIdOnUi;
         var terminalTheme = Workbench.ResolveTerminalThemeKind(effectiveTheme);
         owner.SyncTerminalPalettesForCurrentThemeOnUi();
         var chrome = TerminalChromeColors.ForThemeKind(terminalTheme);
@@ -329,6 +403,9 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         var findQuery = owner.TerminalFindQueryState.Value;
         var findMatchCount = owner.TerminalFindMatchCountState.Value;
         var findSelectedIdx = owner.TerminalFindSelectedIndexState.Value;
+        var renamingId = owner.RenamingTerminalIdState.Value;
+        var renamingDraft = owner.RenamingTerminalDraftState.Value;
+        var ctxMenu = owner.TerminalContextMenuState.Value;
         var panelHeight = owner.BottomPanelHeightState.Value;
         var maximized = owner.BottomPanelMaximizedState.Value;
         var fontSize = owner.ResolveTerminalFontSizeOnUi();
@@ -339,12 +416,17 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         var instances = owner.GetTerminalInstancesSnapshot();
         var active = owner.GetActiveTerminalInstance();
+        var splitGroup = owner.GetActiveTerminalSplitGroupOnUi();
+        bool isSplit = splitGroup.Count >= 2;
+        activeRenderedTerminalId = active?.TerminalId;
+        activeRenderedIsSplit = isSplit;
 
         var activeState = active is not null ? active.SessionState.Value : TerminalSessionState.Created;
         var activeExitCode = active?.ExitCode.Value;
         var activeTitle = active?.Title.Value ?? string.Empty;
 
         bool showSidebar = instances.Count >= 2;
+        bool showRenameBar = !string.IsNullOrEmpty(renamingId) && !showSidebar;
         bool showExitedBanner = active is not null && activeState is TerminalSessionState.Exited or TerminalSessionState.Faulted;
         IReadOnlyList<TerminalFileLink> detectedLinks = active is not null
             ? owner.GetActiveTerminalFileLinksOnUi(active)
@@ -355,12 +437,13 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         {
             if (active is null)
             {
-                realMetricsReportedForTerminalId = null;
-                lastSyncedTerminalId = null;
-                lastSyncedCols = 0;
-                lastSyncedRows = 0;
+                realMetricsReportedIds.Clear();
+                lastSyncedGrids.Clear();
+                splitPaneViewportRefs.Clear();
                 return null;
             }
+
+            PruneClosedTerminalCaches(instances);
 
             if (SyncViewportGeometry(active, fontSize))
                 return null;
@@ -375,11 +458,11 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                     SyncViewportGeometry(capturedActive, capturedFontSize);
             });
             return () => cancelled = true;
-        }, active?.TerminalId, panelHeight, maximized, showSidebar, showExitedBanner, findOpen, showLinksBar, fontSize);
+        }, active?.TerminalId, listRev, splitGroup.Count, panelHeight, maximized, showSidebar, showExitedBanner, findOpen, showLinksBar, fontSize);
 
         UseEffect(() =>
         {
-            if (active is null || focusRequestRev <= 0 || findOpen)
+            if (active is null || focusRequestRev <= 0 || findOpen || !string.IsNullOrEmpty(renamingId))
                 return null;
 
             bool cancelled = false;
@@ -391,15 +474,33 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             return () => cancelled = true;
         }, active?.TerminalId, focusRequestRev);
 
+        UseEffect(() =>
+        {
+            if (string.IsNullOrEmpty(renamingId))
+                return null;
+
+            bool cancelled = false;
+            Reactive.CurrentThreadDispatcher?.Post(() =>
+            {
+                if (!cancelled)
+                    renameInputRef.Current?.Focus();
+            });
+            return () => cancelled = true;
+        }, renamingId);
+
         if (instances.Count == 0 || active is null)
         {
             return BuildEmptyState(chrome, terminalTheme);
         }
 
-        var mainChildren = new NodeList(4);
+        var mainChildren = new NodeList(5);
         if (findOpen)
         {
             mainChildren.Add(BuildFindBar(findQuery, findMatchCount, findSelectedIdx, chrome));
+        }
+        if (showRenameBar)
+        {
+            mainChildren.Add(BuildInlineRenameBar(renamingDraft, chrome));
         }
         if (showExitedBanner)
         {
@@ -410,66 +511,105 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             mainChildren.Add(BuildDetectedLinksBar(detectedLinks, chrome));
         }
 
-        var terminalViewRest = new AttributeDictionary
+        if (isSplit)
         {
-            ["style"] = "background:transparent;width:100%;height:100%;flex:1;min-width:0;min-height:0;",
-            ["data-terminal-id"] = active.TerminalId,
-            ["data-terminal-theme"] = terminalTheme,
-            ["data-terminal-font-size"] = fontSize.ToString(CultureInfo.InvariantCulture),
-            ["data-terminal-font-family"] = fontFamily,
-            ["data-terminal-cursor-style"] = cursorStyle,
-            ["data-terminal-cursor-blinking"] = cursorBlinking ? "true" : "false",
-            ["data-terminal-scrollback"] = scrollback.ToString(CultureInfo.InvariantCulture),
-        };
-
-        var capturedActive = active;
-        // Key includes terminalTheme so TerminalView remounts with a fresh TerminalRowCache on theme change
-        // (TerminalRowCache does not hash Palette; TerminalView.OnUnmount leaves externally passed Backend alive).
-        var terminalView = new TerminalView
+            mainChildren.Add(BuildSplitPanesRow(
+                splitGroup,
+                active.TerminalId,
+                terminalTheme,
+                fontSize,
+                fontFamily,
+                cursorStyle,
+                cursorBlinking,
+                scrollback,
+                chrome));
+        }
+        else
         {
-            Key = $"{active.TerminalId}:{terminalTheme}",
-            Backend = active.Backend,
-            FontSize = fontSize,
-            FontFamily = fontFamily,
-            LineHeight = TerminalLineHeight,
-            CursorBlink = cursorBlinking ? TerminalCursorBlink.On : TerminalCursorBlink.Off,
-            Padding = TerminalPadding,
-            ShowHeader = false,
-            ShowBorder = false,
-            FillContainer = true,
-            IsFocused = isViewportFocused.Value,
-            Class = "bg-transparent",
-            Rest = terminalViewRest,
-            OnViewportSizeChanged = (cols, rows) => HandleTerminalViewportSizeChanged(capturedActive, cols, rows),
-            // Single write channel: TerminalView encodes keyboard/IME input and emits bytes strictly via OnData.
-            OnData = bytes => capturedActive.EnqueueRawInput(bytes),
-        };
-
-        var viewport = new Div
-        {
-            Ref = viewportRef,
-            TabIndex = 0,
-            Style = $"display:flex;flex:1;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;padding:8px 12px 4px 14px;background:{chrome.SurfaceBg};outline:none;",
-            OnPointerDown = _ => FocusTerminalSurface(),
-            OnFocusIn = _ =>
+            var terminalViewRest = new AttributeDictionary
             {
-                if (!isViewportFocused.Peek())
-                    isViewportFocused.Value = true;
-            },
-            OnFocusOut = _ =>
+                ["style"] = "background:transparent;width:100%;height:100%;flex:1;min-width:0;min-height:0;",
+                ["data-terminal-id"] = active.TerminalId,
+                ["data-terminal-theme"] = terminalTheme,
+                ["data-terminal-font-size"] = fontSize.ToString(CultureInfo.InvariantCulture),
+                ["data-terminal-font-family"] = fontFamily,
+                ["data-terminal-cursor-style"] = cursorStyle,
+                ["data-terminal-cursor-blinking"] = cursorBlinking ? "true" : "false",
+                ["data-terminal-scrollback"] = scrollback.ToString(CultureInfo.InvariantCulture),
+            };
+
+            var capturedActive = active;
+            // Key includes terminalTheme so TerminalView remounts with a fresh TerminalRowCache on theme change
+            // (TerminalRowCache does not hash Palette; TerminalView.OnUnmount leaves externally passed Backend alive).
+            var terminalView = new TerminalView
             {
-                if (isViewportFocused.Peek())
-                    isViewportFocused.Value = false;
-            },
-            OnKeyDownCapture = HandlePanelShortcutKeyDownCapture,
-            OnKeyDown = e => HandleViewportKeyDown(e, capturedActive),
-            OnWheel = e => HandleViewportWheel(e, capturedActive),
-            Children = [terminalView],
-        };
-        viewport.Attributes["data-slot"] = "terminal-viewport";
-        viewport.Attributes["data-terminal-id"] = active.TerminalId;
-        viewport.Attributes["aria-label"] = $"终端 {activeTitle}";
-        mainChildren.Add(viewport);
+                Key = $"{active.TerminalId}:{effectiveTheme}",
+                Backend = active.Backend,
+                FontSize = fontSize,
+                FontFamily = fontFamily,
+                LineHeight = TerminalLineHeight,
+                CursorBlink = cursorBlinking ? TerminalCursorBlink.On : TerminalCursorBlink.Off,
+                Padding = TerminalPadding,
+                ShowHeader = false,
+                ShowBorder = false,
+                FillContainer = true,
+                IsFocused = isViewportFocused.Value,
+                Class = "bg-transparent",
+                Rest = terminalViewRest,
+                OnViewportSizeChanged = (cols, rows) => HandleTerminalViewportSizeChanged(capturedActive, cols, rows),
+                // Single write channel: TerminalView encodes keyboard/IME input and emits bytes strictly via OnData.
+                OnData = bytes => capturedActive.EnqueueRawInput(bytes),
+            };
+
+            var viewport = new Div
+            {
+                Ref = viewportRef,
+                TabIndex = 0,
+                Style = $"display:flex;flex:1;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;padding:8px 12px 4px 14px;background:{chrome.SurfaceBg};outline:none;",
+                OnPointerDownCapture = e =>
+                {
+                    if (e.Button == PointerButtons.Right)
+                    {
+                        e.PreventDefault();
+                        e.StopPropagation();
+                        owner.OpenTerminalContextMenuOnUi(capturedActive.TerminalId, e.Position);
+                    }
+                },
+                OnPointerDown = e =>
+                {
+                    if (e.Button != PointerButtons.Right)
+                    {
+                        if (e.Button == PointerButtons.Left &&
+                            (e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0 &&
+                            TryOpenTerminalLinkAtPointerOnUi(capturedActive, viewportRef.Current, e.Position, fontSize))
+                        {
+                            e.PreventDefault();
+                            e.StopPropagation();
+                            return;
+                        }
+                        FocusTerminalSurface();
+                    }
+                },
+                OnFocusIn = _ =>
+                {
+                    if (!isViewportFocused.Peek())
+                        isViewportFocused.Value = true;
+                },
+                OnFocusOut = _ =>
+                {
+                    if (isViewportFocused.Peek())
+                        isViewportFocused.Value = false;
+                },
+                OnKeyDownCapture = HandlePanelShortcutKeyDownCapture,
+                OnKeyDown = e => HandleViewportKeyDown(e, capturedActive),
+                OnWheel = e => HandleViewportWheel(e, capturedActive),
+                Children = [terminalView],
+            };
+            viewport.Attributes["data-slot"] = "terminal-viewport";
+            viewport.Attributes["data-terminal-id"] = active.TerminalId;
+            viewport.Attributes["aria-label"] = $"终端 {activeTitle}";
+            mainChildren.Add(viewport);
+        }
 
         var mainColumn = new Div
         {
@@ -479,10 +619,15 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         };
         mainColumn.Attributes["data-slot"] = "terminal-main";
 
-        var rootChildren = new NodeList(2) { mainColumn };
+        var rootChildren = new NodeList(3) { mainColumn };
         if (showSidebar)
         {
-            rootChildren.Add(BuildSessionSidebar(instances, active.TerminalId, chrome));
+            rootChildren.Add(BuildSessionSidebar(instances, active.TerminalId, renamingId, renamingDraft, chrome));
+        }
+
+        if (ctxMenu is not null)
+        {
+            rootChildren.Add(BuildContextMenuOverlay(ctxMenu, chrome, terminalTheme));
         }
 
         var root = new Div
@@ -494,6 +639,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         root.Attributes["data-terminal-theme"] = terminalTheme;
         root.Attributes["data-active-terminal-id"] = active.TerminalId;
         root.Attributes["data-terminal-count"] = instances.Count.ToString(CultureInfo.InvariantCulture);
+        root.Attributes["data-terminal-split-count"] = splitGroup.Count.ToString(CultureInfo.InvariantCulture);
         root.Attributes["data-terminal-state"] = activeState.ToString().ToLowerInvariant();
         if (activeExitCode.HasValue)
             root.Attributes["data-exit-code"] = activeExitCode.Value.ToString(CultureInfo.InvariantCulture);
@@ -578,9 +724,652 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         return banner;
     }
 
+    private Node BuildSplitPanesRow(
+        IReadOnlyList<ManagedTerminalInstance> panes,
+        string activeTerminalId,
+        string terminalTheme,
+        float fontSize,
+        string fontFamily,
+        string cursorStyle,
+        bool cursorBlinking,
+        int scrollback,
+        in TerminalChromeColors chrome)
+    {
+        var groupIds = new string[panes.Count];
+        for (int i = 0; i < panes.Count; i++)
+            groupIds[i] = panes[i].TerminalId;
+
+        var weights = owner.GetTerminalSplitWeightsOnUi(groupIds);
+        int activeDragIdx = draggingSplitDividerIndex.Value;
+
+        var rowChildren = new NodeList(panes.Count * 2 - 1);
+        for (int i = 0; i < panes.Count; i++)
+        {
+            if (i > 0)
+            {
+                int dividerIdx = i - 1;
+                bool isDraggingThis = activeDragIdx == dividerIdx;
+                var capturedGroupIds = groupIds;
+                var capturedDividerIdx = dividerIdx;
+
+                // CRITICAL: NEVER set role="separator" on terminal split dividers (reserved for editor split sash).
+                var divider = new Div
+                {
+                    Key = $"split-div:{dividerIdx}",
+                    Class = isDraggingThis
+                        ? "wb-terminal-split-divider wb-terminal-split-divider-active"
+                        : "wb-terminal-split-divider",
+                    Style = isDraggingThis
+                        ? $"width:5px;flex-shrink:0;cursor:col-resize;background:{chrome.SplitActiveAccent};user-select:none;"
+                        : $"width:5px;flex-shrink:0;cursor:col-resize;background:transparent;border-left:1px solid {chrome.Border};box-sizing:border-box;user-select:none;",
+                    OnPointerDown = e => OnSplitDividerPointerDown(e, capturedGroupIds, capturedDividerIdx),
+                    OnPointerMove = OnSplitDividerPointerMove,
+                    OnPointerUp = e => OnSplitDividerPointerEnd(e, cancel: false),
+                    OnPointerCancel = e => OnSplitDividerPointerEnd(e, cancel: true),
+                };
+                divider.Attributes["data-slot"] = "terminal-split-divider";
+                divider.Attributes["data-divider-index"] = dividerIdx.ToString(CultureInfo.InvariantCulture);
+                divider.Attributes["data-dragging"] = isDraggingThis ? "true" : "false";
+                divider.Attributes["title"] = "拖动调整拆分终端比例，双击重置等宽";
+                rowChildren.Add(divider);
+            }
+
+            var pane = panes[i];
+            var paneId = pane.TerminalId;
+            var paneTitle = pane.Title.Value;
+            var paneState = pane.SessionState.Value;
+            var paneExitCode = pane.ExitCode.Value;
+            bool isPaneActive = string.Equals(paneId, activeTerminalId, StringComparison.Ordinal);
+
+            if (!splitPaneViewportRefs.TryGetValue(paneId, out var paneRef))
+            {
+                paneRef = new Ref<Element>();
+                splitPaneViewportRefs[paneId] = paneRef;
+            }
+
+            var headerChildren = new NodeList(4)
+            {
+                Workbench.Glyph(ArcIcons.Terminal, 11),
+                new Text(paneTitle)
+                {
+                    Class = "wb-truncate",
+                    Style = $"font-size:11px;font-weight:{(isPaneActive ? "600" : "400")};color:{(isPaneActive ? chrome.RowActiveText : chrome.TextMuted)};flex:1;min-width:0;",
+                },
+            };
+
+            if (paneState is TerminalSessionState.Exited or TerminalSessionState.Faulted)
+            {
+                var codeText = paneExitCode.HasValue ? paneExitCode.Value.ToString(CultureInfo.InvariantCulture) : "!";
+                var codeColor = paneState == TerminalSessionState.Faulted || (paneExitCode.HasValue && paneExitCode.Value != 0)
+                    ? chrome.SessionBadgeFailText
+                    : chrome.SessionBadgeOkText;
+                headerChildren.Add(new Div
+                {
+                    Style = $"font-size:10px;line-height:1;padding:1px 4px;border-radius:2px;background:{chrome.SessionBadgeBg};color:{codeColor};flex-shrink:0;",
+                    Children = [new Text(codeText)],
+                });
+            }
+
+            var capturedPaneId = paneId;
+            var closePaneBtn = Workbench.ActionButton(
+                $"关闭拆分终端 {paneTitle}",
+                "wb-close",
+                () => owner.TriggerKillTerminalFromUi(capturedPaneId),
+                Workbench.Glyph(ArcIcons.X, 11));
+            closePaneBtn.Style = "width:16px;height:16px;flex-shrink:0;";
+            closePaneBtn.Attributes["data-slot"] = "terminal-split-pane-close";
+            closePaneBtn.Attributes["data-terminal-id"] = capturedPaneId;
+            headerChildren.Add(closePaneBtn);
+
+            var paneHeader = new Div
+            {
+                Class = "wb-terminal-split-pane-header",
+                Style = $"display:flex;flex-direction:row;align-items:center;height:22px;flex-shrink:0;padding:0 6px 0 8px;gap:5px;background:{chrome.SplitHeaderBg};border-bottom:1px solid {chrome.Border};border-top:2px solid {(isPaneActive ? chrome.SplitActiveAccent : "transparent")};color:{chrome.TextMuted};",
+                OnPointerDown = e =>
+                {
+                    if (e.Button != PointerButtons.Right)
+                        owner.SelectTerminalSession(capturedPaneId);
+                },
+                Children = headerChildren,
+            };
+            paneHeader.Attributes["data-slot"] = "terminal-split-pane-header";
+            paneHeader.Attributes["data-terminal-id"] = capturedPaneId;
+            paneHeader.Attributes["data-active"] = isPaneActive ? "true" : "false";
+
+            var terminalViewRest = new AttributeDictionary
+            {
+                ["style"] = "background:transparent;width:100%;height:100%;flex:1;min-width:0;min-height:0;",
+                ["data-terminal-id"] = paneId,
+                ["data-terminal-theme"] = terminalTheme,
+                ["data-terminal-font-size"] = fontSize.ToString(CultureInfo.InvariantCulture),
+                ["data-terminal-font-family"] = fontFamily,
+                ["data-terminal-cursor-style"] = cursorStyle,
+                ["data-terminal-cursor-blinking"] = cursorBlinking ? "true" : "false",
+                ["data-terminal-scrollback"] = scrollback.ToString(CultureInfo.InvariantCulture),
+            };
+
+            var capturedPane = pane;
+            var terminalView = new TerminalView
+            {
+                Key = $"{paneId}:{terminalTheme}",
+                Backend = pane.Backend,
+                FontSize = fontSize,
+                FontFamily = fontFamily,
+                LineHeight = TerminalLineHeight,
+                CursorBlink = cursorBlinking ? TerminalCursorBlink.On : TerminalCursorBlink.Off,
+                Padding = TerminalPadding,
+                ShowHeader = false,
+                ShowBorder = false,
+                FillContainer = true,
+                IsFocused = isPaneActive && isViewportFocused.Value,
+                Class = "bg-transparent",
+                Rest = terminalViewRest,
+                OnViewportSizeChanged = (cols, rows) => HandleTerminalViewportSizeChanged(capturedPane, cols, rows),
+                OnData = bytes => capturedPane.EnqueueRawInput(bytes),
+            };
+
+            var paneViewport = new Div
+            {
+                Ref = paneRef,
+                TabIndex = 0,
+                Style = $"display:flex;flex:1;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;padding:6px 8px 4px 10px;background:{chrome.SurfaceBg};outline:none;",
+                OnPointerDownCapture = e =>
+                {
+                    if (e.Button == PointerButtons.Right)
+                    {
+                        e.PreventDefault();
+                        e.StopPropagation();
+                        owner.OpenTerminalContextMenuOnUi(capturedPane.TerminalId, e.Position);
+                    }
+                    else if (!string.Equals(owner.ActiveTerminalId, capturedPane.TerminalId, StringComparison.Ordinal))
+                    {
+                        owner.SelectTerminalSession(capturedPane.TerminalId);
+                    }
+                },
+                OnPointerDown = e =>
+                {
+                    if (e.Button != PointerButtons.Right)
+                    {
+                        if (e.Button == PointerButtons.Left &&
+                            (e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0 &&
+                            TryOpenTerminalLinkAtPointerOnUi(capturedPane, paneRef.Current, e.Position, fontSize))
+                        {
+                            e.PreventDefault();
+                            e.StopPropagation();
+                            return;
+                        }
+                        FocusTerminalSurface(capturedPane.TerminalId);
+                    }
+                },
+                OnFocusIn = _ =>
+                {
+                    if (!string.Equals(owner.ActiveTerminalId, capturedPane.TerminalId, StringComparison.Ordinal))
+                        owner.SelectTerminalSession(capturedPane.TerminalId);
+                    if (!isViewportFocused.Peek())
+                        isViewportFocused.Value = true;
+                },
+                OnFocusOut = _ =>
+                {
+                    if (isViewportFocused.Peek())
+                        isViewportFocused.Value = false;
+                },
+                OnKeyDownCapture = HandlePanelShortcutKeyDownCapture,
+                OnKeyDown = e => HandleViewportKeyDown(e, capturedPane),
+                OnWheel = e => HandleViewportWheel(e, capturedPane),
+                Children = [terminalView],
+            };
+            paneViewport.Attributes["data-slot"] = "terminal-viewport";
+            paneViewport.Attributes["data-terminal-id"] = paneId;
+            paneViewport.Attributes["data-active"] = isPaneActive ? "true" : "false";
+            paneViewport.Attributes["aria-label"] = $"终端 {paneTitle}";
+
+            double paneWeight = i < weights.Count ? weights[i] : 1.0 / panes.Count;
+            var weightStr = paneWeight.ToString("0.####", CultureInfo.InvariantCulture);
+            var paneWrapper = new Div
+            {
+                Key = $"split-pane:{paneId}",
+                Class = isPaneActive ? "wb-terminal-split-pane wb-terminal-split-pane-active" : "wb-terminal-split-pane",
+                Style = $"display:flex;flex-direction:column;flex:{weightStr} 1 0px;min-width:0;min-height:0;height:100%;overflow:hidden;background:{chrome.SurfaceBg};",
+                Children = [paneHeader, paneViewport],
+            };
+            paneWrapper.Attributes["data-slot"] = "terminal-split-pane";
+            paneWrapper.Attributes["data-terminal-id"] = paneId;
+            paneWrapper.Attributes["data-active"] = isPaneActive ? "true" : "false";
+            paneWrapper.Attributes["data-split-weight"] = weightStr;
+            rowChildren.Add(paneWrapper);
+        }
+
+        var splitRow = new Div
+        {
+            Ref = splitRowRef,
+            Class = "wb-terminal-split-row",
+            Style = $"display:flex;flex-direction:row;flex:1;min-width:0;min-height:0;width:100%;height:100%;overflow:hidden;background:{chrome.SurfaceBg};",
+            Children = rowChildren,
+        };
+        splitRow.Attributes["data-slot"] = "terminal-split-row";
+        splitRow.Attributes["data-pane-count"] = panes.Count.ToString(CultureInfo.InvariantCulture);
+        return splitRow;
+    }
+
+    private void OnSplitDividerPointerDown(PointerEvent e, string[] groupIds, int dividerIndex)
+    {
+        if (e.Button != PointerButtons.Left || groupIds.Length < 2 || dividerIndex < 0 || dividerIndex >= groupIds.Length - 1)
+            return;
+
+        e.PreventDefault();
+        e.StopPropagation();
+
+        long now = Environment.TickCount64;
+        if (lastSplitDividerClickIndex == dividerIndex &&
+            now - lastSplitDividerClickTicks <= SplitDividerDoubleClickMs)
+        {
+            lastSplitDividerClickIndex = -1;
+            lastSplitDividerClickTicks = 0;
+            isSplitDividerPointerActive = false;
+            activeSplitDividerIndex = -1;
+            draggingSplitDividerIndex.Value = -1;
+            owner.ResetTerminalSplitWeightsOnUi(groupIds);
+            return;
+        }
+
+        lastSplitDividerClickIndex = dividerIndex;
+        lastSplitDividerClickTicks = now;
+
+        var currentWeights = owner.GetTerminalSplitWeightsOnUi(groupIds);
+        double rowWidth = splitRowRef.Current is { IsAttached: true } rowEl
+            ? rowEl.GetBoundingClientRect().Width
+            : 0.0;
+        if (!double.IsFinite(rowWidth) || rowWidth < 40.0)
+            rowWidth = 800.0;
+
+        isSplitDividerPointerActive = true;
+        activeSplitDividerIndex = dividerIndex;
+        splitDividerPointerId = e.PointerId;
+        splitDividerStartX = e.Position.X;
+        splitDividerRowWidth = rowWidth;
+        splitDividerStartLeftWeight = currentWeights[dividerIndex];
+        splitDividerStartRightWeight = currentWeights[dividerIndex + 1];
+        splitDividerGroupIds = groupIds;
+        draggingSplitDividerIndex.Value = dividerIndex;
+        e.CurrentTarget?.SetPointerCapture(e.PointerId);
+    }
+
+    private void OnSplitDividerPointerMove(PointerEvent e)
+    {
+        if (!isSplitDividerPointerActive || e.PointerId != splitDividerPointerId || activeSplitDividerIndex < 0)
+            return;
+
+        double deltaFraction = (e.Position.X - splitDividerStartX) / Math.Max(40.0, splitDividerRowWidth);
+        owner.SetTerminalSplitPairRatioOnUi(
+            splitDividerGroupIds,
+            activeSplitDividerIndex,
+            splitDividerStartLeftWeight + deltaFraction,
+            splitDividerStartRightWeight - deltaFraction);
+    }
+
+    private void OnSplitDividerPointerEnd(PointerEvent e, bool cancel)
+    {
+        if (!isSplitDividerPointerActive || e.PointerId != splitDividerPointerId)
+            return;
+
+        if (cancel)
+        {
+            owner.SetTerminalSplitPairRatioOnUi(
+                splitDividerGroupIds,
+                activeSplitDividerIndex,
+                splitDividerStartLeftWeight,
+                splitDividerStartRightWeight);
+        }
+
+        isSplitDividerPointerActive = false;
+        activeSplitDividerIndex = -1;
+        draggingSplitDividerIndex.Value = -1;
+        e.CurrentTarget?.ReleasePointerCapture(e.PointerId);
+    }
+
+    private void PruneClosedTerminalCaches(IReadOnlyList<ManagedTerminalInstance> liveInstances)
+    {
+        if (realMetricsReportedIds.Count == 0 &&
+            lastSyncedGrids.Count == 0 &&
+            splitPaneViewportRefs.Count == 0)
+        {
+            return;
+        }
+
+        HashSet<string> liveIds = [with(capacity: liveInstances.Count, comparer: StringComparer.Ordinal)];
+        for (int i = 0; i < liveInstances.Count; i++)
+            liveIds.Add(liveInstances[i].TerminalId);
+
+        realMetricsReportedIds.RemoveWhere(id => !liveIds.Contains(id));
+
+        if (lastSyncedGrids.Count > 0)
+        {
+            List<string>? staleGrids = null;
+            foreach (var key in lastSyncedGrids.Keys)
+            {
+                if (!liveIds.Contains(key))
+                    (staleGrids ??= []).Add(key);
+            }
+            if (staleGrids is not null)
+            {
+                for (int i = 0; i < staleGrids.Count; i++)
+                    lastSyncedGrids.Remove(staleGrids[i]);
+            }
+        }
+
+        if (splitPaneViewportRefs.Count > 0)
+        {
+            List<string>? staleRefs = null;
+            foreach (var key in splitPaneViewportRefs.Keys)
+            {
+                if (!liveIds.Contains(key))
+                    (staleRefs ??= []).Add(key);
+            }
+            if (staleRefs is not null)
+            {
+                for (int i = 0; i < staleRefs.Count; i++)
+                    splitPaneViewportRefs.Remove(staleRefs[i]);
+            }
+        }
+    }
+
+    private bool TryOpenTerminalLinkAtPointerOnUi(
+        ManagedTerminalInstance instance,
+        Element? viewportElement,
+        Point pointerPosition,
+        float fontSize)
+    {
+        if (viewportElement is not { IsAttached: true })
+            return false;
+
+        var rect = viewportElement.GetBoundingClientRect();
+        if (!rect.IsFinite || rect.Height <= 0f)
+            return false;
+
+        var metrics = CellMetrics.FromFont(fontSize > 0f ? fontSize : TerminalFontSize, TerminalLineHeight);
+        double localY = pointerPosition.Y - rect.Y - 8.0;
+        if (localY < 0 || metrics.CellHeight <= 0f)
+            return false;
+
+        int rowIndex = (int)Math.Floor(localY / metrics.CellHeight);
+        var lineText = instance.CaptureRowPlainText(rowIndex);
+        if (string.IsNullOrWhiteSpace(lineText))
+            return false;
+
+        var wsRoot = !string.IsNullOrWhiteSpace(instance.WorkingDirectory)
+            ? instance.WorkingDirectory
+            : owner.WorkspaceFolderPath;
+        var links = Workbench.TryParseTerminalFileLinks(lineText, wsRoot);
+        for (int i = 0; i < links.Count; i++)
+        {
+            var candidate = links[i];
+            if (File.Exists(candidate.ResolvedPath))
+            {
+                owner.OpenTerminalFileLinkOnUi(candidate);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private Node BuildInlineRenameBar(string draft, in TerminalChromeColors chrome)
+    {
+        var inputAttrs = new AttributeDictionary
+        {
+            ["data-slot"] = "terminal-rename-input",
+            ["aria-label"] = "重命名终端",
+        };
+        var input = new AwA.Arc.Input
+        {
+            Ref = renameInputRef,
+            Size = ControlSize.Small,
+            Value = draft,
+            Placeholder = "输入新的终端名称…",
+            ValueChanged = owner.SetRenamingTerminalDraftOnUi,
+            OnSubmit = _ => owner.CommitRenameTerminalOnUi(),
+            Rest = inputAttrs,
+        };
+
+        var confirmBtn = Workbench.ActionButton(
+            "确认重命名",
+            "wb-tool",
+            owner.CommitRenameTerminalOnUi,
+            Workbench.Glyph(ArcIcons.Check, 13));
+        confirmBtn.Style = "width:22px;height:22px;";
+        confirmBtn.Attributes["data-slot"] = "terminal-rename-confirm";
+
+        var cancelBtn = Workbench.ActionButton(
+            "取消重命名 (Esc)",
+            "wb-tool",
+            owner.CancelRenameTerminalOnUi,
+            Workbench.Glyph(ArcIcons.X, 13));
+        cancelBtn.Style = "width:22px;height:22px;";
+        cancelBtn.Attributes["data-slot"] = "terminal-rename-cancel";
+
+        var bar = new Div
+        {
+            Key = "terminal-rename-bar",
+            Style = $"display:flex;flex-direction:row;align-items:center;gap:6px;height:28px;flex-shrink:0;padding:0 8px;background:{chrome.BarBg};border-bottom:1px solid {chrome.Border};color:{chrome.Text};",
+            OnKeyDownCapture = e =>
+            {
+                if (e.PhysicalKey == PhysicalKey.Escape)
+                {
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    owner.CancelRenameTerminalOnUi();
+                    FocusTerminalSurface();
+                }
+            },
+            Children =
+            [
+                Workbench.Glyph(ArcIcons.Pencil, 13),
+                new Text("重命名终端") { Style = $"font-size:11px;color:{chrome.TextMuted};flex-shrink:0;" },
+                new Div { Style = "width:220px;max-width:45%;min-width:120px;", Children = [input] },
+                confirmBtn,
+                cancelBtn,
+                new Div { Class = "wb-fill" },
+            ],
+        };
+        bar.Attributes["data-slot"] = "terminal-rename-bar";
+        return bar;
+    }
+
+    private Node BuildContextMenuOverlay(
+        TerminalContextMenuRequest ctxMenu,
+        in TerminalChromeColors chrome,
+        string terminalTheme)
+    {
+        var rootRect = owner.Root?.RootElement?.GetBoundingClientRect();
+        double viewWidth = rootRect is { Width: > 0 } r1 ? r1.Width : 1360;
+        double viewHeight = rootRect is { Height: > 0 } r2 ? r2.Height : 814;
+        const double menuWidth = 204;
+        const double estimatedHeight = 250;
+        double left = Math.Clamp(ctxMenu.Position.X, 6, Math.Max(6, viewWidth - menuWidth - 8));
+        double top = Math.Clamp(ctxMenu.Position.Y, 6, Math.Max(6, viewHeight - estimatedHeight - 8));
+
+        var capturedTerminalId = ctxMenu.TerminalId;
+        bool canSplit = owner.CanSplitTerminalOnUi(capturedTerminalId);
+
+        var sepStyle = $"height:1px;margin:3px 6px;background:{chrome.MenuSep};flex-shrink:0;";
+        var menuItems = new NodeList(12)
+        {
+            BuildContextMenuItem(
+                label: "复制",
+                slot: "terminal-ctx-copy",
+                icon: ArcIcons.Copy,
+                chrome: chrome,
+                disabled: false,
+                onClick: () =>
+                {
+                    owner.CopyTerminalSelectionOnUi(capturedTerminalId);
+                    owner.CloseTerminalContextMenuOnUi();
+                }),
+            BuildContextMenuItem(
+                label: "粘贴",
+                slot: "terminal-ctx-paste",
+                icon: ArcIcons.ClipboardPaste,
+                chrome: chrome,
+                disabled: false,
+                onClick: () =>
+                {
+                    owner.CloseTerminalContextMenuOnUi();
+                    owner.TriggerPasteIntoTerminalFromUi(capturedTerminalId);
+                }),
+            BuildContextMenuItem(
+                label: "全选",
+                slot: "terminal-ctx-select-all",
+                icon: ArcIcons.TextSelect,
+                chrome: chrome,
+                disabled: false,
+                onClick: () =>
+                {
+                    owner.SelectAllTerminalOnUi(capturedTerminalId);
+                    owner.CloseTerminalContextMenuOnUi();
+                }),
+            new Div { Class = "wb-ctx-sep", Style = sepStyle },
+            BuildContextMenuItem(
+                label: "拆分终端",
+                slot: "terminal-ctx-split",
+                icon: ArcIcons.Columns2,
+                chrome: chrome,
+                disabled: !canSplit,
+                onClick: () =>
+                {
+                    owner.CloseTerminalContextMenuOnUi();
+                    owner.TriggerSplitTerminalFromUi(capturedTerminalId);
+                }),
+            BuildContextMenuItem(
+                label: "重命名终端...",
+                slot: "terminal-ctx-rename",
+                icon: ArcIcons.Pencil,
+                chrome: chrome,
+                disabled: false,
+                onClick: () => owner.BeginRenameTerminalOnUi(capturedTerminalId)),
+            BuildContextMenuItem(
+                label: "清空终端",
+                slot: "terminal-ctx-clear",
+                icon: ArcIcons.Eraser,
+                chrome: chrome,
+                disabled: false,
+                onClick: () =>
+                {
+                    owner.SelectTerminalSession(capturedTerminalId);
+                    owner.ClearActiveTerminalOnUi();
+                    owner.CloseTerminalContextMenuOnUi();
+                }),
+            BuildContextMenuItem(
+                label: "查找...",
+                slot: "terminal-ctx-find",
+                icon: ArcIcons.Search,
+                chrome: chrome,
+                disabled: false,
+                onClick: () =>
+                {
+                    owner.SelectTerminalSession(capturedTerminalId);
+                    owner.CloseTerminalContextMenuOnUi();
+                    owner.OpenTerminalFindOnUi();
+                }),
+            new Div { Class = "wb-ctx-sep", Style = sepStyle },
+            BuildContextMenuItem(
+                label: "终止终端",
+                slot: "terminal-ctx-kill",
+                icon: ArcIcons.Trash2,
+                chrome: chrome,
+                disabled: false,
+                onClick: () =>
+                {
+                    owner.CloseTerminalContextMenuOnUi();
+                    owner.TriggerKillTerminalFromUi(capturedTerminalId);
+                }),
+        };
+
+        var menu = new Div
+        {
+            Ref = contextMenuRef,
+            TabIndex = 0,
+            Class = "wb-ctx-menu wb-terminal-ctx-menu",
+            Style = string.Create(
+                CultureInfo.InvariantCulture,
+                $"position:fixed;left:{left:0.#}px;top:{top:0.#}px;z-index:81;min-width:196px;padding:4px;background:{chrome.MenuBg};border:1px solid {chrome.MenuBorder};border-radius:4px;box-shadow:{chrome.MenuShadow};color:{chrome.MenuItemText};display:flex;flex-direction:column;gap:1px;outline:none;"),
+            OnClick = e => e.StopPropagation(),
+            OnPointerDown = e => e.StopPropagation(),
+            Children = menuItems,
+        };
+        menu.Attributes["data-slot"] = "terminal-context-menu";
+        menu.Attributes["role"] = "menu";
+        menu.Attributes["data-terminal-id"] = capturedTerminalId;
+        menu.Attributes["data-terminal-theme"] = terminalTheme;
+
+        var overlay = new Div
+        {
+            Key = "terminal-ctx-overlay",
+            Class = "wb-ctx-overlay wb-terminal-ctx-overlay",
+            Style = "position:fixed;inset:0;z-index:80;background:transparent;",
+            OnClick = _ => owner.CloseTerminalContextMenuOnUi(),
+            OnPointerDown = e =>
+            {
+                e.PreventDefault();
+                e.StopPropagation();
+                owner.CloseTerminalContextMenuOnUi();
+            },
+            OnKeyDownCapture = e =>
+            {
+                if (e.PhysicalKey == PhysicalKey.Escape)
+                {
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    owner.CloseTerminalContextMenuOnUi();
+                    FocusTerminalSurface();
+                }
+            },
+            Children = [menu],
+        };
+        overlay.Attributes["data-slot"] = "terminal-context-menu-overlay";
+        return overlay;
+    }
+
+    private static Button BuildContextMenuItem(
+        string label,
+        string slot,
+        AwAUI.Svg.SvgDocument icon,
+        in TerminalChromeColors chrome,
+        bool disabled,
+        Action onClick)
+    {
+        var btn = new Button
+        {
+            Class = disabled ? "wb-button wb-ctx-item wb-ctx-item-disabled" : "wb-button wb-ctx-item",
+            Disabled = disabled,
+            Style = disabled
+                ? $"height:24px;padding:0 10px;border-radius:3px;font-size:12px;color:{chrome.TextSubtle};opacity:0.55;display:flex;flex-direction:row;align-items:center;gap:8px;width:100%;justify-content:flex-start;cursor:default;"
+                : $"height:24px;padding:0 10px;border-radius:3px;font-size:12px;color:{chrome.MenuItemText};display:flex;flex-direction:row;align-items:center;gap:8px;width:100%;justify-content:flex-start;",
+            OnClick = e =>
+            {
+                e.StopPropagation();
+                if (!disabled)
+                    onClick();
+            },
+            Children =
+            [
+                Workbench.Glyph(icon, 13),
+                new Text(label) { Class = "wb-ctx-label" },
+            ],
+        };
+        btn.Attributes["type"] = "button";
+        btn.Attributes["role"] = "menuitem";
+        btn.Attributes["data-slot"] = slot;
+        btn.Attributes["aria-label"] = label;
+        if (disabled)
+            btn.Attributes["aria-disabled"] = "true";
+        return btn;
+    }
+
     private Node BuildSessionSidebar(
         IReadOnlyList<ManagedTerminalInstance> instances,
         string activeId,
+        string? renamingId,
+        string renamingDraft,
         in TerminalChromeColors chrome)
     {
         var rows = new NodeList(instances.Count);
@@ -591,10 +1380,67 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             var state = inst.SessionState.Value;
             var exitCode = inst.ExitCode.Value;
             bool isActive = string.Equals(inst.TerminalId, activeId, StringComparison.Ordinal);
+            bool isRenaming = string.Equals(inst.TerminalId, renamingId, StringComparison.Ordinal);
+            bool isInSplitGroup = owner.IsTerminalInMultiPaneSplitGroupOnUi(inst.TerminalId);
+            var capturedId = inst.TerminalId;
+
+            if (isRenaming)
+            {
+                var renameAttrs = new AttributeDictionary
+                {
+                    ["data-slot"] = "terminal-rename-input",
+                    ["aria-label"] = "重命名终端",
+                };
+                var renameInput = new AwA.Arc.Input
+                {
+                    Ref = renameInputRef,
+                    Size = ControlSize.Small,
+                    Value = renamingDraft,
+                    Placeholder = "终端名称…",
+                    ValueChanged = owner.SetRenamingTerminalDraftOnUi,
+                    OnSubmit = _ => owner.CommitRenameTerminalOnUi(),
+                    Rest = renameAttrs,
+                };
+
+                var confirmBtn = Workbench.ActionButton(
+                    "确认重命名",
+                    "wb-close",
+                    owner.CommitRenameTerminalOnUi,
+                    Workbench.Glyph(ArcIcons.Check, 11));
+                confirmBtn.Style = "width:18px;height:18px;flex-shrink:0;";
+                confirmBtn.Attributes["data-slot"] = "terminal-rename-confirm";
+
+                var renameRow = new Div
+                {
+                    Key = capturedId,
+                    Class = "wb-terminal-session-row wb-terminal-session-row-active",
+                    Style = $"display:flex;flex-direction:row;align-items:center;height:24px;flex-shrink:0;gap:2px;padding:0 3px;background:{chrome.RowActiveBg};color:{chrome.RowActiveText};",
+                    OnKeyDownCapture = e =>
+                    {
+                        if (e.PhysicalKey == PhysicalKey.Escape)
+                        {
+                            e.PreventDefault();
+                            e.StopPropagation();
+                            owner.CancelRenameTerminalOnUi();
+                        }
+                    },
+                    Children =
+                    [
+                        new Div { Style = "flex:1;min-width:0;", Children = [renameInput] },
+                        confirmBtn,
+                    ],
+                };
+                renameRow.Attributes["data-slot"] = "terminal-session-row";
+                renameRow.Attributes["data-terminal-id"] = capturedId;
+                renameRow.Attributes["data-active"] = isActive ? "true" : "false";
+                renameRow.Attributes["data-renaming"] = "true";
+                rows.Add(renameRow);
+                continue;
+            }
 
             var selectChildren = new NodeList
             {
-                Workbench.Glyph(ArcIcons.Terminal, 13),
+                Workbench.Glyph(isInSplitGroup ? ArcIcons.Columns2 : ArcIcons.Terminal, 13),
                 new Text(title) { Class = "wb-truncate" },
             };
 
@@ -617,7 +1463,6 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 selectChildren.Add(statusBadge);
             }
 
-            var capturedId = inst.TerminalId;
             var selectBtn = new Button
             {
                 Class = "wb-button",
@@ -649,11 +1494,21 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 Key = capturedId,
                 Class = isActive ? "wb-terminal-session-row wb-terminal-session-row-active" : "wb-terminal-session-row",
                 Style = $"display:flex;flex-direction:row;align-items:center;height:22px;flex-shrink:0;gap:2px;{rowBg}",
+                OnPointerDownCapture = e =>
+                {
+                    if (e.Button == PointerButtons.Right)
+                    {
+                        e.PreventDefault();
+                        e.StopPropagation();
+                        owner.OpenTerminalContextMenuOnUi(capturedId, e.Position);
+                    }
+                },
                 Children = [selectBtn, closeBtn],
             };
             row.Attributes["data-slot"] = "terminal-session-row";
             row.Attributes["data-terminal-id"] = capturedId;
             row.Attributes["data-active"] = isActive ? "true" : "false";
+            row.Attributes["data-split"] = isInSplitGroup ? "true" : "false";
             row.Attributes["data-state"] = state.ToString().ToLowerInvariant();
             rows.Add(row);
         }
@@ -767,14 +1622,12 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         for (int i = 0; i < links.Count; i++)
         {
             var link = links[i];
-            var capturedPath = link.ResolvedPath;
-            var capturedLine = link.Line;
-            var capturedCol = link.Column;
+            var capturedLink = link;
 
             var linkBtn = Workbench.ActionButton(
                 $"跳转到 {link.ResolvedPath}:{link.Line}:{link.Column}",
                 "wb-button",
-                () => owner.OpenTerminalFileLinkOnUi(capturedPath, capturedLine, capturedCol),
+                () => owner.OpenTerminalFileLinkOnUi(capturedLink),
                 new Text(link.DisplayText) { Style = $"text-decoration:underline;font-family:{owner.ResolveTerminalFontFamilyOnUi()};font-size:11px;color:{chrome.LinkText};" });
             linkBtn.Key = $"tlink:{link.ResolvedPath}:{link.Line}:{link.Column}";
             linkBtn.Style = $"height:18px;padding:0 6px;border-radius:3px;background:{chrome.LinkBg};border:1px solid {chrome.LinkBorder};flex-shrink:0;";
@@ -800,6 +1653,15 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         if (e.DefaultPrevented)
             return;
 
+        if (e.PhysicalKey == PhysicalKey.Escape && owner.ActiveTerminalContextMenu is not null)
+        {
+            e.PreventDefault();
+            e.StopPropagation();
+            owner.CloseTerminalContextMenuOnUi();
+            FocusTerminalSurface();
+            return;
+        }
+
         var primaryMod = OperatingSystem.IsMacOS() ? KeyModifiers.Meta : KeyModifiers.Control;
         if (e.PhysicalKey == PhysicalKey.KeyF &&
             (e.Modifiers & primaryMod) != 0 &&
@@ -813,9 +1675,23 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         }
     }
 
-    private void FocusTerminalSurface()
+    private Element? ResolveViewportElement(string? terminalId = null)
     {
-        if (viewportRef.Current is not { IsAttached: true } viewportEl)
+        var targetId = terminalId ?? activeRenderedTerminalId ?? owner.ActiveTerminalId;
+        if (activeRenderedIsSplit &&
+            !string.IsNullOrEmpty(targetId) &&
+            splitPaneViewportRefs.TryGetValue(targetId, out var paneRef) &&
+            paneRef.Current is { IsAttached: true } paneEl)
+        {
+            return paneEl;
+        }
+
+        return viewportRef.Current is { IsAttached: true } singleEl ? singleEl : null;
+    }
+
+    private void FocusTerminalSurface(string? terminalId = null)
+    {
+        if (ResolveViewportElement(terminalId) is not { IsAttached: true } viewportEl)
             return;
 
         var surfaceEl = FindDescendantBySlot(viewportEl, "arc-terminal-surface");
@@ -856,19 +1732,17 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         if (active.CurrentState is TerminalSessionState.Exited or TerminalSessionState.Faulted or TerminalSessionState.Disposed)
             return;
 
-        realMetricsReportedForTerminalId = active.TerminalId;
+        realMetricsReportedIds.Add(active.TerminalId);
         owner.RecordKnownViewportGrid(cols, rows);
 
-        if (string.Equals(lastSyncedTerminalId, active.TerminalId, StringComparison.Ordinal) &&
-            lastSyncedCols == cols &&
-            lastSyncedRows == rows)
+        if (lastSyncedGrids.TryGetValue(active.TerminalId, out var prev) &&
+            prev.Cols == cols &&
+            prev.Rows == rows)
         {
             return;
         }
 
-        lastSyncedTerminalId = active.TerminalId;
-        lastSyncedCols = cols;
-        lastSyncedRows = rows;
+        lastSyncedGrids[active.TerminalId] = (cols, rows);
 
         var terminalId = active.TerminalId;
         int targetCols = cols;
@@ -880,9 +1754,9 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 if (active.CurrentState is TerminalSessionState.Exited or TerminalSessionState.Faulted or TerminalSessionState.Disposed)
                     return;
 
-                if (string.Equals(lastSyncedTerminalId, terminalId, StringComparison.Ordinal) &&
-                    lastSyncedCols == targetCols &&
-                    lastSyncedRows == targetRows)
+                if (lastSyncedGrids.TryGetValue(terminalId, out var latest) &&
+                    latest.Cols == targetCols &&
+                    latest.Rows == targetRows)
                 {
                     _ = owner.ResizeTerminalAsync(terminalId, targetCols, targetRows);
                 }
@@ -902,10 +1776,10 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         // Once TerminalView.OnViewportSizeChanged has reported real font metrics for this terminal,
         // avoid overriding those accurate (cols, rows) with approximate fallback font geometry.
-        if (string.Equals(realMetricsReportedForTerminalId, active.TerminalId, StringComparison.Ordinal))
+        if (realMetricsReportedIds.Contains(active.TerminalId))
             return true;
 
-        if (viewportRef.Current is not { } viewportEl)
+        if (ResolveViewportElement(active.TerminalId) is not { } viewportEl)
             return false;
 
         var rect = viewportEl.GetBoundingClientRect();
@@ -924,13 +1798,11 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         owner.RecordKnownViewportGrid(cols, rows);
 
-        if (!string.Equals(lastSyncedTerminalId, active.TerminalId, StringComparison.Ordinal) ||
-            lastSyncedCols != cols ||
-            lastSyncedRows != rows)
+        if (!lastSyncedGrids.TryGetValue(active.TerminalId, out var prev) ||
+            prev.Cols != cols ||
+            prev.Rows != rows)
         {
-            lastSyncedTerminalId = active.TerminalId;
-            lastSyncedCols = cols;
-            lastSyncedRows = rows;
+            lastSyncedGrids[active.TerminalId] = (cols, rows);
             owner.SyncTerminalViewportSizeOnUi(active.TerminalId, cols, rows);
         }
 

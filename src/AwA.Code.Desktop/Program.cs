@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using AwA.Arc;
 using AwA.Arc.Themes.Corners;
@@ -15,11 +16,13 @@ public sealed class CodeApplication : Application
 {
     private WorkbenchOptions options = new();
     private ApplicationScope? applicationScope;
+    private MultiWindowCoordinator? multiWindowCoordinator;
     private Workbench? mainWorkbench;
     private Bitmap? windowIcon;
     private string? runtimeDiagLogPath;
 
     public ApplicationScope? ApplicationScope => applicationScope;
+    internal MultiWindowCoordinator? MultiWindowCoordinator => multiWindowCoordinator;
 
     [STAThread]
     public static int Main(string[] args)
@@ -102,8 +105,14 @@ public sealed class CodeApplication : Application
             ? options with { ApplicationScope = applicationScope }
             : options;
 
-        mainWorkbench = new Workbench(windowOptions);
         windowIcon ??= AppBranding.CreateWindowIconBitmap();
+        multiWindowCoordinator = new MultiWindowCoordinator(
+            applicationScope,
+            windowOptions,
+            windowIconProvider: () => windowIcon,
+            configureWindowOpened: ConfigureOpenedWindow);
+
+        mainWorkbench = new Workbench(windowOptions);
         bool useCustomChrome = windowOptions.UseCustomWindowChrome;
         bool preferTransparentRoundedFrame = useCustomChrome && !OperatingSystem.IsWindows();
         var mainWindow = new Window(new WindowOptions
@@ -118,52 +127,64 @@ public sealed class CodeApplication : Application
             TransparentBackground = preferTransparentRoundedFrame,
         }) { Content = mainWorkbench };
 
-        mainWindow.Opened += openedWindow =>
-        {
-            if (openedWindow.Host is not { } host) return;
-            if (openedWindow.Options.TransparentBackground &&
-                openedWindow.Capabilities.HasFlag(WindowCapabilities.TransparentBackground))
-            {
-                host.ClearColor = Color.Transparent;
-                host.Root.RootElement.SetStyleOverride("background-color", "transparent");
-            }
-            else
-            {
-                host.ClearColor = new Color(24, 24, 24, 255);
-            }
-
-            // Match VS Code's sleek auto-fading overlay scrollbars on Windows instead of bright classic bars.
-            host.Pipeline.ScrollbarStyle = ScrollbarStyle.Overlay;
-
-            if (OperatingSystem.IsWindows())
-            {
-                bool loggedFirstFrame = false;
-                int slowFramesLogged = 0;
-                host.FrameCompleted += h =>
-                {
-                    var f = h.LastFrame;
-                    if (!loggedFirstFrame)
-                    {
-                        loggedFirstFrame = true;
-                        AppendRuntimeDiag(string.Create(CultureInfo.InvariantCulture,
-                            $"[FirstFrame] backend='{h.BackendName}' total={f.TotalMs:F1}ms build={f.BuildMs:F1}ms raster={f.RasterMs:F1}ms pipe={f.Pipeline}"));
-                    }
-                    else if (f.TotalMs >= 250.0 && slowFramesLogged < 32)
-                    {
-                        slowFramesLogged++;
-                        AppendRuntimeDiag(string.Create(CultureInfo.InvariantCulture,
-                            $"[SlowFrame #{f.Frame}] backend='{h.BackendName}' total={f.TotalMs:F1}ms build={f.BuildMs:F1}ms raster={f.RasterMs:F1}ms pipe={f.Pipeline}"));
-                    }
-                };
-            }
-        };
+        mainWindow.Opened += ConfigureOpenedWindow;
+        multiWindowCoordinator.RegisterWindow(mainWorkbench, mainWindow);
 
         desktop.MainWindow = mainWindow;
+    }
+
+    private void ConfigureOpenedWindow(Window openedWindow)
+    {
+        if (openedWindow.Host is not { } host) return;
+        if (openedWindow.Options.TransparentBackground &&
+            openedWindow.Capabilities.HasFlag(WindowCapabilities.TransparentBackground))
+        {
+            host.ClearColor = Color.Transparent;
+            host.Root.RootElement.SetStyleOverride("background-color", "transparent");
+        }
+        else
+        {
+            host.ClearColor = new Color(24, 24, 24, 255);
+        }
+
+        // Match VS Code's sleek auto-fading overlay scrollbars on Windows instead of bright classic bars.
+        host.Pipeline.ScrollbarStyle = ScrollbarStyle.Overlay;
+
+        if (OperatingSystem.IsWindows())
+        {
+            bool loggedFirstFrame = false;
+            int slowFramesLogged = 0;
+            host.FrameCompleted += h =>
+            {
+                var f = h.LastFrame;
+                if (!loggedFirstFrame)
+                {
+                    loggedFirstFrame = true;
+                    AppendRuntimeDiag(string.Create(CultureInfo.InvariantCulture,
+                        $"[FirstFrame] backend='{h.BackendName}' total={f.TotalMs:F1}ms build={f.BuildMs:F1}ms raster={f.RasterMs:F1}ms pipe={f.Pipeline}"));
+                }
+                else if (f.TotalMs >= 250.0 && slowFramesLogged < 32)
+                {
+                    slowFramesLogged++;
+                    AppendRuntimeDiag(string.Create(CultureInfo.InvariantCulture,
+                        $"[SlowFrame #{f.Frame}] backend='{h.BackendName}' total={f.TotalMs:F1}ms build={f.BuildMs:F1}ms raster={f.RasterMs:F1}ms pipe={f.Pipeline}"));
+                }
+            };
+        }
     }
 
     internal void AttachForTesting(ApplicationScope scope, Workbench? workbench = null)
     {
         applicationScope = scope ?? throw new ArgumentNullException(nameof(scope));
+        mainWorkbench = workbench;
+        if (workbench?.MultiWindowCoordinator is { } existingCoordinator)
+            multiWindowCoordinator = existingCoordinator;
+    }
+
+    internal void AttachForTesting(ApplicationScope scope, MultiWindowCoordinator coordinator, Workbench? workbench = null)
+    {
+        applicationScope = scope ?? throw new ArgumentNullException(nameof(scope));
+        multiWindowCoordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         mainWorkbench = workbench;
     }
 
@@ -172,41 +193,63 @@ public sealed class CodeApplication : Application
         var sink = applicationScope?.Diagnostics ?? options.Diagnostics;
         var scopeId = applicationScope?.ScopeId;
         var timed = sink?.BeginTimed(DiagnosticCategories.Lifetime, "app.exit_shutdown", scopeId);
+        var deadlineWatch = Stopwatch.StartNew();
 
         try
         {
-            var tasks = new List<Task>(2);
-            if (mainWorkbench is not null)
-                tasks.Add(mainWorkbench.BeginTeardownAsync());
-            if (applicationScope is not null)
-                tasks.Add(applicationScope.BeginDisposeAsync());
+            bool allWorkbenchesDrained = true;
+            var coordinator = multiWindowCoordinator;
+            var primary = mainWorkbench;
 
-            if (tasks.Count == 0)
+            if (coordinator is not null)
             {
-                timed?.Complete();
-                return true;
+                // Include mainWorkbench if it was attached outside coordinator tracking.
+                if (primary is not null)
+                {
+                    var tracked = coordinator.GetTrackedWorkbenchesSnapshot();
+                    bool primaryTracked = false;
+                    for (int i = 0; i < tracked.Count; i++)
+                    {
+                        if (ReferenceEquals(tracked[i], primary))
+                        {
+                            primaryTracked = true;
+                            break;
+                        }
+                    }
+
+                    if (!primaryTracked)
+                        coordinator.RegisterWindow(primary, window: null);
+                }
+
+                var wbRemaining = ComputeRemainingTimeout(timeout, deadlineWatch.Elapsed);
+                var drainTask = coordinator.DrainAllWorkbenchesAsync(wbRemaining);
+                allWorkbenchesDrained = drainTask.Wait(wbRemaining) && drainTask.Result;
+            }
+            else if (primary is not null)
+            {
+                var wbRemaining = ComputeRemainingTimeout(timeout, deadlineWatch.Elapsed);
+                allWorkbenchesDrained = primary.BeginTeardownAsync().Wait(wbRemaining);
             }
 
-            if (!Task.WhenAll(tasks).Wait(timeout))
+            if (applicationScope is not null)
             {
-                var elapsed = timed?.Elapsed ?? timeout;
-                sink?.RecordEvent(
-                    DiagnosticCategories.Lifetime,
-                    "app.exit_shutdown_timeout",
-                    AwA.Code.Core.Foundation.DiagnosticSeverity.Warning,
-                    scopeId,
-                    duration: elapsed,
-                    errorKind: nameof(TimeoutException),
-                    operationId: timed?.OperationId);
-                try
+                var appDisposeTask = applicationScope.BeginDisposeAsync();
+                if (!allWorkbenchesDrained)
                 {
-                    Console.Error.WriteLine(
-                        $"[AwA.Code] app.exit_shutdown_timeout scope={DiagnosticSanitizer.SanitizeToken(scopeId) ?? "none"} errorKind={nameof(TimeoutException)} durationMs={(long)elapsed.TotalMilliseconds}");
+                    RecordShutdownTimeout(sink, scopeId, timed, timeout);
+                    return false;
                 }
-                catch
+
+                var scopeRemaining = ComputeRemainingTimeout(timeout, deadlineWatch.Elapsed);
+                if (!appDisposeTask.Wait(scopeRemaining))
                 {
-                    // Ignore stderr write errors during process teardown.
+                    RecordShutdownTimeout(sink, scopeId, timed, timeout);
+                    return false;
                 }
+            }
+            else if (!allWorkbenchesDrained)
+            {
+                RecordShutdownTimeout(sink, scopeId, timed, timeout);
                 return false;
             }
 
@@ -240,6 +283,38 @@ public sealed class CodeApplication : Application
         {
             windowIcon?.Dispose();
             windowIcon = null;
+        }
+    }
+
+    private static TimeSpan ComputeRemainingTimeout(TimeSpan totalTimeout, TimeSpan elapsed)
+    {
+        var remaining = totalTimeout - elapsed;
+        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
+    private static void RecordShutdownTimeout(
+        IDiagnosticSink? sink,
+        string? scopeId,
+        TimedDiagnosticOperation? timed,
+        TimeSpan fallbackElapsed)
+    {
+        var elapsed = timed?.Elapsed ?? fallbackElapsed;
+        sink?.RecordEvent(
+            DiagnosticCategories.Lifetime,
+            "app.exit_shutdown_timeout",
+            AwA.Code.Core.Foundation.DiagnosticSeverity.Warning,
+            scopeId,
+            duration: elapsed,
+            errorKind: nameof(TimeoutException),
+            operationId: timed?.OperationId);
+        try
+        {
+            Console.Error.WriteLine(
+                $"[AwA.Code] app.exit_shutdown_timeout scope={DiagnosticSanitizer.SanitizeToken(scopeId) ?? "none"} errorKind={nameof(TimeoutException)} durationMs={(long)elapsed.TotalMilliseconds}");
+        }
+        catch
+        {
+            // Ignore stderr write errors during process teardown.
         }
     }
 }

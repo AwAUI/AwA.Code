@@ -455,6 +455,8 @@ public sealed partial class Workbench
               change.AffectsConfiguration("workbench.editor.showTabs") ||
               change.AffectsConfiguration("workbench.startupEditor") ||
               change.AffectsConfiguration("window.zoomLevel") ||
+              change.AffectsConfiguration("window.menuBarVisibility") ||
+              change.AffectsConfiguration("workbench.secondarySideBar.defaultVisibility") ||
               change.AffectsConfiguration("diffEditor.renderSideBySide") ||
               change.AffectsConfiguration("diffEditor.ignoreTrimWhitespace") ||
               change.AffectsConfiguration("terminal.integrated.fontSize") ||
@@ -468,6 +470,8 @@ public sealed partial class Workbench
               HasNonDefaultSource(snapshot, "workbench.editor.showTabs") ||
               HasNonDefaultSource(snapshot, "workbench.startupEditor") ||
               HasNonDefaultSource(snapshot, "window.zoomLevel") ||
+              HasNonDefaultSource(snapshot, "window.menuBarVisibility") ||
+              HasNonDefaultSource(snapshot, "workbench.secondarySideBar.defaultVisibility") ||
               HasNonDefaultSource(snapshot, "diffEditor.renderSideBySide") ||
               HasNonDefaultSource(snapshot, "diffEditor.ignoreTrimWhitespace") ||
               HasNonDefaultSource(snapshot, "terminal.integrated.fontSize") ||

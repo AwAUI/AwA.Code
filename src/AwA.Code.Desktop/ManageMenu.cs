@@ -18,8 +18,14 @@ public sealed partial class Workbench
     [
         ("Default Dark Modern", "Default Dark Modern"),
         ("Default Dark+", "Default Dark+"),
+        ("One Dark Pro", "One Dark Pro"),
+        ("GitHub Dark Default", "GitHub Dark Default"),
+        ("Tokyo Night", "Tokyo Night"),
+        ("Catppuccin Mocha", "Catppuccin Mocha"),
+        ("Monokai Pro", "Monokai Pro"),
         ("Default Light Modern", "Default Light Modern"),
         ("Default High Contrast", "Default High Contrast"),
+        ("__picker__", "选择颜色主题 (实时预览)..."),
     ];
 
     private static readonly (string Id, string Label)[] ManageDensityOptions =
@@ -131,6 +137,12 @@ public sealed partial class Workbench
         CloseManageMenuOnUi();
         if (string.IsNullOrWhiteSpace(themeId))
             return;
+
+        if (string.Equals(themeId, "__picker__", StringComparison.Ordinal))
+        {
+            OpenColorThemePickerOnUi();
+            return;
+        }
 
         ApplyLiveThemeOverrideOnUi(themeId);
         PersistUserSettingFromShellOnUi("workbench.colorTheme", themeId, $"颜色主题已切换为 {themeId}");
@@ -250,6 +262,12 @@ public sealed partial class Workbench
     {
         CloseManageMenuOnUi();
         TriggerExportSettingsBackupFromUi();
+    }
+
+    internal void OpenVsCodeImportFromManageMenuOnUi()
+    {
+        CloseManageMenuOnUi();
+        OpenVsCodeImportDialogOnUi();
     }
 
     private void PersistUserDoubleSettingFromShellOnUi(string key, double value)
@@ -395,6 +413,7 @@ internal sealed class ManageMenuOverlay(Workbench owner) : Component
             BuildSubmenuRow("density", "布局密度", activeSubmenu == "density"),
             BuildDivider(),
             BuildActionRow("backup", "备份和同步设置...", null, owner.TriggerBackupFromManageMenuOnUi),
+            BuildActionRow("import-vscode", "从 VS Code 导入配置...", null, owner.OpenVsCodeImportFromManageMenuOnUi),
             BuildDivider(),
             BuildActionRow("check-updates", "检查更新...", null, owner.CheckForUpdatesFromManageMenuOnUi),
         };

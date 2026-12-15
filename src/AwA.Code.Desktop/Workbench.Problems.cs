@@ -64,7 +64,23 @@ public sealed partial class Workbench
     private readonly Ref<Element> centerAreaRef = new();
     private readonly Ref<Element> bottomPanelRef = new();
 
+    private readonly record struct ProblemsSnapshotCacheKey(
+        WorkspaceDiagnosticStore Store,
+        long StoreRevision,
+        string SearchText,
+        bool IncludeErrors,
+        bool IncludeWarnings,
+        bool IncludeInformation,
+        bool IncludeHints,
+        bool CurrentFileOnly,
+        string? CurrentFileUriKey);
+
+    private sealed record CachedProblemsSnapshot(
+        ProblemsSnapshotCacheKey Key,
+        WorkspaceDiagnosticSnapshot Snapshot);
+
     private WorkspaceDiagnosticStore? subscribedDiagnosticStore;
+    private CachedProblemsSnapshot? cachedProblemsSnapshot;
     private long? panelResizePointer;
     private double panelResizeStartY;
     private double panelResizeStartHeight;
@@ -167,10 +183,15 @@ public sealed partial class Workbench
         var store = Interlocked.Exchange(ref subscribedDiagnosticStore, null);
         if (store is not null)
             store.Changed -= OnDiagnosticStoreChanged;
+        InvalidateProblemsSnapshotCache();
     }
+
+    internal void InvalidateProblemsSnapshotCache() =>
+        Volatile.Write(ref cachedProblemsSnapshot, null);
 
     partial void OnProblemsWorkspaceChanged(long workspaceEpoch)
     {
+        InvalidateProblemsSnapshotCache();
         void ResetOnUi()
         {
             if (Volatile.Read(ref problemsPanelDetached) != 0 || WorkspaceEpoch != workspaceEpoch)
@@ -193,34 +214,75 @@ public sealed partial class Workbench
     public WorkspaceDiagnosticSnapshot GetProblemsSnapshot()
     {
         var store = subscribedDiagnosticStore ?? DiagnosticStore;
+        long storeRevision = store.Revision;
+        string searchText = problemsFilterText.Peek();
+        bool includeErrors = problemsShowErrors.Peek();
+        bool includeWarnings = problemsShowWarnings.Peek();
+        bool includeInformation = problemsShowInformation.Peek();
+        bool includeHints = problemsShowHints.Peek();
         bool currentFileOnly = problemsCurrentFileOnly.Peek();
+
         Uri? currentFileUri = null;
+        string? currentFileUriKey = null;
+        bool missingActiveFile = false;
 
         if (currentFileOnly)
         {
             var activeTab = current.Peek();
             if (activeTab is null || activeTab.Session.IsDisposed)
             {
-                return new WorkspaceDiagnosticSnapshot(
-                    Revision: store.Revision,
-                    TotalCounts: store.GetCounts(),
-                    FilteredCounts: WorkspaceDiagnosticCounts.Empty,
-                    FileGroups: [],
-                    FlatItems: []);
+                missingActiveFile = true;
             }
-
-            currentFileUri = activeTab.Session.CanonicalUri;
+            else
+            {
+                currentFileUri = activeTab.Session.CanonicalUri;
+                currentFileUriKey = currentFileUri.AbsoluteUri;
+            }
         }
 
-        var filter = new WorkspaceDiagnosticFilter(
-            SearchText: problemsFilterText.Peek(),
-            IncludeErrors: problemsShowErrors.Peek(),
-            IncludeWarnings: problemsShowWarnings.Peek(),
-            IncludeInformation: problemsShowInformation.Peek(),
-            IncludeHints: problemsShowHints.Peek(),
-            CurrentFileOnlyUri: currentFileUri);
+        var cacheKey = new ProblemsSnapshotCacheKey(
+            Store: store,
+            StoreRevision: storeRevision,
+            SearchText: searchText,
+            IncludeErrors: includeErrors,
+            IncludeWarnings: includeWarnings,
+            IncludeInformation: includeInformation,
+            IncludeHints: includeHints,
+            CurrentFileOnly: currentFileOnly,
+            CurrentFileUriKey: currentFileUriKey);
 
-        return store.GetSnapshot(filter);
+        var cached = Volatile.Read(ref cachedProblemsSnapshot);
+        if (cached is not null && cached.Key == cacheKey)
+            return cached.Snapshot;
+
+        WorkspaceDiagnosticSnapshot computed;
+        if (missingActiveFile)
+        {
+            computed = new WorkspaceDiagnosticSnapshot(
+                Revision: storeRevision,
+                TotalCounts: store.GetCounts(),
+                FilteredCounts: WorkspaceDiagnosticCounts.Empty,
+                FileGroups: [],
+                FlatItems: []);
+        }
+        else
+        {
+            var filter = new WorkspaceDiagnosticFilter(
+                SearchText: searchText,
+                IncludeErrors: includeErrors,
+                IncludeWarnings: includeWarnings,
+                IncludeInformation: includeInformation,
+                IncludeHints: includeHints,
+                CurrentFileOnlyUri: currentFileUri);
+
+            computed = store.GetSnapshot(filter);
+        }
+
+        // Only cache when store revision did not advance mid-query.
+        if (store.Revision == storeRevision)
+            Volatile.Write(ref cachedProblemsSnapshot, new CachedProblemsSnapshot(cacheKey, computed));
+
+        return computed;
     }
 
     public void ToggleBottomPanel() => RunProblemsUiMutation(() =>

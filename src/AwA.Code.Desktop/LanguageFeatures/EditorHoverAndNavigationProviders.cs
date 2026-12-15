@@ -1,11 +1,16 @@
+using System.Buffers;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using AwA.Arc;
 using AwA.Arc.Editor;
 using AwA.Arc.Editor.Lsp;
 using AwA.Code.Core.Debug;
 using AwA.Code.Core.Editing;
+using AwA.Code.Core.Foundation;
 using AwA.Code.Desktop.LanguageServices;
 
 namespace AwA.Code.Desktop.LanguageFeatures;
@@ -98,6 +103,8 @@ internal sealed class WorkspaceLanguageQueryHost
     public Func<string, CancellationToken, Task<DapEvaluateResult?>>? EvaluateDebugHoverAsync { get; init; }
     public Func<int, CancellationToken, Task<IReadOnlyList<DapVariable>>>? GetDebugVariablesAsync { get; init; }
     public Func<string, DapEvaluateResult?>? LookupCachedDebugVariable { get; init; }
+    public Func<Uri, string, int, int, CancellationToken, Task<WorkspaceHoverResult?>>? RequestExtensionHoverAsync { get; init; }
+    public Func<Uri, string, int, int, CancellationToken, Task<IReadOnlyList<WorkspaceLocationLink>>>? RequestExtensionDefinitionAsync { get; init; }
     public int LspTimeoutMs { get; init; } = DefaultLspTimeoutMs;
 
     public static WorkspaceLanguageQueryHost FromWorkbench(Workbench owner)
@@ -117,6 +124,8 @@ internal sealed class WorkspaceLanguageQueryHost
             EvaluateDebugHoverAsync = (expr, ct) => owner.EvaluateDebugHoverAsync(expr, frameId: null, ct),
             GetDebugVariablesAsync = owner.GetDebugVariablesForHoverAsync,
             LookupCachedDebugVariable = owner.LookupCachedDebugVariable,
+            RequestExtensionHoverAsync = owner.QueryExtensionHoverAndDecorationHoverAsync,
+            RequestExtensionDefinitionAsync = owner.QueryExtensionDefinitionsAsync,
         };
     }
 
@@ -194,6 +203,10 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
             TrackDisposable(buffer.RegisterInlayHintsProvider(InlayHintsProvider));
             TrackDisposable(buffer.RegisterSignatureHelpProvider(SignatureHelpProvider));
             TrackDisposable(buffer.RegisterCompletionProvider(SnippetProvider));
+            TrackDisposable(buffer.RegisterCompletionProvider(new ArcExtensionCompletionProviderAdapter(this)));
+            var extLensAdapter = new ArcExtensionCodeLensProviderAdapter(this);
+            TrackDisposable(extLensAdapter);
+            TrackDisposable(buffer.RegisterCodeLensProvider(extLensAdapter));
         }
     }
 
@@ -433,8 +446,8 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
 
     private static List<WorkspaceLocationLink> DeduplicateLinks(IReadOnlyList<WorkspaceLocationLink> links)
     {
-        var unique = new List<WorkspaceLocationLink>(links.Count);
-        var seen = new HashSet<(string FileKey, int StartLine, int StartCol)>();
+        List<WorkspaceLocationLink> unique = [with(capacity: links.Count)];
+        HashSet<(string FileKey, int StartLine, int StartCol)> seen = [with(capacity: links.Count)];
         for (int i = 0; i < links.Count; i++)
         {
             var link = links[i];
@@ -614,6 +627,85 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
             return null;
         }
     }
+
+    private sealed class ArcExtensionCompletionProviderAdapter(EditorHoverAndNavigationRegistration reg) : ICodeEditorCompletionProvider
+    {
+        public string ProviderId => "awacode.extensionCompletion";
+        public IReadOnlyList<string>? TriggerCharacters => null;
+
+        public async ValueTask<IReadOnlyList<CodeEditorCompletionItem>?> ProvideCompletionsAsync(
+            EditorDocument document,
+            CodeEditorCompletionContext context,
+            CancellationToken cancellationToken)
+        {
+            if (reg.IsDisposed || document.IsDisposed || document.IsReadOnly || cancellationToken.IsCancellationRequested)
+                return null;
+
+            using var linked = reg.TryCreateLinkedCancellation(cancellationToken);
+            if (linked is null)
+                return null;
+
+            var replaceRange = new TextRange(
+                context.Position.LineNumber,
+                context.WordStartColumn,
+                context.Position.LineNumber,
+                context.Position.Column);
+            var items = await reg.owner.QueryExtensionCompletionsAsync(
+                document.Resource,
+                context.LanguageId,
+                context.Position,
+                replaceRange,
+                context.TriggerCharacter,
+                linked.Token).ConfigureAwait(false);
+            return items.Count > 0 ? items : null;
+        }
+    }
+
+    private sealed class ArcExtensionCodeLensProviderAdapter : ICodeEditorCodeLensProvider, IDisposable
+    {
+        private readonly EditorHoverAndNavigationRegistration reg;
+        private int adapterDisposed;
+
+        public ArcExtensionCodeLensProviderAdapter(EditorHoverAndNavigationRegistration reg)
+        {
+            this.reg = reg;
+            reg.owner.ExtensionDecorationsOrFeaturesChanged += OnExtensionFeaturesChanged;
+        }
+
+        public event Action? Changed;
+
+        public async ValueTask<IReadOnlyList<CodeEditorCodeLens>?> ProvideCodeLensesAsync(
+            EditorDocument document,
+            CancellationToken cancellationToken)
+        {
+            if (Volatile.Read(ref adapterDisposed) != 0 || reg.IsDisposed || document.IsDisposed || cancellationToken.IsCancellationRequested)
+                return null;
+
+            using var linked = reg.TryCreateLinkedCancellation(cancellationToken);
+            if (linked is null)
+                return null;
+
+            var lenses = await reg.owner.QueryExtensionCodeLensesAsync(
+                document.Resource,
+                document.LanguageId,
+                linked.Token).ConfigureAwait(false);
+            return lenses.Count > 0 ? lenses : null;
+        }
+
+        private void OnExtensionFeaturesChanged()
+        {
+            if (Volatile.Read(ref adapterDisposed) == 0 && !reg.IsDisposed)
+                Changed?.Invoke();
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref adapterDisposed, 1) != 0)
+                return;
+            reg.owner.ExtensionDecorationsOrFeaturesChanged -= OnExtensionFeaturesChanged;
+            Changed = null;
+        }
+    }
 }
 
 /// <summary>
@@ -646,10 +738,7 @@ internal sealed class WorkspaceHoverProvider : IWorkspaceHoverProvider
 
         var docUri = document.Resource;
         var languageId = document.LanguageId;
-        var docText = document.GetText();
         var wordMatch = WorkspaceSymbolNavigationAnalyzer.TryExtractWordAtPosition(document, position);
-        var workspaceRoot = host.GetWorkspaceRoot();
-        var openDocs = host.CaptureOpenDocuments();
 
         // 0. Debug Hover FIRST when paused in a live debug session.
         if (host.IsDebugPaused?.Invoke() == true &&
@@ -666,12 +755,12 @@ internal sealed class WorkspaceHoverProvider : IWorkspaceHoverProvider
             {
                 try
                 {
-                    evalResult = await evaluateDebugHover(expr, ct).ConfigureAwait(false);
+                    evalResult = await evaluateDebugHover(expr, ct);
                     if (evalResult is null && !string.Equals(expr, debugWordMatch.Word, StringComparison.Ordinal))
                     {
                         evaluatedExpr = debugWordMatch.Word;
                         hoverRange = debugWordMatch.Range;
-                        evalResult = await evaluateDebugHover(debugWordMatch.Word, ct).ConfigureAwait(false);
+                        evalResult = await evaluateDebugHover(debugWordMatch.Word, ct);
                     }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -718,7 +807,7 @@ internal sealed class WorkspaceHoverProvider : IWorkspaceHoverProvider
                 {
                     try
                     {
-                        childVars = await getDebugVars(evalResult.VariablesReference, ct).ConfigureAwait(false);
+                        childVars = await getDebugVars(evalResult.VariablesReference, ct);
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested)
                     {
@@ -742,10 +831,10 @@ internal sealed class WorkspaceHoverProvider : IWorkspaceHoverProvider
             {
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeoutCts.CancelAfter(host.LspTimeoutMs);
-                var hover = await lspHover(docUri, position.LineNumber, position.Column, timeoutCts.Token).ConfigureAwait(false);
+                var hover = await lspHover(docUri, position.LineNumber, position.Column, timeoutCts.Token);
                 if (hover is { Contents.Count: > 0 })
                 {
-                    var parts = new List<string>(hover.Contents.Count);
+                    List<string> parts = [with(capacity: hover.Contents.Count)];
                     for (int i = 0; i < hover.Contents.Count; i++)
                     {
                         if (!string.IsNullOrWhiteSpace(hover.Contents[i]))
@@ -768,14 +857,39 @@ internal sealed class WorkspaceHoverProvider : IWorkspaceHoverProvider
             }
             catch
             {
-                // Fall back seamlessly to local/workspace symbol analyzer.
+                // Fall back seamlessly to extension / local workspace symbol analyzer.
             }
         }
 
-        if (ct.IsCancellationRequested || wordMatch is not { } match)
+        // 1b. Extension Host Hover providers + TextEditorDecoration hoverMessage.
+        if (host.RequestExtensionHoverAsync is { } extHoverQuery)
+        {
+            try
+            {
+                using var extTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                extTimeoutCts.CancelAfter(host.LspTimeoutMs);
+                var extHover = await extHoverQuery(docUri, languageId, position.LineNumber, position.Column, extTimeoutCts.Token);
+                if (extHover is not null && !string.IsNullOrWhiteSpace(extHover.Markdown))
+                    return extHover;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // Fall back cleanly to local analyzer.
+            }
+        }
+
+        if (ct.IsCancellationRequested || document.IsDisposed || wordMatch is not { } match)
             return null;
 
-        // 2. Instant local & bounded workspace declaration lookup + doc comments + built-in hints.
+        // 2. Lazily capture document text & open documents ONLY when falling back to local workspace analysis.
+        var docText = document.GetText();
+        var workspaceRoot = host.GetWorkspaceRoot();
+        var openDocs = host.CaptureOpenDocuments();
+
         return await Task.Run(
             () => WorkspaceSymbolNavigationAnalyzer.BuildLocalHover(
                 match.Word,
@@ -789,20 +903,29 @@ internal sealed class WorkspaceHoverProvider : IWorkspaceHoverProvider
             ct).ConfigureAwait(false);
     }
 
-    private static readonly HashSet<string> NonEvaluableDebugKeywords = new(StringComparer.Ordinal)
-    {
-        "if", "else", "for", "foreach", "while", "do", "switch", "case", "default",
-        "break", "continue", "return", "throw", "try", "catch", "finally", "using",
-        "namespace", "class", "struct", "record", "interface", "enum", "delegate",
-        "public", "private", "protected", "internal", "static", "readonly", "const",
-        "virtual", "override", "abstract", "sealed", "partial", "async", "await",
-        "var", "void", "new", "is", "not", "and", "or", "in", "out", "ref", "params",
-        "typeof", "nameof", "sizeof", "default", "import", "from", "def", "pass",
-        "function", "export", "extends", "implements", "let", "type",
-    };
+    private static readonly FrozenSet<string> NonEvaluableDebugKeywords = CreateNonEvaluableDebugKeywords();
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> NonEvaluableDebugKeywordsLookup =
+        NonEvaluableDebugKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
 
-    private static bool IsNonEvaluableDebugKeyword(string word) =>
-        string.IsNullOrWhiteSpace(word) || NonEvaluableDebugKeywords.Contains(word);
+    private static FrozenSet<string> CreateNonEvaluableDebugKeywords()
+    {
+        HashSet<string> keywords =
+        [
+            with(StringComparer.Ordinal),
+            "if", "else", "for", "foreach", "while", "do", "switch", "case", "default",
+            "break", "continue", "return", "throw", "try", "catch", "finally", "using",
+            "namespace", "class", "struct", "record", "interface", "enum", "delegate",
+            "public", "private", "protected", "internal", "static", "readonly", "const",
+            "virtual", "override", "abstract", "sealed", "partial", "async", "await",
+            "var", "void", "new", "is", "not", "and", "or", "in", "out", "ref", "params",
+            "typeof", "nameof", "sizeof", "import", "from", "def", "pass",
+            "function", "export", "extends", "implements", "let", "type",
+        ];
+        return keywords.ToFrozenSet(StringComparer.Ordinal);
+    }
+
+    private static bool IsNonEvaluableDebugKeyword(ReadOnlySpan<char> word) =>
+        word.IsWhiteSpace() || NonEvaluableDebugKeywordsLookup.Contains(word);
 
     private static string FormatDebugHoverMarkdown(
         string expression,
@@ -942,10 +1065,7 @@ internal sealed class WorkspaceDefinitionProvider : IWorkspaceDefinitionProvider
 
         var docUri = document.Resource;
         var languageId = document.LanguageId;
-        var docText = document.GetText();
         var wordMatch = WorkspaceSymbolNavigationAnalyzer.TryExtractWordAtPosition(document, position);
-        var workspaceRoot = host.GetWorkspaceRoot();
-        var openDocs = host.CaptureOpenDocuments();
 
         var lspLinks = await WorkspaceSymbolNavigationAnalyzer.TryQueryLspLocationsAsync(
             host.RequestLspDefinitionAsync,
@@ -953,12 +1073,35 @@ internal sealed class WorkspaceDefinitionProvider : IWorkspaceDefinitionProvider
             position,
             wordMatch?.Range,
             host.LspTimeoutMs,
-            ct).ConfigureAwait(false);
+            ct);
         if (lspLinks.Count > 0)
             return lspLinks;
 
-        if (ct.IsCancellationRequested || wordMatch is not { } match)
+        if (host.RequestExtensionDefinitionAsync is { } extDefQuery)
+        {
+            try
+            {
+                using var extTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                extTimeoutCts.CancelAfter(host.LspTimeoutMs);
+                var extLinks = await extDefQuery(docUri, languageId, position.LineNumber, position.Column, extTimeoutCts.Token);
+                if (extLinks.Count > 0)
+                    return extLinks;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+            }
+        }
+
+        if (ct.IsCancellationRequested || document.IsDisposed || wordMatch is not { } match)
             return [];
+
+        var docText = document.GetText();
+        var workspaceRoot = host.GetWorkspaceRoot();
+        var openDocs = host.CaptureOpenDocuments();
 
         return await Task.Run(
             () => WorkspaceSymbolNavigationAnalyzer.FindDefinitions(
@@ -1006,10 +1149,7 @@ internal sealed class WorkspaceTypeDefinitionProvider : IWorkspaceTypeDefinition
 
         var docUri = document.Resource;
         var languageId = document.LanguageId;
-        var docText = document.GetText();
         var wordMatch = WorkspaceSymbolNavigationAnalyzer.TryExtractWordAtPosition(document, position);
-        var workspaceRoot = host.GetWorkspaceRoot();
-        var openDocs = host.CaptureOpenDocuments();
 
         var lspLinks = await WorkspaceSymbolNavigationAnalyzer.TryQueryLspLocationsAsync(
             host.RequestLspTypeDefinitionAsync,
@@ -1017,12 +1157,16 @@ internal sealed class WorkspaceTypeDefinitionProvider : IWorkspaceTypeDefinition
             position,
             wordMatch?.Range,
             host.LspTimeoutMs,
-            ct).ConfigureAwait(false);
+            ct);
         if (lspLinks.Count > 0)
             return lspLinks;
 
-        if (ct.IsCancellationRequested || wordMatch is not { } match)
+        if (ct.IsCancellationRequested || document.IsDisposed || wordMatch is not { } match)
             return [];
+
+        var docText = document.GetText();
+        var workspaceRoot = host.GetWorkspaceRoot();
+        var openDocs = host.CaptureOpenDocuments();
 
         return await Task.Run(
             () => WorkspaceSymbolNavigationAnalyzer.FindTypeDefinitions(
@@ -1069,10 +1213,7 @@ internal sealed class WorkspaceImplementationProvider : IWorkspaceImplementation
 
         var docUri = document.Resource;
         var languageId = document.LanguageId;
-        var docText = document.GetText();
         var wordMatch = WorkspaceSymbolNavigationAnalyzer.TryExtractWordAtPosition(document, position);
-        var workspaceRoot = host.GetWorkspaceRoot();
-        var openDocs = host.CaptureOpenDocuments();
 
         var lspLinks = await WorkspaceSymbolNavigationAnalyzer.TryQueryLspLocationsAsync(
             host.RequestLspImplementationAsync,
@@ -1080,12 +1221,16 @@ internal sealed class WorkspaceImplementationProvider : IWorkspaceImplementation
             position,
             wordMatch?.Range,
             host.LspTimeoutMs,
-            ct).ConfigureAwait(false);
+            ct);
         if (lspLinks.Count > 0)
             return lspLinks;
 
-        if (ct.IsCancellationRequested || wordMatch is not { } match)
+        if (ct.IsCancellationRequested || document.IsDisposed || wordMatch is not { } match)
             return [];
+
+        var docText = document.GetText();
+        var workspaceRoot = host.GetWorkspaceRoot();
+        var openDocs = host.CaptureOpenDocuments();
 
         return await Task.Run(
             () => WorkspaceSymbolNavigationAnalyzer.FindImplementations(
@@ -1134,10 +1279,7 @@ internal sealed class WorkspaceDeclarationProvider : IWorkspaceDeclarationProvid
 
         var docUri = document.Resource;
         var languageId = document.LanguageId;
-        var docText = document.GetText();
         var wordMatch = WorkspaceSymbolNavigationAnalyzer.TryExtractWordAtPosition(document, position);
-        var workspaceRoot = host.GetWorkspaceRoot();
-        var openDocs = host.CaptureOpenDocuments();
 
         var lspLinks = await WorkspaceSymbolNavigationAnalyzer.TryQueryLspLocationsAsync(
             host.RequestLspDeclarationAsync,
@@ -1145,17 +1287,20 @@ internal sealed class WorkspaceDeclarationProvider : IWorkspaceDeclarationProvid
             position,
             wordMatch?.Range,
             host.LspTimeoutMs,
-            ct).ConfigureAwait(false);
+            ct);
         if (lspLinks.Count > 0)
             return lspLinks;
 
-        if (ct.IsCancellationRequested || wordMatch is not { } match)
+        if (ct.IsCancellationRequested || document.IsDisposed || wordMatch is not { } match)
             return [];
 
         bool isCOrCpp = string.Equals(languageId, "c", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(languageId, "cpp", StringComparison.OrdinalIgnoreCase);
         if (isCOrCpp)
         {
+            var docText = document.GetText();
+            var workspaceRoot = host.GetWorkspaceRoot();
+            var openDocs = host.CaptureOpenDocuments();
             var headerDecl = await Task.Run(
                 () => WorkspaceSymbolNavigationAnalyzer.FindDefinitions(
                     match.Word,
@@ -1168,7 +1313,7 @@ internal sealed class WorkspaceDeclarationProvider : IWorkspaceDeclarationProvid
                     openDocs,
                     preferHeadersFirst: true,
                     ct),
-                ct).ConfigureAwait(false);
+                ct);
             if (headerDecl.Count > 0)
                 return headerDecl;
         }
@@ -1208,10 +1353,7 @@ internal sealed class WorkspaceReferenceProvider : IWorkspaceReferenceProvider
 
         var docUri = document.Resource;
         var languageId = document.LanguageId;
-        var docText = document.GetText();
         var wordMatch = WorkspaceSymbolNavigationAnalyzer.TryExtractWordAtPosition(document, position);
-        var workspaceRoot = host.GetWorkspaceRoot();
-        var openDocs = host.CaptureOpenDocuments();
 
         if (host.RequestLspReferencesAsync is { } lspRefs)
         {
@@ -1219,7 +1361,7 @@ internal sealed class WorkspaceReferenceProvider : IWorkspaceReferenceProvider
             {
                 using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeoutCts.CancelAfter(host.LspTimeoutMs);
-                var results = await lspRefs(docUri, position.LineNumber, position.Column, includeDeclaration, timeoutCts.Token).ConfigureAwait(false);
+                var results = await lspRefs(docUri, position.LineNumber, position.Column, includeDeclaration, timeoutCts.Token);
                 if (results.Count > 0)
                     return results;
             }
@@ -1232,8 +1374,12 @@ internal sealed class WorkspaceReferenceProvider : IWorkspaceReferenceProvider
             }
         }
 
-        if (ct.IsCancellationRequested || wordMatch is not { } match)
+        if (ct.IsCancellationRequested || document.IsDisposed || wordMatch is not { } match)
             return [];
+
+        var docText = document.GetText();
+        var workspaceRoot = host.GetWorkspaceRoot();
+        var openDocs = host.CaptureOpenDocuments();
 
         return await Task.Run(
             () => WorkspaceSymbolNavigationAnalyzer.FindReferences(
@@ -1258,128 +1404,327 @@ internal static class WorkspaceSymbolNavigationAnalyzer
     private const int MaxWorkspaceFilesToScan = 200;
     private const long MaxFileSizeBytes = 256 * 1024;
     private const int MaxCachedFiles = 256;
+    internal const long MaxFileCacheBytes = 16L * 1024L * 1024L;
 
     private static readonly ConcurrentDictionary<string, CachedFileSnapshot> FileCache = new(StringComparer.Ordinal);
+    private static readonly Lock FileCacheTrimGate = new();
+    private static IDisposable? fileCacheTrimRegistration;
+    private static long fileCacheApproxBytes;
 
-    private static readonly HashSet<string> IgnoredDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
+    internal static int CachedFileCount => FileCache.Count;
+    internal static long CachedFileApproxBytes => Interlocked.Read(ref fileCacheApproxBytes);
+    internal static bool IsFileCacheTrimmerRegistered => Volatile.Read(ref fileCacheTrimRegistration) is not null;
+
+    internal static int TrimFileCache()
     {
+        int evicted = FileCache.Count;
+        if (evicted > 0)
+            FileCache.Clear();
+        Interlocked.Exchange(ref fileCacheApproxBytes, 0);
+
+        IDisposable? toDispose = null;
+        lock (FileCacheTrimGate)
+        {
+            if (FileCache.IsEmpty && fileCacheTrimRegistration is not null)
+            {
+                toDispose = fileCacheTrimRegistration;
+                Volatile.Write(ref fileCacheTrimRegistration, null);
+            }
+        }
+
+        toDispose?.Dispose();
+        return evicted;
+    }
+
+    private static void EnsureFileCacheTrimmerRegistered()
+    {
+        if (Volatile.Read(ref fileCacheTrimRegistration) is not null)
+            return;
+
+        lock (FileCacheTrimGate)
+        {
+            if (fileCacheTrimRegistration is null && !FileCache.IsEmpty)
+            {
+                var reg = MemoryTrimCoordinator.Shared.RegisterTrimmer(
+                    "workspace-symbol-file-cache",
+                    static () => _ = TrimFileCache());
+                Volatile.Write(ref fileCacheTrimRegistration, reg);
+            }
+        }
+    }
+
+    private static readonly FrozenSet<string> IgnoredDirectoryNames = CreateOrdinalIgnoreCaseFrozenSet(
+    [
         ".git", ".vs", ".vscode", ".idea", ".venv", "venv",
         "bin", "obj", "node_modules", "dist", "build", "out",
         "artifacts", "__pycache__", ".next", "TestResults",
-    };
+    ]);
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> IgnoredDirectoryNamesLookup =
+        IgnoredDirectoryNames.GetAlternateLookup<ReadOnlySpan<char>>();
 
-    private static readonly HashSet<string> CSharpTypeKeywords = new(StringComparer.Ordinal)
-    {
+    private static readonly FrozenSet<string> CSharpTypeKeywords = CreateOrdinalFrozenSet(
+    [
         "class", "interface", "struct", "record", "enum", "union", "delegate",
-    };
+    ]);
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> CSharpTypeKeywordsLookup =
+        CSharpTypeKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
 
-    private static readonly HashSet<string> CSharpControlKeywords = new(StringComparer.Ordinal)
-    {
+    private static readonly FrozenSet<string> CSharpControlKeywords = CreateOrdinalFrozenSet(
+    [
         "if", "else", "for", "foreach", "while", "do", "switch", "case", "catch", "finally",
         "using", "lock", "fixed", "checked", "unchecked", "return", "throw", "yield", "await",
         "new", "nameof", "typeof", "sizeof", "default", "when", "where", "try", "goto", "break",
         "continue", "base", "this", "get", "set", "init", "add", "remove", "var", "class",
         "struct", "interface", "record", "enum", "union", "namespace", "delegate", "event",
         "operator", "implicit", "explicit", "true", "false", "null", "is", "as", "in", "out", "ref",
-    };
+    ]);
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> CSharpControlKeywordsLookup =
+        CSharpControlKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
 
-    private static readonly HashSet<string> CSharpModifierKeywords = new(StringComparer.Ordinal)
-    {
+    private static readonly FrozenSet<string> CSharpModifierKeywords = CreateOrdinalFrozenSet(
+    [
         "public", "internal", "protected", "private", "static", "readonly", "const",
         "virtual", "override", "abstract", "sealed", "extern", "unsafe", "async",
         "partial", "new", "required", "volatile", "ref", "file", "scoped", "closed",
-    };
+    ]);
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> CSharpModifierKeywordsLookup =
+        CSharpModifierKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
 
-    private static readonly HashSet<string> TypeScriptControlKeywords = new(StringComparer.Ordinal)
-    {
+    private static readonly FrozenSet<string> TypeScriptControlKeywords = CreateOrdinalFrozenSet(
+    [
         "if", "else", "for", "while", "do", "switch", "case", "catch", "finally", "try",
         "return", "throw", "new", "typeof", "instanceof", "void", "delete", "await", "yield",
         "import", "export", "from", "super", "this", "constructor", "function", "class",
         "interface", "type", "enum", "const", "let", "var", "default", "break", "continue",
         "true", "false", "null", "undefined", "as", "extends", "implements",
-    };
+    ]);
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> TypeScriptControlKeywordsLookup =
+        TypeScriptControlKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
 
-    private static readonly HashSet<string> CppControlKeywords = new(StringComparer.Ordinal)
-    {
+    private static readonly FrozenSet<string> TypeScriptModifierKeywords = CreateOrdinalFrozenSet(
+    [
+        "export", "default", "declare", "abstract", "async", "public", "private", "protected", "readonly", "static",
+    ]);
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> TypeScriptModifierKeywordsLookup =
+        TypeScriptModifierKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
+
+    private static readonly FrozenSet<string> CppControlKeywords = CreateOrdinalFrozenSet(
+    [
         "if", "else", "for", "while", "do", "switch", "case", "catch", "try", "return",
         "throw", "new", "delete", "sizeof", "alignof", "decltype", "goto", "break", "continue",
         "namespace", "using", "typedef", "class", "struct", "union", "enum", "template",
         "typename", "public", "private", "protected", "virtual", "override", "final", "const",
         "constexpr", "static", "inline", "extern", "auto", "true", "false", "nullptr", "this",
-    };
+    ]);
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> CppControlKeywordsLookup =
+        CppControlKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
 
-    private static readonly Dictionary<string, (string Signature, string Description)> BuiltInQuickHints = new(StringComparer.Ordinal)
+    private static readonly FrozenSet<string> InvocationTrailingKeywords = CreateOrdinalFrozenSet(
+    [
+        "new", "return", "await", "throw", "yield", "case", "nameof", "typeof",
+    ]);
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> InvocationTrailingKeywordsLookup =
+        InvocationTrailingKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
+
+    private static readonly FrozenDictionary<string, (string Signature, string Description)> BuiltInQuickHints =
+        CreateBuiltInQuickHints();
+    private static readonly FrozenDictionary<string, (string Signature, string Description)>.AlternateLookup<ReadOnlySpan<char>> BuiltInQuickHintsLookup =
+        BuiltInQuickHints.GetAlternateLookup<ReadOnlySpan<char>>();
+
+    private static readonly SearchValues<char> NewLineChars = SearchValues.Create(['\r', '\n']);
+    private static readonly SearchValues<char> QuoteChars = SearchValues.Create(['"', '\'']);
+    private static readonly SearchValues<char> ParamBoundaryChars = SearchValues.Create(['(', ',']);
+    private static readonly SearchValues<char> DisallowedTypeExprChars =
+        SearchValues.Create(['"', '\'', ';', '=', '{', '}', '+', '-', '/', '%', '!', '&', '|']);
+    private static readonly SearchValues<char> HeaderStopChars = SearchValues.Create(['{', ';']);
+    private static readonly SearchValues<char> BaseListCutChars = SearchValues.Create(['<', '(', ' ']);
+    private static readonly SearchValues<char> InvocationTrailingChars =
+        SearchValues.Create(['=', '(', '[', '{', ',', '!', '?', ':', ';', '+', '-', '*', '/', '&', '|']);
+    private static readonly SearchValues<char> AttrOrExprChars = SearchValues.Create(['[', ']', '(', ';', '{', '=']);
+
+    private static readonly string[] CSharpParamModifiers =
+    [
+        "this ", "params ", "scoped ", "ref readonly ", "ref ", "out ", "in ",
+    ];
+    private static readonly string[] CppAccessSpecifiers =
+    [
+        "public ", "private ", "protected ", "virtual ",
+    ];
+    private static readonly string[] CSharpExtensions = [".cs", ".csx"];
+    private static readonly string[] TypeScriptExtensions = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
+    private static readonly string[] PythonExtensions = [".py", ".pyi"];
+    private static readonly string[] CppExtensions = [".h", ".hpp", ".hh", ".hxx", ".c", ".cpp", ".cc", ".cxx"];
+
+    private static FrozenSet<string> CreateOrdinalFrozenSet(string[] items)
     {
-        ["async"] = ("keyword async", "Marks a method, lambda expression, or anonymous method as asynchronous so it can use `await`."),
-        ["await"] = ("keyword await", "Suspends evaluation of the enclosing `async` method until the awaited asynchronous operation completes."),
-        ["var"] = ("keyword var", "Implicitly types a local variable from the compile-time type of its initializer expression."),
-        ["record"] = ("keyword record", "Declares a reference or value type with synthesized value-based equality, `with`-expression cloning, and concise primary constructors."),
-        ["interface"] = ("keyword interface", "Declares a contract of members that implementing classes, structs, or records must provide."),
-        ["class"] = ("keyword class", "Declares a reference type combining state (fields/properties) and behavior (methods/events)."),
-        ["struct"] = ("keyword struct", "Declares a value type allocated inline without heap object header overhead."),
-        ["enum"] = ("keyword enum", "Declares a distinct value type consisting of a set of named integral constants."),
-        ["union"] = ("keyword union", "C# 15 discriminated union type representing one of a closed set of case types safely."),
-        ["readonly"] = ("keyword readonly", "Prevents reassignment of a field after construction or marks a struct/member as non-mutating."),
-        ["sealed"] = ("keyword sealed", "Prevents other classes from inheriting from this type or overriding this virtual member."),
-        ["override"] = ("keyword override", "Provides a new implementation of an inherited `virtual` or `abstract` member."),
-        ["virtual"] = ("keyword virtual", "Allows a method, property, indexer, or event to be overridden in derived types."),
-        ["abstract"] = ("keyword abstract", "Indicates an incomplete type or member that must be implemented by derived classes."),
-        ["partial"] = ("keyword partial", "Splits the definition of a class, struct, interface, record, or method across multiple source files."),
-        ["public"] = ("keyword public", "Access modifier granting unrestricted access to a type or member from any assembly."),
-        ["private"] = ("keyword private", "Access modifier restricting access to the containing type."),
-        ["protected"] = ("keyword protected", "Access modifier restricting access to the containing type and derived types."),
-        ["internal"] = ("keyword internal", "Access modifier restricting access to code within the same assembly."),
-        ["static"] = ("keyword static", "Declares a member or type that belongs to the type itself rather than a specific instance."),
-        ["namespace"] = ("keyword namespace", "Declares a scope that organizes related types and prevents naming collisions."),
-        ["using"] = ("keyword using", "Imports types from a namespace, defines a type alias, or ensures deterministic disposal of an `IDisposable` resource."),
-        ["return"] = ("keyword return", "Terminates execution of the current method and optionally returns a value to the caller."),
-        ["string"] = ("sealed class System.String", "Represents immutable UTF-16 text (`System.String`)."),
-        ["int"] = ("readonly struct System.Int32", "Represents a 32-bit signed integer (`System.Int32`)."),
-        ["long"] = ("readonly struct System.Int64", "Represents a 64-bit signed integer (`System.Int64`)."),
-        ["bool"] = ("readonly struct System.Boolean", "Represents a Boolean (`true` or `false`) value (`System.Boolean`)."),
-        ["double"] = ("readonly struct System.Double", "Represents a double-precision 64-bit IEEE 754 floating-point number (`System.Double`)."),
-        ["decimal"] = ("readonly struct System.Decimal", "Represents a 128-bit base-10 floating-point number suited for financial calculations."),
-        ["void"] = ("keyword void", "Specifies that a method does not return a value."),
-        ["object"] = ("class System.Object", "Ultimate base class of all types in the .NET type hierarchy (`System.Object`)."),
-        ["Task"] = ("class System.Threading.Tasks.Task", "Represents an asynchronous operation that can be awaited with `await`."),
-        ["ValueTask"] = ("readonly struct System.Threading.Tasks.ValueTask", "Allocation-free value-type awaitable representing a synchronous result or an asynchronous `Task`."),
-        ["CancellationToken"] = ("readonly struct System.Threading.CancellationToken", "Propagates notification that asynchronous or long-running operations should be canceled."),
-        ["Func"] = ("delegate TResult System.Func<..., out TResult>", "Encapsulates a method that accepts zero or more parameters and returns a value of type `TResult`."),
-        ["Action"] = ("delegate void System.Action<...>", "Encapsulates a method that accepts zero or more parameters and does not return a value."),
-        ["IEnumerable"] = ("interface System.Collections.Generic.IEnumerable<out T>", "Exposes an enumerator supporting simple iteration over a sequence of elements of type `T`."),
-        ["IReadOnlyList"] = ("interface System.Collections.Generic.IReadOnlyList<out T>", "Represents a read-only indexed collection of elements of type `T`."),
-        ["Uri"] = ("class System.Uri", "Provides an object representation of a Uniform Resource Identifier (URI)."),
-        ["Guid"] = ("readonly struct System.Guid", "Represents a 128-bit globally unique identifier (UUID)."),
-        ["Promise"] = ("interface Promise<T>", "Represents the eventual completion or failure of an asynchronous JavaScript/TypeScript operation."),
-        ["function"] = ("keyword function", "Declares a callable JavaScript/TypeScript function."),
-        ["const"] = ("keyword const", "Declares a block-scoped constant binding or compile-time constant value."),
-        ["let"] = ("keyword let", "Declares a mutable block-scoped variable."),
-        ["def"] = ("keyword def", "Defines a Python function or method."),
-        ["None"] = ("constant None", "The sole singleton instance of Python's `NoneType`, representing the absence of a value."),
-        ["is"] = ("keyword is", "Checks if the runtime type or value of an expression matches a given pattern (e.g., `x is Type y` or `x is not null`)."),
-        ["not"] = ("keyword not", "Negates a pattern in C# pattern matching (e.g., `is not null` or `is not MyType value`)."),
-        ["if"] = ("keyword if", "Conditionally executes a statement or block when a Boolean expression evaluates to `true`."),
-        ["else"] = ("keyword else", "Defines the fallback branch executed when the preceding `if` condition is `false`."),
-        ["new"] = ("keyword new", "Creates an instance of a type, invokes a constructor, or hides an inherited member."),
-        ["this"] = ("keyword this", "Refers to the current instance of the enclosing class or struct."),
-        ["base"] = ("keyword base", "Accesses members of the immediate base class from within a derived class."),
-        ["foreach"] = ("keyword foreach", "Iterates over every element of an enumerable collection (`IEnumerable` / `IAsyncEnumerable`)."),
-        ["for"] = ("keyword for", "Executes a loop with explicit initializer, condition, and iterator expressions."),
-        ["while"] = ("keyword while", "Repeatedly executes a loop body while the specified condition evaluates to `true`."),
-        ["switch"] = ("keyword switch", "Selects an execution branch or expression result by matching a value against patterns."),
-        ["try"] = ("keyword try", "Defines a guarded block whose exceptions can be handled by `catch` or finalized by `finally`."),
-        ["catch"] = ("keyword catch", "Handles an exception thrown inside the associated `try` block."),
-        ["finally"] = ("keyword finally", "Executes cleanup logic regardless of whether the preceding `try` block succeeded or threw."),
-        ["throw"] = ("keyword throw", "Signals an exception condition during program execution."),
-        ["out"] = ("keyword out", "Passes an argument by reference and requires the called method to assign it before returning."),
-        ["ref"] = ("keyword ref", "Passes or returns a variable by reference rather than by value."),
-        ["float"] = ("readonly struct System.Single", "Represents a single-precision 32-bit IEEE 754 floating-point number (`System.Single`)."),
-        ["null"] = ("literal null", "Represents a null reference that does not refer to any object."),
-        ["true"] = ("literal true", "Boolean literal representing logical truth."),
-        ["false"] = ("literal false", "Boolean literal representing logical falsehood."),
-    };
+        HashSet<string> set = [with(items.Length, StringComparer.Ordinal), .. items];
+        return set.ToFrozenSet(StringComparer.Ordinal);
+    }
 
-    private sealed record CachedFileSnapshot(long LastWriteTicks, long FileLength, string Text, string[] Lines);
+    private static FrozenSet<string> CreateOrdinalIgnoreCaseFrozenSet(string[] items)
+    {
+        HashSet<string> set = [with(items.Length, StringComparer.OrdinalIgnoreCase), .. items];
+        return set.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static FrozenDictionary<string, (string Signature, string Description)> CreateBuiltInQuickHints() =>
+        new Dictionary<string, (string Signature, string Description)>(64, StringComparer.Ordinal)
+        {
+            ["async"] = ("keyword async", "Marks a method, lambda expression, or anonymous method as asynchronous so it can use `await`."),
+            ["await"] = ("keyword await", "Suspends evaluation of the enclosing `async` method until the awaited asynchronous operation completes."),
+            ["var"] = ("keyword var", "Implicitly types a local variable from the compile-time type of its initializer expression."),
+            ["record"] = ("keyword record", "Declares a reference or value type with synthesized value-based equality, `with`-expression cloning, and concise primary constructors."),
+            ["interface"] = ("keyword interface", "Declares a contract of members that implementing classes, structs, or records must provide."),
+            ["class"] = ("keyword class", "Declares a reference type combining state (fields/properties) and behavior (methods/events)."),
+            ["struct"] = ("keyword struct", "Declares a value type allocated inline without heap object header overhead."),
+            ["enum"] = ("keyword enum", "Declares a distinct value type consisting of a set of named integral constants."),
+            ["union"] = ("keyword union", "C# 15 discriminated union type representing one of a closed set of case types safely."),
+            ["readonly"] = ("keyword readonly", "Prevents reassignment of a field after construction or marks a struct/member as non-mutating."),
+            ["sealed"] = ("keyword sealed", "Prevents other classes from inheriting from this type or overriding this virtual member."),
+            ["override"] = ("keyword override", "Provides a new implementation of an inherited `virtual` or `abstract` member."),
+            ["virtual"] = ("keyword virtual", "Allows a method, property, indexer, or event to be overridden in derived types."),
+            ["abstract"] = ("keyword abstract", "Indicates an incomplete type or member that must be implemented by derived classes."),
+            ["partial"] = ("keyword partial", "Splits the definition of a class, struct, interface, record, or method across multiple source files."),
+            ["public"] = ("keyword public", "Access modifier granting unrestricted access to a type or member from any assembly."),
+            ["private"] = ("keyword private", "Access modifier restricting access to the containing type."),
+            ["protected"] = ("keyword protected", "Access modifier restricting access to the containing type and derived types."),
+            ["internal"] = ("keyword internal", "Access modifier restricting access to code within the same assembly."),
+            ["static"] = ("keyword static", "Declares a member or type that belongs to the type itself rather than a specific instance."),
+            ["namespace"] = ("keyword namespace", "Declares a scope that organizes related types and prevents naming collisions."),
+            ["using"] = ("keyword using", "Imports types from a namespace, defines a type alias, or ensures deterministic disposal of an `IDisposable` resource."),
+            ["return"] = ("keyword return", "Terminates execution of the current method and optionally returns a value to the caller."),
+            ["string"] = ("sealed class System.String", "Represents immutable UTF-16 text (`System.String`)."),
+            ["int"] = ("readonly struct System.Int32", "Represents a 32-bit signed integer (`System.Int32`)."),
+            ["long"] = ("readonly struct System.Int64", "Represents a 64-bit signed integer (`System.Int64`)."),
+            ["bool"] = ("readonly struct System.Boolean", "Represents a Boolean (`true` or `false`) value (`System.Boolean`)."),
+            ["double"] = ("readonly struct System.Double", "Represents a double-precision 64-bit IEEE 754 floating-point number (`System.Double`)."),
+            ["decimal"] = ("readonly struct System.Decimal", "Represents a 128-bit base-10 floating-point number suited for financial calculations."),
+            ["void"] = ("keyword void", "Specifies that a method does not return a value."),
+            ["object"] = ("class System.Object", "Ultimate base class of all types in the .NET type hierarchy (`System.Object`)."),
+            ["Task"] = ("class System.Threading.Tasks.Task", "Represents an asynchronous operation that can be awaited with `await`."),
+            ["ValueTask"] = ("readonly struct System.Threading.Tasks.ValueTask", "Allocation-free value-type awaitable representing a synchronous result or an asynchronous `Task`."),
+            ["CancellationToken"] = ("readonly struct System.Threading.CancellationToken", "Propagates notification that asynchronous or long-running operations should be canceled."),
+            ["Func"] = ("delegate TResult System.Func<..., out TResult>", "Encapsulates a method that accepts zero or more parameters and returns a value of type `TResult`."),
+            ["Action"] = ("delegate void System.Action<...>", "Encapsulates a method that accepts zero or more parameters and does not return a value."),
+            ["IEnumerable"] = ("interface System.Collections.Generic.IEnumerable<out T>", "Exposes an enumerator supporting simple iteration over a sequence of elements of type `T`."),
+            ["IReadOnlyList"] = ("interface System.Collections.Generic.IReadOnlyList<out T>", "Represents a read-only indexed collection of elements of type `T`."),
+            ["Uri"] = ("class System.Uri", "Provides an object representation of a Uniform Resource Identifier (URI)."),
+            ["Guid"] = ("readonly struct System.Guid", "Represents a 128-bit globally unique identifier (UUID)."),
+            ["Promise"] = ("interface Promise<T>", "Represents the eventual completion or failure of an asynchronous JavaScript/TypeScript operation."),
+            ["function"] = ("keyword function", "Declares a callable JavaScript/TypeScript function."),
+            ["const"] = ("keyword const", "Declares a block-scoped constant binding or compile-time constant value."),
+            ["let"] = ("keyword let", "Declares a mutable block-scoped variable."),
+            ["def"] = ("keyword def", "Defines a Python function or method."),
+            ["None"] = ("constant None", "The sole singleton instance of Python's `NoneType`, representing the absence of a value."),
+            ["is"] = ("keyword is", "Checks if the runtime type or value of an expression matches a given pattern (e.g., `x is Type y` or `x is not null`)."),
+            ["not"] = ("keyword not", "Negates a pattern in C# pattern matching (e.g., `is not null` or `is not MyType value`)."),
+            ["if"] = ("keyword if", "Conditionally executes a statement or block when a Boolean expression evaluates to `true`."),
+            ["else"] = ("keyword else", "Defines the fallback branch executed when the preceding `if` condition is `false`."),
+            ["new"] = ("keyword new", "Creates an instance of a type, invokes a constructor, or hides an inherited member."),
+            ["this"] = ("keyword this", "Refers to the current instance of the enclosing class or struct."),
+            ["base"] = ("keyword base", "Accesses members of the immediate base class from within a derived class."),
+            ["foreach"] = ("keyword foreach", "Iterates over every element of an enumerable collection (`IEnumerable` / `IAsyncEnumerable`)."),
+            ["for"] = ("keyword for", "Executes a loop with explicit initializer, condition, and iterator expressions."),
+            ["while"] = ("keyword while", "Repeatedly executes a loop body while the specified condition evaluates to `true`."),
+            ["switch"] = ("keyword switch", "Selects an execution branch or expression result by matching a value against patterns."),
+            ["try"] = ("keyword try", "Defines a guarded block whose exceptions can be handled by `catch` or finalized by `finally`."),
+            ["catch"] = ("keyword catch", "Handles an exception thrown inside the associated `try` block."),
+            ["finally"] = ("keyword finally", "Executes cleanup logic regardless of whether the preceding `try` block succeeded or threw."),
+            ["throw"] = ("keyword throw", "Signals an exception condition during program execution."),
+            ["out"] = ("keyword out", "Passes an argument by reference and requires the called method to assign it before returning."),
+            ["ref"] = ("keyword ref", "Passes or returns a variable by reference rather than by value."),
+            ["float"] = ("readonly struct System.Single", "Represents a single-precision 32-bit IEEE 754 floating-point number (`System.Single`)."),
+            ["null"] = ("literal null", "Represents a null reference that does not refer to any object."),
+            ["true"] = ("literal true", "Boolean literal representing logical truth."),
+            ["false"] = ("literal false", "Boolean literal representing logical falsehood."),
+        }.ToFrozenDictionary(StringComparer.Ordinal);
+
+    internal readonly record struct TypeDeclarationMatch(int StartColumn, int EndColumn);
+
+    internal readonly record struct MemberDeclarationMatch(int StartColumn, int EndColumn);
+
+    internal readonly record struct ScopedVariableMatch(int StartColumn, int EndColumn, string? ExplicitSignature);
+
+    /// <summary>
+    /// Non-boxing C# 15 union capturing hot-path line declaration matches without boxing or multi-out parameters.
+    /// </summary>
+    [Union]
+    internal readonly struct DeclarationMatchOutcome : IUnion
+    {
+        private readonly int startColumn;
+        private readonly int endColumn;
+        private readonly string? explicitSignature;
+        private readonly byte tag; // 0 = none, 1 = type, 2 = member, 3 = scoped variable/param
+
+        public DeclarationMatchOutcome(TypeDeclarationMatch value)
+        {
+            startColumn = value.StartColumn;
+            endColumn = value.EndColumn;
+            explicitSignature = null;
+            tag = 1;
+        }
+
+        public DeclarationMatchOutcome(MemberDeclarationMatch value)
+        {
+            startColumn = value.StartColumn;
+            endColumn = value.EndColumn;
+            explicitSignature = null;
+            tag = 2;
+        }
+
+        public DeclarationMatchOutcome(ScopedVariableMatch value)
+        {
+            startColumn = value.StartColumn;
+            endColumn = value.EndColumn;
+            explicitSignature = value.ExplicitSignature;
+            tag = 3;
+        }
+
+        public object? Value => tag switch
+        {
+            1 => new TypeDeclarationMatch(startColumn, endColumn),
+            2 => new MemberDeclarationMatch(startColumn, endColumn),
+            3 => new ScopedVariableMatch(startColumn, endColumn, explicitSignature),
+            _ => null,
+        };
+
+        public bool HasValue => tag != 0;
+
+        public bool TryGetValue(out TypeDeclarationMatch value)
+        {
+            if (tag == 1)
+            {
+                value = new TypeDeclarationMatch(startColumn, endColumn);
+                return true;
+            }
+            value = default;
+            return false;
+        }
+
+        public bool TryGetValue(out MemberDeclarationMatch value)
+        {
+            if (tag == 2)
+            {
+                value = new MemberDeclarationMatch(startColumn, endColumn);
+                return true;
+            }
+            value = default;
+            return false;
+        }
+
+        public bool TryGetValue(out ScopedVariableMatch value)
+        {
+            if (tag == 3)
+            {
+                value = new ScopedVariableMatch(startColumn, endColumn, explicitSignature);
+                return true;
+            }
+            value = default;
+            return false;
+        }
+    }
+
+    private sealed record CachedFileSnapshot(long LastWriteTicks, long FileLength, string Text);
 
     internal sealed record WordMatch(string Word, TextRange Range);
 
@@ -1459,6 +1804,83 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         }
     }
 
+    public static bool TryLookupBuiltInQuickHint(
+        ReadOnlySpan<char> token,
+        out (string Signature, string Description) hint) =>
+        BuiltInQuickHintsLookup.TryGetValue(token, out hint);
+
+    public static bool TryLookupBuiltInQuickHintAtColumn(
+        ReadOnlySpan<char> line,
+        int column,
+        out (string Signature, string Description) hint,
+        out int startCol,
+        out int endCol)
+    {
+        if (TryExtractWordSpanInLine(line, column, out var wordSpan, out startCol, out endCol) &&
+            BuiltInQuickHintsLookup.TryGetValue(wordSpan, out hint))
+        {
+            return true;
+        }
+
+        hint = default;
+        startCol = 1;
+        endCol = 1;
+        return false;
+    }
+
+    public static bool TryExtractWordSpanInLine(
+        ReadOnlySpan<char> line,
+        int column,
+        out ReadOnlySpan<char> word,
+        out int startCol,
+        out int endCol)
+    {
+        if (line.IsEmpty)
+        {
+            word = ReadOnlySpan<char>.Empty;
+            startCol = 1;
+            endCol = 1;
+            return false;
+        }
+
+        int idx = Math.Clamp(column - 1, 0, line.Length);
+        if (idx == line.Length || !IsIdentifierPart(line[idx]))
+        {
+            if (idx > 0 && IsIdentifierPart(line[idx - 1]))
+            {
+                idx--;
+            }
+            else
+            {
+                word = ReadOnlySpan<char>.Empty;
+                startCol = 1;
+                endCol = 1;
+                return false;
+            }
+        }
+
+        int start = idx;
+        while (start > 0 && IsIdentifierPart(line[start - 1]))
+            start--;
+
+        int end = idx + 1;
+        while (end < line.Length && IsIdentifierPart(line[end]))
+            end++;
+
+        if (end <= start || !IsIdentifierStart(line[start]))
+        {
+            word = ReadOnlySpan<char>.Empty;
+            startCol = 1;
+            endCol = 1;
+            return false;
+        }
+
+        word = line[start..end];
+        startCol = start + 1;
+        endCol = end + 1;
+        return true;
+    }
+
     public static WordMatch? TryExtractWordAtPosition(EditorDocument document, TextPosition position)
     {
         if (document.IsDisposed || position.LineNumber < 1 || position.LineNumber > document.LineCount)
@@ -1473,28 +1895,11 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         if (string.IsNullOrEmpty(line))
             return null;
 
-        int idx = Math.Clamp(column - 1, 0, line.Length);
-        if (idx == line.Length || !IsIdentifierPart(line[idx]))
-        {
-            if (idx > 0 && IsIdentifierPart(line[idx - 1]))
-                idx--;
-            else
-                return null;
-        }
-
-        int start = idx;
-        while (start > 0 && IsIdentifierPart(line[start - 1]))
-            start--;
-
-        int end = idx + 1;
-        while (end < line.Length && IsIdentifierPart(line[end]))
-            end++;
-
-        if (end <= start || !IsIdentifierStart(line[start]))
+        if (!TryExtractWordSpanInLine(line.AsSpan(), column, out var wordSpan, out int startCol, out int endCol))
             return null;
 
-        var word = line[start..end];
-        return new WordMatch(word, new TextRange(lineNumber, start + 1, lineNumber, end + 1));
+        var word = wordSpan.Length == line.Length ? line : wordSpan.ToString();
+        return new WordMatch(word, new TextRange(lineNumber, startCol, lineNumber, endCol));
     }
 
     public static WorkspaceHoverResult? BuildLocalHover(
@@ -1524,7 +1929,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         {
             var best = declarations[0];
             var fence = CodeFenceLanguageFor(lang);
-            var sb = new StringBuilder();
+            var sb = new StringBuilder(160);
             sb.Append("```").Append(fence).Append('\n');
             sb.Append(best.Signature).Append('\n');
             sb.Append("```");
@@ -1543,7 +1948,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             return new WorkspaceHoverResult(sb.ToString(), wordRange, IsFromLsp: false);
         }
 
-        if (BuiltInQuickHints.TryGetValue(symbolName, out var builtIn))
+        if (BuiltInQuickHintsLookup.TryGetValue(symbolName.AsSpan(), out var builtIn))
         {
             var fence = CodeFenceLanguageFor(lang);
             var md = $"```{fence}\n{builtIn.Signature}\n```\n\n{builtIn.Description}";
@@ -1581,7 +1986,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         if (decls.Count == 0)
             return [];
 
-        var links = new List<WorkspaceLocationLink>(decls.Count);
+        List<WorkspaceLocationLink> links = [with(capacity: decls.Count)];
         for (int i = 0; i < decls.Count; i++)
         {
             var d = decls[i];
@@ -1614,7 +2019,16 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         var candidateTypes = InferDeclaredTypeNames(symbolName, originPos.LineNumber, lines, lang);
 
         // 2. Also consider the symbol itself if the cursor is directly on a type name.
-        if (!candidateTypes.Contains(symbolName, StringComparer.Ordinal))
+        bool hasSelf = false;
+        for (int i = 0; i < candidateTypes.Count; i++)
+        {
+            if (string.Equals(candidateTypes[i], symbolName, StringComparison.Ordinal))
+            {
+                hasSelf = true;
+                break;
+            }
+        }
+        if (!hasSelf)
             candidateTypes.Add(symbolName);
 
         for (int i = 0; i < candidateTypes.Count; i++)
@@ -1664,15 +2078,19 @@ internal static class WorkspaceSymbolNavigationAnalyzer
     {
         ct.ThrowIfCancellationRequested();
         var lang = NormalizeLanguage(languageId);
-        if (string.IsNullOrWhiteSpace(targetSymbolName) || IsControlKeyword(targetSymbolName, lang))
+        if (string.IsNullOrWhiteSpace(targetSymbolName) || IsControlKeyword(targetSymbolName.AsSpan(), lang))
             return [];
 
-        var results = new List<WorkspaceLocationLink>();
-        var seen = new HashSet<(string UriKey, int Line, int Col)>();
+        List<WorkspaceLocationLink> results = [with(capacity: 8)];
+        HashSet<(string UriKey, int Line, int Col)> seen = [with(capacity: 16)];
 
-        void ScanFile(Uri fileUri, string[] fileLines)
+        void ScanFile(Uri fileUri, string fileText)
         {
             ct.ThrowIfCancellationRequested();
+            if (!fileText.AsSpan().Contains(targetSymbolName.AsSpan(), StringComparison.Ordinal))
+                return;
+
+            var fileLines = SplitLines(fileText);
             var matches = FindImplementersInLines(fileLines, targetSymbolName, lang);
             for (int i = 0; i < matches.Count; i++)
             {
@@ -1686,11 +2104,10 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             }
         }
 
-        var currentLines = SplitLines(documentText);
-        ScanFile(documentUri, currentLines);
+        ScanFile(documentUri, documentText);
 
-        foreach (var (peerUri, _, peerLines) in EnumeratePeerDocuments(documentUri, lang, workspaceRoot, openDocs, ct))
-            ScanFile(peerUri, peerLines);
+        foreach (var (peerUri, peerText) in EnumeratePeerDocuments(documentUri, lang, workspaceRoot, openDocs, ct))
+            ScanFile(peerUri, peerText);
 
         return results;
     }
@@ -1711,19 +2128,22 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
         var lang = NormalizeLanguage(languageId);
         bool isPython = lang == "python";
-        var results = new List<LanguageClientLocation>();
+        List<LanguageClientLocation> results = [with(capacity: 16)];
 
         void ScanDocument(Uri uri, string text)
         {
             ct.ThrowIfCancellationRequested();
+            if (!text.AsSpan().Contains(symbolName.AsSpan(), StringComparison.Ordinal))
+                return;
+
             HashSet<(int Line, int StartCol)>? excludedDecls = null;
             if (!includeDeclaration)
             {
-                var lines = SplitLines(text);
-                var decls = ExtractDeclarationsFromLines(uri, text, lines, symbolName, lang, typesOnly: false, isCurrentFile: true);
-                if (decls.Count > 0)
+                List<DiscoveredDeclaration>? decls = null;
+                ExtractDeclarationsFromText(uri, text, symbolName, lang, typesOnly: false, isCurrentFile: true, ref decls);
+                if (decls is { Count: > 0 })
                 {
-                    excludedDecls = [];
+                    excludedDecls = [with(capacity: decls.Count)];
                     for (int i = 0; i < decls.Count; i++)
                         excludedDecls.Add((decls[i].LineNumber, decls[i].StartColumn));
                 }
@@ -1733,7 +2153,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         }
 
         ScanDocument(documentUri, documentText);
-        foreach (var (peerUri, peerText, _) in EnumeratePeerDocuments(documentUri, lang, workspaceRoot, openDocs, ct))
+        foreach (var (peerUri, peerText) in EnumeratePeerDocuments(documentUri, lang, workspaceRoot, openDocs, ct))
             ScanDocument(peerUri, peerText);
 
         results.Sort(static (a, b) =>
@@ -1752,7 +2172,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
     // Declaration Extraction & Ranking
     // =========================================================================
 
-    private static List<DiscoveredDeclaration> CollectDeclarationsForSymbol(
+    private static IReadOnlyList<DiscoveredDeclaration> CollectDeclarationsForSymbol(
         string symbolName,
         string documentText,
         Uri documentUri,
@@ -1763,122 +2183,204 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         bool preferHeadersFirst,
         CancellationToken ct)
     {
-        var all = new List<DiscoveredDeclaration>();
-        var currentLines = SplitLines(documentText);
-        all.AddRange(ExtractDeclarationsFromLines(documentUri, documentText, currentLines, symbolName, lang, typesOnly, isCurrentFile: true));
+        List<DiscoveredDeclaration>? all = null;
+        ExtractDeclarationsFromText(documentUri, documentText, symbolName, lang, typesOnly, isCurrentFile: true, ref all);
 
-        foreach (var (peerUri, peerText, peerLines) in EnumeratePeerDocuments(documentUri, lang, workspaceRoot, openDocs, ct))
+        if ((openDocs is { Count: > 0 }) || !string.IsNullOrWhiteSpace(workspaceRoot))
         {
-            ct.ThrowIfCancellationRequested();
-            if (!peerText.Contains(symbolName, StringComparison.Ordinal))
-                continue;
-            all.AddRange(ExtractDeclarationsFromLines(peerUri, peerText, peerLines, symbolName, lang, typesOnly, isCurrentFile: false));
+            foreach (var (peerUri, peerText) in EnumeratePeerDocuments(documentUri, lang, workspaceRoot, openDocs, ct))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!peerText.AsSpan().Contains(symbolName.AsSpan(), StringComparison.Ordinal))
+                    continue;
+                ExtractDeclarationsFromText(peerUri, peerText, symbolName, lang, typesOnly, isCurrentFile: false, ref all);
+            }
         }
 
-        all.Sort((a, b) =>
+        if (all is null || all.Count == 0)
+            return [];
+
+        if (all.Count > 1)
         {
-            if (preferHeadersFirst)
+            all.Sort((a, b) =>
             {
-                int ah = IsHeaderFile(a.FileUri) ? 0 : 1;
-                int bh = IsHeaderFile(b.FileUri) ? 0 : 1;
-                if (ah != bh) return ah.CompareTo(bh);
-            }
+                if (preferHeadersFirst)
+                {
+                    int ah = IsHeaderFile(a.FileUri) ? 0 : 1;
+                    int bh = IsHeaderFile(b.FileUri) ? 0 : 1;
+                    if (ah != bh) return ah.CompareTo(bh);
+                }
 
-            int catCmp = ((int)a.Category).CompareTo((int)b.Category);
-            if (catCmp != 0) return catCmp;
+                int catCmp = ((int)a.Category).CompareTo((int)b.Category);
+                if (catCmp != 0) return catCmp;
 
-            int curCmp = (a.IsCurrentFile ? 0 : 1).CompareTo(b.IsCurrentFile ? 0 : 1);
-            if (curCmp != 0) return curCmp;
+                int curCmp = (a.IsCurrentFile ? 0 : 1).CompareTo(b.IsCurrentFile ? 0 : 1);
+                if (curCmp != 0) return curCmp;
 
-            int docCmp = (string.IsNullOrWhiteSpace(a.DocumentationMarkdown) ? 1 : 0)
-                .CompareTo(string.IsNullOrWhiteSpace(b.DocumentationMarkdown) ? 1 : 0);
-            if (docCmp != 0) return docCmp;
+                int docCmp = (string.IsNullOrWhiteSpace(a.DocumentationMarkdown) ? 1 : 0)
+                    .CompareTo(string.IsNullOrWhiteSpace(b.DocumentationMarkdown) ? 1 : 0);
+                if (docCmp != 0) return docCmp;
 
-            int fileCmp = StringComparer.OrdinalIgnoreCase.Compare(a.FileDisplayName, b.FileDisplayName);
-            if (fileCmp != 0) return fileCmp;
+                int fileCmp = StringComparer.OrdinalIgnoreCase.Compare(a.FileDisplayName, b.FileDisplayName);
+                if (fileCmp != 0) return fileCmp;
 
-            return a.LineNumber.CompareTo(b.LineNumber);
-        });
+                return a.LineNumber.CompareTo(b.LineNumber);
+            });
+        }
 
         return all;
     }
 
-    private static List<DiscoveredDeclaration> ExtractDeclarationsFromLines(
+    internal static IReadOnlyList<DiscoveredDeclaration> ScanDocumentDeclarationsForSymbol(
         Uri fileUri,
         string rawText,
-        string[] lines,
+        string targetSymbol,
+        string languageId,
+        bool typesOnly = false,
+        bool isCurrentFile = true)
+    {
+        List<DiscoveredDeclaration>? results = null;
+        ExtractDeclarationsFromText(fileUri, rawText, targetSymbol, NormalizeLanguage(languageId), typesOnly, isCurrentFile, ref results);
+        return results is not null ? results : Array.Empty<DiscoveredDeclaration>();
+    }
+
+    private static void ExtractDeclarationsFromText(
+        Uri fileUri,
+        string rawText,
         string targetSymbol,
         string lang,
         bool typesOnly,
-        bool isCurrentFile)
+        bool isCurrentFile,
+        ref List<DiscoveredDeclaration>? results)
     {
-        if (!rawText.Contains(targetSymbol, StringComparison.Ordinal))
-            return [];
-
-        var results = new List<DiscoveredDeclaration>();
-        var fileName = GetDisplayFileName(fileUri);
+        var fullSpan = rawText.AsSpan();
+        var targetSpan = targetSymbol.AsSpan();
+        if (fullSpan.IsEmpty || targetSpan.IsEmpty || !fullSpan.Contains(targetSpan, StringComparison.Ordinal))
+            return;
 
         if (lang == "python")
         {
-            ExtractPythonDeclarations(fileUri, fileName, lines, targetSymbol, typesOnly, isCurrentFile, results);
-            return results;
+            ExtractPythonDeclarationsFromText(fileUri, fullSpan, targetSymbol, targetSpan, typesOnly, isCurrentFile, ref results);
+            return;
         }
 
+        bool isCSharp = lang == "csharp";
+        bool isTypeScript = !isCSharp && lang is "typescript" or "javascript";
+        bool isCpp = !isCSharp && !isTypeScript && lang is "c" or "cpp";
+        if (!isCSharp && !isTypeScript && !isCpp)
+            return;
+
+        string? fileName = null;
         bool inBlockComment = false;
-        for (int i = 0; i < lines.Length; i++)
+        Span<char> commentScratch = stackalloc char[512];
+        int lineStart = 0;
+        int lineNum = 0;
+
+        lineScan: while (lineStart <= fullSpan.Length)
         {
-            var rawLine = lines[i];
-            var codeLine = StripBlockAndLineComments(rawLine, ref inBlockComment);
-            if (string.IsNullOrWhiteSpace(codeLine) || !codeLine.Contains(targetSymbol, StringComparison.Ordinal))
-                continue;
+            lineNum++;
+            var remaining = fullSpan[lineStart..];
+            int nlIdx = remaining.IndexOfAny(NewLineChars);
+            ReadOnlySpan<char> rawLine;
+            int nextLineStart;
 
-            int lineNum = i + 1;
-            var trimmed = codeLine.Trim();
+            if (nlIdx < 0)
+            {
+                rawLine = remaining;
+                nextLineStart = fullSpan.Length + 1;
+            }
+            else
+            {
+                rawLine = remaining[..nlIdx];
+                nextLineStart = lineStart + nlIdx + 1;
+                if (remaining[nlIdx] == '\r' && nextLineStart < fullSpan.Length && fullSpan[nextLineStart] == '\n')
+                    nextLineStart++;
+            }
 
-            if (lang == "csharp")
+            char[]? rentedScratch = null;
+            try
             {
-                if (TryMatchCSharpDeclaration(rawLine, trimmed, targetSymbol, typesOnly, out var category, out var startCol, out var endCol, out var sig))
+                var codeSpan = StripBlockAndLineCommentsSpan(rawLine, ref inBlockComment, commentScratch, out rentedScratch);
+                if (codeSpan.IsWhiteSpace() || !codeSpan.Contains(targetSpan, StringComparison.Ordinal))
                 {
-                    var doc = ExtractCSharpDocComment(lines, i);
-                    results.Add(new DiscoveredDeclaration(fileUri, fileName, targetSymbol, sig, doc, category, lineNum, startCol, endCol, rawLine.Length + 1, isCurrentFile));
+                    lineStart = nextLineStart;
+                    continue lineScan;
                 }
+
+                var trimmed = codeSpan.Trim();
+                DeclarationMatchOutcome outcome = isCSharp
+                    ? MatchCSharpDeclaration(rawLine, trimmed, targetSpan, typesOnly)
+                    : isTypeScript
+                        ? MatchTypeScriptDeclaration(rawLine, trimmed, targetSpan, typesOnly)
+                        : MatchCppDeclaration(rawLine, trimmed, targetSpan, typesOnly);
+
+                SymbolDeclCategory category;
+                int startCol;
+                int endCol;
+                string? explicitSig = null;
+
+                switch (outcome)
+                {
+                    case TypeDeclarationMatch typeMatch:
+                        category = SymbolDeclCategory.Type;
+                        startCol = typeMatch.StartColumn;
+                        endCol = typeMatch.EndColumn;
+                        break;
+
+                    case MemberDeclarationMatch memberMatch:
+                        category = SymbolDeclCategory.Member;
+                        startCol = memberMatch.StartColumn;
+                        endCol = memberMatch.EndColumn;
+                        break;
+
+                    case ScopedVariableMatch varMatch:
+                        category = SymbolDeclCategory.VariableOrParam;
+                        startCol = varMatch.StartColumn;
+                        endCol = varMatch.EndColumn;
+                        explicitSig = varMatch.ExplicitSignature;
+                        break;
+
+                    case null:
+                        lineStart = nextLineStart;
+                        continue lineScan;
+                }
+
+                fileName ??= GetDisplayFileName(fileUri);
+                var sig = explicitSig ?? CleanSignatureLine(rawLine);
+                var doc = isCSharp
+                    ? ExtractCSharpDocCommentFromText(fullSpan, lineStart)
+                    : ExtractCStyleDocCommentFromText(fullSpan, lineStart);
+
+                results ??= [with(capacity: 4)];
+                results.Add(new DiscoveredDeclaration(
+                    fileUri,
+                    fileName,
+                    targetSymbol,
+                    sig,
+                    doc,
+                    category,
+                    lineNum,
+                    startCol,
+                    endCol,
+                    rawLine.Length + 1,
+                    isCurrentFile));
             }
-            else if (lang is "typescript" or "javascript")
+            finally
             {
-                if (TryMatchTypeScriptDeclaration(rawLine, trimmed, targetSymbol, typesOnly, out var category, out var startCol, out var endCol, out var sig))
-                {
-                    var doc = ExtractCStyleDocComment(lines, i);
-                    results.Add(new DiscoveredDeclaration(fileUri, fileName, targetSymbol, sig, doc, category, lineNum, startCol, endCol, rawLine.Length + 1, isCurrentFile));
-                }
+                if (rentedScratch is not null)
+                    ArrayPool<char>.Shared.Return(rentedScratch);
             }
-            else if (lang is "c" or "cpp")
-            {
-                if (TryMatchCppDeclaration(rawLine, trimmed, targetSymbol, typesOnly, out var category, out var startCol, out var endCol, out var sig))
-                {
-                    var doc = ExtractCStyleDocComment(lines, i);
-                    results.Add(new DiscoveredDeclaration(fileUri, fileName, targetSymbol, sig, doc, category, lineNum, startCol, endCol, rawLine.Length + 1, isCurrentFile));
-                }
-            }
+
+            lineStart = nextLineStart;
         }
-
-        return results;
     }
 
-    private static bool TryMatchCSharpDeclaration(
-        string rawLine,
-        string trimmed,
-        string targetSymbol,
-        bool typesOnly,
-        out SymbolDeclCategory category,
-        out int startCol,
-        out int endCol,
-        out string signature)
+    internal static DeclarationMatchOutcome MatchCSharpDeclaration(
+        ReadOnlySpan<char> rawLine,
+        ReadOnlySpan<char> trimmed,
+        ReadOnlySpan<char> targetSymbol,
+        bool typesOnly)
     {
-        category = SymbolDeclCategory.Member;
-        startCol = 1;
-        endCol = 1;
-        signature = string.Empty;
-
         bool isUsingDirective = trimmed.StartsWith("using ", StringComparison.Ordinal) &&
             !trimmed.StartsWith("using var ", StringComparison.Ordinal) &&
             !trimmed.StartsWith("using (", StringComparison.Ordinal) &&
@@ -1890,59 +2392,67 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             trimmed.StartsWith("case ", StringComparison.Ordinal) ||
             trimmed.StartsWith('['))
         {
-            return false;
+            return default;
         }
 
-        var tokens = TokenizeHeaderWords(trimmed);
-        if (tokens.Count < 2)
-            return false;
-
-        // 1. Type declarations: class / interface / struct / record / enum / union / delegate
-        for (int t = 0; t < tokens.Count - 1; t++)
+        Span<Range> tokenBuffer = stackalloc Range[64];
+        var tokens = TokenizeHeaderWordRanges(trimmed, tokenBuffer, out var rentedTokens);
+        try
         {
-            var kw = tokens[t];
-            if (!CSharpTypeKeywords.Contains(kw))
-                continue;
+            if (tokens.Length < 2)
+                return default;
 
-            int nameIdx = t + 1;
-            if (kw == "record" && nameIdx < tokens.Count - 1 && (tokens[nameIdx] == "class" || tokens[nameIdx] == "struct"))
-                nameIdx++;
-            if (kw == "delegate")
+            // 1. Type declarations: class / interface / struct / record / enum / union / delegate
+            for (int t = 0; t < tokens.Length - 1; t++)
             {
-                // delegate ReturnType Name(...)
-                int parenIdx = trimmed.IndexOf('(');
-                if (parenIdx > 0)
-                {
-                    var beforeParen = trimmed[..parenIdx].TrimEnd();
-                    if (TryExtractTrailingIdentifier(beforeParen, out var delName) &&
-                        string.Equals(delName, targetSymbol, StringComparison.Ordinal) &&
-                        TryFindSymbolColumns(rawLine, targetSymbol, out startCol, out endCol))
-                    {
-                        category = SymbolDeclCategory.Type;
-                        signature = CleanSignatureLine(rawLine);
-                        return true;
-                    }
-                }
-                continue;
-            }
-
-            if (nameIdx < tokens.Count && string.Equals(StripGenericSuffix(tokens[nameIdx]), targetSymbol, StringComparison.Ordinal))
-            {
-                // Ensure the type keyword isn't inside a generic constraint like "where T : class"
-                if (t > 0 && tokens[t - 1] == ":")
+                var kw = trimmed[tokens[t]];
+                if (!CSharpTypeKeywordsLookup.Contains(kw))
                     continue;
 
-                if (TryFindSymbolColumnsAfterKeyword(rawLine, kw, targetSymbol, out startCol, out endCol))
+                int nameIdx = t + 1;
+                if (kw.SequenceEqual("record") && nameIdx < tokens.Length - 1)
                 {
-                    category = SymbolDeclCategory.Type;
-                    signature = CleanSignatureLine(rawLine);
-                    return true;
+                    var nextWord = trimmed[tokens[nameIdx]];
+                    if (nextWord.SequenceEqual("class") || nextWord.SequenceEqual("struct"))
+                        nameIdx++;
+                }
+
+                if (kw.SequenceEqual("delegate"))
+                {
+                    // delegate ReturnType Name(...)
+                    int parenIdx = trimmed.IndexOf('(');
+                    if (parenIdx > 0)
+                    {
+                        var beforeParen = trimmed[..parenIdx].TrimEnd();
+                        if (TryExtractTrailingIdentifierSpan(beforeParen, out var delName) &&
+                            delName.SequenceEqual(targetSymbol) &&
+                            TryFindSymbolColumns(rawLine, targetSymbol, out int delSc, out int delEc))
+                        {
+                            return new TypeDeclarationMatch(delSc, delEc);
+                        }
+                    }
+                    continue;
+                }
+
+                if (nameIdx < tokens.Length && StripGenericSuffixSpan(trimmed[tokens[nameIdx]]).SequenceEqual(targetSymbol))
+                {
+                    // Ensure the type keyword isn't inside a generic constraint like "where T : class"
+                    if (t > 0 && trimmed[tokens[t - 1]].SequenceEqual(":"))
+                        continue;
+
+                    if (TryFindSymbolColumnsAfterKeyword(rawLine, kw, targetSymbol, out int typeSc, out int typeEc))
+                        return new TypeDeclarationMatch(typeSc, typeEc);
                 }
             }
+        }
+        finally
+        {
+            if (rentedTokens is not null)
+                ArrayPool<Range>.Shared.Return(rentedTokens);
         }
 
         if (typesOnly)
-            return false;
+            return default;
 
         // 2. Method / constructor declaration: ... TargetSymbol<T>(...)
         int openParen = FindMethodNameParen(trimmed, targetSymbol);
@@ -1957,51 +2467,32 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 if (!prefix.EndsWith('.') && !prefix.EndsWith("->", StringComparison.Ordinal) &&
                     !EndsWithInvocationPrefix(prefix))
                 {
-                    var prefixWords = TokenizeHeaderWords(prefix);
-                    if (prefixWords.Count > 0 && !CSharpControlKeywords.Contains(prefixWords[0]))
+                    if (TryGetFirstHeaderWord(prefix, out var firstWord) &&
+                        !CSharpControlKeywordsLookup.Contains(firstWord) &&
+                        TryFindSymbolColumns(rawLine, targetSymbol, out int methodSc, out int methodEc))
                     {
-                        if (TryFindSymbolColumns(rawLine, targetSymbol, out startCol, out endCol))
-                        {
-                            category = SymbolDeclCategory.Member;
-                            signature = CleanSignatureLine(rawLine);
-                            return true;
-                        }
+                        return new MemberDeclarationMatch(methodSc, methodEc);
                     }
                 }
             }
         }
 
         // 3. Property / field / event / const / local variable declaration: [modifiers] Type TargetSymbol { ... } / => / = / ;
-        if (TryMatchCSharpMemberOrLocal(rawLine, trimmed, targetSymbol, out category, out startCol, out endCol))
-        {
-            signature = CleanSignatureLine(rawLine);
-            return true;
-        }
+        var memberOrLocal = MatchCSharpMemberOrLocal(rawLine, trimmed, targetSymbol);
+        if (memberOrLocal.HasValue)
+            return memberOrLocal;
 
         // 4. Pattern-matching variables (`is [not] Type name`), `out`/`foreach`/`catch` locals, and parameters.
-        if (TryMatchCSharpPatternOrScopedVariable(rawLine, trimmed, targetSymbol, out startCol, out endCol, out signature))
-        {
-            category = SymbolDeclCategory.VariableOrParam;
-            return true;
-        }
-
-        return false;
+        return MatchCSharpPatternOrScopedVariable(rawLine, trimmed, targetSymbol);
     }
 
-    private static bool TryMatchCSharpPatternOrScopedVariable(
-        string rawLine,
-        string trimmed,
-        string targetSymbol,
-        out int startCol,
-        out int endCol,
-        out string signature)
+    private static DeclarationMatchOutcome MatchCSharpPatternOrScopedVariable(
+        ReadOnlySpan<char> rawLine,
+        ReadOnlySpan<char> trimmed,
+        ReadOnlySpan<char> targetSymbol)
     {
-        startCol = 1;
-        endCol = 1;
-        signature = string.Empty;
-
-        if (CSharpControlKeywords.Contains(targetSymbol) || CSharpModifierKeywords.Contains(targetSymbol))
-            return false;
+        if (CSharpControlKeywordsLookup.Contains(targetSymbol) || CSharpModifierKeywordsLookup.Contains(targetSymbol))
+            return default;
 
         int symIdx = FindWholeWordIndex(trimmed, targetSymbol, 0);
         while (symIdx >= 0)
@@ -2011,7 +2502,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 afterIdx++;
 
             char nextChar = afterIdx < trimmed.Length ? trimmed[afterIdx] : '\0';
-            string afterRest = afterIdx < trimmed.Length ? trimmed[afterIdx..] : string.Empty;
+            ReadOnlySpan<char> afterRest = afterIdx < trimmed.Length ? trimmed[afterIdx..] : ReadOnlySpan<char>.Empty;
             var beforeSym = trimmed[..symIdx].TrimEnd();
 
             // A) C# pattern-matching variable: `is [not] TypeName targetSymbol` or `is { ... } targetSymbol`
@@ -2023,12 +2514,12 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
             if (validPatternFollower && TryExtractCSharpPatternDeclaredType(beforeSym, out var patternType))
             {
-                if (TryFindSymbolColumns(rawLine, targetSymbol, out startCol, out endCol))
+                if (TryFindSymbolColumns(rawLine, targetSymbol, out int startCol, out int endCol))
                 {
-                    signature = string.IsNullOrEmpty(patternType)
+                    var sig = patternType.IsEmpty
                         ? $"var {targetSymbol}"
                         : $"{patternType} {targetSymbol}";
-                    return true;
+                    return new ScopedVariableMatch(startCol, endCol, sig);
                 }
             }
 
@@ -2036,11 +2527,8 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             bool validOutFollower = nextChar is ')' or ',' or ';';
             if (validOutFollower && TryExtractCSharpOutVariableType(beforeSym, out var outType))
             {
-                if (TryFindSymbolColumns(rawLine, targetSymbol, out startCol, out endCol))
-                {
-                    signature = $"{outType} {targetSymbol}";
-                    return true;
-                }
+                if (TryFindSymbolColumns(rawLine, targetSymbol, out int startCol, out int endCol))
+                    return new ScopedVariableMatch(startCol, endCol, $"out {outType} {targetSymbol}");
             }
 
             // C) `foreach (TypeName targetSymbol in ...)`
@@ -2048,11 +2536,8 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 trimmed.Contains("foreach", StringComparison.Ordinal) &&
                 TryExtractTrailingTypeBeforeVariable(beforeSym, out var foreachType))
             {
-                if (TryFindSymbolColumns(rawLine, targetSymbol, out startCol, out endCol))
-                {
-                    signature = $"{foreachType} {targetSymbol}";
-                    return true;
-                }
+                if (TryFindSymbolColumns(rawLine, targetSymbol, out int startCol, out int endCol))
+                    return new ScopedVariableMatch(startCol, endCol, $"{foreachType} {targetSymbol}");
             }
 
             // D) `catch (ExceptionType targetSymbol)`
@@ -2060,11 +2545,8 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 trimmed.StartsWith("catch", StringComparison.Ordinal) &&
                 TryExtractTrailingTypeBeforeVariable(beforeSym, out var catchType))
             {
-                if (TryFindSymbolColumns(rawLine, targetSymbol, out startCol, out endCol))
-                {
-                    signature = $"{catchType} {targetSymbol}";
-                    return true;
-                }
+                if (TryFindSymbolColumns(rawLine, targetSymbol, out int startCol, out int endCol))
+                    return new ScopedVariableMatch(startCol, endCol, $"{catchType} {targetSymbol}");
             }
 
             // E) `using (var targetSymbol = ...)` or `using var targetSymbol = ...` or `await using var targetSymbol = ...`
@@ -2073,13 +2555,10 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 (trimmed.StartsWith("using ", StringComparison.Ordinal) ||
                  trimmed.StartsWith("using(", StringComparison.Ordinal) ||
                  trimmed.StartsWith("await using ", StringComparison.Ordinal)) &&
-                TryExtractTrailingTypeBeforeVariable(beforeSym, out var usingType))
+                TryExtractTrailingTypeBeforeVariable(beforeSym, out _))
             {
-                if (TryFindSymbolColumns(rawLine, targetSymbol, out startCol, out endCol))
-                {
-                    signature = CleanSignatureLine(rawLine);
-                    return true;
-                }
+                if (TryFindSymbolColumns(rawLine, targetSymbol, out int startCol, out int endCol))
+                    return new ScopedVariableMatch(startCol, endCol, ExplicitSignature: null);
             }
 
             // F) Method / constructor / record parameter: `(TypeName targetSymbol)` or `(..., TypeName targetSymbol = default)`
@@ -2088,23 +2567,20 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 !(nextChar == '=' && afterIdx + 1 < trimmed.Length && trimmed[afterIdx + 1] == '=') &&
                 TryExtractCSharpParameterType(trimmed, symIdx, out var paramType))
             {
-                if (TryFindSymbolColumns(rawLine, targetSymbol, out startCol, out endCol))
-                {
-                    signature = $"(parameter) {paramType} {targetSymbol}";
-                    return true;
-                }
+                if (TryFindSymbolColumns(rawLine, targetSymbol, out int startCol, out int endCol))
+                    return new ScopedVariableMatch(startCol, endCol, $"(parameter) {paramType} {targetSymbol}");
             }
 
             symIdx = FindWholeWordIndex(trimmed, targetSymbol, symIdx + targetSymbol.Length);
         }
 
-        return false;
+        return default;
     }
 
-    private static bool TryExtractCSharpPatternDeclaredType(string beforeSym, out string declaredType)
+    private static bool TryExtractCSharpPatternDeclaredType(ReadOnlySpan<char> beforeSym, out ReadOnlySpan<char> declaredType)
     {
-        declaredType = string.Empty;
-        if (string.IsNullOrEmpty(beforeSym))
+        declaredType = ReadOnlySpan<char>.Empty;
+        if (beforeSym.IsEmpty)
             return false;
 
         int isIdx = LastWholeWordIndex(beforeSym, "is");
@@ -2112,17 +2588,17 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             return false;
 
         var afterIs = beforeSym[(isIdx + 2)..].Trim();
-        if (afterIs.Length == 0)
+        if (afterIs.IsEmpty)
             return false;
 
         if (afterIs.StartsWith("not ", StringComparison.Ordinal))
             afterIs = afterIs[4..].TrimStart();
 
-        if (afterIs.Length == 0)
+        if (afterIs.IsEmpty)
             return false;
 
         // Property pattern with designation: `is { Prop: val } name`
-        if (afterIs.StartsWith('{') && afterIs.EndsWith('}'))
+        if (afterIs[0] == '{' && afterIs[^1] == '}')
         {
             declaredType = "var";
             return true;
@@ -2147,10 +2623,10 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return true;
     }
 
-    private static bool TryExtractCSharpOutVariableType(string beforeSym, out string declaredType)
+    private static bool TryExtractCSharpOutVariableType(ReadOnlySpan<char> beforeSym, out ReadOnlySpan<char> declaredType)
     {
-        declaredType = string.Empty;
-        if (string.IsNullOrEmpty(beforeSym))
+        declaredType = ReadOnlySpan<char>.Empty;
+        if (beforeSym.IsEmpty)
             return false;
 
         int outIdx = LastWholeWordIndex(beforeSym, "out");
@@ -2158,20 +2634,20 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             return false;
 
         var afterOut = beforeSym[(outIdx + 3)..].Trim();
-        if (afterOut.Length == 0 || !IsPlausibleCSharpTypeExpression(afterOut))
+        if (afterOut.IsEmpty || !IsPlausibleCSharpTypeExpression(afterOut))
             return false;
 
-        declaredType = $"out {afterOut}";
+        declaredType = afterOut;
         return true;
     }
 
-    private static bool TryExtractTrailingTypeBeforeVariable(string beforeSym, out string declaredType)
+    private static bool TryExtractTrailingTypeBeforeVariable(ReadOnlySpan<char> beforeSym, out ReadOnlySpan<char> declaredType)
     {
-        declaredType = string.Empty;
-        if (string.IsNullOrEmpty(beforeSym))
+        declaredType = ReadOnlySpan<char>.Empty;
+        if (beforeSym.IsEmpty)
             return false;
 
-        int boundary = beforeSym.LastIndexOfAny(['(', ',']);
+        int boundary = beforeSym.LastIndexOfAny(ParamBoundaryChars);
         var segment = boundary >= 0 ? beforeSym[(boundary + 1)..].Trim() : beforeSym.Trim();
         if (segment.StartsWith("await ", StringComparison.Ordinal))
             segment = segment[6..].TrimStart();
@@ -2185,9 +2661,9 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return true;
     }
 
-    private static bool TryExtractCSharpParameterType(string trimmed, int symIdx, out string paramType)
+    private static bool TryExtractCSharpParameterType(ReadOnlySpan<char> trimmed, int symIdx, out ReadOnlySpan<char> paramType)
     {
-        paramType = string.Empty;
+        paramType = ReadOnlySpan<char>.Empty;
         // Skip statements that are obviously control flow (`if (...)`, `while (...)`, `for (...)`, `switch (...)`).
         if (trimmed.StartsWith("if", StringComparison.Ordinal) ||
             trimmed.StartsWith("while", StringComparison.Ordinal) ||
@@ -2200,9 +2676,9 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         }
 
         var beforeSym = trimmed[..symIdx];
-        int segStart = beforeSym.LastIndexOfAny(['(', ',']);
-        string segment = segStart >= 0 ? beforeSym[(segStart + 1)..].Trim() : beforeSym.Trim();
-        if (string.IsNullOrEmpty(segment))
+        int segStart = beforeSym.LastIndexOfAny(ParamBoundaryChars);
+        var segment = segStart >= 0 ? beforeSym[(segStart + 1)..].Trim() : beforeSym.Trim();
+        if (segment.IsEmpty)
             return false;
 
         // If the segment had no leading '(' or ',', only allow multi-line parameter continuation lines
@@ -2211,7 +2687,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             return false;
 
         // Strip leading attributes like `[NotNull]` and parameter modifiers (`this`, `params`, `in`, `ref`, `out`, `scoped`).
-        while (segment.StartsWith('['))
+        while (!segment.IsEmpty && segment[0] == '[')
         {
             int closeAttr = segment.IndexOf(']');
             if (closeAttr < 0)
@@ -2219,20 +2695,17 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             segment = segment[(closeAttr + 1)..].TrimStart();
         }
 
-        string[] paramModifiers = ["this ", "params ", "scoped ", "ref readonly ", "ref ", "out ", "in "];
-        bool stripped = true;
-        while (stripped)
+        stripModifiers: while (true)
         {
-            stripped = false;
-            for (int i = 0; i < paramModifiers.Length; i++)
+            for (int i = 0; i < CSharpParamModifiers.Length; i++)
             {
-                if (segment.StartsWith(paramModifiers[i], StringComparison.Ordinal))
+                if (segment.StartsWith(CSharpParamModifiers[i], StringComparison.Ordinal))
                 {
-                    segment = segment[paramModifiers[i].Length..].TrimStart();
-                    stripped = true;
-                    break;
+                    segment = segment[CSharpParamModifiers[i].Length..].TrimStart();
+                    continue stripModifiers;
                 }
             }
+            break;
         }
 
         if (!IsPlausibleCSharpTypeExpression(segment))
@@ -2242,23 +2715,23 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return true;
     }
 
-    private static bool IsPlausibleCSharpTypeExpression(string expr)
+    private static bool IsPlausibleCSharpTypeExpression(ReadOnlySpan<char> expr)
     {
-        if (string.IsNullOrWhiteSpace(expr) || expr.Length > 120)
+        if (expr.IsWhiteSpace() || expr.Length > 120)
             return false;
 
-        if (string.Equals(expr, "var", StringComparison.Ordinal))
+        if (expr.SequenceEqual("var"))
             return true;
 
-        if (CSharpControlKeywords.Contains(expr) || CSharpModifierKeywords.Contains(expr))
+        if (CSharpControlKeywordsLookup.Contains(expr) || CSharpModifierKeywordsLookup.Contains(expr))
             return false;
 
         // Allow qualified/generic/nullable/array/tuple type names, disallow operators/quotes/semicolons.
-        if (expr.IndexOfAny(['"', '\'', ';', '=', '{', '}', '+', '-', '/', '%', '!', '&', '|']) >= 0)
+        if (expr.ContainsAny(DisallowedTypeExprChars))
             return false;
 
         char first = expr[0];
-        if (!(char.IsLetter(first) || first is '_' or '(' or '@'))
+        if (!(char.IsAsciiLetter(first) || first is '_' or '(' or '@' || (!char.IsAscii(first) && char.IsLetter(first))))
             return false;
 
         // Ensure there are no whitespace-separated bare words outside angle brackets / parens.
@@ -2278,33 +2751,31 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return angleDepth == 0 && parenDepth == 0;
     }
 
-    private static int LastWholeWordIndex(string text, string word)
+    private static int LastWholeWordIndex(ReadOnlySpan<char> text, ReadOnlySpan<char> word)
     {
-        int idx = text.LastIndexOf(word, StringComparison.Ordinal);
-        while (idx >= 0)
+        int searchEnd = text.Length;
+        while (searchEnd >= word.Length)
         {
-            bool leftOk = idx == 0 || !(char.IsLetterOrDigit(text[idx - 1]) || text[idx - 1] == '_');
+            int idx = text[..searchEnd].LastIndexOf(word, StringComparison.Ordinal);
+            if (idx < 0)
+                return -1;
+
+            bool leftOk = idx == 0 || !IsIdentifierPart(text[idx - 1]);
             int after = idx + word.Length;
-            bool rightOk = after >= text.Length || !(char.IsLetterOrDigit(text[after]) || text[after] == '_');
+            bool rightOk = after >= text.Length || !IsIdentifierPart(text[after]);
             if (leftOk && rightOk)
                 return idx;
-            idx = idx > 0 ? text.LastIndexOf(word, idx - 1, StringComparison.Ordinal) : -1;
+
+            searchEnd = idx + word.Length - 1;
         }
         return -1;
     }
 
-    private static bool TryMatchCSharpMemberOrLocal(
-        string rawLine,
-        string trimmed,
-        string targetSymbol,
-        out SymbolDeclCategory category,
-        out int startCol,
-        out int endCol)
+    private static DeclarationMatchOutcome MatchCSharpMemberOrLocal(
+        ReadOnlySpan<char> rawLine,
+        ReadOnlySpan<char> trimmed,
+        ReadOnlySpan<char> targetSymbol)
     {
-        category = SymbolDeclCategory.Member;
-        startCol = 1;
-        endCol = 1;
-
         int symIdx = FindWholeWordIndex(trimmed, targetSymbol, 0);
         while (symIdx >= 0)
         {
@@ -2316,31 +2787,22 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             if (validSuffix && !(afterIdx + 1 < trimmed.Length && trimmed[afterIdx] == '=' && trimmed[afterIdx + 1] == '='))
             {
                 var prefix = trimmed[..symIdx].TrimEnd();
-                if (!string.IsNullOrEmpty(prefix) && !prefix.EndsWith('.') && !prefix.EndsWith('(') && !prefix.EndsWith(','))
+                if (!prefix.IsEmpty && !prefix.EndsWith('.') && !prefix.EndsWith('(') && !prefix.EndsWith(','))
                 {
-                    var prefixTokens = TokenizeHeaderWords(prefix);
-                    if (prefixTokens.Count >= 1)
+                    if (InspectPrefixHeaderWords(prefix, out var firstWord, out bool hasMemberModifier))
                     {
-                        bool hasMemberModifier = false;
-                        for (int i = 0; i < prefixTokens.Count; i++)
-                        {
-                            if (CSharpModifierKeywords.Contains(prefixTokens[i]))
-                            {
-                                hasMemberModifier = true;
-                                break;
-                            }
-                        }
-
-                        var first = prefixTokens[0];
-                        bool isVarLocal = string.Equals(first, "var", StringComparison.Ordinal);
-                        if (hasMemberModifier || ((isVarLocal || !CSharpControlKeywords.Contains(first)) && !prefix.Contains('=')))
+                        bool isVarLocal = firstWord.SequenceEqual("var");
+                        if (hasMemberModifier || ((isVarLocal || !CSharpControlKeywordsLookup.Contains(firstWord)) && !prefix.Contains('=')))
                         {
                             // Reject assignment statements like "x = 1;" where prefix is empty or control keyword
                             bool isPropertyOrMember = hasMemberModifier || trimmed[afterIdx] == '{' ||
                                                       (afterIdx + 1 < trimmed.Length && trimmed[afterIdx] == '=' && trimmed[afterIdx + 1] == '>');
-                            category = isPropertyOrMember ? SymbolDeclCategory.Member : SymbolDeclCategory.VariableOrParam;
-                            if (TryFindSymbolColumns(rawLine, targetSymbol, out startCol, out endCol))
-                                return true;
+                            if (TryFindSymbolColumns(rawLine, targetSymbol, out int startCol, out int endCol))
+                            {
+                                return isPropertyOrMember
+                                    ? new MemberDeclarationMatch(startCol, endCol)
+                                    : new ScopedVariableMatch(startCol, endCol, ExplicitSignature: null);
+                            }
                         }
                     }
                 }
@@ -2349,238 +2811,276 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             symIdx = FindWholeWordIndex(trimmed, targetSymbol, symIdx + targetSymbol.Length);
         }
 
-        return false;
+        return default;
     }
 
-    private static bool TryMatchTypeScriptDeclaration(
-        string rawLine,
-        string trimmed,
-        string targetSymbol,
-        bool typesOnly,
-        out SymbolDeclCategory category,
-        out int startCol,
-        out int endCol,
-        out string signature)
+    private static DeclarationMatchOutcome MatchTypeScriptDeclaration(
+        ReadOnlySpan<char> rawLine,
+        ReadOnlySpan<char> trimmed,
+        ReadOnlySpan<char> targetSymbol,
+        bool typesOnly)
     {
-        category = SymbolDeclCategory.Member;
-        startCol = 1;
-        endCol = 1;
-        signature = string.Empty;
-
         if (trimmed.StartsWith("import ", StringComparison.Ordinal) || trimmed.StartsWith("return ", StringComparison.Ordinal))
-            return false;
+            return default;
 
-        var tokens = TokenizeHeaderWords(trimmed);
-        if (tokens.Count < 2)
-            return false;
-
-        int i = 0;
-        while (i < tokens.Count && tokens[i] is "export" or "default" or "declare" or "abstract" or "async" or "public" or "private" or "protected" or "readonly" or "static")
-            i++;
-
-        if (i + 1 < tokens.Count)
+        Span<Range> tokenBuffer = stackalloc Range[64];
+        var tokens = TokenizeHeaderWordRanges(trimmed, tokenBuffer, out var rentedTokens);
+        try
         {
-            var kw = tokens[i];
-            var candidate = StripGenericSuffix(tokens[i + 1]);
-            if (kw is "class" or "interface" or "type" or "enum" or "namespace")
+            if (tokens.Length < 2)
+                return default;
+
+            int i = 0;
+            while (i < tokens.Length && TypeScriptModifierKeywordsLookup.Contains(trimmed[tokens[i]]))
+                i++;
+
+            if (i + 1 < tokens.Length)
             {
-                if (string.Equals(candidate, targetSymbol, StringComparison.Ordinal) &&
-                    TryFindSymbolColumnsAfterKeyword(rawLine, kw, targetSymbol, out startCol, out endCol))
+                var kw = trimmed[tokens[i]];
+                var candidate = StripGenericSuffixSpan(trimmed[tokens[i + 1]]);
+                if (kw.SequenceEqual("class") || kw.SequenceEqual("interface") || kw.SequenceEqual("type") ||
+                    kw.SequenceEqual("enum") || kw.SequenceEqual("namespace"))
                 {
-                    category = SymbolDeclCategory.Type;
-                    signature = CleanSignatureLine(rawLine);
-                    return true;
+                    if (candidate.SequenceEqual(targetSymbol) &&
+                        TryFindSymbolColumnsAfterKeyword(rawLine, kw, targetSymbol, out int sc, out int ec))
+                    {
+                        return new TypeDeclarationMatch(sc, ec);
+                    }
+                    return default;
                 }
-                return false;
+
+                if (typesOnly)
+                    return default;
+
+                if (kw.SequenceEqual("function") || kw.SequenceEqual("const") || kw.SequenceEqual("let") || kw.SequenceEqual("var"))
+                {
+                    if (candidate.SequenceEqual(targetSymbol) &&
+                        TryFindSymbolColumnsAfterKeyword(rawLine, kw, targetSymbol, out int sc, out int ec))
+                    {
+                        bool isMember = kw.SequenceEqual("function") || trimmed.Contains("=>", StringComparison.Ordinal);
+                        return isMember
+                            ? new MemberDeclarationMatch(sc, ec)
+                            : new ScopedVariableMatch(sc, ec, ExplicitSignature: null);
+                    }
+                    return default;
+                }
             }
 
             if (typesOnly)
-                return false;
+                return default;
 
-            if (kw is "function" or "const" or "let" or "var")
+            // Class method / property: `foo(...) {` or `public async foo(...): Promise<...>`
+            if (i < tokens.Length &&
+                StripGenericSuffixSpan(trimmed[tokens[i]]).SequenceEqual(targetSymbol) &&
+                !TypeScriptControlKeywordsLookup.Contains(targetSymbol))
             {
-                if (string.Equals(candidate, targetSymbol, StringComparison.Ordinal) &&
-                    TryFindSymbolColumnsAfterKeyword(rawLine, kw, targetSymbol, out startCol, out endCol))
+                int symPos = FindWholeWordIndex(trimmed, targetSymbol, 0);
+                if (symPos >= 0)
                 {
-                    category = kw == "function" || trimmed.Contains("=>", StringComparison.Ordinal)
-                        ? SymbolDeclCategory.Member
-                        : SymbolDeclCategory.VariableOrParam;
-                    signature = CleanSignatureLine(rawLine);
-                    return true;
-                }
-                return false;
-            }
-        }
-
-        if (typesOnly)
-            return false;
-
-        // Class method / property: `foo(...) {` or `public async foo(...): Promise<...>`
-        if (i < tokens.Count && string.Equals(StripGenericSuffix(tokens[i]), targetSymbol, StringComparison.Ordinal) &&
-            !TypeScriptControlKeywords.Contains(targetSymbol))
-        {
-            int symPos = FindWholeWordIndex(trimmed, targetSymbol, 0);
-            if (symPos >= 0)
-            {
-                int after = symPos + targetSymbol.Length;
-                while (after < trimmed.Length && (char.IsWhiteSpace(trimmed[after]) || trimmed[after] == '?'))
-                    after++;
-                if (after < trimmed.Length && trimmed[after] is '(' or '<' or ':')
-                {
-                    if (TryFindSymbolColumns(rawLine, targetSymbol, out startCol, out endCol))
+                    int after = symPos + targetSymbol.Length;
+                    while (after < trimmed.Length && (char.IsWhiteSpace(trimmed[after]) || trimmed[after] == '?'))
+                        after++;
+                    if (after < trimmed.Length && trimmed[after] is '(' or '<' or ':')
                     {
-                        category = SymbolDeclCategory.Member;
-                        signature = CleanSignatureLine(rawLine);
-                        return true;
+                        if (TryFindSymbolColumns(rawLine, targetSymbol, out int sc, out int ec))
+                            return new MemberDeclarationMatch(sc, ec);
                     }
                 }
             }
-        }
 
-        return false;
+            return default;
+        }
+        finally
+        {
+            if (rentedTokens is not null)
+                ArrayPool<Range>.Shared.Return(rentedTokens);
+        }
     }
 
-    private static bool TryMatchCppDeclaration(
-        string rawLine,
-        string trimmed,
-        string targetSymbol,
-        bool typesOnly,
-        out SymbolDeclCategory category,
-        out int startCol,
-        out int endCol,
-        out string signature)
+    private static DeclarationMatchOutcome MatchCppDeclaration(
+        ReadOnlySpan<char> rawLine,
+        ReadOnlySpan<char> trimmed,
+        ReadOnlySpan<char> targetSymbol,
+        bool typesOnly)
     {
-        category = SymbolDeclCategory.Member;
-        startCol = 1;
-        endCol = 1;
-        signature = string.Empty;
-
         if (trimmed.StartsWith("#include", StringComparison.Ordinal) || trimmed.StartsWith("return ", StringComparison.Ordinal))
-            return false;
+            return default;
 
-        var tokens = TokenizeHeaderWords(trimmed);
-        if (tokens.Count < 2)
-            return false;
-
-        // class / struct / union / enum
-        for (int t = 0; t < tokens.Count - 1; t++)
+        Span<Range> tokenBuffer = stackalloc Range[64];
+        var tokens = TokenizeHeaderWordRanges(trimmed, tokenBuffer, out var rentedTokens);
+        try
         {
-            if (tokens[t] is "class" or "struct" or "union" or "enum")
+            if (tokens.Length < 2)
+                return default;
+
+            // class / struct / union / enum / using alias
+            for (int t = 0; t < tokens.Length - 1; t++)
             {
-                int nameIdx = t + 1;
-                if (tokens[t] == "enum" && nameIdx < tokens.Count - 1 && tokens[nameIdx] is "class" or "struct")
-                    nameIdx++;
-                if (nameIdx < tokens.Count && string.Equals(tokens[nameIdx], targetSymbol, StringComparison.Ordinal) &&
-                    TryFindSymbolColumnsAfterKeyword(rawLine, tokens[t], targetSymbol, out startCol, out endCol))
+                var tok = trimmed[tokens[t]];
+                if (tok.SequenceEqual("class") || tok.SequenceEqual("struct") || tok.SequenceEqual("union") || tok.SequenceEqual("enum"))
                 {
-                    category = SymbolDeclCategory.Type;
-                    signature = CleanSignatureLine(rawLine);
-                    return true;
+                    int nameIdx = t + 1;
+                    if (tok.SequenceEqual("enum") && nameIdx < tokens.Length - 1)
+                    {
+                        var nextTok = trimmed[tokens[nameIdx]];
+                        if (nextTok.SequenceEqual("class") || nextTok.SequenceEqual("struct"))
+                            nameIdx++;
+                    }
+                    if (nameIdx < tokens.Length &&
+                        trimmed[tokens[nameIdx]].SequenceEqual(targetSymbol) &&
+                        TryFindSymbolColumnsAfterKeyword(rawLine, tok, targetSymbol, out int sc, out int ec))
+                    {
+                        return new TypeDeclarationMatch(sc, ec);
+                    }
+                }
+                if (tok.SequenceEqual("using") && t + 1 < tokens.Length &&
+                    trimmed[tokens[t + 1]].SequenceEqual(targetSymbol) &&
+                    trimmed.Contains('='))
+                {
+                    if (TryFindSymbolColumnsAfterKeyword(rawLine, "using", targetSymbol, out int sc, out int ec))
+                        return new TypeDeclarationMatch(sc, ec);
                 }
             }
-            if (tokens[t] == "using" && t + 1 < tokens.Count && string.Equals(tokens[t + 1], targetSymbol, StringComparison.Ordinal) &&
-                trimmed.Contains('=', StringComparison.Ordinal))
+
+            if (typesOnly)
+                return default;
+
+            if (trimmed.StartsWith("#define ", StringComparison.Ordinal) && tokens.Length >= 2 &&
+                trimmed[tokens[1]].SequenceEqual(targetSymbol) &&
+                TryFindSymbolColumns(rawLine, targetSymbol, out int defSc, out int defEc))
             {
-                if (TryFindSymbolColumnsAfterKeyword(rawLine, "using", targetSymbol, out startCol, out endCol))
+                return new MemberDeclarationMatch(defSc, defEc);
+            }
+
+            int openParen = FindMethodNameParen(trimmed, targetSymbol);
+            if (openParen > 0 && !CppControlKeywordsLookup.Contains(trimmed[tokens[0]]))
+            {
+                var before = trimmed[..openParen].TrimEnd();
+                if (!before.EndsWith('.') && !before.EndsWith("->", StringComparison.Ordinal) &&
+                    TryFindSymbolColumns(rawLine, targetSymbol, out int fnSc, out int fnEc))
                 {
-                    category = SymbolDeclCategory.Type;
-                    signature = CleanSignatureLine(rawLine);
-                    return true;
+                    return new MemberDeclarationMatch(fnSc, fnEc);
                 }
             }
+
+            return default;
         }
-
-        if (typesOnly)
-            return false;
-
-        if (trimmed.StartsWith("#define ", StringComparison.Ordinal) && tokens.Count >= 2 &&
-            string.Equals(tokens[1], targetSymbol, StringComparison.Ordinal) &&
-            TryFindSymbolColumns(rawLine, targetSymbol, out startCol, out endCol))
+        finally
         {
-            category = SymbolDeclCategory.Member;
-            signature = CleanSignatureLine(rawLine);
-            return true;
+            if (rentedTokens is not null)
+                ArrayPool<Range>.Shared.Return(rentedTokens);
         }
-
-        int openParen = FindMethodNameParen(trimmed, targetSymbol);
-        if (openParen > 0 && !CppControlKeywords.Contains(tokens[0]))
-        {
-            var before = trimmed[..openParen].TrimEnd();
-            if (!before.EndsWith('.') && !before.EndsWith("->", StringComparison.Ordinal) &&
-                TryFindSymbolColumns(rawLine, targetSymbol, out startCol, out endCol))
-            {
-                category = SymbolDeclCategory.Member;
-                signature = CleanSignatureLine(rawLine);
-                return true;
-            }
-        }
-
-        return false;
     }
 
-    private static void ExtractPythonDeclarations(
+    private static void ExtractPythonDeclarationsFromText(
         Uri fileUri,
-        string fileName,
-        string[] lines,
+        ReadOnlySpan<char> fullText,
         string targetSymbol,
+        ReadOnlySpan<char> targetSpan,
         bool typesOnly,
         bool isCurrentFile,
-        List<DiscoveredDeclaration> results)
+        ref List<DiscoveredDeclaration>? results)
     {
-        for (int i = 0; i < lines.Length; i++)
-        {
-            var rawLine = lines[i];
-            var trimmed = rawLine.TrimStart();
-            if (trimmed.StartsWith('#') || !trimmed.Contains(targetSymbol, StringComparison.Ordinal))
-                continue;
+        string? fileName = null;
+        int lineStart = 0;
+        int lineNum = 0;
 
-            int lineNum = i + 1;
+        while (lineStart <= fullText.Length)
+        {
+            lineNum++;
+            var remaining = fullText[lineStart..];
+            int nlIdx = remaining.IndexOfAny(NewLineChars);
+            ReadOnlySpan<char> rawLine;
+            int nextLineStart;
+
+            if (nlIdx < 0)
+            {
+                rawLine = remaining;
+                nextLineStart = fullText.Length + 1;
+            }
+            else
+            {
+                rawLine = remaining[..nlIdx];
+                nextLineStart = lineStart + nlIdx + 1;
+                if (remaining[nlIdx] == '\r' && nextLineStart < fullText.Length && fullText[nextLineStart] == '\n')
+                    nextLineStart++;
+            }
+
+            var trimmed = rawLine.TrimStart();
+            if (trimmed.IsEmpty || trimmed[0] == '#' || !trimmed.Contains(targetSpan, StringComparison.Ordinal))
+            {
+                lineStart = nextLineStart;
+                continue;
+            }
+
             if (trimmed.StartsWith("class ", StringComparison.Ordinal))
             {
                 var rest = trimmed["class ".Length..].TrimStart();
-                if (TryExtractLeadingIdentifier(rest, out var clsName) && string.Equals(clsName, targetSymbol, StringComparison.Ordinal) &&
-                    TryFindSymbolColumnsAfterKeyword(rawLine, "class", targetSymbol, out var sc, out var ec))
+                if (TryExtractLeadingIdentifierSpan(rest, out var clsName) &&
+                    clsName.SequenceEqual(targetSpan) &&
+                    TryFindSymbolColumnsAfterKeyword(rawLine, "class", targetSpan, out int sc, out int ec))
                 {
-                    var doc = ExtractPythonDocComment(lines, i);
+                    fileName ??= GetDisplayFileName(fileUri);
+                    var doc = ExtractPythonDocCommentFromText(fullText, lineStart);
+                    results ??= [with(capacity: 4)];
                     results.Add(new DiscoveredDeclaration(fileUri, fileName, targetSymbol, CleanSignatureLine(rawLine), doc, SymbolDeclCategory.Type, lineNum, sc, ec, rawLine.Length + 1, isCurrentFile));
                 }
+                lineStart = nextLineStart;
                 continue;
             }
 
             if (typesOnly)
-                continue;
-
-            string? defRest = null;
-            if (trimmed.StartsWith("async def ", StringComparison.Ordinal))
-                defRest = trimmed["async def ".Length..].TrimStart();
-            else if (trimmed.StartsWith("def ", StringComparison.Ordinal))
-                defRest = trimmed["def ".Length..].TrimStart();
-
-            if (defRest is not null)
             {
-                if (TryExtractLeadingIdentifier(defRest, out var fnName) && string.Equals(fnName, targetSymbol, StringComparison.Ordinal) &&
-                    TryFindSymbolColumnsAfterKeyword(rawLine, "def", targetSymbol, out var sc, out var ec))
+                lineStart = nextLineStart;
+                continue;
+            }
+
+            ReadOnlySpan<char> defRest = default;
+            bool isDef = false;
+            if (trimmed.StartsWith("async def ", StringComparison.Ordinal))
+            {
+                defRest = trimmed["async def ".Length..].TrimStart();
+                isDef = true;
+            }
+            else if (trimmed.StartsWith("def ", StringComparison.Ordinal))
+            {
+                defRest = trimmed["def ".Length..].TrimStart();
+                isDef = true;
+            }
+
+            if (isDef)
+            {
+                if (TryExtractLeadingIdentifierSpan(defRest, out var fnName) &&
+                    fnName.SequenceEqual(targetSpan) &&
+                    TryFindSymbolColumnsAfterKeyword(rawLine, "def", targetSpan, out int sc, out int ec))
                 {
-                    var doc = ExtractPythonDocComment(lines, i);
+                    fileName ??= GetDisplayFileName(fileUri);
+                    var doc = ExtractPythonDocCommentFromText(fullText, lineStart);
+                    results ??= [with(capacity: 4)];
                     results.Add(new DiscoveredDeclaration(fileUri, fileName, targetSymbol, CleanSignatureLine(rawLine), doc, SymbolDeclCategory.Member, lineNum, sc, ec, rawLine.Length + 1, isCurrentFile));
                 }
+                lineStart = nextLineStart;
                 continue;
             }
 
             // Module / class attribute binding: `SYMBOL = ...` or `symbol: Type = ...`
-            if (TryExtractLeadingIdentifier(trimmed, out var assignName) && string.Equals(assignName, targetSymbol, StringComparison.Ordinal))
+            if (TryExtractLeadingIdentifierSpan(trimmed, out var assignName) && assignName.SequenceEqual(targetSpan))
             {
                 int after = assignName.Length;
                 while (after < trimmed.Length && char.IsWhiteSpace(trimmed[after]))
                     after++;
                 bool isBinding = (after < trimmed.Length && trimmed[after] == ':') ||
                                  (after < trimmed.Length && trimmed[after] == '=' && (after + 1 >= trimmed.Length || trimmed[after + 1] != '='));
-                if (isBinding && TryFindSymbolColumns(rawLine, targetSymbol, out var sc, out var ec))
+                if (isBinding && TryFindSymbolColumns(rawLine, targetSpan, out int sc, out int ec))
                 {
-                    var doc = ExtractPythonHeaderCommentsAbove(lines, i);
+                    fileName ??= GetDisplayFileName(fileUri);
+                    var doc = ExtractPythonHeaderCommentsAboveFromText(fullText, lineStart);
+                    results ??= [with(capacity: 4)];
                     results.Add(new DiscoveredDeclaration(fileUri, fileName, targetSymbol, CleanSignatureLine(rawLine), doc, SymbolDeclCategory.VariableOrParam, lineNum, sc, ec, rawLine.Length + 1, isCurrentFile));
                 }
             }
+
+            lineStart = nextLineStart;
         }
     }
 
@@ -2588,35 +3088,99 @@ internal static class WorkspaceSymbolNavigationAnalyzer
     // Documentation Comment Extraction (XML Docs, JSDoc, Python Docstrings)
     // =========================================================================
 
-    private static string? ExtractCSharpDocComment(string[] lines, int declLineIndex)
+    private static bool TryGetPreviousLine(
+        ReadOnlySpan<char> text,
+        int currentLineStart,
+        out int prevLineStart,
+        out ReadOnlySpan<char> prevLine)
     {
-        int idx = declLineIndex - 1;
-        // Skip C# attributes ([Fact], [Obsolete(...)], etc.) between XML doc comment and declaration.
-        while (idx >= 0)
+        if (currentLineStart <= 0)
         {
-            var t = lines[idx].Trim();
-            if (t.Length == 0)
+            prevLineStart = 0;
+            prevLine = default;
+            return false;
+        }
+
+        int prevEnd = currentLineStart - 1;
+        if (text[prevEnd] == '\n' && prevEnd > 0 && text[prevEnd - 1] == '\r')
+            prevEnd--;
+
+        int prevNewLine = prevEnd > 0 ? text[..prevEnd].LastIndexOfAny(NewLineChars) : -1;
+        prevLineStart = prevNewLine + 1;
+        prevLine = text.Slice(prevLineStart, prevEnd - prevLineStart);
+        return true;
+    }
+
+    private static bool TryGetNextLine(
+        ReadOnlySpan<char> text,
+        int currentLineStart,
+        out int nextLineStart,
+        out ReadOnlySpan<char> nextLine)
+    {
+        if (currentLineStart >= text.Length)
+        {
+            nextLineStart = text.Length;
+            nextLine = default;
+            return false;
+        }
+
+        var rest = text[currentLineStart..];
+        int nl = rest.IndexOfAny(NewLineChars);
+        if (nl < 0)
+        {
+            nextLineStart = text.Length;
+            nextLine = default;
+            return false;
+        }
+
+        int afterNl = currentLineStart + nl + 1;
+        if (text[currentLineStart + nl] == '\r' && afterNl < text.Length && text[afterNl] == '\n')
+            afterNl++;
+
+        nextLineStart = afterNl;
+        var nextRest = text[nextLineStart..];
+        int nextNl = nextRest.IndexOfAny(NewLineChars);
+        nextLine = nextNl < 0 ? nextRest : nextRest[..nextNl];
+        return true;
+    }
+
+    private static string? ExtractCSharpDocCommentFromText(ReadOnlySpan<char> fullText, int declLineStart)
+    {
+        int lineStart = declLineStart;
+        ReadOnlySpan<char> line = default;
+        bool hasLine = false;
+
+        // Skip C# attributes ([Fact], [Obsolete(...)], etc.) between XML doc comment and declaration.
+        while (TryGetPreviousLine(fullText, lineStart, out int prevStart, out var prevLine))
+        {
+            var t = prevLine.Trim();
+            if (t.IsEmpty)
                 return null;
-            if (t.StartsWith('[') && t.EndsWith(']'))
+            if (t[0] == '[' && t[^1] == ']')
             {
-                idx--;
+                lineStart = prevStart;
                 continue;
             }
+            lineStart = prevStart;
+            line = prevLine;
+            hasLine = true;
             break;
         }
 
-        if (idx < 0)
+        if (!hasLine)
             return null;
 
-        var rawDocLines = new List<string>();
-        while (idx >= 0)
+        List<string>? rawDocLines = null;
+        while (true)
         {
-            var t = lines[idx].TrimStart();
+            var t = line.TrimStart();
             if (t.StartsWith("///", StringComparison.Ordinal))
             {
                 var body = t.Length > 3 && t[3] == ' ' ? t[4..] : t[3..];
-                rawDocLines.Add(body);
-                idx--;
+                rawDocLines ??= [with(capacity: 4)];
+                rawDocLines.Add(body.ToString());
+                if (!TryGetPreviousLine(fullText, lineStart, out lineStart, out line))
+                    break;
             }
             else
             {
@@ -2624,8 +3188,8 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             }
         }
 
-        if (rawDocLines.Count == 0)
-            return ExtractCStyleDocComment(lines, declLineIndex);
+        if (rawDocLines is null || rawDocLines.Count == 0)
+            return ExtractCStyleDocCommentFromText(fullText, declLineStart);
 
         rawDocLines.Reverse();
         return FormatXmlDocToMarkdown(string.Join("\n", rawDocLines));
@@ -2637,7 +3201,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             return null;
 
         var normalized = ReplaceInlineXmlDocTags(rawXmlDoc);
-        var sections = new List<string>();
+        List<string> sections = [with(capacity: 4)];
 
         var summary = ExtractXmlTagInner(normalized, "summary");
         if (!string.IsNullOrWhiteSpace(summary))
@@ -2677,7 +3241,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 int close = text.IndexOf('>', i + 1);
                 if (close > i)
                 {
-                    var tag = text[(i + 1)..close].Trim();
+                    var tag = text.AsSpan(i + 1, close - (i + 1)).Trim();
                     if (tag.Equals("c", StringComparison.OrdinalIgnoreCase) || tag.Equals("/c", StringComparison.OrdinalIgnoreCase))
                     {
                         sb.Append('`');
@@ -2690,10 +3254,12 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                         tag.StartsWith("paramref ", StringComparison.OrdinalIgnoreCase) ||
                         tag.StartsWith("typeparamref ", StringComparison.OrdinalIgnoreCase))
                     {
-                        var attrVal = ExtractXmlAttribute(tag, "cref")
-                            ?? ExtractXmlAttribute(tag, "name")
-                            ?? ExtractXmlAttribute(tag, "langword");
-                        if (!string.IsNullOrWhiteSpace(attrVal))
+                        var attrVal = ExtractXmlAttribute(tag, "cref");
+                        if (attrVal.IsWhiteSpace())
+                            attrVal = ExtractXmlAttribute(tag, "name");
+                        if (attrVal.IsWhiteSpace())
+                            attrVal = ExtractXmlAttribute(tag, "langword");
+                        if (!attrVal.IsWhiteSpace())
                         {
                             // Strip doc-id prefixes like "T:" or "M:"
                             if (attrVal.Length > 2 && attrVal[1] == ':')
@@ -2738,7 +3304,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
     private static List<string> ExtractNamedXmlTags(string text, string tagName)
     {
-        var list = new List<string>();
+        List<string> list = [with(capacity: 4)];
         var openToken = "<" + tagName + " ";
         var closeToken = "</" + tagName + ">";
         int cursor = 0;
@@ -2751,10 +3317,10 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             int close = text.IndexOf(closeToken, openEnd + 1, StringComparison.OrdinalIgnoreCase);
             if (close < 0) break;
 
-            var openTag = text[(start + 1)..openEnd];
+            var openTag = text.AsSpan(start + 1, openEnd - (start + 1));
             var name = ExtractXmlAttribute(openTag, "name");
             var body = CollapseXmlWhitespace(StripAllXmlTags(text[(openEnd + 1)..close]));
-            if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(body))
+            if (!name.IsWhiteSpace() && !string.IsNullOrWhiteSpace(body))
                 list.Add($"- `{name}`: {body}");
 
             cursor = close + closeToken.Length;
@@ -2762,21 +3328,33 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return list;
     }
 
-    private static string? ExtractXmlAttribute(string tagContent, string attrName)
+    private static ReadOnlySpan<char> ExtractXmlAttribute(ReadOnlySpan<char> tagContent, ReadOnlySpan<char> attrName)
     {
-        var needle = attrName + "=";
-        int idx = tagContent.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
-        if (idx < 0) return null;
-        int valStart = idx + needle.Length;
-        if (valStart >= tagContent.Length) return null;
-        char quote = tagContent[valStart];
-        if (quote is not ('"' or '\'')) return null;
-        int valEnd = tagContent.IndexOf(quote, valStart + 1);
-        return valEnd > valStart ? tagContent[(valStart + 1)..valEnd] : null;
+        int idx = 0;
+        while (idx < tagContent.Length)
+        {
+            int found = tagContent[idx..].IndexOf(attrName, StringComparison.OrdinalIgnoreCase);
+            if (found < 0) return ReadOnlySpan<char>.Empty;
+            int afterName = idx + found + attrName.Length;
+            if (afterName < tagContent.Length && tagContent[afterName] == '=')
+            {
+                int valStart = afterName + 1;
+                if (valStart >= tagContent.Length) return ReadOnlySpan<char>.Empty;
+                char quote = tagContent[valStart];
+                if (quote is not ('"' or '\'')) return ReadOnlySpan<char>.Empty;
+                int relEnd = tagContent[(valStart + 1)..].IndexOf(quote);
+                return relEnd >= 0 ? tagContent.Slice(valStart + 1, relEnd) : ReadOnlySpan<char>.Empty;
+            }
+            idx = afterName;
+        }
+        return ReadOnlySpan<char>.Empty;
     }
 
     private static string StripAllXmlTags(string text)
     {
+        if (!text.Contains('<'))
+            return text;
+
         var sb = new StringBuilder(text.Length);
         bool inTag = false;
         for (int i = 0; i < text.Length; i++)
@@ -2800,48 +3378,87 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
     private static string CollapseXmlWhitespace(string text)
     {
-        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        var cleaned = new List<string>(lines.Length);
-        for (int i = 0; i < lines.Length; i++)
+        var span = text.AsSpan();
+        var sb = new StringBuilder(text.Length);
+        int pos = 0;
+        while (pos <= span.Length)
         {
-            var t = lines[i].Trim();
-            if (t.Length > 0)
-                cleaned.Add(t);
+            var rem = span[pos..];
+            int nl = rem.IndexOfAny(NewLineChars);
+            ReadOnlySpan<char> line;
+            int nextPos;
+            if (nl < 0)
+            {
+                line = rem;
+                nextPos = span.Length + 1;
+            }
+            else
+            {
+                line = rem[..nl];
+                nextPos = pos + nl + 1;
+                if (rem[nl] == '\r' && nextPos < span.Length && span[nextPos] == '\n')
+                    nextPos++;
+            }
+
+            var t = line.Trim();
+            if (!t.IsEmpty)
+            {
+                if (sb.Length > 0)
+                    sb.Append(' ');
+                sb.Append(t);
+            }
+            pos = nextPos;
         }
-        return string.Join(" ", cleaned);
+        return sb.ToString();
     }
 
-    private static string UnescapeXmlEntities(string text) =>
-        text.Replace("&lt;", "<", StringComparison.Ordinal)
+    private static string UnescapeXmlEntities(string text)
+    {
+        if (!text.Contains('&'))
+            return text;
+        return text.Replace("&lt;", "<", StringComparison.Ordinal)
             .Replace("&gt;", ">", StringComparison.Ordinal)
             .Replace("&amp;", "&", StringComparison.Ordinal)
             .Replace("&quot;", "\"", StringComparison.Ordinal)
             .Replace("&apos;", "'", StringComparison.Ordinal);
+    }
 
-    private static string? ExtractCStyleDocComment(string[] lines, int declLineIndex)
+    private static string? ExtractCStyleDocCommentFromText(ReadOnlySpan<char> fullText, int declLineStart)
     {
-        int idx = declLineIndex - 1;
-        if (idx < 0)
+        if (!TryGetPreviousLine(fullText, declLineStart, out int lineStart, out var prevLine))
             return null;
 
-        var prevTrim = lines[idx].Trim();
-        if (prevTrim.Length == 0)
+        var prevTrim = prevLine.Trim();
+        if (prevTrim.IsEmpty)
             return null;
 
         // 1. JSDoc / Doxygen block comment ending with */
         if (prevTrim.EndsWith("*/", StringComparison.Ordinal))
         {
-            int endIdx = idx;
-            int startIdx = idx;
-            while (startIdx >= 0 && !lines[startIdx].Contains("/*", StringComparison.Ordinal))
-                startIdx--;
+            List<(int Start, int Length)> reversedSpans = [with(capacity: 8)];
+            int curStart = lineStart;
+            var curLine = prevLine;
+            bool foundStart = false;
 
-            if (startIdx >= 0)
+            while (true)
             {
-                var docLines = new List<string>(endIdx - startIdx + 1);
-                for (int i = startIdx; i <= endIdx; i++)
+                reversedSpans.Add((curStart, curLine.Length));
+                if (curLine.Contains("/*", StringComparison.Ordinal))
                 {
-                    var line = lines[i].Trim();
+                    foundStart = true;
+                    break;
+                }
+                if (!TryGetPreviousLine(fullText, curStart, out curStart, out curLine))
+                    break;
+            }
+
+            if (foundStart)
+            {
+                List<string> docLines = [with(capacity: reversedSpans.Count)];
+                for (int i = reversedSpans.Count - 1; i >= 0; i--)
+                {
+                    var (s, len) = reversedSpans[i];
+                    var line = fullText.Slice(s, len).Trim();
                     if (line.StartsWith("/**", StringComparison.Ordinal))
                         line = line[3..];
                     else if (line.StartsWith("/*", StringComparison.Ordinal))
@@ -2849,23 +3466,24 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                     if (line.EndsWith("*/", StringComparison.Ordinal))
                         line = line[..^2];
                     line = line.Trim();
-                    if (line.StartsWith('*'))
+                    if (!line.IsEmpty && line[0] == '*')
                         line = line[1..].Trim();
 
                     if (line.StartsWith("@param ", StringComparison.Ordinal))
                     {
                         var rest = line["@param ".Length..].Trim();
                         int sp = rest.IndexOf(' ');
-                        line = sp > 0 ? $"- `{rest[..sp]}`: {rest[(sp + 1)..].Trim()}" : $"- `{rest}`";
+                        docLines.Add(sp > 0 ? $"- `{rest[..sp]}`: {rest[(sp + 1)..].Trim()}" : $"- `{rest}`");
                     }
                     else if (line.StartsWith("@returns ", StringComparison.Ordinal) || line.StartsWith("@return ", StringComparison.Ordinal))
                     {
                         int sp = line.IndexOf(' ');
-                        line = "**Returns:** " + line[(sp + 1)..].Trim();
+                        docLines.Add($"**Returns:** {line[(sp + 1)..].Trim()}");
                     }
-
-                    if (line.Length > 0)
-                        docLines.Add(line);
+                    else if (!line.IsEmpty)
+                    {
+                        docLines.Add(line.ToString());
+                    }
                 }
 
                 if (docLines.Count > 0)
@@ -2874,16 +3492,22 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         }
 
         // 2. Contiguous // comments
-        var slashLines = new List<string>();
-        while (idx >= 0)
+        List<string>? slashLines = null;
+        int slashStart = lineStart;
+        var slashLine = prevLine;
+        while (true)
         {
-            var t = lines[idx].TrimStart();
+            var t = slashLine.TrimStart();
             if (t.StartsWith("//", StringComparison.Ordinal) && !t.StartsWith("///", StringComparison.Ordinal))
             {
                 var body = t[2..].Trim();
-                if (body.Length > 0)
-                    slashLines.Add(body);
-                idx--;
+                if (!body.IsEmpty)
+                {
+                    slashLines ??= [with(capacity: 4)];
+                    slashLines.Add(body.ToString());
+                }
+                if (!TryGetPreviousLine(fullText, slashStart, out slashStart, out slashLine))
+                    break;
             }
             else
             {
@@ -2891,7 +3515,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             }
         }
 
-        if (slashLines.Count > 0)
+        if (slashLines is { Count: > 0 })
         {
             slashLines.Reverse();
             return string.Join("\n", slashLines);
@@ -2900,22 +3524,26 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return null;
     }
 
-    private static string? ExtractPythonDocComment(string[] lines, int declLineIndex)
+    private static string? ExtractPythonDocCommentFromText(ReadOnlySpan<char> fullText, int declLineStart)
     {
         // 1. Check triple-quoted docstring on the lines immediately following the def/class header.
-        for (int i = declLineIndex + 1; i < Math.Min(lines.Length, declLineIndex + 4); i++)
+        int cursorStart = declLineStart;
+        docstringSearch: for (int step = 0; step < 3; step++)
         {
-            var t = lines[i].Trim();
-            if (t.Length == 0)
+            if (!TryGetNextLine(fullText, cursorStart, out cursorStart, out var nextLine))
+                break;
+
+            var t = nextLine.Trim();
+            if (t.IsEmpty)
                 continue;
 
-            string? quote = t.StartsWith("\"\"\"", StringComparison.Ordinal) ? "\"\"\""
+            ReadOnlySpan<char> quote = t.StartsWith("\"\"\"", StringComparison.Ordinal) ? "\"\"\""
                 : t.StartsWith("'''", StringComparison.Ordinal) ? "'''"
                 : t.StartsWith("r\"\"\"", StringComparison.OrdinalIgnoreCase) ? "\"\"\""
                 : t.StartsWith("r'''", StringComparison.OrdinalIgnoreCase) ? "'''"
-                : null;
+                : default;
 
-            if (quote is null)
+            if (quote.IsEmpty)
                 break;
 
             int qStart = t.IndexOf(quote, StringComparison.Ordinal);
@@ -2924,25 +3552,28 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             if (sameLineClose >= 0)
             {
                 var single = afterOpen[..sameLineClose].Trim();
-                return single.Length > 0 ? single : null;
+                return single.IsEmpty ? null : single.ToString();
             }
 
-            var docLines = new List<string>();
-            if (!string.IsNullOrWhiteSpace(afterOpen))
-                docLines.Add(afterOpen.Trim());
+            List<string> docLines = [with(capacity: 8)];
+            if (!afterOpen.IsWhiteSpace())
+                docLines.Add(afterOpen.Trim().ToString());
 
-            for (int j = i + 1; j < Math.Min(lines.Length, i + 40); j++)
+            int docStart = cursorStart;
+            for (int j = 0; j < 39; j++)
             {
-                var dl = lines[j];
+                if (!TryGetNextLine(fullText, docStart, out docStart, out var dl))
+                    break docstringSearch;
+
                 int closeIdx = dl.IndexOf(quote, StringComparison.Ordinal);
                 if (closeIdx >= 0)
                 {
                     var tail = dl[..closeIdx].Trim();
-                    if (tail.Length > 0)
-                        docLines.Add(tail);
+                    if (!tail.IsEmpty)
+                        docLines.Add(tail.ToString());
                     break;
                 }
-                docLines.Add(dl.Trim());
+                docLines.Add(dl.Trim().ToString());
             }
 
             var joined = string.Join("\n", docLines).Trim();
@@ -2950,25 +3581,45 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         }
 
         // 2. Fallback to contiguous # comments directly above.
-        return ExtractPythonHeaderCommentsAbove(lines, declLineIndex);
+        return ExtractPythonHeaderCommentsAboveFromText(fullText, declLineStart);
     }
 
-    private static string? ExtractPythonHeaderCommentsAbove(string[] lines, int declLineIndex)
+    private static string? ExtractPythonHeaderCommentsAboveFromText(ReadOnlySpan<char> fullText, int declLineStart)
     {
-        int idx = declLineIndex - 1;
-        while (idx >= 0 && lines[idx].TrimStart().StartsWith('@'))
-            idx--;
+        int lineStart = declLineStart;
+        ReadOnlySpan<char> line = default;
+        bool hasLine = false;
 
-        var comments = new List<string>();
-        while (idx >= 0)
+        while (TryGetPreviousLine(fullText, lineStart, out int prevStart, out var prevLine))
         {
-            var t = lines[idx].TrimStart();
-            if (t.StartsWith('#'))
+            if (prevLine.TrimStart().StartsWith('@'))
+            {
+                lineStart = prevStart;
+                continue;
+            }
+            lineStart = prevStart;
+            line = prevLine;
+            hasLine = true;
+            break;
+        }
+
+        if (!hasLine)
+            return null;
+
+        List<string>? comments = null;
+        while (true)
+        {
+            var t = line.TrimStart();
+            if (!t.IsEmpty && t[0] == '#')
             {
                 var body = t[1..].Trim();
-                if (body.Length > 0)
-                    comments.Add(body);
-                idx--;
+                if (!body.IsEmpty)
+                {
+                    comments ??= [with(capacity: 4)];
+                    comments.Add(body.ToString());
+                }
+                if (!TryGetPreviousLine(fullText, lineStart, out lineStart, out line))
+                    break;
             }
             else
             {
@@ -2976,7 +3627,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             }
         }
 
-        if (comments.Count == 0)
+        if (comments is null || comments.Count == 0)
             return null;
 
         comments.Reverse();
@@ -2989,14 +3640,26 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
     private static List<string> InferDeclaredTypeNames(string symbolName, int cursorLine, string[] lines, string lang)
     {
-        var results = new List<string>();
-        void AddTypeName(string? candidate)
+        List<string> results = [with(capacity: 4)];
+        void AddUniqueType(ReadOnlySpan<char> candidate)
         {
-            if (string.IsNullOrWhiteSpace(candidate))
+            if (!IsValidTypeIdentifier(candidate, lang))
+                return;
+            for (int i = 0; i < results.Count; i++)
+            {
+                if (results[i].AsSpan().SequenceEqual(candidate))
+                    return;
+            }
+            results.Add(candidate.ToString());
+        }
+
+        void AddTypeName(ReadOnlySpan<char> candidate)
+        {
+            if (candidate.IsWhiteSpace())
                 return;
 
-            var cleaned = candidate.Trim().TrimEnd('?', '*', '&', '[', ']');
-            if (cleaned.Length == 0)
+            var cleaned = candidate.Trim().TrimEnd(['?', '*', '&', '[', ']']);
+            if (cleaned.IsEmpty)
                 return;
 
             // Handle generic types like IReadOnlyList<OrderItem> or Task<MyResult>
@@ -3004,100 +3667,107 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             if (lt > 0)
             {
                 var outer = cleaned[..lt].Trim();
-                var lastDot = outer.LastIndexOf('.');
+                int lastDot = outer.LastIndexOf('.');
                 if (lastDot >= 0 && lastDot + 1 < outer.Length)
                     outer = outer[(lastDot + 1)..];
-                if (IsValidTypeIdentifier(outer, lang) && !results.Contains(outer, StringComparer.Ordinal))
-                    results.Add(outer);
+                AddUniqueType(outer);
 
                 int gt = cleaned.LastIndexOf('>');
                 if (gt > lt + 1)
                 {
-                    var args = cleaned[(lt + 1)..gt].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                    for (int a = 0; a < args.Length; a++)
-                        AddTypeName(args[a]);
+                    var argSlice = cleaned[(lt + 1)..gt];
+                    int start = 0;
+                    for (int i = 0; i <= argSlice.Length; i++)
+                    {
+                        if (i == argSlice.Length || argSlice[i] == ',')
+                        {
+                            var part = argSlice[start..i].Trim();
+                            if (!part.IsEmpty)
+                                AddTypeName(part);
+                            start = i + 1;
+                        }
+                    }
                 }
                 return;
             }
 
-            var dot = cleaned.LastIndexOf('.');
+            int dot = cleaned.LastIndexOf('.');
             if (dot >= 0 && dot + 1 < cleaned.Length)
                 cleaned = cleaned[(dot + 1)..];
-            var colons = cleaned.LastIndexOf("::", StringComparison.Ordinal);
+            int colons = cleaned.LastIndexOf("::", StringComparison.Ordinal);
             if (colons >= 0 && colons + 2 < cleaned.Length)
                 cleaned = cleaned[(colons + 2)..];
 
-            if (IsValidTypeIdentifier(cleaned, lang) && !results.Contains(cleaned, StringComparer.Ordinal))
-                results.Add(cleaned);
+            AddUniqueType(cleaned);
         }
 
-        // Scan cursor line first, then nearby lines upward, then the full document for declarations of `symbolName`.
-        int startIdx = Math.Clamp(cursorLine - 1, 0, Math.Max(0, lines.Length - 1));
-        var scanOrder = new List<int>(lines.Length);
-        if (lines.Length > 0)
+        void ScanLine(string line, ReadOnlySpan<char> symbolSpan)
         {
-            scanOrder.Add(startIdx);
-            for (int i = startIdx - 1; i >= 0; i--)
-                scanOrder.Add(i);
-            for (int i = startIdx + 1; i < lines.Length; i++)
-                scanOrder.Add(i);
-        }
+            var lineSpan = line.AsSpan();
+            if (!lineSpan.Contains(symbolSpan, StringComparison.Ordinal))
+                return;
 
-        for (int k = 0; k < scanOrder.Count; k++)
-        {
-            var line = lines[scanOrder[k]];
-            if (!line.Contains(symbolName, StringComparison.Ordinal))
-                continue;
-
-            int symIdx = FindWholeWordIndex(line, symbolName, 0);
+            int symIdx = FindWholeWordIndex(lineSpan, symbolSpan, 0);
             while (symIdx >= 0)
             {
                 if (lang is "typescript" or "javascript" or "python")
                 {
                     // `loader: IGalleryAssemblyLoader`
-                    int after = symIdx + symbolName.Length;
-                    while (after < line.Length && (char.IsWhiteSpace(line[after]) || line[after] == '?'))
+                    int after = symIdx + symbolSpan.Length;
+                    while (after < lineSpan.Length && (char.IsWhiteSpace(lineSpan[after]) || lineSpan[after] == '?'))
                         after++;
-                    if (after < line.Length && line[after] == ':')
+                    if (after < lineSpan.Length && lineSpan[after] == ':')
                     {
-                        var typeText = ReadTypeExpressionForward(line, after + 1);
+                        var typeText = ReadTypeExpressionForward(lineSpan, after + 1);
                         AddTypeName(typeText);
                     }
 
                     // `loader = new GalleryAssemblyLoader(...)` or `loader = GalleryAssemblyLoader(...)`
-                    var assignedType = TryExtractConstructorTypeAfterEquals(line, symIdx + symbolName.Length, lang == "python");
+                    var assignedType = TryExtractConstructorTypeAfterEquals(lineSpan, symIdx + symbolSpan.Length, lang == "python");
                     AddTypeName(assignedType);
                 }
                 else
                 {
                     // C# / C++: `<Type> <symbolName>` (parameter, field, property, local, foreach)
-                    var typeBefore = ReadTypeExpressionBackward(line, symIdx);
-                    if (!string.IsNullOrWhiteSpace(typeBefore) &&
-                        !string.Equals(typeBefore, "var", StringComparison.Ordinal) &&
-                        !string.Equals(typeBefore, "auto", StringComparison.Ordinal))
+                    var typeBefore = ReadTypeExpressionBackward(lineSpan, symIdx);
+                    if (!typeBefore.IsWhiteSpace() &&
+                        !typeBefore.SequenceEqual("var") &&
+                        !typeBefore.SequenceEqual("auto"))
                     {
                         AddTypeName(typeBefore);
                     }
 
                     // `var loader = new GalleryAssemblyLoader(...)`
-                    var newType = TryExtractConstructorTypeAfterEquals(line, symIdx + symbolName.Length, allowWithoutNew: false);
+                    var newType = TryExtractConstructorTypeAfterEquals(lineSpan, symIdx + symbolSpan.Length, allowWithoutNew: false);
                     AddTypeName(newType);
                 }
 
-                symIdx = FindWholeWordIndex(line, symbolName, symIdx + symbolName.Length);
+                symIdx = FindWholeWordIndex(lineSpan, symbolSpan, symIdx + symbolSpan.Length);
             }
+        }
+
+        // Scan cursor line first, then nearby lines upward, then the remainder downward (no List<int> allocation).
+        if (lines.Length > 0)
+        {
+            var symbolSpan = symbolName.AsSpan();
+            int startIdx = Math.Clamp(cursorLine - 1, 0, lines.Length - 1);
+            ScanLine(lines[startIdx], symbolSpan);
+            for (int i = startIdx - 1; i >= 0; i--)
+                ScanLine(lines[i], symbolSpan);
+            for (int i = startIdx + 1; i < lines.Length; i++)
+                ScanLine(lines[i], symbolSpan);
         }
 
         return results;
     }
 
-    private static string? ReadTypeExpressionBackward(string line, int symbolStartIndex)
+    private static ReadOnlySpan<char> ReadTypeExpressionBackward(ReadOnlySpan<char> line, int symbolStartIndex)
     {
         int end = symbolStartIndex - 1;
         while (end >= 0 && char.IsWhiteSpace(line[end]))
             end--;
         if (end < 0)
-            return null;
+            return ReadOnlySpan<char>.Empty;
 
         // Walk backward over identifier / generic <...> / nullable ? / array [] / pointer * / ref & / namespace . ::
         int angleDepth = 0;
@@ -3117,7 +3787,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 continue;
             }
 
-            if (char.IsLetterOrDigit(c) || c is '_' or '.' or '?' or '*' or '&' or ':')
+            if (IsIdentifierPart(c) || c is '.' or '?' or '*' or '&' or ':')
             {
                 start--;
                 continue;
@@ -3127,23 +3797,27 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         }
 
         var expr = line[(start + 1)..(end + 1)].Trim();
-        if (expr.Length == 0 || expr.StartsWith(':'))
-            return null;
+        if (expr.IsEmpty || expr[0] == ':')
+            return ReadOnlySpan<char>.Empty;
 
         // Reject keywords that precede an identifier without being a type (e.g. `return foo`, `new Foo`, `class Foo`, `interface IBar`)
-        if (CSharpControlKeywords.Contains(expr) || CSharpModifierKeywords.Contains(expr) || CppControlKeywords.Contains(expr))
-            return null;
+        if (CSharpControlKeywordsLookup.Contains(expr) ||
+            CSharpModifierKeywordsLookup.Contains(expr) ||
+            CppControlKeywordsLookup.Contains(expr))
+        {
+            return ReadOnlySpan<char>.Empty;
+        }
 
         return expr;
     }
 
-    private static string? ReadTypeExpressionForward(string line, int startIndex)
+    private static ReadOnlySpan<char> ReadTypeExpressionForward(ReadOnlySpan<char> line, int startIndex)
     {
         int start = startIndex;
         while (start < line.Length && char.IsWhiteSpace(line[start]))
             start++;
         if (start >= line.Length)
-            return null;
+            return ReadOnlySpan<char>.Empty;
 
         int angleDepth = 0;
         int end = start;
@@ -3153,7 +3827,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             if (c == '<') { angleDepth++; end++; continue; }
             if (c == '>') { angleDepth = Math.Max(0, angleDepth - 1); end++; continue; }
             if (angleDepth > 0) { end++; continue; }
-            if (char.IsLetterOrDigit(c) || c is '_' or '.' or '[' or ']' or '?')
+            if (IsIdentifierPart(c) || c is '.' or '[' or ']' or '?')
             {
                 end++;
                 continue;
@@ -3161,39 +3835,40 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             break;
         }
 
-        return end > start ? line[start..end].Trim() : null;
+        return end > start ? line[start..end].Trim() : ReadOnlySpan<char>.Empty;
     }
 
-    private static string? TryExtractConstructorTypeAfterEquals(string line, int afterSymbolIndex, bool allowWithoutNew)
+    private static ReadOnlySpan<char> TryExtractConstructorTypeAfterEquals(
+        ReadOnlySpan<char> line,
+        int afterSymbolIndex,
+        bool allowWithoutNew)
     {
         int i = afterSymbolIndex;
         while (i < line.Length && char.IsWhiteSpace(line[i]))
             i++;
         if (i >= line.Length || line[i] != '=' || (i + 1 < line.Length && line[i + 1] is '=' or '>'))
-            return null;
+            return ReadOnlySpan<char>.Empty;
 
         i++;
         while (i < line.Length && char.IsWhiteSpace(line[i]))
             i++;
 
         if (line[i..].StartsWith("new ", StringComparison.Ordinal))
-        {
             return ReadTypeExpressionForward(line, i + 4);
-        }
 
         if (allowWithoutNew && i < line.Length && char.IsUpper(line[i]))
         {
             var candidate = ReadTypeExpressionForward(line, i);
-            if (!string.IsNullOrWhiteSpace(candidate))
+            if (!candidate.IsWhiteSpace())
                 return candidate;
         }
 
-        return null;
+        return ReadOnlySpan<char>.Empty;
     }
 
-    private static bool IsValidTypeIdentifier(string candidate, string lang)
+    private static bool IsValidTypeIdentifier(ReadOnlySpan<char> candidate, string lang)
     {
-        if (string.IsNullOrWhiteSpace(candidate) || !IsIdentifierStart(candidate[0]))
+        if (candidate.IsWhiteSpace() || !IsIdentifierStart(candidate[0]))
             return false;
 
         for (int i = 1; i < candidate.Length; i++)
@@ -3202,7 +3877,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 return false;
         }
 
-        return !IsControlKeyword(candidate, lang) && !CSharpModifierKeywords.Contains(candidate);
+        return !IsControlKeyword(candidate, lang) && !CSharpModifierKeywordsLookup.Contains(candidate);
     }
 
     // =========================================================================
@@ -3214,110 +3889,149 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         string baseOrInterfaceName,
         string lang)
     {
-        var matches = new List<(int, int, int, int)>();
+        List<(int, int, int, int)> matches = [with(capacity: 8)];
         bool inBlockComment = false;
+        var baseSpan = baseOrInterfaceName.AsSpan();
+        Span<char> commentScratch = stackalloc char[512];
+        Span<Range> tokenBuffer = stackalloc Range[64];
 
-        for (int i = 0; i < lines.Length; i++)
+        lineLoop: for (int i = 0; i < lines.Length; i++)
         {
-            var rawLine = lines[i];
-            string codeLine = lang == "python"
-                ? StripPythonLineComment(rawLine)
-                : StripBlockAndLineComments(rawLine, ref inBlockComment);
-
-            var trimmed = codeLine.Trim();
-            if (trimmed.Length == 0)
-                continue;
-
-            if (lang == "csharp")
+            var rawLine = lines[i].AsSpan();
+            char[]? rentedScratch = null;
+            Range[]? rentedTokens = null;
+            try
             {
-                var tokens = TokenizeHeaderWords(trimmed);
-                int kwIdx = -1;
-                for (int t = 0; t < tokens.Count - 1; t++)
+                ReadOnlySpan<char> codeSpan = lang == "python"
+                    ? StripPythonLineCommentSpan(rawLine)
+                    : StripBlockAndLineCommentsSpan(rawLine, ref inBlockComment, commentScratch, out rentedScratch);
+
+                var trimmed = codeSpan.Trim();
+                if (trimmed.IsEmpty)
+                    continue;
+
+                if (lang == "csharp")
                 {
-                    if (tokens[t] is "class" or "struct" or "record")
+                    var tokens = TokenizeHeaderWordRanges(trimmed, tokenBuffer, out rentedTokens);
+                    int kwIdx = -1;
+                    for (int t = 0; t < tokens.Length - 1; t++)
                     {
-                        if (t > 0 && tokens[t - 1] == ":")
-                            continue;
-                        kwIdx = t;
-                        break;
+                        var word = trimmed[tokens[t]];
+                        if (word.SequenceEqual("class") || word.SequenceEqual("struct") || word.SequenceEqual("record"))
+                        {
+                            if (t > 0 && trimmed[tokens[t - 1]].SequenceEqual(":"))
+                                continue;
+                            kwIdx = t;
+                            break;
+                        }
+                    }
+                    if (kwIdx < 0)
+                        continue lineLoop;
+
+                    var kw = trimmed[tokens[kwIdx]];
+                    int nameIdx = kwIdx + 1;
+                    if (kw.SequenceEqual("record") && nameIdx < tokens.Length - 1)
+                    {
+                        var nextWord = trimmed[tokens[nameIdx]];
+                        if (nextWord.SequenceEqual("class") || nextWord.SequenceEqual("struct"))
+                            nameIdx++;
+                    }
+                    if (nameIdx >= tokens.Length)
+                        continue lineLoop;
+
+                    var typeName = StripGenericSuffixSpan(trimmed[tokens[nameIdx]]);
+                    if (typeName.SequenceEqual(baseSpan))
+                        continue lineLoop;
+
+                    // Gather the type header across up to 4 lines until `{` or `;` to handle multi-line base lists.
+                    var header = GatherHeaderText(lines, i, 4, stopAtBraceOrSemi: true);
+                    if (CSharpBaseListContains(header.AsSpan(), baseSpan) &&
+                        TryFindSymbolColumnsAfterKeyword(rawLine, kw, typeName, out int sc, out int ec))
+                    {
+                        matches.Add((i + 1, sc, ec, rawLine.Length + 1));
                     }
                 }
-                if (kwIdx < 0)
-                    continue;
-
-                int nameIdx = kwIdx + 1;
-                if (tokens[kwIdx] == "record" && nameIdx < tokens.Count - 1 && tokens[nameIdx] is "class" or "struct")
-                    nameIdx++;
-                if (nameIdx >= tokens.Count)
-                    continue;
-
-                var typeName = StripGenericSuffix(tokens[nameIdx]);
-                if (string.Equals(typeName, baseOrInterfaceName, StringComparison.Ordinal))
-                    continue;
-
-                // Gather the type header across up to 4 lines until `{` or `;` to handle multi-line base lists.
-                var header = GatherHeaderText(lines, i, 4, stopAtBraceOrSemi: true);
-                if (CSharpBaseListContains(header, baseOrInterfaceName) &&
-                    TryFindSymbolColumnsAfterKeyword(rawLine, tokens[kwIdx], typeName, out var sc, out var ec))
+                else if (lang is "typescript" or "javascript")
                 {
-                    matches.Add((i + 1, sc, ec, rawLine.Length + 1));
+                    var tokens = TokenizeHeaderWordRanges(trimmed, tokenBuffer, out rentedTokens);
+                    int clsIdx = -1;
+                    for (int t = 0; t < tokens.Length - 1; t++)
+                    {
+                        if (trimmed[tokens[t]].SequenceEqual("class"))
+                        {
+                            clsIdx = t;
+                            break;
+                        }
+                    }
+                    if (clsIdx < 0 || clsIdx + 1 >= tokens.Length)
+                        continue lineLoop;
+
+                    var typeName = StripGenericSuffixSpan(trimmed[tokens[clsIdx + 1]]);
+                    if (typeName.SequenceEqual(baseSpan))
+                        continue lineLoop;
+
+                    var header = GatherHeaderText(lines, i, 3, stopAtBraceOrSemi: true);
+                    if (TypeScriptHeritageContains(header.AsSpan(), baseSpan) &&
+                        TryFindSymbolColumnsAfterKeyword(rawLine, "class", typeName, out int sc, out int ec))
+                    {
+                        matches.Add((i + 1, sc, ec, rawLine.Length + 1));
+                    }
+                }
+                else if (lang == "python")
+                {
+                    if (!trimmed.StartsWith("class ", StringComparison.Ordinal))
+                        continue lineLoop;
+                    int openParen = trimmed.IndexOf('(');
+                    int closeParen = openParen > 0 ? trimmed[(openParen + 1)..].IndexOf(')') : -1;
+                    if (openParen < 0 || closeParen < 0)
+                        continue lineLoop;
+                    closeParen += openParen + 1;
+
+                    var typeName = trimmed["class ".Length..openParen].Trim();
+                    if (typeName.SequenceEqual(baseSpan))
+                        continue lineLoop;
+
+                    var bases = trimmed[(openParen + 1)..closeParen];
+                    if (BaseListContainsIdentifier(bases, baseSpan) &&
+                        TryFindSymbolColumnsAfterKeyword(rawLine, "class", typeName, out int sc, out int ec))
+                    {
+                        matches.Add((i + 1, sc, ec, rawLine.Length + 1));
+                    }
+                }
+                else if (lang is "c" or "cpp")
+                {
+                    var tokens = TokenizeHeaderWordRanges(trimmed, tokenBuffer, out rentedTokens);
+                    int kwIdx = -1;
+                    for (int t = 0; t < tokens.Length - 1; t++)
+                    {
+                        var word = trimmed[tokens[t]];
+                        if (word.SequenceEqual("class") || word.SequenceEqual("struct"))
+                        {
+                            kwIdx = t;
+                            break;
+                        }
+                    }
+                    if (kwIdx < 0 || kwIdx + 1 >= tokens.Length)
+                        continue lineLoop;
+
+                    var typeName = trimmed[tokens[kwIdx + 1]];
+                    if (typeName.SequenceEqual(baseSpan))
+                        continue lineLoop;
+
+                    var header = GatherHeaderText(lines, i, 3, stopAtBraceOrSemi: true);
+                    if (CSharpBaseListContains(header.AsSpan(), baseSpan) &&
+                        TryFindSymbolColumnsAfterKeyword(rawLine, trimmed[tokens[kwIdx]], typeName, out int sc, out int ec))
+                    {
+                        matches.Add((i + 1, sc, ec, rawLine.Length + 1));
+                    }
                 }
             }
-            else if (lang is "typescript" or "javascript")
+            finally
             {
-                var tokens = TokenizeHeaderWords(trimmed);
-                int clsIdx = tokens.IndexOf("class");
-                if (clsIdx < 0 || clsIdx + 1 >= tokens.Count)
-                    continue;
-
-                var typeName = StripGenericSuffix(tokens[clsIdx + 1]);
-                if (string.Equals(typeName, baseOrInterfaceName, StringComparison.Ordinal))
-                    continue;
-
-                var header = GatherHeaderText(lines, i, 3, stopAtBraceOrSemi: true);
-                if (TypeScriptHeritageContains(header, baseOrInterfaceName) &&
-                    TryFindSymbolColumnsAfterKeyword(rawLine, "class", typeName, out var sc, out var ec))
-                {
-                    matches.Add((i + 1, sc, ec, rawLine.Length + 1));
-                }
-            }
-            else if (lang == "python")
-            {
-                if (!trimmed.StartsWith("class ", StringComparison.Ordinal))
-                    continue;
-                int openParen = trimmed.IndexOf('(');
-                int closeParen = openParen > 0 ? trimmed.IndexOf(')', openParen + 1) : -1;
-                if (openParen < 0 || closeParen < 0)
-                    continue;
-
-                var typeName = trimmed["class ".Length..openParen].Trim();
-                if (string.Equals(typeName, baseOrInterfaceName, StringComparison.Ordinal))
-                    continue;
-
-                var bases = trimmed[(openParen + 1)..closeParen];
-                if (BaseListContainsIdentifier(bases, baseOrInterfaceName) &&
-                    TryFindSymbolColumnsAfterKeyword(rawLine, "class", typeName, out var sc, out var ec))
-                {
-                    matches.Add((i + 1, sc, ec, rawLine.Length + 1));
-                }
-            }
-            else if (lang is "c" or "cpp")
-            {
-                var tokens = TokenizeHeaderWords(trimmed);
-                int kwIdx = tokens.FindIndex(static t => t is "class" or "struct");
-                if (kwIdx < 0 || kwIdx + 1 >= tokens.Count)
-                    continue;
-
-                var typeName = tokens[kwIdx + 1];
-                if (string.Equals(typeName, baseOrInterfaceName, StringComparison.Ordinal))
-                    continue;
-
-                var header = GatherHeaderText(lines, i, 3, stopAtBraceOrSemi: true);
-                if (CSharpBaseListContains(header, baseOrInterfaceName) &&
-                    TryFindSymbolColumnsAfterKeyword(rawLine, tokens[kwIdx], typeName, out var sc, out var ec))
-                {
-                    matches.Add((i + 1, sc, ec, rawLine.Length + 1));
-                }
+                if (rentedTokens is not null)
+                    ArrayPool<Range>.Shared.Return(rentedTokens);
+                if (rentedScratch is not null)
+                    ArrayPool<char>.Shared.Return(rentedScratch);
             }
         }
 
@@ -3326,14 +4040,14 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
     private static string GatherHeaderText(string[] lines, int startIdx, int maxLines, bool stopAtBraceOrSemi)
     {
-        var sb = new StringBuilder();
+        var sb = new StringBuilder(128);
         int end = Math.Min(lines.Length, startIdx + maxLines);
         for (int i = startIdx; i < end; i++)
         {
-            var line = StripLineComment(lines[i]);
+            var line = StripLineCommentSpan(lines[i].AsSpan());
             if (stopAtBraceOrSemi)
             {
-                int stop = line.IndexOfAny(['{', ';']);
+                int stop = line.IndexOfAny(HeaderStopChars);
                 if (stop >= 0)
                 {
                     sb.Append(' ').Append(line[..stop]);
@@ -3345,7 +4059,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return sb.ToString();
     }
 
-    private static bool CSharpBaseListContains(string header, string targetBase)
+    private static bool CSharpBaseListContains(ReadOnlySpan<char> header, ReadOnlySpan<char> targetBase)
     {
         // Locate top-level ':' outside parentheses/angle brackets (skipping primary constructor parameters).
         int parenDepth = 0;
@@ -3381,7 +4095,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return BaseListContainsIdentifier(rest, targetBase);
     }
 
-    private static bool TypeScriptHeritageContains(string header, string targetBase)
+    private static bool TypeScriptHeritageContains(ReadOnlySpan<char> header, ReadOnlySpan<char> targetBase)
     {
         int implIdx = FindWholeWordIndex(header, "implements", 0);
         if (implIdx >= 0 && BaseListContainsIdentifier(header[(implIdx + "implements".Length)..], targetBase))
@@ -3398,7 +4112,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return false;
     }
 
-    private static bool BaseListContainsIdentifier(string baseListText, string targetBase)
+    private static bool BaseListContainsIdentifier(ReadOnlySpan<char> baseListText, ReadOnlySpan<char> targetBase)
     {
         // Split top-level comma-separated entries (ignoring commas inside <...> or (...)).
         int depth = 0;
@@ -3416,18 +4130,19 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
             var part = baseListText[start..i].Trim();
             start = i + 1;
-            if (part.Length == 0)
+            if (part.IsEmpty)
                 continue;
 
             // Strip C++ access specifiers ("public", "private", "protected", "virtual")
-            foreach (var spec in new[] { "public ", "private ", "protected ", "virtual " })
+            for (int s = 0; s < CppAccessSpecifiers.Length; s++)
             {
+                var spec = CppAccessSpecifiers[s];
                 if (part.StartsWith(spec, StringComparison.Ordinal))
                     part = part[spec.Length..].TrimStart();
             }
 
             // Strip generic arguments and constructor args: `IFoo<int>` or `BaseRecord(x)`
-            int cut = part.IndexOfAny(['<', '(', ' ']);
+            int cut = part.IndexOfAny(BaseListCutChars);
             if (cut > 0)
                 part = part[..cut];
 
@@ -3439,7 +4154,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             if (colons >= 0 && colons + 2 < part.Length)
                 part = part[(colons + 2)..];
 
-            if (string.Equals(part, targetBase, StringComparison.Ordinal))
+            if (part.SequenceEqual(targetBase))
                 return true;
         }
 
@@ -3459,13 +4174,15 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         List<LanguageClientLocation> results,
         CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(text) || !text.Contains(symbolName, StringComparison.Ordinal))
+        var span = text.AsSpan();
+        var symbolSpan = symbolName.AsSpan();
+        if (span.IsEmpty || !span.Contains(symbolSpan, StringComparison.Ordinal))
             return;
 
         int line = 1;
         int col = 1;
         int i = 0;
-        int len = text.Length;
+        int len = span.Length;
 
         bool inLineComment = false;
         bool inBlockComment = false;
@@ -3478,12 +4195,57 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             if ((i & 4095) == 0)
                 ct.ThrowIfCancellationRequested();
 
-            char c = text[i];
+            if (inLineComment)
+            {
+                int nextNl = span[i..].IndexOfAny(NewLineChars);
+                if (nextNl < 0)
+                    break;
+                i += nextNl;
+                inLineComment = false;
+                if (span[i] == '\r' && i + 1 < len && span[i + 1] == '\n')
+                    i += 2;
+                else
+                    i++;
+                line++;
+                col = 1;
+                continue;
+            }
+
+            if (inBlockComment)
+            {
+                int closeRel = span[i..].IndexOf("*/", StringComparison.Ordinal);
+                if (closeRel < 0)
+                    break;
+
+                var skipped = span.Slice(i, closeRel);
+                int pos = 0;
+                while (pos < skipped.Length)
+                {
+                    int nlRel = skipped[pos..].IndexOfAny(NewLineChars);
+                    if (nlRel < 0)
+                    {
+                        col += skipped.Length - pos;
+                        break;
+                    }
+                    int nlPos = pos + nlRel;
+                    pos = nlPos + 1;
+                    if (skipped[nlPos] == '\r' && pos < skipped.Length && skipped[pos] == '\n')
+                        pos++;
+                    line++;
+                    col = 1;
+                }
+
+                inBlockComment = false;
+                i += closeRel + 2;
+                col += 2;
+                continue;
+            }
+
+            char c = span[i];
 
             if (c == '\r')
             {
-                inLineComment = false;
-                if (i + 1 < len && text[i + 1] == '\n')
+                if (i + 1 < len && span[i + 1] == '\n')
                     i++;
                 line++;
                 col = 1;
@@ -3492,31 +4254,9 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             }
             if (c == '\n')
             {
-                inLineComment = false;
                 line++;
                 col = 1;
                 i++;
-                continue;
-            }
-
-            if (inLineComment)
-            {
-                i++;
-                col++;
-                continue;
-            }
-
-            if (inBlockComment)
-            {
-                if (c == '*' && i + 1 < len && text[i + 1] == '/')
-                {
-                    inBlockComment = false;
-                    i += 2;
-                    col += 2;
-                    continue;
-                }
-                i++;
-                col++;
                 continue;
             }
 
@@ -3524,7 +4264,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             {
                 if (tripleString)
                 {
-                    if (c == stringQuote && i + 2 < len && text[i + 1] == stringQuote && text[i + 2] == stringQuote)
+                    if (c == stringQuote && i + 2 < len && span[i + 1] == stringQuote && span[i + 2] == stringQuote)
                     {
                         stringQuote = '\0';
                         tripleString = false;
@@ -3541,7 +4281,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 {
                     if (c == '"')
                     {
-                        if (i + 1 < len && text[i + 1] == '"')
+                        if (i + 1 < len && span[i + 1] == '"')
                         {
                             i += 2;
                             col += 2;
@@ -3579,7 +4319,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                     col++;
                     continue;
                 }
-                if ((c == '"' || c == '\'') && i + 2 < len && text[i + 1] == c && text[i + 2] == c)
+                if ((c == '"' || c == '\'') && i + 2 < len && span[i + 1] == c && span[i + 2] == c)
                 {
                     stringQuote = c;
                     tripleString = true;
@@ -3592,14 +4332,14 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             {
                 if (c == '/' && i + 1 < len)
                 {
-                    if (text[i + 1] == '/')
+                    if (span[i + 1] == '/')
                     {
                         inLineComment = true;
                         i += 2;
                         col += 2;
                         continue;
                     }
-                    if (text[i + 1] == '*')
+                    if (span[i + 1] == '*')
                     {
                         inBlockComment = true;
                         i += 2;
@@ -3607,7 +4347,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                         continue;
                     }
                 }
-                if (c == '@' && i + 1 < len && text[i + 1] == '"')
+                if (c == '@' && i + 1 < len && span[i + 1] == '"')
                 {
                     stringQuote = '"';
                     verbatimString = true;
@@ -3615,7 +4355,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                     col += 2;
                     continue;
                 }
-                if (c == '"' && i + 2 < len && text[i + 1] == '"' && text[i + 2] == '"')
+                if (c == '"' && i + 2 < len && span[i + 1] == '"' && span[i + 2] == '"')
                 {
                     stringQuote = '"';
                     tripleString = true;
@@ -3639,15 +4379,15 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 int startCol = col;
                 i++;
                 col++;
-                while (i < len && IsIdentifierPart(text[i]))
+                while (i < len && IsIdentifierPart(span[i]))
                 {
                     i++;
                     col++;
                 }
 
                 int identLen = i - startIdx;
-                if (identLen == symbolName.Length &&
-                    text.AsSpan(startIdx, identLen).SequenceEqual(symbolName.AsSpan()))
+                if (identLen == symbolSpan.Length &&
+                    span.Slice(startIdx, identLen).SequenceEqual(symbolSpan))
                 {
                     if (excludedPositions is null || !excludedPositions.Contains((line, startCol)))
                     {
@@ -3666,7 +4406,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
     // Bounded Workspace Enumeration & Caching
     // =========================================================================
 
-    private static IEnumerable<(Uri FileUri, string Text, string[] Lines)> EnumeratePeerDocuments(
+    private static IEnumerable<(Uri FileUri, string Text)> EnumeratePeerDocuments(
         Uri currentDocumentUri,
         string normalizedLanguage,
         string? workspaceRoot,
@@ -3677,7 +4417,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         if (extensions.Length == 0)
             yield break;
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> seen = [with(StringComparer.Ordinal)];
         if (currentDocumentUri.IsFile)
             seen.Add(NormalizePathKey(currentDocumentUri.LocalPath));
 
@@ -3688,7 +4428,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 ct.ThrowIfCancellationRequested();
                 if (!seen.Add(pathKey) || !HasAnyExtension(pathKey, extensions))
                     continue;
-                yield return (canonicalUri, text, SplitLines(text));
+                yield return (canonicalUri, text);
             }
         }
 
@@ -3712,7 +4452,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
             scanned++;
             var uri = WorkspaceEditTransactionCoordinator.CanonicalizeUri(new Uri(Path.GetFullPath(filePath)));
-            yield return (uri, snapshot.Text, snapshot.Lines);
+            yield return (uri, snapshot.Text);
         }
     }
 
@@ -3734,10 +4474,21 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             }
 
             var text = File.ReadAllText(filePath);
-            var snapshot = new CachedFileSnapshot(ticks, length, text, SplitLines(text));
-            if (FileCache.Count >= MaxCachedFiles)
+            long entryBytes = (long)text.Length * sizeof(char);
+            var snapshot = new CachedFileSnapshot(ticks, length, text);
+
+            long prevBytes = existing is not null ? (long)existing.Text.Length * sizeof(char) : 0;
+            if (FileCache.Count >= MaxCachedFiles ||
+                Interlocked.Read(ref fileCacheApproxBytes) - prevBytes + entryBytes > MaxFileCacheBytes)
+            {
                 FileCache.Clear();
+                Interlocked.Exchange(ref fileCacheApproxBytes, 0);
+                prevBytes = 0;
+            }
+
             FileCache[filePath] = snapshot;
+            Interlocked.Add(ref fileCacheApproxBytes, entryBytes - prevBytes);
+            EnsureFileCacheTrimmerRegistered();
             return snapshot;
         }
         catch
@@ -3748,7 +4499,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
     private static IEnumerable<string> EnumerateWorkspaceFiles(string workspaceRoot, string[] extensions, CancellationToken ct)
     {
-        var pending = new Stack<string>();
+        var pending = new Stack<string>(16);
         pending.Push(workspaceRoot);
 
         while (pending.Count > 0)
@@ -3773,8 +4524,8 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
             foreach (var subDir in subDirs)
             {
-                var name = Path.GetFileName(subDir);
-                if (string.IsNullOrEmpty(name) || IgnoredDirectoryNames.Contains(name))
+                var name = Path.GetFileName(subDir.AsSpan());
+                if (name.IsEmpty || IgnoredDirectoryNamesLookup.Contains(name))
                     continue;
                 pending.Push(subDir);
             }
@@ -3785,17 +4536,32 @@ internal static class WorkspaceSymbolNavigationAnalyzer
     // String & Token Helpers
     // =========================================================================
 
-    private static string NormalizeLanguage(string? languageId) =>
-        languageId?.Trim().ToLowerInvariant() switch
-        {
-            "csharp" or "cs" => "csharp",
-            "typescript" or "typescriptreact" => "typescript",
-            "javascript" or "javascriptreact" => "javascript",
-            "python" or "py" => "python",
-            "c" => "c",
-            "cpp" or "c++" => "cpp",
-            _ => languageId?.Trim().ToLowerInvariant() ?? "plaintext",
-        };
+    private static string NormalizeLanguage(string? languageId)
+    {
+        if (string.IsNullOrWhiteSpace(languageId))
+            return "plaintext";
+
+        var trimmed = languageId.AsSpan().Trim();
+        if (trimmed.Equals("csharp", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("cs", StringComparison.OrdinalIgnoreCase))
+            return "csharp";
+        if (trimmed.Equals("typescript", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("typescriptreact", StringComparison.OrdinalIgnoreCase))
+            return "typescript";
+        if (trimmed.Equals("javascript", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("javascriptreact", StringComparison.OrdinalIgnoreCase))
+            return "javascript";
+        if (trimmed.Equals("python", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("py", StringComparison.OrdinalIgnoreCase))
+            return "python";
+        if (trimmed.Equals("c", StringComparison.OrdinalIgnoreCase))
+            return "c";
+        if (trimmed.Equals("cpp", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("c++", StringComparison.OrdinalIgnoreCase))
+            return "cpp";
+
+        return trimmed.ToString().ToLowerInvariant();
+    }
 
     private static string CodeFenceLanguageFor(string normalizedLang) => normalizedLang switch
     {
@@ -3810,18 +4576,19 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
     private static string[] GetExtensionsForLanguage(string normalizedLang) => normalizedLang switch
     {
-        "csharp" => [".cs", ".csx"],
-        "typescript" or "javascript" => [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"],
-        "python" => [".py", ".pyi"],
-        "c" or "cpp" => [".h", ".hpp", ".hh", ".hxx", ".c", ".cpp", ".cc", ".cxx"],
+        "csharp" => CSharpExtensions,
+        "typescript" or "javascript" => TypeScriptExtensions,
+        "python" => PythonExtensions,
+        "c" or "cpp" => CppExtensions,
         _ => [],
     };
 
     private static bool HasAnyExtension(string path, string[] extensions)
     {
+        var pathSpan = path.AsSpan();
         for (int i = 0; i < extensions.Length; i++)
         {
-            if (path.EndsWith(extensions[i], StringComparison.OrdinalIgnoreCase))
+            if (pathSpan.EndsWith(extensions[i].AsSpan(), StringComparison.OrdinalIgnoreCase))
                 return true;
         }
         return false;
@@ -3829,7 +4596,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
     private static bool IsHeaderFile(Uri uri)
     {
-        var path = uri.IsFile ? uri.LocalPath : uri.OriginalString;
+        var path = (uri.IsFile ? uri.LocalPath : uri.OriginalString).AsSpan();
         return path.EndsWith(".h", StringComparison.OrdinalIgnoreCase) ||
                path.EndsWith(".hpp", StringComparison.OrdinalIgnoreCase) ||
                path.EndsWith(".hh", StringComparison.OrdinalIgnoreCase) ||
@@ -3843,37 +4610,88 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return string.IsNullOrWhiteSpace(name) ? path : name;
     }
 
-    private static string[] SplitLines(string text) =>
-        string.IsNullOrEmpty(text) ? [] : text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-
-    private static bool IsIdentifierStart(char c) => char.IsLetter(c) || c == '_';
-    private static bool IsIdentifierPart(char c) => char.IsLetterOrDigit(c) || c == '_';
-
-    private static bool IsControlKeyword(string word, string lang) => lang switch
+    private static string[] SplitLines(string text)
     {
-        "csharp" => CSharpControlKeywords.Contains(word),
-        "typescript" or "javascript" => TypeScriptControlKeywords.Contains(word),
-        "c" or "cpp" => CppControlKeywords.Contains(word),
+        if (string.IsNullOrEmpty(text))
+            return [];
+
+        var span = text.AsSpan();
+        int lineCount = 1;
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            int nl = span[pos..].IndexOfAny(NewLineChars);
+            if (nl < 0)
+                break;
+            int absNl = pos + nl;
+            pos = absNl + 1;
+            if (span[absNl] == '\r' && pos < span.Length && span[pos] == '\n')
+                pos++;
+            lineCount++;
+        }
+
+        var result = new string[lineCount];
+        int lineIdx = 0;
+        pos = 0;
+        while (lineIdx < lineCount)
+        {
+            var rem = span[pos..];
+            int nl = rem.IndexOfAny(NewLineChars);
+            if (nl < 0)
+            {
+                result[lineIdx] = pos == 0 ? text : rem.ToString();
+                break;
+            }
+
+            result[lineIdx++] = rem[..nl].ToString();
+            int absNl = pos + nl;
+            pos = absNl + 1;
+            if (span[absNl] == '\r' && pos < span.Length && span[pos] == '\n')
+                pos++;
+        }
+
+        return result;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsIdentifierStart(char c) =>
+        char.IsAsciiLetter(c) || c == '_' || (!char.IsAscii(c) && char.IsLetter(c));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsIdentifierPart(char c) =>
+        char.IsAsciiLetterOrDigit(c) || c == '_' || (!char.IsAscii(c) && char.IsLetterOrDigit(c));
+
+    private static bool IsControlKeyword(ReadOnlySpan<char> word, string lang) => lang switch
+    {
+        "csharp" => CSharpControlKeywordsLookup.Contains(word),
+        "typescript" or "javascript" => TypeScriptControlKeywordsLookup.Contains(word),
+        "c" or "cpp" => CppControlKeywordsLookup.Contains(word),
         _ => false,
     };
 
-    private static string StripGenericSuffix(string token)
+    private static ReadOnlySpan<char> StripGenericSuffixSpan(ReadOnlySpan<char> token)
     {
         int lt = token.IndexOf('<');
         return lt > 0 ? token[..lt] : token;
     }
 
-    private static string CleanSignatureLine(string rawLine)
+    private static string CleanSignatureLine(ReadOnlySpan<char> rawLine)
     {
         var trimmed = rawLine.Trim();
         // Trim trailing inline opening brace so hover signature cards stay crisp.
-        if (trimmed.EndsWith('{') && !trimmed.Contains('}', StringComparison.Ordinal))
+        if (trimmed.EndsWith('{') && !trimmed.Contains('}'))
             trimmed = trimmed[..^1].TrimEnd();
-        return trimmed;
+        return trimmed.ToString();
     }
 
-    private static string StripLineComment(string line)
+    private static ReadOnlySpan<char> StripLineCommentSpan(ReadOnlySpan<char> line)
     {
+        int slash = line.IndexOf("//", StringComparison.Ordinal);
+        if (slash < 0)
+            return line;
+        if (!line[..slash].ContainsAny(QuoteChars))
+            return line[..slash];
+
         bool inSingle = false;
         bool inDouble = false;
         for (int i = 0; i < line.Length; i++)
@@ -3888,8 +4706,14 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return line;
     }
 
-    private static string StripPythonLineComment(string line)
+    private static ReadOnlySpan<char> StripPythonLineCommentSpan(ReadOnlySpan<char> line)
     {
+        int hash = line.IndexOf('#');
+        if (hash < 0)
+            return line;
+        if (!line[..hash].ContainsAny(QuoteChars))
+            return line[..hash];
+
         bool inSingle = false;
         bool inDouble = false;
         for (int i = 0; i < line.Length; i++)
@@ -3904,9 +4728,66 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return line;
     }
 
-    private static string StripBlockAndLineComments(string line, ref bool inBlockComment)
+    private static ReadOnlySpan<char> StripBlockAndLineCommentsSpan(
+        ReadOnlySpan<char> line,
+        ref bool inBlockComment,
+        Span<char> scratch,
+        out char[]? rentedScratch)
     {
-        var sb = new StringBuilder(line.Length);
+        rentedScratch = null;
+        if (line.IsEmpty)
+            return ReadOnlySpan<char>.Empty;
+
+        // Fast path while inside a multi-line block comment: jump directly to `*/` with zero allocations.
+        if (inBlockComment)
+        {
+            int closeIdx = line.IndexOf("*/", StringComparison.Ordinal);
+            if (closeIdx < 0)
+                return ReadOnlySpan<char>.Empty;
+
+            inBlockComment = false;
+            line = line[(closeIdx + 2)..];
+            if (line.IsEmpty)
+                return ReadOnlySpan<char>.Empty;
+        }
+
+        // Fast path outside block comments: locate the first `//` or `/*` using SIMD IndexOf('/').
+        int commentCandidate = line.IndexOf('/');
+        while (commentCandidate >= 0 && commentCandidate + 1 < line.Length)
+        {
+            char next = line[commentCandidate + 1];
+            if (next is '/' or '*')
+                break;
+            int rel = line[(commentCandidate + 1)..].IndexOf('/');
+            commentCandidate = rel < 0 ? -1 : commentCandidate + 1 + rel;
+        }
+
+        if (commentCandidate < 0 || commentCandidate + 1 >= line.Length)
+            return line;
+
+        if (!line[..commentCandidate].ContainsAny(QuoteChars))
+        {
+            if (line[commentCandidate + 1] == '/')
+                return line[..commentCandidate];
+
+            // Starts `/*` without preceding quotes.
+            int relClose = line[(commentCandidate + 2)..].IndexOf("*/", StringComparison.Ordinal);
+            if (relClose < 0)
+            {
+                inBlockComment = true;
+                return line[..commentCandidate];
+            }
+
+            int afterClose = commentCandidate + 2 + relClose + 2;
+            if (afterClose >= line.Length)
+                return line[..commentCandidate];
+        }
+
+        // Full state machine into stackalloc (or pooled buffer for >512-char lines with inline comments/quotes).
+        Span<char> dst = line.Length <= scratch.Length
+            ? scratch
+            : (rentedScratch = ArrayPool<char>.Shared.Rent(line.Length));
+        int written = 0;
         bool inString = false;
         char quote = '\0';
         int i = 0;
@@ -3927,10 +4808,10 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
             if (inString)
             {
-                sb.Append(c);
+                dst[written++] = c;
                 if (c == '\\' && i + 1 < line.Length)
                 {
-                    sb.Append(line[i + 1]);
+                    dst[written++] = line[i + 1];
                     i += 2;
                     continue;
                 }
@@ -3944,7 +4825,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             {
                 inString = true;
                 quote = c;
-                sb.Append(c);
+                dst[written++] = c;
                 i++;
                 continue;
             }
@@ -3961,46 +4842,152 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 }
             }
 
-            sb.Append(c);
+            dst[written++] = c;
             i++;
         }
-        return sb.ToString();
+
+        return dst[..written];
     }
 
-    private static List<string> TokenizeHeaderWords(string line)
+    private static ReadOnlySpan<Range> TokenizeHeaderWordRanges(
+        ReadOnlySpan<char> line,
+        Span<Range> initialBuffer,
+        out Range[]? rentedBuffer)
     {
-        var tokens = new List<string>();
+        rentedBuffer = null;
+        Span<Range> target = initialBuffer;
+        int count = 0;
         int i = 0;
         while (i < line.Length)
         {
-            if (char.IsWhiteSpace(line[i]))
+            char c = line[i];
+            if (char.IsWhiteSpace(c))
             {
                 i++;
                 continue;
             }
 
-            if (line[i] == ':')
+            if (c == ':')
             {
-                tokens.Add(":");
+                AppendRange(ref target, ref rentedBuffer, ref count, new Range(i, i + 1));
                 i++;
                 continue;
             }
 
-            if (IsIdentifierStart(line[i]))
+            if (IsIdentifierStart(c))
             {
                 int start = i;
                 while (i < line.Length && (IsIdentifierPart(line[i]) || line[i] == '.'))
                     i++;
-                tokens.Add(line[start..i]);
+                AppendRange(ref target, ref rentedBuffer, ref count, new Range(start, i));
                 continue;
             }
 
             i++;
         }
-        return tokens;
+
+        return target[..count];
     }
 
-    private static int FindMethodNameParen(string trimmed, string targetSymbol)
+    private static void AppendRange(ref Span<Range> target, ref Range[]? rented, ref int count, Range range)
+    {
+        if (count >= target.Length)
+        {
+            var next = ArrayPool<Range>.Shared.Rent(target.Length * 2);
+            target.CopyTo(next);
+            if (rented is not null)
+                ArrayPool<Range>.Shared.Return(rented);
+            rented = next;
+            target = next;
+        }
+        target[count++] = range;
+    }
+
+    private static bool TryGetFirstHeaderWord(ReadOnlySpan<char> line, out ReadOnlySpan<char> firstWord)
+    {
+        int i = 0;
+        while (i < line.Length)
+        {
+            char c = line[i];
+            if (char.IsWhiteSpace(c))
+            {
+                i++;
+                continue;
+            }
+
+            if (c == ':')
+            {
+                firstWord = line.Slice(i, 1);
+                return true;
+            }
+
+            if (IsIdentifierStart(c))
+            {
+                int start = i;
+                while (i < line.Length && (IsIdentifierPart(line[i]) || line[i] == '.'))
+                    i++;
+                firstWord = line[start..i];
+                return true;
+            }
+
+            i++;
+        }
+
+        firstWord = ReadOnlySpan<char>.Empty;
+        return false;
+    }
+
+    private static bool InspectPrefixHeaderWords(
+        ReadOnlySpan<char> prefix,
+        out ReadOnlySpan<char> firstWord,
+        out bool hasMemberModifier)
+    {
+        firstWord = ReadOnlySpan<char>.Empty;
+        hasMemberModifier = false;
+        bool hasAny = false;
+
+        int i = 0;
+        while (i < prefix.Length)
+        {
+            char c = prefix[i];
+            if (char.IsWhiteSpace(c))
+            {
+                i++;
+                continue;
+            }
+
+            ReadOnlySpan<char> word;
+            if (c == ':')
+            {
+                word = prefix.Slice(i, 1);
+                i++;
+            }
+            else if (IsIdentifierStart(c))
+            {
+                int start = i;
+                while (i < prefix.Length && (IsIdentifierPart(prefix[i]) || prefix[i] == '.'))
+                    i++;
+                word = prefix[start..i];
+            }
+            else
+            {
+                i++;
+                continue;
+            }
+
+            if (!hasAny)
+            {
+                firstWord = word;
+                hasAny = true;
+            }
+            if (!hasMemberModifier && CSharpModifierKeywordsLookup.Contains(word))
+                hasMemberModifier = true;
+        }
+
+        return hasAny;
+    }
+
+    private static int FindMethodNameParen(ReadOnlySpan<char> trimmed, ReadOnlySpan<char> targetSymbol)
     {
         int idx = FindWholeWordIndex(trimmed, targetSymbol, 0);
         while (idx >= 0)
@@ -4033,18 +5020,15 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return -1;
     }
 
-    private static bool EndsWithInvocationPrefix(string prefix)
+    private static bool EndsWithInvocationPrefix(ReadOnlySpan<char> prefix)
     {
-        if (string.IsNullOrWhiteSpace(prefix))
+        if (prefix.IsWhiteSpace())
             return true;
 
         var trimmed = prefix.TrimEnd();
         if (trimmed.EndsWith("=>", StringComparison.Ordinal) ||
             trimmed.EndsWith("->", StringComparison.Ordinal) ||
-            trimmed.EndsWith('=') || trimmed.EndsWith('(') || trimmed.EndsWith('[') || trimmed.EndsWith('{') ||
-            trimmed.EndsWith(',') || trimmed.EndsWith('!') || trimmed.EndsWith('?') || trimmed.EndsWith(':') ||
-            trimmed.EndsWith(';') || trimmed.EndsWith('+') || trimmed.EndsWith('-') || trimmed.EndsWith('*') ||
-            trimmed.EndsWith('/') || trimmed.EndsWith('&') || trimmed.EndsWith('|'))
+            InvocationTrailingChars.Contains(trimmed[^1]))
         {
             return true;
         }
@@ -4055,16 +5039,17 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         if (ContainsExpressionTokenOutsideAttributes(trimmed))
             return true;
 
-        if (TryExtractTrailingIdentifier(trimmed, out var lastWord))
-        {
-            return lastWord is "new" or "return" or "await" or "throw" or "yield" or "case" or "nameof" or "typeof";
-        }
+        if (TryExtractTrailingIdentifierSpan(trimmed, out var lastWord))
+            return InvocationTrailingKeywordsLookup.Contains(lastWord);
 
         return false;
     }
 
-    private static bool ContainsExpressionTokenOutsideAttributes(string text)
+    private static bool ContainsExpressionTokenOutsideAttributes(ReadOnlySpan<char> text)
     {
+        if (!text.ContainsAny(AttrOrExprChars))
+            return false;
+
         int bracketDepth = 0;
         for (int i = 0; i < text.Length; i++)
         {
@@ -4079,11 +5064,13 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return false;
     }
 
-    private static bool TryExtractLeadingIdentifier(string text, out string identifier)
+    private static bool TryExtractLeadingIdentifierSpan(ReadOnlySpan<char> text, out ReadOnlySpan<char> identifier)
     {
-        identifier = string.Empty;
-        if (string.IsNullOrEmpty(text) || !IsIdentifierStart(text[0]))
+        if (text.IsEmpty || !IsIdentifierStart(text[0]))
+        {
+            identifier = ReadOnlySpan<char>.Empty;
             return false;
+        }
 
         int end = 1;
         while (end < text.Length && IsIdentifierPart(text[end]))
@@ -4093,17 +5080,22 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return true;
     }
 
-    private static bool TryExtractTrailingIdentifier(string text, out string identifier)
+    private static bool TryExtractTrailingIdentifierSpan(ReadOnlySpan<char> text, out ReadOnlySpan<char> identifier)
     {
-        identifier = string.Empty;
-        if (string.IsNullOrWhiteSpace(text))
+        if (text.IsWhiteSpace())
+        {
+            identifier = ReadOnlySpan<char>.Empty;
             return false;
+        }
 
         int end = text.Length;
         while (end > 0 && char.IsWhiteSpace(text[end - 1]))
             end--;
         if (end == 0)
+        {
+            identifier = ReadOnlySpan<char>.Empty;
             return false;
+        }
 
         // Skip generic suffix if present
         if (text[end - 1] == '>')
@@ -4123,20 +5115,24 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             start--;
 
         if (start >= end || !IsIdentifierStart(text[start]))
+        {
+            identifier = ReadOnlySpan<char>.Empty;
             return false;
+        }
 
         identifier = text[start..end];
         return true;
     }
 
-    private static int FindWholeWordIndex(string text, string word, int startIndex)
+    private static int FindWholeWordIndex(ReadOnlySpan<char> text, ReadOnlySpan<char> word, int startIndex)
     {
         int idx = startIndex;
         while (idx <= text.Length - word.Length)
         {
-            idx = text.IndexOf(word, idx, StringComparison.Ordinal);
-            if (idx < 0)
+            int rel = text[idx..].IndexOf(word, StringComparison.Ordinal);
+            if (rel < 0)
                 return -1;
+            idx += rel;
 
             bool leftOk = idx == 0 || !IsIdentifierPart(text[idx - 1]);
             int rightIdx = idx + word.Length;
@@ -4149,7 +5145,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return -1;
     }
 
-    private static bool TryFindSymbolColumns(string rawLine, string symbolName, out int startCol, out int endCol)
+    private static bool TryFindSymbolColumns(ReadOnlySpan<char> rawLine, ReadOnlySpan<char> symbolName, out int startCol, out int endCol)
     {
         int idx = FindWholeWordIndex(rawLine, symbolName, 0);
         if (idx < 0)
@@ -4163,7 +5159,12 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return true;
     }
 
-    private static bool TryFindSymbolColumnsAfterKeyword(string rawLine, string keyword, string symbolName, out int startCol, out int endCol)
+    private static bool TryFindSymbolColumnsAfterKeyword(
+        ReadOnlySpan<char> rawLine,
+        ReadOnlySpan<char> keyword,
+        ReadOnlySpan<char> symbolName,
+        out int startCol,
+        out int endCol)
     {
         int kwIdx = FindWholeWordIndex(rawLine, keyword, 0);
         int searchFrom = kwIdx >= 0 ? kwIdx + keyword.Length : 0;

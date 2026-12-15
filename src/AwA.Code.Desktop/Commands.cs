@@ -476,6 +476,23 @@ public sealed partial class Workbench
             return;
         }
 
+        if (IsTopMenuOpenOnUi)
+        {
+            if (HandleTopMenuKeyDownOnUi(e))
+                return;
+        }
+
+        if (ActiveTerminalContextMenu is not null)
+        {
+            if (e.PhysicalKey == PhysicalKey.Escape)
+            {
+                e.PreventDefault();
+                e.StopPropagation();
+                CloseTerminalContextMenuOnUi();
+                return;
+            }
+        }
+
         if (manageMenuOpen.Peek())
         {
             if (e.PhysicalKey == PhysicalKey.Escape)
@@ -530,6 +547,39 @@ public sealed partial class Workbench
                 e.StopPropagation();
                 DismissWorkspaceTrustPromptOnUi();
             }
+            return;
+        }
+
+        if (IsVsCodeImportDialogOpenOnUi)
+        {
+            if (e.PhysicalKey == PhysicalKey.Escape)
+            {
+                e.PreventDefault();
+                e.StopPropagation();
+                CloseVsCodeImportDialogOnUi();
+            }
+            return;
+        }
+
+        if (IsGutterBreakpointEditorOpen)
+        {
+            if (e.PhysicalKey == PhysicalKey.Escape)
+            {
+                e.PreventDefault();
+                e.StopPropagation();
+                CloseGutterBreakpointEditorOnUi(restoreEditorFocus: true);
+                return;
+            }
+            if (CommandService.Keybindings.ClearPendingChord(ChordClearReason.FocusChanged))
+                pendingChordHint.Value = null;
+            return;
+        }
+
+        if (IsGitGutterPeekOpen && e.PhysicalKey == PhysicalKey.Escape)
+        {
+            e.PreventDefault();
+            e.StopPropagation();
+            CloseGitGutterPeekOnUi(restoreEditorFocus: true);
             return;
         }
 
@@ -599,6 +649,32 @@ public sealed partial class Workbench
         {
             if (CommandService.Keybindings.ClearPendingChord(ChordClearReason.FocusChanged))
                 pendingChordHint.Value = null;
+            return;
+        }
+
+        if (IsExplorerFilterOpen &&
+            e.PhysicalKey == PhysicalKey.Escape &&
+            !IsQuickOpenOpenOnUi &&
+            CommandService.Keybindings.CurrentPendingChord is null &&
+            !(focusedSuggestTab is not null && HasRealEditorTextFocusOnUi(focusedSuggestTab)))
+        {
+            e.PreventDefault();
+            e.StopPropagation();
+            ClearExplorerFilterOnUi();
+            return;
+        }
+
+        if (IsZenModeActive &&
+            e.PhysicalKey == PhysicalKey.Escape &&
+            !IsQuickOpenOpenOnUi &&
+            CommandService.Keybindings.CurrentPendingChord is null &&
+            !(focusedSuggestTab is not null &&
+              HasRealEditorTextFocusOnUi(focusedSuggestTab) &&
+              focusedSuggestTab.View?.IsSuggestOpen == true))
+        {
+            e.PreventDefault();
+            e.StopPropagation();
+            ExitZenModeOnUi();
             return;
         }
 
@@ -690,7 +766,7 @@ public sealed partial class Workbench
             [ContextKeyNames.IsWorkspaceTrusted] = configuration?.IsWorkspaceTrusted ?? false,
             [ContextKeyNames.InQuickInput] = IsAnyQuickInputOpenOnUi,
             [ContextKeyNames.InCommandPalette] = palette.Peek(),
-            [ContextKeyNames.ModalDialogOpen] = prompt.Peek() is not null || trustPrompt.Peek() is not null || IsWorkspaceTrustPromptOpenOnUi || SettingsModalOpenState.Peek(),
+            [ContextKeyNames.ModalDialogOpen] = prompt.Peek() is not null || trustPrompt.Peek() is not null || IsWorkspaceTrustPromptOpenOnUi || SettingsModalOpenState.Peek() || IsVsCodeImportDialogOpenOnUi,
             [ContextKeyNames.TerminalFocus] = false,
             [ContextKeyNames.SideBarVisible] = sidebar.Peek() is not null,
             [ContextKeyNames.ActiveEditorGroupCount] = GroupCount,
@@ -723,6 +799,7 @@ public sealed partial class Workbench
                   prompt.Peek() is null &&
                   trustPrompt.Peek() is null &&
                   !IsWorkspaceTrustPromptOpenOnUi &&
+                  !IsVsCodeImportDialogOpenOnUi &&
                   contextMenu.Peek() is null &&
                   HasRealEditorTextFocusOnUi(target);
 
@@ -1592,6 +1669,36 @@ public sealed partial class Workbench
             Activate(tab);
     }
 
+    internal void NavigateGitGutterPeekFromCommandOnUi(int delta)
+    {
+        if (IsGitGutterPeekOpen)
+            StepGitGutterPeekChangeOnUi(delta);
+        else
+            OpenGitGutterPeekAtActiveEditorOnUi();
+    }
+
+    internal void OpenTestingViewOnUi()
+    {
+        ClearCustomActivityContainerOnUi();
+        sidebar.Value = View.Testing;
+        if (NativeTestSnapshot.Roots.Count == 0 && !IsTestingDiscovering)
+            TriggerRefreshWorkspaceTestsFromUi();
+    }
+
+    internal void OpenExplorerFilterFromCommandOnUi()
+    {
+        if (sidebar.Peek() != View.Files || activeCustomActivityContainerId.Peek() is not null)
+        {
+            ClearCustomActivityContainerOnUi();
+            sidebar.Value = View.Files;
+            if (!IsExplorerFilterOpen)
+                ToggleExplorerFilterOnUi();
+            return;
+        }
+
+        ToggleExplorerFilterOnUi();
+    }
+
     internal void UndoTargetTabFromCommandOnUi(CommandTarget? target)
     {
         if (ResolveTabForTargetOnUi(target) is not { } tab || IsTabReadOnlyOnUi(tab))
@@ -1717,7 +1824,48 @@ public sealed partial class Workbench
             "editor.action.trimTrailingWhitespace" or
             "markdown.showPreviewToSide" or
             "markdown.showPreview" or
-            "workbench.action.openWorkspaceFile";
+            "workbench.action.openWorkspaceFile" or
+            "workbench.action.files.newUntitledFile" or
+            "workbench.action.files.saveAs" or
+            "workbench.action.files.revert" or
+            "workbench.action.reopenClosedEditor" or
+            "workbench.action.pinEditor" or
+            "workbench.action.unpinEditor" or
+            "workbench.action.newWindow" or
+            "workbench.action.toggleAuxiliaryBar" or
+            "workbench.action.terminal.split" or
+            "workbench.action.terminal.rename" or
+            "workbench.action.terminal.clear" or
+            "git.stageSelectedRanges" or
+            "git.unstageSelectedRanges" or
+            "git.revertSelectedRanges" or
+            "workbench.action.addRootFolder" or
+            "workbench.action.removeRootFolder" or
+            "workbench.action.saveWorkspaceAs" or
+            "editor.action.dirtydiff.next" or
+            "editor.action.dirtydiff.previous" or
+            "editor.debug.action.conditionalBreakpoint" or
+            "editor.debug.action.addLogPoint" or
+            "explorer.filter" or
+            "workbench.action.importVsCodeConfig" or
+            "workbench.action.selectTheme" or
+            "workbench.action.toggleZenMode" or
+            "workbench.action.toggleCenteredLayout" or
+            "workbench.files.action.compareWithClipboard" or
+            "workbench.view.testing" or
+            "testing.refreshTests" or
+            "testing.runAll" or
+            "testing.reRunFailTests" or
+            "testing.cancelRun" or
+            "editor.action.sortLinesDescending" or
+            "editor.action.deleteDuplicateLines" or
+            "editor.action.reverseLines" or
+            "editor.action.joinLines" or
+            "editor.action.transformToUppercase" or
+            "editor.action.transformToLowercase" or
+            "editor.action.transformToTitleCase" or
+            "editor.action.transformToSnakeCase" or
+            "editor.action.transformToCamelCase";
 
         private void Close(PaletteItem? chosen = null)
         {
@@ -1731,6 +1879,7 @@ public sealed partial class Workbench
                 return;
             }
 
+            owner.RecordCommandPaletteMruOnUi(chosen.Id);
             owner.ActiveEditor?.FocusEditor();
             owner.DispatchUiCommand(
                 chosen.Id,
@@ -1761,10 +1910,11 @@ public sealed partial class Workbench
 
         protected override Node Build()
         {
-            // Subscribe to extension, keybinding, and config.* context revisions so live reloads refresh palette shortcuts and items.
+            // Subscribe to extension, keybinding, MRU, and config.* context revisions so live reloads refresh palette shortcuts and items.
             _ = owner.extensionCatalog.Value;
             _ = owner.extensionHostStatus.Value;
             _ = owner.keybindingsRevision.Value;
+            _ = owner.CommandPaletteMruRevisionState.Value;
 
             var svc = owner.CommandService;
             svc.SyncContributions();
@@ -1805,16 +1955,23 @@ public sealed partial class Workbench
             }
 
             var commands = term.Length == 0 && items.Count > 1
-                ? items.OrderBy(static i => GetPaletteCommandRank(i.Id)).ToArray()
+                ? items.OrderBy(i =>
+                {
+                    int mru = owner.GetCommandPaletteMruIndex(i.Id);
+                    return mru >= 0 ? (0, mru) : (1, GetPaletteCommandRank(i.Id));
+                }).ToArray()
                 : items.ToArray();
             var rows = new NodeList();
             for (int i = 0; i < commands.Length; i++)
             {
                 var item = commands[i];
+                bool isMru = term.Length == 0 && owner.GetCommandPaletteMruIndex(item.Id) >= 0;
                 var rowChildren = new NodeList { new Text(item.Label) { Class = "wb-truncate" } };
-                if (!item.IsBuiltin || !string.IsNullOrWhiteSpace(item.Shortcut))
+                if (isMru || !item.IsBuiltin || !string.IsNullOrWhiteSpace(item.Shortcut))
                 {
                     rowChildren.Add(new Div { Class = "wb-fill" });
+                    if (isMru)
+                        rowChildren.Add(new Text("最近使用") { Class = "wb-command-id wb-command-mru" });
                     if (!string.IsNullOrWhiteSpace(item.Shortcut))
                         rowChildren.Add(new Text(item.Shortcut!) { Class = "wb-command-id" });
                     if (!item.IsBuiltin)
