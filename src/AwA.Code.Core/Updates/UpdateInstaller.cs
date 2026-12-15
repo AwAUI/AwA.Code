@@ -101,7 +101,7 @@ public static class UpdateInstaller
                 UpdateInstallTargetKind.ReadOnlyLocation,
                 targetDir,
                 processPath,
-                $"安装目录 '{targetDir}' 不可写，请手动解压已下载的更新包。");
+                $"安装目录 '{targetDir}' 不可写，请从发布页下载新版安装包进行升级。");
         }
 
         var effectiveExe = !string.IsNullOrWhiteSpace(processPath)
@@ -363,6 +363,11 @@ public static class UpdateInstaller
         sb.AppendLine("if (Test-Path -LiteralPath $newStage) { Remove-Item -LiteralPath $newStage -Recurse -Force -ErrorAction SilentlyContinue }");
         sb.AppendLine("try {");
         sb.AppendLine("  Copy-Item -LiteralPath $staged -Destination $newStage -Recurse -Force");
+        sb.AppendLine("  # Preserve Inno Setup User-Setup uninstaller metadata (unins000.exe/dat) across in-place self-updates.");
+        sb.AppendLine("  Get-ChildItem -LiteralPath $target -Filter 'unins*' -File -ErrorAction SilentlyContinue | ForEach-Object {");
+        sb.AppendLine("    $destUnins = Join-Path $newStage $_.Name");
+        sb.AppendLine("    if (-not (Test-Path -LiteralPath $destUnins)) { Copy-Item -LiteralPath $_.FullName -Destination $destUnins -Force }");
+        sb.AppendLine("  }");
         sb.AppendLine("  $moved = $false");
         sb.AppendLine("  for ($attempt = 0; $attempt -lt 6; $attempt++) {");
         sb.AppendLine("    try {");

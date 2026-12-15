@@ -8,9 +8,11 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
 	copyFileSync,
+	cpSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -32,6 +34,7 @@ function parseArgs(argv) {
 	let outDir = process.env.AWACODE_EXTHOST_OUT || '';
 	let cacheOverride = process.env.AWACODE_EXTHOST_CACHE || '';
 	let offline = process.env.AWACODE_EXTHOST_OFFLINE === '1';
+	let standalone = process.env.AWACODE_EXTHOST_STANDALONE === '1';
 
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
@@ -41,10 +44,12 @@ function parseArgs(argv) {
 			cacheOverride = argv[++i];
 		} else if (arg === '--offline') {
 			offline = true;
+		} else if (arg === '--standalone') {
+			standalone = true;
 		}
 	}
 
-	return { outDir, cacheOverride, offline };
+	return { outDir, cacheOverride, offline, standalone };
 }
 
 const cli = parseArgs(process.argv.slice(2));
@@ -199,8 +204,27 @@ function createCodeOssResolverPlugin(srcRoot, externalPackages) {
 	};
 }
 
+function copyStandaloneRuntimeNodeModules(sourceNodeModules, destNodeModules) {
+	rmSync(destNodeModules, { recursive: true, force: true });
+	mkdirSync(destNodeModules, { recursive: true });
+	const excludedTopLevel = new Set(['esbuild', '@esbuild', '.bin', '.package-lock.json']);
+	for (const entry of readdirSync(sourceNodeModules, { withFileTypes: true })) {
+		if (excludedTopLevel.has(entry.name)) {
+			continue;
+		}
+		cpSync(join(sourceNodeModules, entry.name), join(destNodeModules, entry.name), {
+			recursive: true,
+			dereference: true,
+		});
+	}
+}
+
 function ensureDistNodeModulesLink() {
 	const target = join(runtimeDir, 'node_modules');
+	if (cli.standalone) {
+		copyStandaloneRuntimeNodeModules(target, distNodeModules);
+		return;
+	}
 	try {
 		const stat = lstatSync(distNodeModules);
 		if (stat.isSymbolicLink() && realpathSync(distNodeModules) === realpathSync(target)) {
@@ -210,7 +234,11 @@ function ensureDistNodeModulesLink() {
 	} catch {
 		// Does not exist yet.
 	}
-	symlinkSync(target, distNodeModules, 'dir');
+	try {
+		symlinkSync(target, distNodeModules, process.platform === 'win32' ? 'junction' : 'dir');
+	} catch {
+		copyStandaloneRuntimeNodeModules(target, distNodeModules);
+	}
 }
 
 async function bundle() {

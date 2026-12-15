@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Cross-platform Native AOT release packager & update-manifest generator for AwA.Code.
-// Zero external dependencies (Node.js 20+ built-ins only).
+// Produces both native platform installers (.dmg, Inno Setup .exe, .deb, .rpm) and
+// archive payloads (.zip / .tar.gz) consumed by the built-in in-app auto-updater.
+// Zero external npm dependencies (Node.js 20+ built-ins only).
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -13,6 +15,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
@@ -22,6 +25,7 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = resolve(here, '..');
 const assetsDir = join(repoRoot, 'assets');
 const defaultMacEntitlements = join(assetsDir, 'macos', 'entitlements.plist');
+const defaultWinIss = join(assetsDir, 'windows', 'AwACodeSetup.iss');
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -67,6 +71,10 @@ function run(cmd, cmdArgs, cwd = repoRoot) {
   }
 }
 
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function walkFiles(dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
@@ -77,6 +85,14 @@ function walkFiles(dir, out = []) {
     }
   }
   return out;
+}
+
+function computeDirectorySizeKiB(dir) {
+  let totalBytes = 0;
+  for (const file of walkFiles(dir)) {
+    totalBytes += statSync(file).size;
+  }
+  return Math.max(1, Math.ceil(totalBytes / 1024));
 }
 
 function signMacAppBundle(appDir, exePath, signIdentity, entitlementsPath, cwd) {
@@ -132,11 +148,100 @@ function notarizeAndStapleMacApp(appDir, stageRoot, appleId, teamId, appPassword
   }
 }
 
+function createSignedMacDmg({
+  appDir,
+  stageRoot,
+  dmgPath,
+  version,
+  signIdentity,
+  shouldNotarize,
+  appleId,
+  teamId,
+  appPassword,
+}) {
+  const dmgRoot = join(stageRoot, 'dmg-root');
+  rmSync(dmgRoot, { recursive: true, force: true });
+  mkdirSync(dmgRoot, { recursive: true });
+  rmSync(dmgPath, { force: true });
+
+  // Use ditto so macOS extended attributes, code signature, and stapled ticket are preserved verbatim.
+  run('ditto', [appDir, join(dmgRoot, basename(appDir))], stageRoot);
+  symlinkSync('/Applications', join(dmgRoot, 'Applications'));
+
+  const volName = `AwA Code ${version}`;
+  let created = false;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      run(
+        'hdiutil',
+        [
+          'create',
+          '-volname',
+          volName,
+          '-srcfolder',
+          dmgRoot,
+          '-ov',
+          '-format',
+          'UDZO',
+          '-imagekey',
+          'zlib-level=9',
+          dmgPath,
+        ],
+        stageRoot
+      );
+      created = true;
+      break;
+    } catch (err) {
+      if (attempt === 3) throw err;
+      console.warn(`[release] hdiutil attempt ${attempt} failed, retrying after 2s: ${err.message}`);
+      rmSync(dmgPath, { force: true });
+      sleepSync(2000);
+    }
+  }
+  if (!created || !existsSync(dmgPath)) {
+    throw new Error(`Failed to create macOS DMG: ${dmgPath}`);
+  }
+
+  if (signIdentity !== '-') {
+    run('codesign', ['--force', '--sign', signIdentity, '--timestamp', dmgPath], stageRoot);
+    run('codesign', ['--verify', '--verbose=2', dmgPath], stageRoot);
+    if (shouldNotarize) {
+      run(
+        'xcrun',
+        [
+          'notarytool',
+          'submit',
+          dmgPath,
+          '--apple-id',
+          appleId,
+          '--team-id',
+          teamId,
+          '--password',
+          appPassword,
+          '--wait',
+        ],
+        stageRoot
+      );
+      run('xcrun', ['stapler', 'staple', dmgPath], stageRoot);
+      run('xcrun', ['stapler', 'validate', dmgPath], stageRoot);
+    }
+  }
+}
+
 function sha256File(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
 
-function copyPublishedFiles(srcDir, dstDir) {
+function recordAssetArtifact(filePath, format) {
+  const fileName = basename(filePath);
+  const sha256 = sha256File(filePath);
+  const size = statSync(filePath).size;
+  writeFileSync(`${filePath}.sha256`, `${sha256}  ${fileName}\n`, 'utf8');
+  console.log(`[release] Packaged ${fileName} (${size} bytes, sha256=${sha256})`);
+  return { fileName, size, sha256, format };
+}
+
+function copyPublishedFiles(srcDir, dstDir, { excludeExtensionHost = false } = {}) {
   mkdirSync(dstDir, { recursive: true });
   for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
     const name = entry.name;
@@ -146,7 +251,8 @@ function copyPublishedFiles(srcDir, dstDir) {
       name.endsWith('.dbg') ||
       name.endsWith('.dSYM') ||
       name.startsWith('._') ||
-      name === '.DS_Store'
+      name === '.DS_Store' ||
+      (excludeExtensionHost && name === 'extension-host')
     ) {
       continue;
     }
@@ -164,6 +270,12 @@ function copyExtensionHostIfPresent(extHostDir, targetDir) {
   cpSync(extHostDir, join(targetDir, 'extension-host'), { recursive: true });
 }
 
+function resolveEffectiveExtHostDir(explicitExtHostDir, publishDir) {
+  if (explicitExtHostDir) return explicitExtHostDir;
+  const publishedExtHost = join(publishDir, 'extension-host');
+  return existsSync(join(publishedExtHost, 'bridge.mjs')) ? publishedExtHost : '';
+}
+
 function escapeXml(value) {
   return String(value)
     .replaceAll('&', '&amp;')
@@ -171,6 +283,31 @@ function escapeXml(value) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&apos;');
+}
+
+function toNumericFourPartVersion(version) {
+  const base = String(version).split('-')[0].split('+')[0];
+  const parts = base.split('.').map((p) => {
+    const n = Number.parseInt(p, 10);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  });
+  while (parts.length < 4) parts.push(0);
+  return parts.slice(0, 4).join('.');
+}
+
+function toDebVersion(version) {
+  const dash = version.indexOf('-');
+  return dash >= 0 ? `${version.slice(0, dash)}~${version.slice(dash + 1)}` : version;
+}
+
+function toRpmVersionAndRelease(version) {
+  const dash = version.indexOf('-');
+  if (dash < 0) {
+    return { rpmVersion: version, rpmRelease: '1' };
+  }
+  const base = version.slice(0, dash);
+  const pre = version.slice(dash + 1).replace(/[^0-9A-Za-z.]/g, '.');
+  return { rpmVersion: base, rpmRelease: `0.1.${pre}` };
 }
 
 function buildInfoPlist(version) {
@@ -226,17 +363,251 @@ function buildInfoPlist(version) {
 `;
 }
 
-function buildLinuxDesktopEntry() {
+function buildLinuxDesktopEntry({ execPath = '"AwA Code" %F', iconName = 'app-icon-256' } = {}) {
   return `[Desktop Entry]
 Name=AwA Code
 Comment=Native .NET desktop code editor built with AwAUI and AwA.Arc
-Exec="AwA Code" %F
-Icon=app-icon-256
+Exec=${execPath}
+Icon=${iconName}
 Terminal=false
 Type=Application
 Categories=Development;IDE;TextEditor;
+MimeType=text/plain;inode/directory;
+StartupNotify=true
 StartupWMClass=com.awa.code
 `;
+}
+
+function buildWindowsCliShim() {
+  return '@echo off\r\nsetlocal\r\nstart "" "%~dp0..\\AwA Code.exe" %*\r\n';
+}
+
+function resolveInnoSetupCompiler(explicitPath) {
+  const candidates = [];
+  if (explicitPath) candidates.push(explicitPath);
+  if (process.env.ISCC_PATH) candidates.push(process.env.ISCC_PATH);
+  if (process.env['ProgramFiles(x86)']) {
+    candidates.push(join(process.env['ProgramFiles(x86)'], 'Inno Setup 6', 'ISCC.exe'));
+  }
+  if (process.env.ProgramFiles) {
+    candidates.push(join(process.env.ProgramFiles, 'Inno Setup 6', 'ISCC.exe'));
+  }
+  if (process.env.LOCALAPPDATA) {
+    candidates.push(join(process.env.LOCALAPPDATA, 'Programs', 'Inno Setup 6', 'ISCC.exe'));
+  }
+
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+
+  const probe = spawnSync('where', ['ISCC.exe'], { encoding: 'utf8' });
+  if (probe.status === 0 && probe.stdout) {
+    const first = probe.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+    if (first && existsSync(first)) return first;
+  }
+
+  return '';
+}
+
+function detectInnoSetupArchForX64(isccPath) {
+  const probe = spawnSync(isccPath, ['/?'], { encoding: 'utf8' });
+  const text = `${probe.stdout || ''}\n${probe.stderr || ''}`;
+  const match = text.match(/Inno Setup\s+(\d+)\.(\d+)/i);
+  if (match) {
+    const major = Number.parseInt(match[1], 10);
+    const minor = Number.parseInt(match[2], 10);
+    if (major < 6 || (major === 6 && minor < 3)) {
+      return 'x64';
+    }
+  }
+  return 'x64compatible';
+}
+
+function createWindowsInnoInstaller({ bundleDir, outDir, rid, version, isccOverride }) {
+  const isccPath = resolveInnoSetupCompiler(isccOverride);
+  if (!isccPath) {
+    throw new Error(
+      'Inno Setup compiler (ISCC.exe) not found. Install Inno Setup 6 or pass --iscc <path> / --skip-installers.'
+    );
+  }
+  if (!existsSync(defaultWinIss)) {
+    throw new Error(`Inno Setup script not found: ${defaultWinIss}`);
+  }
+
+  const baseName = `AwA.Code-Setup-${version}-${rid}`;
+  const exePath = join(outDir, `${baseName}.exe`);
+  rmSync(exePath, { force: true });
+
+  const archAllowed = rid === 'win-arm64' ? 'arm64' : detectInnoSetupArchForX64(isccPath);
+  const numericVersion = toNumericFourPartVersion(version);
+  const icoSrc = join(assetsDir, 'app-icon.ico');
+
+  const isccArgs = [
+    `/DAppVersion=${version}`,
+    `/DAppNumericVersion=${numericVersion}`,
+    `/DArchAllowed=${archAllowed}`,
+    `/DSourceDir=${bundleDir}`,
+    `/DOutputDir=${outDir}`,
+    `/DOutputBaseFilename=${baseName}`,
+  ];
+  if (existsSync(icoSrc)) {
+    isccArgs.push(`/DIconFile=${icoSrc}`);
+  }
+  isccArgs.push(defaultWinIss);
+
+  run(isccPath, isccArgs, repoRoot);
+
+  if (!existsSync(exePath)) {
+    throw new Error(`Expected Windows installer not produced: ${exePath}`);
+  }
+  return exePath;
+}
+
+function buildLinuxInstallTree(bundleDir, treeRoot) {
+  rmSync(treeRoot, { recursive: true, force: true });
+  const optAppDir = join(treeRoot, 'opt', 'awa-code');
+  const usrBinDir = join(treeRoot, 'usr', 'bin');
+  const applicationsDir = join(treeRoot, 'usr', 'share', 'applications');
+  const hicolorDir = join(treeRoot, 'usr', 'share', 'icons', 'hicolor', '256x256', 'apps');
+  const pixmapsDir = join(treeRoot, 'usr', 'share', 'pixmaps');
+
+  mkdirSync(optAppDir, { recursive: true });
+  mkdirSync(usrBinDir, { recursive: true });
+  mkdirSync(applicationsDir, { recursive: true });
+  mkdirSync(hicolorDir, { recursive: true });
+  mkdirSync(pixmapsDir, { recursive: true });
+
+  for (const entry of readdirSync(bundleDir, { withFileTypes: true })) {
+    if (entry.name === 'awa-code.desktop' || entry.name === 'app-icon-256.png') {
+      continue;
+    }
+    cpSync(join(bundleDir, entry.name), join(optAppDir, entry.name), { recursive: true });
+  }
+  chmodSync(join(optAppDir, 'AwA Code'), 0o755);
+
+  const cliWrapperPath = join(usrBinDir, 'awa-code');
+  writeFileSync(cliWrapperPath, '#!/bin/sh\nexec "/opt/awa-code/AwA Code" "$@"\n', 'utf8');
+  chmodSync(cliWrapperPath, 0o755);
+
+  const desktopPath = join(applicationsDir, 'awa-code.desktop');
+  writeFileSync(
+    desktopPath,
+    buildLinuxDesktopEntry({ execPath: '"/opt/awa-code/AwA Code" %F', iconName: 'awa-code' }),
+    'utf8'
+  );
+  chmodSync(desktopPath, 0o644);
+
+  const iconSrc = join(assetsDir, 'app-icon-256.png');
+  if (existsSync(iconSrc)) {
+    const hicolorIcon = join(hicolorDir, 'awa-code.png');
+    const pixmapIcon = join(pixmapsDir, 'awa-code.png');
+    cpSync(iconSrc, hicolorIcon);
+    cpSync(iconSrc, pixmapIcon);
+    chmodSync(hicolorIcon, 0o644);
+    chmodSync(pixmapIcon, 0o644);
+  }
+}
+
+function createLinuxDebPackage({ installTreeRoot, stageRoot, outDir, rid, version }) {
+  const debArch = rid === 'linux-arm64' ? 'arm64' : 'amd64';
+  const debVersion = toDebVersion(version);
+  const debRoot = join(stageRoot, 'deb-root');
+  rmSync(debRoot, { recursive: true, force: true });
+  cpSync(installTreeRoot, debRoot, { recursive: true });
+
+  const installedSizeKiB = computeDirectorySizeKiB(debRoot);
+  const debianDir = join(debRoot, 'DEBIAN');
+  mkdirSync(debianDir, { recursive: true });
+  chmodSync(debianDir, 0o755);
+
+  const control = `Package: awa-code
+Version: ${debVersion}
+Section: devel
+Priority: optional
+Architecture: ${debArch}
+Installed-Size: ${installedSizeKiB}
+Maintainer: AwAUI <support@awaui.com>
+Homepage: https://github.com/AwAUI/AwA.Code
+Depends: libx11-6, zlib1g, libstdc++6
+Description: AwA Code - Native .NET desktop code editor
+ Native cross-platform desktop code editor built with .NET 11, AwAUI, and AwA.Arc.
+`;
+  const controlPath = join(debianDir, 'control');
+  writeFileSync(controlPath, control, 'utf8');
+  chmodSync(controlPath, 0o644);
+
+  const debPath = join(outDir, `AwA.Code-${version}-${rid}.deb`);
+  rmSync(debPath, { force: true });
+  run('dpkg-deb', ['--root-owner-group', '--build', debRoot, debPath], stageRoot);
+  return debPath;
+}
+
+function createLinuxRpmPackage({ installTreeRoot, stageRoot, outDir, rid, version }) {
+  const rpmArch = rid === 'linux-arm64' ? 'aarch64' : 'x86_64';
+  const { rpmVersion, rpmRelease } = toRpmVersionAndRelease(version);
+  const rpmTopDir = join(stageRoot, 'rpmbuild');
+  rmSync(rpmTopDir, { recursive: true, force: true });
+  for (const sub of ['BUILD', 'BUILDROOT', 'RPMS', 'SOURCES', 'SPECS', 'SRPMS']) {
+    mkdirSync(join(rpmTopDir, sub), { recursive: true });
+  }
+
+  const hasIcon = existsSync(join(installTreeRoot, 'usr', 'share', 'icons', 'hicolor', '256x256', 'apps', 'awa-code.png'));
+  const iconFilesBlock = hasIcon
+    ? '/usr/share/icons/hicolor/256x256/apps/awa-code.png\n/usr/share/pixmaps/awa-code.png\n'
+    : '';
+
+  const specContent = `%global debug_package %{nil}
+%global _build_id_links none
+%global __os_install_post %{nil}
+%global __brp_strip %{nil}
+%global __brp_strip_comment_note %{nil}
+
+Name:           awa-code
+Version:        ${rpmVersion}
+Release:        ${rpmRelease}
+Summary:        Native .NET desktop code editor built with AwAUI and AwA.Arc
+License:        MIT
+URL:            https://github.com/AwAUI/AwA.Code
+BuildArch:      ${rpmArch}
+AutoReqProv:    no
+
+%description
+Native cross-platform desktop code editor built with .NET 11, AwAUI, and AwA.Arc.
+
+%install
+rm -rf %{buildroot}
+mkdir -p %{buildroot}
+cp -a "${installTreeRoot}/opt" %{buildroot}/
+cp -a "${installTreeRoot}/usr" %{buildroot}/
+
+%files
+%defattr(-,root,root,-)
+/opt/awa-code
+%attr(0755,root,root) /usr/bin/awa-code
+/usr/share/applications/awa-code.desktop
+${iconFilesBlock}`;
+
+  const specPath = join(rpmTopDir, 'SPECS', 'awa-code.spec');
+  writeFileSync(specPath, specContent, 'utf8');
+
+  run(
+    'rpmbuild',
+    ['-bb', '--define', `_topdir ${rpmTopDir}`, '--target', rpmArch, specPath],
+    stageRoot
+  );
+
+  const rpmArchDir = join(rpmTopDir, 'RPMS', rpmArch);
+  const builtRpms = existsSync(rpmArchDir)
+    ? readdirSync(rpmArchDir).filter((f) => f.endsWith('.rpm'))
+    : [];
+  if (builtRpms.length === 0) {
+    throw new Error(`Expected RPM output not found under ${rpmArchDir}`);
+  }
+
+  const rpmPath = join(outDir, `AwA.Code-${version}-${rid}.rpm`);
+  rmSync(rpmPath, { force: true });
+  cpSync(join(rpmArchDir, builtRpms[0]), rpmPath);
+  return rpmPath;
 }
 
 function packagePlatform(args) {
@@ -245,6 +616,7 @@ function packagePlatform(args) {
   const publishDir = resolve(args['publish-dir'] || '');
   const outDir = resolve(args['out-dir'] || 'artifacts/release');
   const extHostDir = args['ext-host-dir'] ? resolve(args['ext-host-dir']) : '';
+  const skipInstallers = args['skip-installers'] === true;
   const signIdentity = args['sign-identity'] || process.env.MACOS_CODESIGN_IDENTITY || '-';
   const entitlementsPath = args.entitlements ? resolve(args.entitlements) : defaultMacEntitlements;
   const appleId = process.env.APPLE_ID || '';
@@ -264,119 +636,168 @@ function packagePlatform(args) {
   rmSync(stageRoot, { recursive: true, force: true });
   mkdirSync(stageRoot, { recursive: true });
 
-  let archiveFileName;
-  let archivePath;
-  let format;
+  const effectiveExtHostDir = resolveEffectiveExtHostDir(extHostDir, publishDir);
+  let primaryArchivePath;
+  let primaryFormat;
+  const installers = [];
 
-  if (rid.startsWith('osx-')) {
-    format = 'zip';
-    archiveFileName = `AwA.Code-${version}-${rid}.zip`;
-    archivePath = join(outDir, archiveFileName);
-    rmSync(archivePath, { force: true });
+  try {
+    if (rid.startsWith('osx-')) {
+      primaryFormat = 'zip';
+      primaryArchivePath = join(outDir, `AwA.Code-${version}-${rid}.zip`);
+      rmSync(primaryArchivePath, { force: true });
 
-    const appDir = join(stageRoot, 'AwA Code.app');
-    const contentsDir = join(appDir, 'Contents');
-    const macOsDir = join(contentsDir, 'MacOS');
-    const resourcesDir = join(contentsDir, 'Resources');
-    mkdirSync(macOsDir, { recursive: true });
-    mkdirSync(resourcesDir, { recursive: true });
+      const appDir = join(stageRoot, 'AwA Code.app');
+      const contentsDir = join(appDir, 'Contents');
+      const macOsDir = join(contentsDir, 'MacOS');
+      const resourcesDir = join(contentsDir, 'Resources');
+      mkdirSync(macOsDir, { recursive: true });
+      mkdirSync(resourcesDir, { recursive: true });
 
-    writeFileSync(join(contentsDir, 'Info.plist'), buildInfoPlist(version), 'utf8');
-    copyPublishedFiles(publishDir, macOsDir);
-    // Keep Contents/MacOS strictly for executables; macOS codesign requires non-code assets like
-    // extension-host (JS/JSON/LICENSE/node_modules) to live under Contents/Resources/.
-    copyExtensionHostIfPresent(extHostDir, resourcesDir);
+      writeFileSync(join(contentsDir, 'Info.plist'), buildInfoPlist(version), 'utf8');
+      copyPublishedFiles(publishDir, macOsDir, { excludeExtensionHost: true });
+      // Keep Contents/MacOS strictly for executables; macOS codesign requires non-code assets like
+      // extension-host (JS/JSON/LICENSE/node_modules) to live under Contents/Resources/.
+      copyExtensionHostIfPresent(effectiveExtHostDir, resourcesDir);
 
-    const icnsSrc = join(assetsDir, 'app-icon.icns');
-    if (existsSync(icnsSrc)) {
-      cpSync(icnsSrc, join(resourcesDir, 'app-icon.icns'));
-    }
-
-    const exePath = join(macOsDir, 'AwA Code');
-    if (!existsSync(exePath)) {
-      throw new Error(`Expected macOS executable not found: ${exePath}`);
-    }
-    chmodSync(exePath, 0o755);
-
-    if (process.platform === 'darwin') {
-      signMacAppBundle(appDir, exePath, signIdentity, entitlementsPath, stageRoot);
-      if (shouldNotarize) {
-        notarizeAndStapleMacApp(appDir, stageRoot, appleId, appleTeamId, appleAppPassword);
-      } else if (signIdentity !== '-') {
-        console.log('[release] Developer ID signed without notarization (notarization credentials or --notarize not enabled).');
+      const icnsSrc = join(assetsDir, 'app-icon.icns');
+      if (existsSync(icnsSrc)) {
+        cpSync(icnsSrc, join(resourcesDir, 'app-icon.icns'));
       }
-      run('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', 'AwA Code.app', archivePath], stageRoot);
+
+      const exePath = join(macOsDir, 'AwA Code');
+      if (!existsSync(exePath)) {
+        throw new Error(`Expected macOS executable not found: ${exePath}`);
+      }
+      chmodSync(exePath, 0o755);
+
+      if (process.platform === 'darwin') {
+        signMacAppBundle(appDir, exePath, signIdentity, entitlementsPath, stageRoot);
+        if (shouldNotarize) {
+          notarizeAndStapleMacApp(appDir, stageRoot, appleId, appleTeamId, appleAppPassword);
+        } else if (signIdentity !== '-') {
+          console.log('[release] Developer ID signed without notarization (notarization credentials or --notarize not enabled).');
+        }
+        run('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', 'AwA Code.app', primaryArchivePath], stageRoot);
+
+        if (!skipInstallers) {
+          const dmgPath = join(outDir, `AwA.Code-${version}-${rid}.dmg`);
+          createSignedMacDmg({
+            appDir,
+            stageRoot,
+            dmgPath,
+            version,
+            signIdentity,
+            shouldNotarize,
+            appleId,
+            teamId: appleTeamId,
+            appPassword: appleAppPassword,
+          });
+          installers.push(recordAssetArtifact(dmgPath, 'dmg'));
+        }
+      } else {
+        run('zip', ['-r', '-y', primaryArchivePath, 'AwA Code.app'], stageRoot);
+      }
+    } else if (rid.startsWith('win-')) {
+      primaryFormat = 'zip';
+      primaryArchivePath = join(outDir, `AwA.Code-${version}-${rid}.zip`);
+      rmSync(primaryArchivePath, { force: true });
+
+      const bundleDir = join(stageRoot, `AwA.Code-${version}-${rid}`);
+      copyPublishedFiles(publishDir, bundleDir, { excludeExtensionHost: true });
+      copyExtensionHostIfPresent(effectiveExtHostDir, bundleDir);
+
+      const exePath = join(bundleDir, 'AwA Code.exe');
+      if (!existsSync(exePath)) {
+        throw new Error(`Expected Windows executable not found: ${exePath}`);
+      }
+
+      // Include bin\awa-code.cmd in both portable .zip and Inno Setup .exe so CLI shim survives self-updates.
+      const binDir = join(bundleDir, 'bin');
+      mkdirSync(binDir, { recursive: true });
+      writeFileSync(join(binDir, 'awa-code.cmd'), buildWindowsCliShim(), 'utf8');
+
+      if (process.platform === 'win32') {
+        run('powershell.exe', [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `Compress-Archive -Path '${bundleDir.replaceAll("'", "''")}\\*' -DestinationPath '${primaryArchivePath.replaceAll("'", "''")}' -Force`,
+        ]);
+
+        if (!skipInstallers) {
+          const setupExePath = createWindowsInnoInstaller({
+            bundleDir,
+            outDir,
+            rid,
+            version,
+            isccOverride: args.iscc || '',
+          });
+          installers.push(recordAssetArtifact(setupExePath, 'exe'));
+        }
+      } else {
+        run('zip', ['-r', primaryArchivePath, '.'], bundleDir);
+      }
+    } else if (rid.startsWith('linux-')) {
+      primaryFormat = 'tar.gz';
+      primaryArchivePath = join(outDir, `AwA.Code-${version}-${rid}.tar.gz`);
+      rmSync(primaryArchivePath, { force: true });
+
+      const bundleName = `AwA.Code-${version}-${rid}`;
+      const bundleDir = join(stageRoot, bundleName);
+      copyPublishedFiles(publishDir, bundleDir, { excludeExtensionHost: true });
+      copyExtensionHostIfPresent(effectiveExtHostDir, bundleDir);
+
+      const iconSrc = join(assetsDir, 'app-icon-256.png');
+      if (existsSync(iconSrc)) {
+        cpSync(iconSrc, join(bundleDir, 'app-icon-256.png'));
+      }
+      writeFileSync(join(bundleDir, 'awa-code.desktop'), buildLinuxDesktopEntry(), 'utf8');
+
+      const exePath = join(bundleDir, 'AwA Code');
+      if (!existsSync(exePath)) {
+        throw new Error(`Expected Linux executable not found: ${exePath}`);
+      }
+      chmodSync(exePath, 0o755);
+
+      run('tar', ['-czf', primaryArchivePath, '-C', stageRoot, bundleName], stageRoot);
+
+      if (!skipInstallers && process.platform === 'linux') {
+        const installTreeRoot = join(stageRoot, 'linux-tree');
+        buildLinuxInstallTree(bundleDir, installTreeRoot);
+
+        const debPath = createLinuxDebPackage({
+          installTreeRoot,
+          stageRoot,
+          outDir,
+          rid,
+          version,
+        });
+        installers.push(recordAssetArtifact(debPath, 'deb'));
+
+        const rpmPath = createLinuxRpmPackage({
+          installTreeRoot,
+          stageRoot,
+          outDir,
+          rid,
+          version,
+        });
+        installers.push(recordAssetArtifact(rpmPath, 'rpm'));
+      }
     } else {
-      run('zip', ['-r', '-y', archivePath, 'AwA Code.app'], stageRoot);
+      throw new Error(`Unsupported RID: ${rid}`);
     }
-  } else if (rid.startsWith('win-')) {
-    format = 'zip';
-    archiveFileName = `AwA.Code-${version}-${rid}.zip`;
-    archivePath = join(outDir, archiveFileName);
-    rmSync(archivePath, { force: true });
-
-    const bundleDir = join(stageRoot, `AwA.Code-${version}-${rid}`);
-    copyPublishedFiles(publishDir, bundleDir);
-    copyExtensionHostIfPresent(extHostDir, bundleDir);
-
-    const exePath = join(bundleDir, 'AwA Code.exe');
-    if (!existsSync(exePath)) {
-      throw new Error(`Expected Windows executable not found: ${exePath}`);
-    }
-
-    if (process.platform === 'win32') {
-      run('powershell.exe', [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `Compress-Archive -Path '${bundleDir.replaceAll("'", "''")}\\*' -DestinationPath '${archivePath.replaceAll("'", "''")}' -Force`,
-      ]);
-    } else {
-      run('zip', ['-r', archivePath, '.'], bundleDir);
-    }
-  } else if (rid.startsWith('linux-')) {
-    format = 'tar.gz';
-    archiveFileName = `AwA.Code-${version}-${rid}.tar.gz`;
-    archivePath = join(outDir, archiveFileName);
-    rmSync(archivePath, { force: true });
-
-    const bundleName = `AwA.Code-${version}-${rid}`;
-    const bundleDir = join(stageRoot, bundleName);
-    copyPublishedFiles(publishDir, bundleDir);
-    copyExtensionHostIfPresent(extHostDir, bundleDir);
-
-    const iconSrc = join(assetsDir, 'app-icon-256.png');
-    if (existsSync(iconSrc)) {
-      cpSync(iconSrc, join(bundleDir, 'app-icon-256.png'));
-    }
-    writeFileSync(join(bundleDir, 'awa-code.desktop'), buildLinuxDesktopEntry(), 'utf8');
-
-    const exePath = join(bundleDir, 'AwA Code');
-    if (!existsSync(exePath)) {
-      throw new Error(`Expected Linux executable not found: ${exePath}`);
-    }
-    chmodSync(exePath, 0o755);
-
-    run('tar', ['-czf', archivePath, '-C', stageRoot, bundleName], stageRoot);
-  } else {
-    throw new Error(`Unsupported RID: ${rid}`);
+  } finally {
+    rmSync(stageRoot, { recursive: true, force: true });
   }
 
-  rmSync(stageRoot, { recursive: true, force: true });
-
-  const sha256 = sha256File(archivePath);
-  const size = statSync(archivePath).size;
-  writeFileSync(`${archivePath}.sha256`, `${sha256}  ${archiveFileName}\n`, 'utf8');
-
+  const primaryArtifact = recordAssetArtifact(primaryArchivePath, primaryFormat);
   const meta = {
     rid,
-    fileName: archiveFileName,
-    size,
-    sha256,
-    format,
+    ...primaryArtifact,
+    installers,
   };
   writeFileSync(join(outDir, `asset-${rid}.json`), `${JSON.stringify(meta, null, 2)}\n`, 'utf8');
-  console.log(`[release] Packaged ${archiveFileName} (${size} bytes, sha256=${sha256})`);
 }
 
 function buildManifest(args) {
@@ -409,28 +830,37 @@ function buildManifest(args) {
   const platforms = {};
   const checksumLines = [];
 
-  for (const metaFile of metaFiles) {
-    const meta = JSON.parse(readFileSync(join(inputDir, metaFile), 'utf8'));
-    const archivePath = join(inputDir, meta.fileName);
-    if (!existsSync(archivePath)) {
-      throw new Error(`Missing release archive referenced by ${metaFile}: ${archivePath}`);
+  const verifyAndRecord = (item, metaFile) => {
+    const filePath = join(inputDir, item.fileName);
+    if (!existsSync(filePath)) {
+      throw new Error(`Missing release file referenced by ${metaFile}: ${filePath}`);
     }
-
-    const actualSha = sha256File(archivePath);
-    if (actualSha !== meta.sha256) {
-      throw new Error(`SHA-256 mismatch for ${meta.fileName}: metadata=${meta.sha256}, actual=${actualSha}`);
+    const actualSha = sha256File(filePath);
+    if (actualSha !== item.sha256) {
+      throw new Error(`SHA-256 mismatch for ${item.fileName}: metadata=${item.sha256}, actual=${actualSha}`);
     }
-    const actualSize = statSync(archivePath).size;
-
-    const downloadUrl = `https://github.com/${repo}/releases/download/${tag}/${meta.fileName}`;
-    platforms[meta.rid] = {
-      fileName: meta.fileName,
-      url: downloadUrl,
+    const actualSize = statSync(filePath).size;
+    checksumLines.push(`${actualSha}  ${item.fileName}`);
+    return {
+      fileName: item.fileName,
+      url: `https://github.com/${repo}/releases/download/${tag}/${item.fileName}`,
       size: actualSize,
       sha256: actualSha,
-      format: meta.format,
+      format: item.format,
     };
-    checksumLines.push(`${actualSha}  ${meta.fileName}`);
+  };
+
+  for (const metaFile of metaFiles) {
+    const meta = JSON.parse(readFileSync(join(inputDir, metaFile), 'utf8'));
+    const primary = verifyAndRecord(meta, metaFile);
+    const verifiedInstallers = Array.isArray(meta.installers)
+      ? meta.installers.map((inst) => verifyAndRecord(inst, metaFile))
+      : [];
+
+    platforms[meta.rid] = {
+      ...primary,
+      ...(verifiedInstallers.length > 0 ? { installers: verifiedInstallers } : {}),
+    };
   }
 
   const manifest = {
@@ -453,7 +883,7 @@ function buildManifest(args) {
   const sumsPath = join(outDir, 'SHA256SUMS.txt');
   writeFileSync(sumsPath, `${checksumLines.join('\n')}\n`, 'utf8');
 
-  console.log(`[release] Generated ${basename(manifestPath)} and ${basename(sumsPath)} for ${Object.keys(platforms).length} platform(s).`);
+  console.log(`[release] Generated ${basename(manifestPath)} and ${basename(sumsPath)} for ${Object.keys(platforms).length} platform(s) (${checksumLines.length} release files).`);
 }
 
 const args = parseArgs(process.argv.slice(2));

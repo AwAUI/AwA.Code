@@ -113,7 +113,8 @@ jobs:
         run: |
           node src/AwA.Code.ExtensionHost/build.mjs \
             --cache /tmp/awacode-exthost-cache \
-            --out artifacts/extension-host
+            --out artifacts/extension-host \
+            --standalone
           test -f artifacts/extension-host/bridge.mjs
           test -f artifacts/extension-host/extHostProcess.mjs
           test -f artifacts/extension-host/manifest.json

@@ -34,20 +34,20 @@ Run **Actions -> Release -> Run workflow**:
 
 ### Release Artifacts
 
-Each release builds Native AOT binaries across 6 desktop targets:
+Each release builds Native AOT binaries across 6 desktop targets, publishing **both native platform installers** (for end-user installation) and **archive payloads** (for portable usage and the built-in in-app auto-updater):
 
-| RID | Archive | Contents |
+| RID | Native Installer(s) | Auto-Update / Portable Archive |
 | --- | --- | --- |
-| `win-x64` | `AwA.Code-<ver>-win-x64.zip` | Native AOT `AwA Code.exe` + `extension-host/` |
-| `win-arm64` | `AwA.Code-<ver>-win-arm64.zip` | Native AOT `AwA Code.exe` + `extension-host/` |
-| `osx-arm64` | `AwA.Code-<ver>-osx-arm64.zip` | Signed `AwA Code.app` bundle + `extension-host/` |
-| `osx-x64` | `AwA.Code-<ver>-osx-x64.zip` | Signed `AwA Code.app` bundle + `extension-host/` |
-| `linux-x64` | `AwA.Code-<ver>-linux-x64.tar.gz` | Native AOT `AwA Code` + `extension-host/` + `.desktop` |
-| `linux-arm64` | `AwA.Code-<ver>-linux-arm64.tar.gz` | Native AOT `AwA Code` + `extension-host/` + `.desktop` |
+| `win-x64` | `AwA.Code-Setup-<ver>-win-x64.exe` *(Inno Setup User Setup -> `%LOCALAPPDATA%\Programs\AwA Code`, no UAC, compatible with in-app auto-update)* | `AwA.Code-<ver>-win-x64.zip` |
+| `win-arm64` | `AwA.Code-Setup-<ver>-win-arm64.exe` *(Inno Setup User Setup)* | `AwA.Code-<ver>-win-arm64.zip` |
+| `osx-arm64` | `AwA.Code-<ver>-osx-arm64.dmg` *(Signed & notarized DMG with `AwA Code.app` + `Applications` drag-to-install)* | `AwA.Code-<ver>-osx-arm64.zip` |
+| `osx-x64` | `AwA.Code-<ver>-osx-x64.dmg` *(Signed & notarized DMG)* | `AwA.Code-<ver>-osx-x64.zip` |
+| `linux-x64` | `AwA.Code-<ver>-linux-x64.deb`, `AwA.Code-<ver>-linux-x64.rpm` *(installs to `/opt/awa-code` + `/usr/bin/awa-code` + desktop icon)* | `AwA.Code-<ver>-linux-x64.tar.gz` |
+| `linux-arm64` | `AwA.Code-<ver>-linux-arm64.deb`, `AwA.Code-<ver>-linux-arm64.rpm` | `AwA.Code-<ver>-linux-arm64.tar.gz` |
 
 Plus:
-- `SHA256SUMS.txt`: SHA-256 digests for every archive
-- `update-manifest.json`: Structured release metadata consumed by AwA.Code's built-in updater
+- `SHA256SUMS.txt`: SHA-256 digests for every installer and archive
+- `update-manifest.json`: Structured release metadata consumed by AwA.Code's built-in updater (includes `installers[]` per RID alongside the primary update archive)
 
 ### macOS Developer ID Signing & Apple Notarization
 

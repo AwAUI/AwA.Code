@@ -367,9 +367,19 @@ public sealed class AutoUpdateTests : IDisposable
         Assert.Equal("powershell.exe", capturedWinPsi!.FileName);
         var psScript = File.ReadAllText(winResult.HelperScriptPath!);
         Assert.Contains("Copy-Item -LiteralPath $staged -Destination $newStage", psScript);
+        Assert.Contains("-Filter 'unins*'", psScript);
         Assert.Contains("Move-Item -LiteralPath $target -Destination $backup", psScript);
         Assert.Contains("if (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) { exit 1 }", psScript);
         Assert.Contains("Start-Process -FilePath $exePath", psScript);
+
+        // Native installer assets (.dmg, .exe, .deb, .rpm) must not be selected as in-app archive payloads.
+        Assert.True(GitHubReleaseUpdateClient.ScoreAssetForRid("AwA.Code-0.2.0-osx-arm64.dmg", "osx-arm64") < 0);
+        Assert.True(GitHubReleaseUpdateClient.ScoreAssetForRid("AwA.Code-Setup-0.2.0-win-x64.exe", "win-x64") < 0);
+        Assert.True(GitHubReleaseUpdateClient.ScoreAssetForRid("AwA.Code-0.2.0-linux-x64.deb", "linux-x64") < 0);
+        Assert.True(GitHubReleaseUpdateClient.ScoreAssetForRid("AwA.Code-0.2.0-linux-x64.rpm", "linux-x64") < 0);
+        Assert.True(GitHubReleaseUpdateClient.ScoreAssetForRid("AwA.Code-0.2.0-osx-arm64.zip", "osx-arm64") > 0);
+        Assert.True(GitHubReleaseUpdateClient.ScoreAssetForRid("AwA.Code-0.2.0-win-x64.zip", "win-x64") > 0);
+        Assert.True(GitHubReleaseUpdateClient.ScoreAssetForRid("AwA.Code-0.2.0-linux-x64.tar.gz", "linux-x64") > 0);
     }
 
     [Fact]

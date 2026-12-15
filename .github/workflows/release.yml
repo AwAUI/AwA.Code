@@ -138,7 +138,8 @@ jobs:
         run: |
           node src/AwA.Code.ExtensionHost/build.mjs \
             --cache /tmp/awacode-exthost-cache \
-            --out artifacts/extension-host
+            --out artifacts/extension-host \
+            --standalone
 
       - name: Upload Extension Host bundle artifact
         if: steps.meta.outputs.include_extension_host == 'true'
@@ -206,11 +207,49 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Install Linux Native AOT toolchain dependencies
+      - name: Install Linux Native AOT & packaging toolchain dependencies
         if: matrix.target_os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang zlib1g-dev libx11-dev
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev libx11-dev rpm
+
+      - name: Ensure Inno Setup 6 compiler (Windows)
+        if: matrix.target_os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Find-Iscc {
+            $candidates = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+              "${env:LOCALAPPDATA}\Programs\Inno Setup 6\ISCC.exe"
+            )
+            foreach ($p in $candidates) {
+              if ($p -and (Test-Path -LiteralPath $p)) { return $p }
+            }
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            return $null
+          }
+
+          $iscc = Find-Iscc
+          if (-not $iscc -and (Get-Command choco -ErrorAction SilentlyContinue)) {
+            Write-Host "Installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup -y --no-progress
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+            Write-Host "Installing Inno Setup 6 via winget..."
+            winget install --id JRSoftware.InnoSetup --silent --accept-package-agreements --accept-source-agreements
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            throw "Failed to locate or install Inno Setup 6 (ISCC.exe)."
+          }
+          Write-Host "Using Inno Setup compiler: $iscc"
+          & $iscc /? 2>&1 | Select-Object -First 2
+          $global:LASTEXITCODE = 0
+          "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Download Extension Host bundle
         if: needs.prepare.outputs.include_extension_host == 'true'

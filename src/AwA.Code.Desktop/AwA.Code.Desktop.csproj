@@ -41,4 +41,59 @@
     <EmbeddedResource Include="../../assets/editor-logos/kiro.png" LogicalName="AwA.Code.editor-logo.kiro.png" />
     <InternalsVisibleTo Include="AwA.Code.Tests" />
   </ItemGroup>
+
+  <!--
+    Automatically build and stage the locked MIT Code OSS Extension Host bundle into
+    $(OutDir)extension-host (dotnet build/run) and $(PublishDir)extension-host (dotnet publish).
+    Incremental via MSBuild Inputs/Outputs (0ms no-op when ExtensionHost sources are unchanged).
+    Pass -p:AwACodeBuildExtensionHost=false to opt out (default off on GitHub Actions where CI/Release builds it once).
+  -->
+  <PropertyGroup>
+    <AwACodeBuildExtensionHost Condition="'$(AwACodeBuildExtensionHost)' == '' and '$(GITHUB_ACTIONS)' != 'true'">true</AwACodeBuildExtensionHost>
+    <_AwACodeExtHostSourceDir>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../AwA.Code.ExtensionHost'))</_AwACodeExtHostSourceDir>
+    <_AwACodeExtHostStageDir>$(_AwACodeExtHostSourceDir)/obj/dist</_AwACodeExtHostStageDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <_AwACodeExtHostInputs Include="$(_AwACodeExtHostSourceDir)/baseline.json" />
+    <_AwACodeExtHostInputs Include="$(_AwACodeExtHostSourceDir)/bridge.ts" />
+    <_AwACodeExtHostInputs Include="$(_AwACodeExtHostSourceDir)/build.mjs" />
+    <_AwACodeExtHostInputs Include="$(_AwACodeExtHostSourceDir)/package.json" />
+    <_AwACodeExtHostInputs Include="$(_AwACodeExtHostSourceDir)/THIRD_PARTY_NOTICES.md" />
+  </ItemGroup>
+
+  <Target Name="BuildAwACodeExtensionHost"
+          BeforeTargets="Build;Publish"
+          Condition="'$(AwACodeBuildExtensionHost)' == 'true'"
+          Inputs="@(_AwACodeExtHostInputs)"
+          Outputs="$(_AwACodeExtHostStageDir)/bridge.mjs;$(_AwACodeExtHostStageDir)/extHostProcess.mjs;$(_AwACodeExtHostStageDir)/manifest.json;$(_AwACodeExtHostStageDir)/node_modules/minimist/package.json">
+    <Exec Command="node &quot;$(_AwACodeExtHostSourceDir)/build.mjs&quot; --out &quot;$(_AwACodeExtHostStageDir)&quot; --standalone"
+          WorkingDirectory="$(_AwACodeExtHostSourceDir)" />
+  </Target>
+
+  <Target Name="CopyAwACodeExtensionHostToOutput"
+          AfterTargets="Build"
+          DependsOnTargets="BuildAwACodeExtensionHost"
+          Condition="'$(AwACodeBuildExtensionHost)' == 'true'">
+    <ItemGroup Condition="Exists('$(_AwACodeExtHostStageDir)/bridge.mjs')">
+      <_AwACodeExtHostOutputFiles Include="$(_AwACodeExtHostStageDir)/**/*" />
+    </ItemGroup>
+    <Copy Condition="'@(_AwACodeExtHostOutputFiles)' != ''"
+          SourceFiles="@(_AwACodeExtHostOutputFiles)"
+          DestinationFiles="@(_AwACodeExtHostOutputFiles->'$(OutDir)extension-host/%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="CopyAwACodeExtensionHostToPublish"
+          AfterTargets="Publish"
+          DependsOnTargets="BuildAwACodeExtensionHost"
+          Condition="'$(AwACodeBuildExtensionHost)' == 'true' and '$(PublishDir)' != ''">
+    <ItemGroup Condition="Exists('$(_AwACodeExtHostStageDir)/bridge.mjs')">
+      <_AwACodeExtHostPublishFiles Include="$(_AwACodeExtHostStageDir)/**/*" />
+    </ItemGroup>
+    <Copy Condition="'@(_AwACodeExtHostPublishFiles)' != ''"
+          SourceFiles="@(_AwACodeExtHostPublishFiles)"
+          DestinationFiles="@(_AwACodeExtHostPublishFiles->'$(PublishDir)extension-host/%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
 </Project>
