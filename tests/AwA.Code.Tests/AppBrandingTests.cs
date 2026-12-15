@@ -24,7 +24,7 @@ public sealed class AppBrandingTests
     }
 
     [Fact]
-    public void Workbench_RendersTitleBarAndWelcomeBrandLogos()
+    public void Workbench_RendersWelcomeBrandLogoWithoutTitleBarBranding()
     {
         using var host = new ArcTestHost(1360, 814);
         var shell = new Workbench(new WorkbenchOptions
@@ -35,9 +35,8 @@ public sealed class AppBrandingTests
         host.Mount(shell);
         host.Frame();
 
-        var titleLogo = host.FindAll(e => e.GetAttribute("data-slot") == "titlebar-brand-logo").FirstOrDefault();
-        Assert.NotNull(titleLogo);
-        Assert.Equal("AwA.Code", titleLogo!.GetAttribute("alt"));
+        Assert.Empty(host.FindAll(e => e.GetAttribute("data-slot") == "titlebar-brand-logo"));
+        Assert.Empty(host.FindAll(e => e.HasClass("wb-title-brand")));
 
         var welcomeLogo = host.FindAll(e => e.GetAttribute("data-slot") == "welcome-brand-logo").FirstOrDefault();
         Assert.NotNull(welcomeLogo);

@@ -267,6 +267,52 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
         });
 
     [Fact]
+    public Task ManageGearMenu_UsesEnglishLabelsAndSubmenusInEnglishMode() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (profileDir, wsDir) = CreateWorkspace("manage-menu-english");
+            var sampleFile = WriteFile(wsDir, "Sample.txt", "Hello\n");
+            using var host = new ArcTestHost(1360, 840);
+            var shell = CreateWorkbench(profileDir, wsDir, initialPath: sampleFile, displayLocale: "en");
+            host.Mount(shell);
+            await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null);
+            await ui.DrainUiAsync(host, shell);
+
+            var shellText = CollectText(host.Root.RootElement);
+            Assert.Contains("Ln 1, Col 1", shellText, StringComparison.Ordinal);
+            Assert.Contains("Spaces: 4", shellText, StringComparison.Ordinal);
+            Assert.Contains("Plain Text", shellText, StringComparison.Ordinal);
+            Assert.DoesNotContain("行 1", shellText, StringComparison.Ordinal);
+            Assert.DoesNotContain("大纲", shellText, StringComparison.Ordinal);
+            Assert.DoesNotContain("时间线", shellText, StringComparison.Ordinal);
+
+            shell.OpenManageMenuOnUi();
+            await ui.DrainUiAsync(host, shell);
+            var menu = Assert.Single(host.FindAllBySlot("manage-menu"));
+            var menuText = CollectText(menu);
+            Assert.Contains("Keyboard Shortcuts", menuText, StringComparison.Ordinal);
+            Assert.Contains("Layout Density", menuText, StringComparison.Ordinal);
+            Assert.DoesNotContain("键盘快捷方式", menuText, StringComparison.Ordinal);
+            Assert.DoesNotContain("布局密度", menuText, StringComparison.Ordinal);
+
+            shell.SetManageMenuActiveSubmenuOnUi("theme");
+            await ui.DrainUiAsync(host, shell);
+            var picker = Assert.Single(host.FindAll(e =>
+                e.GetAttribute("data-slot") == "manage-submenu-item" &&
+                e.GetAttribute("data-value") == "__picker__"));
+            Assert.Equal("Color Theme (Live Preview)...", picker.GetAttribute("aria-label"));
+
+            shell.SetManageMenuActiveSubmenuOnUi("density");
+            await ui.DrainUiAsync(host, shell);
+            var densityText = CollectText(Assert.Single(host.FindAllBySlot("manage-submenu")));
+            Assert.Contains("Compact", densityText, StringComparison.Ordinal);
+            Assert.Contains("Default", densityText, StringComparison.Ordinal);
+            Assert.Contains("Comfortable", densityText, StringComparison.Ordinal);
+            Assert.DoesNotContain("紧凑", densityText, StringComparison.Ordinal);
+            Assert.DoesNotContain("舒适", densityText, StringComparison.Ordinal);
+        });
+
+    [Fact]
     public Task SettingsOpenModes_CommandShortcutModalPopOutEditorTab_AndCliOverlayViews_WorkCleanly() =>
         RunOnSingleUiThreadAsync(async ui =>
         {

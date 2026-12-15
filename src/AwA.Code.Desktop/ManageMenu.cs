@@ -149,7 +149,7 @@ public sealed partial class Workbench
         }
 
         ApplyLiveThemeOverrideOnUi(themeId);
-        PersistUserSettingFromShellOnUi("workbench.colorTheme", themeId, $"颜色主题已切换为 {themeId}");
+        PersistUserSettingFromShellOnUi("workbench.colorTheme", themeId, L("manage.theme.changed", themeId));
     }
 
     internal void SelectLayoutDensityFromManageMenuOnUi(string densityId)
@@ -161,12 +161,12 @@ public sealed partial class Workbench
         ApplyLiveDensityOverrideOnUi(densityId);
         var label = densityId switch
         {
-            "compact" => "紧凑 (Compact)",
-            "default" => "默认 (Default)",
-            "comfortable" => "舒适 (Comfortable)",
+            "compact" => L("manage.density.compact"),
+            "default" => L("manage.density.default"),
+            "comfortable" => L("manage.density.comfortable"),
             _ => densityId,
         };
-        PersistUserSettingFromShellOnUi("workbench.layoutDensity", densityId, $"布局密度已切换为 {label}");
+        PersistUserSettingFromShellOnUi("workbench.layoutDensity", densityId, L("manage.density.changed", label));
     }
 
     internal void ShowProfileInfoToastFromManageMenuOnUi()
@@ -390,7 +390,7 @@ internal sealed class ManageMenuOverlay(Workbench owner) : Component
         var openRecentShortcut = isMac ? "^R" : "Ctrl+R";
         var settingsShortcut = isMac ? "⌘," : "Ctrl+,";
         var extensionsShortcut = isMac ? "⇧⌘X" : "Ctrl+Shift+X";
-        var keybindingsLabel = isMac ? "键盘快捷方式 [⌘K ⌘S]" : "键盘快捷方式 [Ctrl+K Ctrl+S]";
+        var keybindingsLabel = owner.L("manage.keybindings", isMac ? "⌘K ⌘S" : "Ctrl+K Ctrl+S");
 
         var items = new NodeList
         {
@@ -526,7 +526,7 @@ internal sealed class ManageMenuOverlay(Workbench owner) : Component
         return btn;
     }
 
-    private static Node BuildSubmenuCard(
+    private Node BuildSubmenuCard(
         string submenuId,
         int bottomOffsetPx,
         IReadOnlyList<(string Id, string Label)> options,
@@ -543,6 +543,7 @@ internal sealed class ManageMenuOverlay(Workbench owner) : Component
                 ? Workbench.Glyph(ArcIcons.Check, 13)
                 : new Div { Style = "width:13px;height:13px;flex-shrink:0;" };
 
+            string label = LocalizeManageOption(submenuId, opt);
             var btn = new Button
             {
                 Key = $"manage:sub:{submenuId}:{opt.Id}",
@@ -555,7 +556,7 @@ internal sealed class ManageMenuOverlay(Workbench owner) : Component
                 Children =
                 [
                     checkSlot,
-                    new Text(opt.Label) { Class = "wb-manage-label wb-truncate" },
+                    new Text(label) { Class = "wb-manage-label wb-truncate" },
                 ],
             };
             btn.Attributes["type"] = "button";
@@ -565,7 +566,7 @@ internal sealed class ManageMenuOverlay(Workbench owner) : Component
             btn.Attributes["data-submenu-id"] = submenuId;
             btn.Attributes["data-value"] = opt.Id;
             btn.Attributes["data-selected"] = selected ? "true" : "false";
-            btn.Attributes["aria-label"] = opt.Label;
+            btn.Attributes["aria-label"] = label;
             rows.Add(btn);
         }
 
@@ -583,6 +584,15 @@ internal sealed class ManageMenuOverlay(Workbench owner) : Component
         card.Attributes["role"] = "menu";
         return card;
     }
+
+    private string LocalizeManageOption(string submenuId, (string Id, string Label) option) => submenuId switch
+    {
+        "theme" when option.Id == "__picker__" => owner.L("manage.theme.picker"),
+        "density" when option.Id == "compact" => owner.L("manage.density.compact"),
+        "density" when option.Id == "default" => owner.L("manage.density.default"),
+        "density" when option.Id == "comfortable" => owner.L("manage.density.comfortable"),
+        _ => option.Label,
+    };
 
     private static Node BuildDivider() => new Div { Class = "wb-manage-divider" };
 }

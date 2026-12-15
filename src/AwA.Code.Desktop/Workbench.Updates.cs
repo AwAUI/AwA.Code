@@ -266,19 +266,19 @@ public sealed partial class Workbench
 
     internal string GetUpdateMenuActionLabelOnUi() => appUpdateState.Value switch
     {
-        UpdateState.Checking => "正在检查更新...",
+        UpdateState.Checking => L("update.menu.checking"),
         UpdateState.Available a => a.Release.Asset is not null
-            ? $"下载更新 (v{a.Release.Version})..."
-            : $"发现新版本 (v{a.Release.Version})...",
+            ? L("update.menu.download", a.Release.Version)
+            : L("update.menu.available", a.Release.Version),
         UpdateState.Downloading d => d.Percentage is { } pct
-            ? $"正在下载更新 ({pct}%)..."
-            : "正在下载更新...",
-        UpdateState.Verifying => "正在校验更新包...",
+            ? L("update.menu.downloadingPercent", pct)
+            : L("update.menu.downloading"),
+        UpdateState.Verifying => L("update.menu.verifying"),
         UpdateState.ReadyToInstall r => r.CanSelfUpdateInPlace
-            ? $"重启以更新 (v{r.Release.Version})"
-            : $"安装已下载更新 (v{r.Release.Version})...",
-        UpdateState.Applying => "正在应用更新...",
-        UpdateState.Idle or UpdateState.Disabled or UpdateState.UpToDate or UpdateState.Error => "检查更新...",
+            ? L("update.menu.restart", r.Release.Version)
+            : L("update.menu.installDownloaded", r.Release.Version),
+        UpdateState.Applying => L("update.menu.applying"),
+        UpdateState.Idle or UpdateState.Disabled or UpdateState.UpToDate or UpdateState.Error => L("update.menu.check"),
     };
 
     public void TriggerPrimaryUpdateActionFromUi()
@@ -589,7 +589,19 @@ public sealed partial class Workbench
 
     internal void CopyAboutVersionInfoOnUi()
     {
-        var summary = AppVersionInfo.Current.FormatAboutSummary();
+        var ver = AppVersionInfo.Current;
+        var lines = new List<string>(7)
+        {
+            $"{AppVersionInfo.ProductName} {ver.DisplayVersion}",
+            $"Commit: {ver.ShortCommit}",
+            $"Channel: {ver.Channel}",
+            $"Runtime: {RuntimeInformation.FrameworkDescription} ({ver.RuntimeIdentifier})",
+            $"OS: {RuntimeInformation.OSDescription}",
+            L("about.compatBaseline", ver.VsCodeCompatBaseline),
+        };
+        if (!string.IsNullOrWhiteSpace(ver.BuildTimeUtc))
+            lines.Insert(2, $"Built: {ver.BuildTimeUtc}");
+        var summary = string.Join(Environment.NewLine, lines);
         LastCopiedClipboardText = summary;
         try
         {
@@ -603,8 +615,8 @@ public sealed partial class Workbench
 
         ShowNotificationOnUi(
             NotificationSeverity.Info,
-            "已复制 AwA Code 版本信息到剪贴板。",
-            source: "关于");
+            L("about.copyNotification"),
+            source: L("about.source"));
     }
 
     private void RevealUpdateStagingDirectoryOnUi(string archivePath)
@@ -792,13 +804,13 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
             Class = isPrereleaseChannel
                 ? "wb-about-pill wb-about-channel-pill wb-about-channel-pre"
                 : "wb-about-pill wb-about-channel-pill",
-            Children = [new Text(ver.ChannelDisplayName)],
+            Children = [new Text(LocalizedChannelDisplayName(ver.Channel))],
         };
         channelPill.Attributes["data-slot"] = "about-channel-badge";
-        channelPill.Attributes["title"] = $"更新通道：{ver.Channel}";
+        channelPill.Attributes["title"] = owner.L("about.channelTooltip", ver.Channel);
 
         var topCloseBtn = Workbench.ActionButton(
-            "关闭 (Esc)",
+            owner.L("about.closeEsc"),
             "wb-about-close-icon",
             owner.CloseAboutDialogOnUi,
             Workbench.Glyph(ArcIcons.X, 14));
@@ -825,7 +837,7 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
                                 channelPill,
                             ],
                         },
-                        new Text($"VS Code {ver.VsCodeCompatBaseline} 兼容基准")
+                        new Text(owner.L("about.compatBaseline", ver.VsCodeCompatBaseline))
                         {
                             Class = "wb-about-subtitle",
                         },
@@ -837,37 +849,37 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
 
         // 2. Structured System Information Card (divided rows, icons, monospace tech values, interactive repo link)
         var detailRows = new NodeList();
-        var commitDisplay = ver.IsDevCommit ? "dev · 本地开发构建" : ver.ShortCommit;
-        var commitTooltip = ver.IsDevCommit ? "本地开发构建（未注入 Git 提交哈希）" : $"Commit: {ver.Commit}";
-        AddDetailRow(detailRows, ArcIcons.GitBranch, "提交", commitDisplay, monospace: !ver.IsDevCommit, tooltip: commitTooltip);
+        var commitDisplay = ver.IsDevCommit ? owner.L("about.devBuild") : ver.ShortCommit;
+        var commitTooltip = ver.IsDevCommit ? owner.L("about.devBuildTooltip") : $"Commit: {ver.Commit}";
+        AddDetailRow(detailRows, ArcIcons.GitBranch, owner.L("about.commit"), commitDisplay, monospace: !ver.IsDevCommit, tooltip: commitTooltip);
 
         if (!string.IsNullOrWhiteSpace(ver.BuildTimeUtc))
         {
             AddDetailRow(
                 detailRows,
                 ArcIcons.Clock,
-                "构建时间",
+                owner.L("about.buildTime"),
                 AppVersionInfo.FormatBuildTime(ver.BuildTimeUtc),
                 monospace: true,
                 tooltip: ver.BuildTimeUtc);
         }
 
         var runtimeText = $"{RuntimeInformation.FrameworkDescription} · {ver.RuntimeIdentifier}";
-        AddDetailRow(detailRows, ArcIcons.Layers, "运行时", runtimeText, monospace: true, tooltip: runtimeText);
+        AddDetailRow(detailRows, ArcIcons.Layers, owner.L("about.runtime"), runtimeText, monospace: true, tooltip: runtimeText);
 
         var rawOs = RuntimeInformation.OSDescription;
         var friendlyOs = AppVersionInfo.FormatFriendlyOsDescription(rawOs);
-        AddDetailRow(detailRows, ArcIcons.Terminal, "操作系统", friendlyOs, monospace: false, tooltip: rawOs);
+        AddDetailRow(detailRows, ArcIcons.Terminal, owner.L("about.operatingSystem"), friendlyOs, monospace: false, tooltip: rawOs);
 
         var repoUrl = $"https://github.com/{ver.Repository}";
         var repoBtn = Workbench.ActionButton(
-            $"在浏览器中打开 {repoUrl}",
+            owner.L("about.openInBrowser", repoUrl),
             "wb-about-repo-link",
             () => owner.OpenExternalUrlOnUi(repoUrl),
             new Text(ver.Repository) { Class = "wb-truncate" },
             Workbench.Glyph(ArcIcons.ExternalLink, 11));
         repoBtn.Attributes["data-slot"] = "about-repo-link";
-        AddCustomDetailRow(detailRows, ArcIcons.Globe, "开源仓库", repoBtn);
+        AddCustomDetailRow(detailRows, ArcIcons.Globe, owner.L("about.repository"), repoBtn);
 
         var detailsCard = new Div
         {
@@ -881,15 +893,15 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
 
         // 4. Footer: quick Release Notes link on left; Copy / Update / Close buttons on right
         var releaseNotesBtn = Workbench.ActionButton(
-            "查看发行说明",
+            owner.L("about.releaseNotes"),
             "wb-about-ghost-link",
             () => owner.ShowReleaseNotesOnUi(null),
             Workbench.Glyph(ArcIcons.BookOpen, 13),
-            new Text("发行说明"));
+            new Text(owner.L("about.releaseNotesShort")));
         releaseNotesBtn.Attributes["data-slot"] = "about-release-notes";
 
         var copyBtn = Workbench.ActionButton(
-            "复制版本信息",
+            owner.L("about.copyVersionInfo"),
             copied ? "wb-dialog-button wb-about-btn wb-about-btn-copied" : "wb-dialog-button wb-about-btn",
             () =>
             {
@@ -897,7 +909,7 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
                 copiedFeedback.Value = true;
             },
             Workbench.Glyph(copied ? ArcIcons.Check : ArcIcons.Copy, 13),
-            new Text(copied ? "已复制" : "复制版本信息"));
+            new Text(copied ? owner.L("about.copied") : owner.L("about.copyVersionInfo")));
         copyBtn.Attributes["data-slot"] = "about-copy";
 
         var updateBtnIcon = updateState switch
@@ -928,10 +940,10 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
             updateBtn.Attributes["aria-disabled"] = "true";
 
         var closeBtn = Workbench.ActionButton(
-            "关闭",
+            owner.L("about.close"),
             "wb-dialog-button wb-about-btn",
             owner.CloseAboutDialogOnUi,
-            new Text("关闭"));
+            new Text(owner.L("about.close")));
         closeBtn.Attributes["data-slot"] = "about-close";
 
         var footer = new Div
@@ -964,7 +976,7 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
         card.Attributes["data-theme"] = themeId;
         card.Attributes["role"] = "dialog";
         card.Attributes["aria-modal"] = "true";
-        card.Attributes["aria-label"] = "关于 AwA Code";
+        card.Attributes["aria-label"] = owner.L("about.aria");
 
         var backdrop = new Div
         {
@@ -984,7 +996,7 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
             UpdateState.Checking => (
                 "wb-about-status-info",
                 ArcIcons.LoaderCircle,
-                "正在检查更新…",
+                owner.L("about.status.checking"),
                 null,
                 null,
                 null,
@@ -993,8 +1005,8 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
             UpdateState.UpToDate u => (
                 "wb-about-status-ok",
                 ArcIcons.CircleCheck,
-                "当前已是最新版本",
-                $"当前版本 v{u.CurrentVersion}",
+                owner.L("about.status.upToDate"),
+                owner.L("about.status.currentVersion", u.CurrentVersion),
                 FormatCheckedAtMeta(u.CheckedAt),
                 null,
                 null,
@@ -1003,19 +1015,19 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
                 "wb-about-status-info",
                 ArcIcons.Download,
                 a.Release.IsPrerelease
-                    ? $"发现新预览版 v{a.Release.Version}"
-                    : $"发现新版本 v{a.Release.Version}",
+                    ? owner.L("about.status.newPreview", a.Release.Version)
+                    : owner.L("about.status.newVersion", a.Release.Version),
                 null,
                 null,
                 (!string.IsNullOrWhiteSpace(a.Release.HtmlUrl) || !string.IsNullOrWhiteSpace(a.Release.ReleaseNotes))
-                    ? BuildStatusInlineAction("查看发行说明", "查看更新内容", () => owner.ShowReleaseNotesOnUi(a.Release))
+                    ? BuildStatusInlineAction(owner.L("about.status.viewReleaseNotes"), owner.L("about.status.viewChanges"), () => owner.ShowReleaseNotesOnUi(a.Release))
                     : null,
                 null,
                 false),
             UpdateState.Downloading d => (
                 "wb-about-status-info",
                 ArcIcons.Download,
-                $"正在下载 v{d.Release.Version}",
+                owner.L("about.status.downloading", d.Release.Version),
                 null,
                 FormatDownloadProgressMeta(d),
                 null,
@@ -1024,7 +1036,7 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
             UpdateState.Verifying v => (
                 "wb-about-status-info",
                 ArcIcons.ShieldCheck,
-                $"正在校验 v{v.Release.Version} 更新包 (SHA-256)…",
+                owner.L("about.status.verifying", v.Release.Version),
                 null,
                 null,
                 null,
@@ -1034,8 +1046,8 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
                 "wb-about-status-ready",
                 ArcIcons.RefreshCw,
                 r.CanSelfUpdateInPlace
-                    ? $"v{r.Release.Version} 已就绪，重启即可完成更新"
-                    : $"v{r.Release.Version} 已下载，请手动替换安装",
+                    ? owner.L("about.status.ready", r.Release.Version)
+                    : owner.L("about.status.downloadedManual", r.Release.Version),
                 null,
                 null,
                 null,
@@ -1044,7 +1056,7 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
             UpdateState.Applying a => (
                 "wb-about-status-info",
                 ArcIcons.RefreshCw,
-                $"正在应用更新 v{a.Release.Version}…",
+                owner.L("about.status.applying", a.Release.Version),
                 null,
                 null,
                 null,
@@ -1053,10 +1065,10 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
             UpdateState.Disabled => (
                 "wb-about-status-muted",
                 ArcIcons.Info,
-                "自动更新已禁用（update.mode = none）",
+                owner.L("about.status.disabled"),
                 null,
                 null,
-                BuildStatusInlineAction("打开更新设置", "打开设置", () =>
+                BuildStatusInlineAction(owner.L("about.status.openUpdateSettings"), owner.L("about.status.openSettings"), () =>
                 {
                     owner.CloseAboutDialogOnUi();
                     owner.OpenSettingsOnUi();
@@ -1075,10 +1087,10 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
             UpdateState.Idle => (
                 "wb-about-status-muted",
                 ArcIcons.Info,
-                $"更新通道：{ver.ChannelDisplayName} ({ver.Channel})",
+                owner.L("about.updateChannel", LocalizedChannelDisplayName(ver.Channel), ver.Channel),
                 null,
                 null,
-                BuildStatusInlineAction("打开更新设置", "设置", () =>
+                BuildStatusInlineAction(owner.L("about.status.openUpdateSettings"), owner.L("about.status.settings"), () =>
                 {
                     owner.CloseAboutDialogOnUi();
                     owner.OpenSettingsOnUi();
@@ -1162,17 +1174,24 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
         return btn;
     }
 
-    private static string FormatCheckedAtMeta(DateTimeOffset checkedAt)
+    private string FormatCheckedAtMeta(DateTimeOffset checkedAt)
     {
         if (checkedAt == default)
             return string.Empty;
 
         var elapsed = DateTimeOffset.UtcNow - checkedAt.ToUniversalTime();
         if (elapsed >= TimeSpan.Zero && elapsed < TimeSpan.FromMinutes(1))
-            return "刚刚检查";
+            return owner.L("about.checkedNow");
 
-        return checkedAt.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture) + " 检查";
+        return owner.L("about.checkedAt", checkedAt.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture));
     }
+
+    private string LocalizedChannelDisplayName(string channel) => channel.ToLowerInvariant() switch
+    {
+        "stable" => owner.L("about.channel.stable"),
+        "prerelease" or "pre-release" or "preview" or "beta" or "insiders" => owner.L("about.channel.preview"),
+        _ => channel,
+    };
 
     private static string FormatDownloadProgressMeta(UpdateState.Downloading d)
     {

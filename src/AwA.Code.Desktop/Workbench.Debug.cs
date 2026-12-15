@@ -105,10 +105,10 @@ public sealed partial class Workbench
         new ReadOnlyDictionary<string, IReadOnlyList<DebugInlineValueEntry>>(
             new Dictionary<string, IReadOnlyList<DebugInlineValueEntry>>(0, DebugPathComparer));
 
-    private static readonly IReadOnlyList<DapExceptionBreakpointFilter> DefaultExceptionBreakpointFilters =
+    private IReadOnlyList<DapExceptionBreakpointFilter> DefaultExceptionBreakpointFilters =>
     [
-        new("raised", "已引发异常 (Raised)", Default: false),
-        new("uncaught", "未捕获异常 (Uncaught)", Default: false),
+        new("raised", L("debug.exception.raised"), Default: false),
+        new("uncaught", L("debug.exception.uncaught"), Default: false),
     ];
 
     private readonly BreakpointStore breakpointStore = new();
@@ -4395,17 +4395,17 @@ public sealed partial class Workbench
         return CodeEditorBreakpointVisualState.Verified;
     }
 
-    private static string BuildBreakpointTooltip(BreakpointProjection projection, int line)
+    private string BuildBreakpointTooltip(BreakpointProjection projection, int line)
     {
         if (!string.IsNullOrWhiteSpace(projection.VerificationMessage))
             return projection.VerificationMessage!;
         if (!projection.Intent.Enabled)
-            return string.Create(CultureInfo.InvariantCulture, $"已禁用断点 (行 {line})");
+            return L("debug.tooltip.disabledBp", line);
         if (!string.IsNullOrWhiteSpace(projection.Intent.LogMessage))
-            return $"日志点: {projection.Intent.LogMessage}";
+            return L("debug.tooltip.logpoint", projection.Intent.LogMessage);
         if (!string.IsNullOrWhiteSpace(projection.Intent.Condition))
-            return $"条件断点: {projection.Intent.Condition}";
-        return string.Create(CultureInfo.InvariantCulture, $"断点 (行 {line})");
+            return L("debug.tooltip.conditionalBp", projection.Intent.Condition);
+        return L("debug.tooltip.breakpoint", line);
     }
 
     private sealed class DebugServiceTeardownDisposable(Workbench owner) : IAsyncDisposable

@@ -442,7 +442,7 @@ public sealed partial class Workbench
         }
 
         if (wasFirstRun && firstRunStep.Peek() == FirstRunStep.Import)
-            firstRunStep.Value = FirstRunStep.Ready;
+            ShowFirstRunStepOnUi(FirstRunStep.Ready);
     }
 
     internal void ToggleVsCodeImportSettingsOnUi()
@@ -604,7 +604,7 @@ public sealed partial class Workbench
                 if (firstRunStep.Peek() != FirstRunStep.Import || !WindowScope.IsActive || IsTeardownStarted)
                     return;
                 firstRunImport = (selectedSource?.Id ?? "vscode", displayName, sourceDir);
-                firstRunStep.Value = FirstRunStep.Ready;
+                ShowFirstRunStepOnUi(FirstRunStep.Ready);
             });
             return result;
         }

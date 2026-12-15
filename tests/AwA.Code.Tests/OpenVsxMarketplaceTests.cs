@@ -24,6 +24,28 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
 
     public void Dispose() => workspace.Dispose();
 
+    [Fact]
+    public Task ExtensionsSidebar_UsesEnglishChromeInEnglishMode() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var ws = Directory.CreateDirectory(workspace.PathInRoot("extensions-english-ws"));
+            var profile = workspace.CreateProfileDirectory("extensions-english-profile");
+            using var host = new ArcTestHost(1360, 840);
+            var shell = CreateTestWorkbench(ws.FullName, profile, displayLocale: "en");
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+
+            var search = Assert.Single(host.FindAllBySlot("openvsx-search-input"));
+            Assert.Equal("Search Extensions in Marketplace", search.GetAttribute("aria-label"));
+            Assert.Equal("Search Extensions in Marketplace", search.GetAttribute("placeholder"));
+            var viewText = CollectText(Assert.Single(host.FindAllBySlot("extensions-scroll-list")));
+            Assert.Contains("Installed", viewText, StringComparison.Ordinal);
+            Assert.Contains("Recommended", viewText, StringComparison.Ordinal);
+            Assert.DoesNotContain("在应用商店中搜索扩展", viewText, StringComparison.Ordinal);
+            Assert.DoesNotContain("已安装", viewText, StringComparison.Ordinal);
+            Assert.DoesNotContain("推荐", viewText, StringComparison.Ordinal);
+        });
+
     // =========================================================================
     // 1. Search, Sorting, Pagination & Out-Of-Order Cancellation Protection
     // =========================================================================
@@ -1148,7 +1170,8 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
     // Test Helpers & Harness
     // =========================================================================
 
-    private static Workbench CreateTestWorkbench(string workspaceDir, string profileDir, bool isWorkspaceTrusted = true) =>
+    private static Workbench CreateTestWorkbench(string workspaceDir, string profileDir, bool isWorkspaceTrusted = true,
+        string? displayLocale = null) =>
         new(new WorkbenchOptions
         {
             InitialPath = workspaceDir,
@@ -1157,6 +1180,7 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
             DisableExtensionHost = true,
             DisableConfigurationWatching = true,
             IsWorkspaceTrusted = isWorkspaceTrusted,
+            DisplayLocaleOverride = displayLocale,
         });
 
     private static OpenVsxExtensionDetail CreateDetail(

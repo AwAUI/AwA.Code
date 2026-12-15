@@ -298,21 +298,21 @@ internal sealed class StatusBarDebugIndicator(Workbench owner) : Component
         {
             var statusPart = state switch
             {
-                DebugSessionState.Initializing => "正在启动",
+                DebugSessionState.Initializing => owner.L("debug.status.initializing"),
                 DebugSessionState.Stopped => pausedLine is >= 1
-                    ? string.Create(CultureInfo.InvariantCulture, $"已暂停 · 行 {pausedLine.Value}")
-                    : "已暂停",
-                _ => "调试运行中",
+                    ? owner.L("debug.status.pausedLine", pausedLine.Value)
+                    : owner.L("debug.status.paused"),
+                _ => owner.L("debug.status.running"),
             };
             label = string.IsNullOrWhiteSpace(configName) ? statusPart : $"{configName} · {statusPart}";
-            tooltip = $"调试会话活动 ({label})，点击停止调试";
+            tooltip = owner.L("debug.status.sessionTooltip", label);
             style = "height:100%;padding:0 8px;gap:5px;font-size:12px;background:#cc6633;color:#ffffff;";
             onClick = owner.TriggerStopDebugFromUi;
         }
         else
         {
-            label = string.Create(CultureInfo.InvariantCulture, $"断点 {bpCount}");
-            tooltip = string.Create(CultureInfo.InvariantCulture, $"工作区已设置 {bpCount} 个断点，点击启动调试");
+            label = owner.L("debug.status.breakpoints", bpCount);
+            tooltip = owner.L("debug.status.breakpointsTooltip", bpCount);
             style = "height:100%;padding:0 6px;gap:5px;font-size:12px;color:#cccccc;";
             onClick = owner.TriggerStartDebuggingFromUi;
         }

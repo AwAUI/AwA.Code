@@ -491,6 +491,37 @@ public sealed class CompleteSettingsAndNavigationE2ETests : IDisposable
             await shell.BeginTeardownAsync();
         });
 
+    [Fact]
+    public Task EditorContextMenu_UsesEnglishLabelsInEnglishMode() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (profileDir, wsDir) = CreateWorkspace("english-editor-context-menu");
+            var file = WriteFile(wsDir, "Sample.cs", "public class Sample { }\n");
+
+            using var host = new ArcTestHost(1280, 760);
+            var shell = CreateWorkbench(profileDir, wsDir, initialPath: file, displayLocale: "en");
+            host.Mount(shell);
+            await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null);
+            await ui.DrainUiAsync(host, shell);
+
+            var editorPane = host.FindAllBySlot("editor-pane").First(e => !e.Classes.Contains("wb-hidden"));
+            RightClickElement(host, editorPane);
+            await ui.DrainUiAsync(host, shell);
+
+            var menu = Assert.Single(host.FindAllBySlot("editor-context-menu"));
+            var text = CollectText(menu);
+            Assert.Contains("Undo", text, StringComparison.Ordinal);
+            Assert.Contains("Rename Symbol", text, StringComparison.Ordinal);
+            Assert.Contains("Format Document", text, StringComparison.Ordinal);
+            Assert.Contains("Show Call Hierarchy", text, StringComparison.Ordinal);
+            Assert.Contains("Split Editor Right", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("重命名符号", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("格式化文档", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("向右拆分编辑器", text, StringComparison.Ordinal);
+
+            await shell.BeginTeardownAsync();
+        });
+
     private (string ProfileDir, string WorkspaceDir) CreateWorkspace(string name)
     {
         var baseDir = Path.Combine(tempRoot.FullName, name);
@@ -516,12 +547,13 @@ public sealed class CompleteSettingsAndNavigationE2ETests : IDisposable
         string workspaceDir,
         string? initialPath = null,
         bool isTrusted = true,
-        string? initialSidebarView = null) =>
+        string? initialSidebarView = null,
+        string displayLocale = "zh-CN") =>
         new(new WorkbenchOptions
         {
             InitialPath = initialPath ?? workspaceDir,
             ProfileDirectory = profileDir,
-            DisplayLocaleOverride = "zh-CN",
+            DisplayLocaleOverride = displayLocale,
             IsWorkspaceTrusted = isTrusted,
             DisableConfigurationWatching = true,
             DisableExtensionHost = true,

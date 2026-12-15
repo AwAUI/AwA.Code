@@ -538,8 +538,8 @@ public sealed partial class Workbench
             Id = sessionId,
             Generation = 0,
             Visible = true,
-            Title = QuickInputOptional<string?>.Set("选择颜色主题（上下键实时预览）"),
-            Placeholder = QuickInputOptional<string?>.Set($"当前主题：{currentThemeId} — 输入主题名称或类别筛选"),
+            Title = QuickInputOptional<string?>.Set(L("theme.pickerTitle")),
+            Placeholder = QuickInputOptional<string?>.Set(L("theme.pickerPlaceholder", currentThemeId)),
             CanSelectMany = false,
             MatchOnDescription = true,
             MatchOnDetail = false,
@@ -602,8 +602,8 @@ public sealed partial class Workbench
                 ApplyThemeDescriptorToArcAndTerminalsOnUi(EffectiveColorThemeIdOnUi);
                 ShowNotificationOnUi(
                     NotificationSeverity.Error,
-                    writeResult.ErrorMessage ?? $"保存颜色主题 {chosenThemeId} 失败。",
-                    source: "设置");
+                    writeResult.ErrorMessage ?? L("theme.saveFailed", chosenThemeId),
+                    source: L("settings.title"));
                 return false;
             }
 
@@ -611,8 +611,8 @@ public sealed partial class Workbench
             ApplyThemeDescriptorToArcAndTerminalsOnUi(chosenThemeId);
             ShowNotificationOnUi(
                 NotificationSeverity.Info,
-                $"颜色主题已切换为 {chosenThemeId}",
-                source: "工作台");
+                L("theme.changed", chosenThemeId),
+                source: L("workbench.manage"));
             return true;
         }, CancellationToken.None).ConfigureAwait(false);
 

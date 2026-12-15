@@ -40,14 +40,41 @@ public sealed class WorkbenchDebugTests : IDisposable
     private static Workbench CreateTestWorkbench(
         string initialPath,
         bool isWorkspaceTrusted = true,
-        string initialSidebarView = "files") =>
+        string initialSidebarView = "files",
+        string? displayLocale = null) =>
         new(new WorkbenchOptions
         {
             InitialPath = initialPath,
+            ProfileDirectory = Path.Combine(Path.GetTempPath(), $"awacode-debug-profile-{Guid.NewGuid():N}"),
             InitialSidebarView = initialSidebarView,
             IsWorkspaceTrusted = isWorkspaceTrusted,
             DisableExtensionHost = true,
             DisableConfigurationWatching = true,
+            DisplayLocaleOverride = displayLocale,
+        });
+
+    [Fact]
+    public Task DebugSidebar_UsesEnglishChromeInEnglishMode() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var ws = CreateTempDirectory("awacode-debug-english-");
+            WriteWorkspaceFile(ws.FullName, "Program.cs", "class Program { static void Main() {} }\n");
+            using var host = new ArcTestHost(1360, 840);
+            var shell = CreateTestWorkbench(ws.FullName, initialSidebarView: "debug", displayLocale: "en");
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+
+            var text = CollectText(host.Root.RootElement);
+            Assert.Contains("Start Debugging", text, StringComparison.Ordinal);
+            Assert.Contains("Variables", text, StringComparison.Ordinal);
+            Assert.Contains("Watch", text, StringComparison.Ordinal);
+            Assert.Contains("Call Stack", text, StringComparison.Ordinal);
+            Assert.Contains("Breakpoints", text, StringComparison.Ordinal);
+            Assert.Contains("No watch expressions", text, StringComparison.Ordinal);
+            Assert.Contains("No active debug session", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("启动调试", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("调用堆栈", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("暂无监视表达式", text, StringComparison.Ordinal);
         });
 
     // -------------------------------------------------------------------------

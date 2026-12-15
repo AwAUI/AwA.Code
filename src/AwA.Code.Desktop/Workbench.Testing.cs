@@ -125,7 +125,7 @@ public sealed partial class Workbench
             return new WorkspaceTestNode(
                 Id: BuildExtensionControllerNodeId(controller.ControllerId),
                 Label: string.IsNullOrWhiteSpace(controller.Label) ? controller.ControllerId : controller.Label,
-                Detail: "扩展测试",
+                Detail: L("testing.detail.extension"),
                 Framework: WorkspaceTestFramework.Extension,
                 ProjectOrSuitePath: controller.ControllerId,
                 FilePath: null,
@@ -180,7 +180,7 @@ public sealed partial class Workbench
         return new WorkspaceTestNode(
             Id: BuildExtensionControllerNodeId(controller.ControllerId),
             Label: label,
-            Detail: "扩展测试",
+            Detail: L("testing.detail.extension"),
             Framework: WorkspaceTestFramework.Extension,
             ProjectOrSuitePath: controller.ControllerId,
             FilePath: null,
@@ -306,7 +306,7 @@ public sealed partial class Workbench
         await CommitTestingUiMutationAsync(() =>
         {
             testingDiscovering.Value = true;
-            testingStatusMessage.Value = "正在扫描工作区测试...";
+            testingStatusMessage.Value = L("testing.status.scanning");
         }, ct).ConfigureAwait(false);
 
         try
@@ -322,7 +322,7 @@ public sealed partial class Workbench
             {
                 nativeTestSnapshot.Value = merged;
                 testingDiscovering.Value = false;
-                if (string.Equals(testingStatusMessage.Peek(), "正在扫描工作区测试...", StringComparison.Ordinal))
+                if (string.Equals(testingStatusMessage.Peek(), L("testing.status.scanning"), StringComparison.Ordinal))
                     testingStatusMessage.Value = string.Empty;
             }, CancellationToken.None).ConfigureAwait(false);
         }
@@ -331,7 +331,7 @@ public sealed partial class Workbench
             await CommitTestingUiMutationAsync(() =>
             {
                 testingDiscovering.Value = false;
-                if (string.Equals(testingStatusMessage.Peek(), "正在扫描工作区测试...", StringComparison.Ordinal))
+                if (string.Equals(testingStatusMessage.Peek(), L("testing.status.scanning"), StringComparison.Ordinal))
                     testingStatusMessage.Value = string.Empty;
             }, CancellationToken.None).ConfigureAwait(false);
         }
@@ -347,7 +347,7 @@ public sealed partial class Workbench
             await CommitTestingUiMutationAsync(() =>
             {
                 testingDiscovering.Value = false;
-                testingStatusMessage.Value = $"扫描测试失败：{ex.Message}";
+                testingStatusMessage.Value = L("testing.status.scanFailed", ex.Message);
             }, CancellationToken.None).ConfigureAwait(false);
         }
 
@@ -379,7 +379,7 @@ public sealed partial class Workbench
             await CommitTestingUiMutationAsync(() =>
             {
                 testingRunning.Value = false;
-                testingStatusMessage.Value = "当前工作区没有可运行的测试。";
+                testingStatusMessage.Value = L("testing.status.noRunnable");
             }, CancellationToken.None).ConfigureAwait(false);
             return GetUnifiedTestSnapshotOnUi();
         }
@@ -391,7 +391,7 @@ public sealed partial class Workbench
         await CommitTestingUiMutationAsync(() =>
         {
             testingRunning.Value = true;
-            testingStatusMessage.Value = "正在运行全部测试...";
+            testingStatusMessage.Value = L("testing.status.runningAll");
         }, CancellationToken.None).ConfigureAwait(false);
 
         WorkspaceTestSnapshot? updatedNative = null;
@@ -458,7 +458,7 @@ public sealed partial class Workbench
             await CommitTestingUiMutationAsync(() =>
             {
                 testingRunning.Value = false;
-                testingStatusMessage.Value = NoFailedTestsMessage;
+                testingStatusMessage.Value = L("testing.status.noFailed");
             }, CancellationToken.None).ConfigureAwait(false);
             return unified;
         }
@@ -470,7 +470,7 @@ public sealed partial class Workbench
         await CommitTestingUiMutationAsync(() =>
         {
             testingRunning.Value = true;
-            testingStatusMessage.Value = string.Create(CultureInfo.InvariantCulture, $"正在重新运行 {totalFailedCount} 个失败测试...");
+            testingStatusMessage.Value = L("testing.status.rerunningFailed", totalFailedCount);
         }, CancellationToken.None).ConfigureAwait(false);
 
         WorkspaceTestSnapshot? updatedNative = null;
@@ -532,7 +532,7 @@ public sealed partial class Workbench
         await CommitTestingUiMutationAsync(() =>
         {
             testingRunning.Value = true;
-            testingStatusMessage.Value = "正在运行选定测试...";
+            testingStatusMessage.Value = L("testing.status.runningSelected");
         }, CancellationToken.None).ConfigureAwait(false);
 
         WorkspaceTestSnapshot? updatedNative = null;
@@ -578,7 +578,7 @@ public sealed partial class Workbench
         RunTestingUiMutation(() =>
         {
             testingRunning.Value = false;
-            testingStatusMessage.Value = "已取消测试运行。";
+            testingStatusMessage.Value = L("testing.status.cancelled");
         });
     }
 
@@ -722,14 +722,14 @@ public sealed partial class Workbench
         if (!IsWorkspaceTrusted)
         {
             OpenWorkspaceTrustPromptOnUi(
-                actionReason: "运行工作区测试会执行测试命令与代码，需要受信任的工作区。",
+                actionReason: L("testing.restricted.reason"),
                 onTrustedAction: () => TriggerRunWorkspaceTestsFromUi(nodeId, failedOnly),
                 onDismissedAction: () =>
                 {
                     RunTestingUiMutation(() =>
                     {
                         testingRunning.Value = false;
-                        testingStatusMessage.Value = RestrictedModeTestingMessage;
+                        testingStatusMessage.Value = L("testing.status.restricted");
                     });
                 });
             return;
@@ -891,7 +891,7 @@ public sealed partial class Workbench
         await CommitTestingUiMutationAsync(() =>
         {
             testingRunning.Value = false;
-            testingStatusMessage.Value = RestrictedModeTestingMessage;
+            testingStatusMessage.Value = L("testing.status.restricted");
         }, CancellationToken.None).ConfigureAwait(false);
         return GetUnifiedTestSnapshotOnUi();
     }
@@ -982,14 +982,12 @@ public sealed partial class Workbench
 
             if (wasCancelled)
             {
-                testingStatusMessage.Value = "已取消测试运行。";
+                testingStatusMessage.Value = L("testing.status.cancelled");
             }
             else
             {
                 var summary = GetUnifiedTestSnapshotOnUi().Summary;
-                testingStatusMessage.Value = string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"测试完成：通过 {summary.Passed}，失败 {summary.Failed}，跳过 {summary.Skipped}");
+                testingStatusMessage.Value = L("testing.status.completed", summary.Passed, summary.Failed, summary.Skipped);
             }
         }, CancellationToken.None).ConfigureAwait(false);
     }

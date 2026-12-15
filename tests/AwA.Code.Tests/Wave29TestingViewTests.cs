@@ -135,6 +135,35 @@ public sealed class Wave29TestingViewTests : IDisposable
             await ui.PumpWhileWaitingAsync(host, shell.WaitForTeardownAsync());
         });
 
+    [Fact]
+    public Task TestingView_UsesEnglishChromeInEnglishMode() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var wsDir = CreateTempDirectory("awacode-testing-english-").FullName;
+            using var host = new ArcTestHost(1280, 800);
+            var shell = CreateTestWorkbench(wsDir, isTrusted: true, displayLocale: "en");
+            host.Mount(new TestingViewHostHarness(shell));
+            await ui.DrainUiAsync(host, shell);
+
+            var view = Assert.Single(host.FindAllBySlot("testing-view"));
+            var text = CollectText(view);
+            Assert.Contains("Passed 0", text, StringComparison.Ordinal);
+            Assert.Contains("Failed 0", text, StringComparison.Ordinal);
+            Assert.Contains("Skipped 0", text, StringComparison.Ordinal);
+            Assert.Contains("Total 0", text, StringComparison.Ordinal);
+            Assert.Contains("No tests found.", text, StringComparison.Ordinal);
+            Assert.Contains("All", text, StringComparison.Ordinal);
+            Assert.Contains("Rescan", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("通过", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("失败", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("重新扫描", text, StringComparison.Ordinal);
+            Assert.Equal("Refresh Tests", Assert.Single(host.FindAllBySlot("testing-refresh-btn")).GetAttribute("aria-label"));
+            Assert.Equal("Filter tests...", Assert.Single(host.FindAllBySlot("testing-filter-input")).GetAttribute("placeholder"));
+
+            shell.DisposeTestingOnTeardown();
+            await ui.PumpWhileWaitingAsync(host, shell.WaitForTeardownAsync());
+        });
+
     // -------------------------------------------------------------------------
     // 2. Mock .NET TRX Run -> States, Duration Badges, Badge Count, Failure Panel & Stack Frame Jump
     // -------------------------------------------------------------------------
@@ -861,7 +890,7 @@ public sealed class Wave29TestingViewTests : IDisposable
         return fullPath;
     }
 
-    private Workbench CreateTestWorkbench(string initialPath, bool isTrusted)
+    private Workbench CreateTestWorkbench(string initialPath, bool isTrusted, string? displayLocale = null)
     {
         var profileDir = CreateTempDirectory("awacode-wave29-test-profile-").FullName;
         return new Workbench(new WorkbenchOptions
@@ -872,6 +901,7 @@ public sealed class Wave29TestingViewTests : IDisposable
             DisableConfigurationWatching = true,
             IsWorkspaceTrusted = isTrusted,
             ProfileDirectory = profileDir,
+            DisplayLocaleOverride = displayLocale,
         });
     }
 

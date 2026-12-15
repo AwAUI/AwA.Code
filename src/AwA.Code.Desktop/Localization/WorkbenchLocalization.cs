@@ -32,7 +32,8 @@ internal sealed partial class WorkbenchCatalog : IUiLanguageCatalog
         message = null;
         if (!isChinese && locale != UiLocaleResolver.English)
             return false;
-        if (Messages.TryGetValue(key, out var entry) || SettingsMessages.TryGetValue(key, out entry) ||
+        if (Messages.TryGetValue(key, out var entry) || SurfaceMessages.TryGetValue(key, out entry) ||
+            SettingsMessages.TryGetValue(key, out entry) ||
             OnboardingMessages.TryGetValue(key, out entry) || TopMenuMessages.TryGetValue(key, out entry) ||
             (key.StartsWith("command.", StringComparison.Ordinal) && CommandLookup.TryGetValue(key.AsSpan("command.".Length), out entry)))
             message = isChinese ? entry.Zh : entry.En;

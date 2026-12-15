@@ -2961,57 +2961,57 @@ internal sealed class WorkbenchCommandService :
         // Built-in editor/context menu items (grouped cleanly alongside any extension-contributed menus).
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "undo",
-            group: "1_modification@1", when: "editorTextFocus && !editorReadonly", labelOverride: "撤销"));
+            group: "1_modification@1", when: "editorTextFocus && !editorReadonly", labelOverride: owner.L("editor.context.undo")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "redo",
-            group: "1_modification@2", when: "editorTextFocus && !editorReadonly", labelOverride: "重做"));
+            group: "1_modification@2", when: "editorTextFocus && !editorReadonly", labelOverride: owner.L("editor.context.redo")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.action.quickFix",
-            group: "1_modification@3", when: "editorTextFocus && !editorReadonly", labelOverride: "快速修复..."));
+            group: "1_modification@3", when: "editorTextFocus && !editorReadonly", labelOverride: owner.L("editor.context.quickFix")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.action.rename",
-            group: "1_modification@4", when: "editorTextFocus && !editorReadonly", labelOverride: "重命名符号"));
+            group: "1_modification@4", when: "editorTextFocus && !editorReadonly", labelOverride: owner.L("editor.context.rename")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.action.formatDocument",
-            group: "1_modification@5", when: "editorTextFocus && !editorReadonly", labelOverride: "格式化文档"));
+            group: "1_modification@5", when: "editorTextFocus && !editorReadonly", labelOverride: owner.L("editor.context.formatDocument")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "actions.find",
-            group: "2_navigation@1", when: "editorTextFocus", labelOverride: "查找"));
+            group: "2_navigation@1", when: "editorTextFocus", labelOverride: owner.L("editor.context.find")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.action.revealDefinition",
-            group: "2_navigation@2", when: "editorTextFocus", labelOverride: "转到定义"));
+            group: "2_navigation@2", when: "editorTextFocus", labelOverride: owner.L("editor.context.revealDefinition")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.action.peekDefinition",
-            group: "2_navigation@3", when: "editorTextFocus", labelOverride: "速览定义"));
+            group: "2_navigation@3", when: "editorTextFocus", labelOverride: owner.L("editor.context.peekDefinition")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.action.goToTypeDefinition",
-            group: "2_navigation@4", when: "editorTextFocus", labelOverride: "转到类型定义"));
+            group: "2_navigation@4", when: "editorTextFocus", labelOverride: owner.L("editor.context.goToTypeDefinition")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.action.goToImplementation",
-            group: "2_navigation@5", when: "editorTextFocus", labelOverride: "转到实现"));
+            group: "2_navigation@5", when: "editorTextFocus", labelOverride: owner.L("editor.context.goToImplementation")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.action.revealDeclaration",
-            group: "2_navigation@6", when: "editorTextFocus", labelOverride: "转到声明"));
+            group: "2_navigation@6", when: "editorTextFocus", labelOverride: owner.L("editor.context.revealDeclaration")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.action.referenceSearch.trigger",
-            group: "2_navigation@7", when: "editorTextFocus", labelOverride: "速览引用"));
+            group: "2_navigation@7", when: "editorTextFocus", labelOverride: owner.L("editor.context.peekReferences")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.action.goToReferences",
-            group: "2_navigation@8", when: "editorTextFocus", labelOverride: "查找所有引用"));
+            group: "2_navigation@8", when: "editorTextFocus", labelOverride: owner.L("editor.context.findAllReferences")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.showCallHierarchy",
-            group: "2_navigation@9", when: "editorTextFocus", labelOverride: "查看调用层次结构"));
+            group: "2_navigation@9", when: "editorTextFocus", labelOverride: owner.L("editor.context.showCallHierarchy")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.showTypeHierarchy",
-            group: "2_navigation@10", when: "editorTextFocus", labelOverride: "查看类型层次结构"));
+            group: "2_navigation@10", when: "editorTextFocus", labelOverride: owner.L("editor.context.showTypeHierarchy")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "workbench.action.files.save",
-            group: "8_file@1", when: "editorTextFocus && !editorReadonly", labelOverride: "保存"));
+            group: "8_file@1", when: "editorTextFocus && !editorReadonly", labelOverride: owner.L("editor.context.save")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "workbench.action.splitEditorRight",
-            group: "8_file@2", when: "editorTextFocus && activeEditorCanSplit", labelOverride: "向右拆分编辑器"));
+            group: "8_file@2", when: "editorTextFocus && activeEditorCanSplit", labelOverride: owner.L("editor.context.splitRight")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "workbench.action.showCommands",
-            group: "z_commands@1", when: "editorTextFocus", labelOverride: "命令面板…"));
+            group: "z_commands@1", when: "editorTextFocus", labelOverride: owner.L("editor.context.showCommands")));
     }
 }

@@ -4264,10 +4264,10 @@ public sealed partial class Workbench
             ct: ct).ConfigureAwait(false);
     }
 
-    internal Node BuildOutlineSectionOnUi()
+    internal Node BuildOutlineSectionOnUi(bool enableDrag = true)
     {
         EnsureSearchAndQuickOpenLifecycleHooked();
-        return new OutlineView(this);
+        return new OutlineView(this, enableDrag);
     }
 
     internal void NotifyOutlineActiveTabChangedOnUi(EditorTab? activeTab)

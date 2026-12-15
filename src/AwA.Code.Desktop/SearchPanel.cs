@@ -356,7 +356,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
                     onClick: () => owner.SetWorkspaceSearchOptions(wholeWord: !owner.WorkspaceSearchWholeWord)),
                 BuildFlagToggle(
                     slot: "search-toggle-regex",
-                    label: "使用正则表达式",
+                    label: owner.L("search.useRegex"),
                     text: ".*",
                     active: useRegex,
                     onClick: () => owner.SetWorkspaceSearchOptions(useRegex: !owner.WorkspaceSearchUseRegex)),
@@ -366,7 +366,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
         var searchInputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "search-query-input",
-            ["aria-label"] = "在工作区中搜索",
+            ["aria-label"] = owner.L("search.aria"),
         };
         var searchInput = new AwA.Arc.Input
         {
@@ -374,7 +374,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
             Size = ControlSize.Small,
             Class = "wb-search-input",
             Value = pattern,
-            Placeholder = "搜索",
+            Placeholder = owner.L("search.placeholder"),
             Trailing = flagToggles,
             ValueChanged = owner.UpdateWorkspaceSearchPatternFromUi,
             OnSubmit = _ => owner.TriggerWorkspaceSearchFromUi(immediate: true),
@@ -480,7 +480,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
         };
 
         var openEditorsToggleBtn = Workbench.ActionButton(
-            "仅在打开的编辑器中搜索",
+            owner.L("search.onlyOpenEditors"),
             onlyOpenEditors ? "wb-tool wb-problems-toggle-active" : "wb-tool",
             owner.ToggleWorkspaceSearchOnlyOpenEditorsOnUi,
             Workbench.Glyph(ArcIcons.BookOpen, 13));
@@ -594,7 +594,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
         string summaryText;
         if (isReplacing)
         {
-            summaryText = "正在应用跨文件替换…";
+            summaryText = owner.L("search.applyingReplace");
         }
         else if (isSearching)
         {
@@ -602,12 +602,12 @@ internal sealed class SearchPanel(Workbench owner) : Component
             for (int i = 0; i < activeFiles.Count; i++)
                 streamedMatches += activeFiles[i].MatchCount;
             summaryText = activeFiles.Count > 0
-                ? $"正在搜索… 已在 {activeFiles.Count} 个文件中找到 {streamedMatches} 个结果"
-                : "正在搜索…";
+                ? owner.L("search.progress", activeFiles.Count, streamedMatches)
+                : owner.L("search.searching");
         }
         else if (latestResult is { HasError: true })
         {
-            summaryText = "搜索表达式存在语法错误";
+            summaryText = owner.L("search.syntaxError");
         }
         else
         {
@@ -672,7 +672,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
     {
         if (string.IsNullOrEmpty(pattern) && !isSearching && latestResult is null)
         {
-            var hint = new Text("输入关键词以在当前工作区全文搜索") { Class = "wb-hint" };
+            var hint = new Text(owner.L("search.hint")) { Class = "wb-hint" };
             hint.Attributes["data-slot"] = "search-empty-hint";
             var emptyList = new Div
             {

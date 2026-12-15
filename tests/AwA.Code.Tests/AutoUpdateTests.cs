@@ -56,6 +56,49 @@ public sealed class AutoUpdateTests : IDisposable
         });
 
     [Fact]
+    public Task WorkbenchAboutDialog_UsesEnglishLabelsInEnglishMode() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            using var host = new ArcTestHost(1360, 840);
+            var shell = new Workbench(new WorkbenchOptions
+            {
+                StartEmptyWindow = true,
+                ProfileDirectory = tempRoot.CreateSubdirectory("english-about-profile").FullName,
+                DisplayLocaleOverride = "en",
+                DisableExtensionHost = true,
+            });
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+            shell.AppUpdateStateState.Value = new UpdateState.UpToDate(
+                new SemVer(0, 1, 3),
+                DateTimeOffset.UtcNow,
+                IsManual: true);
+            await ui.DrainUiAsync(host, shell);
+
+            var result = await shell.DispatchCommandAsync("workbench.action.showAboutDialog", CommandOrigin.Palette);
+            Assert.True(result.Succeeded);
+            await ui.DrainUiAsync(host, shell);
+
+            var dialog = Assert.Single(host.FindAllBySlot("about-dialog"));
+            var text = CollectText(dialog);
+            Assert.Contains("Stable", text, StringComparison.Ordinal);
+            Assert.Contains("compatibility baseline", text, StringComparison.Ordinal);
+            Assert.Contains("Commit", text, StringComparison.Ordinal);
+            Assert.Contains("Runtime", text, StringComparison.Ordinal);
+            Assert.Contains("Operating system", text, StringComparison.Ordinal);
+            Assert.Contains("Source Repository", text, StringComparison.Ordinal);
+            Assert.Contains("You're up to date", text, StringComparison.Ordinal);
+            Assert.Contains("Copy Version Info", text, StringComparison.Ordinal);
+            Assert.Contains("Close", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("稳定版", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("兼容基准", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("复制版本信息", text, StringComparison.Ordinal);
+
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
+    [Fact]
     public void AppVersionInfo_ParsesTags_ResolvesRids_AndFormatsAboutSummary()
     {
         Assert.True(AppVersionInfo.TryParseVersionTag("v1.2.3", out var stable));

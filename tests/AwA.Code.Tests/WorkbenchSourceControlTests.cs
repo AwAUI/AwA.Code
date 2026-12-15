@@ -120,13 +120,36 @@ public sealed class WorkbenchSourceControlTests : IDisposable
         return process.ExitCode;
     }
 
-    private static Workbench CreateTestWorkbench(string initialPath) =>
+    private static Workbench CreateTestWorkbench(string initialPath, string? displayLocale = null) =>
         new(new WorkbenchOptions
         {
             InitialPath = initialPath,
             InitialSidebarView = "changes",
             DisableExtensionHost = true,
             DisableConfigurationWatching = true,
+            DisplayLocaleOverride = displayLocale,
+        });
+
+    [Fact]
+    public Task SourceControlSidebar_UsesEnglishChromeInEnglishMode() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var repo = InitTempRepo();
+            WriteRepoFile(repo, "App.cs", "class App {}\n");
+            RunGitRaw(repo, "add", "App.cs");
+
+            using var host = new ArcTestHost(1360, 840);
+            var shell = CreateTestWorkbench(repo, displayLocale: "en");
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+
+            var commitInput = Assert.Single(host.FindAllBySlot("scm-commit-input"));
+            Assert.Equal("Message (type a commit message and press Enter)", commitInput.GetAttribute("placeholder"));
+            Assert.Contains("Commit (1)", CollectText(Assert.Single(host.FindAllBySlot("scm-commit-button"))), StringComparison.Ordinal);
+            Assert.Contains("Staged Changes", CollectText(Assert.Single(host.FindAllBySlot("scm-section-staged"))), StringComparison.Ordinal);
+            var sidebarText = CollectText(host.Root.RootElement);
+            Assert.DoesNotContain("暂存的更改", sidebarText, StringComparison.Ordinal);
+            Assert.DoesNotContain("消息（输入提交说明，按 Enter 提交）", sidebarText, StringComparison.Ordinal);
         });
 
     [Fact]

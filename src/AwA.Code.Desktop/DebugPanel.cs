@@ -38,7 +38,7 @@ internal static class DebugPanel
         var configName = owner.DebugActiveConfigDisplayNameState.Value;
 
         var continueBtn = ToolbarButton(
-            "继续 (F5)",
+            owner.L("debug.continue"),
             ArcIcons.Play,
             "#89d185",
             owner.TriggerContinueDebugFromUi,
@@ -46,7 +46,7 @@ internal static class DebugPanel
             disabled: !isPaused);
 
         var pauseBtn = ToolbarButton(
-            "暂停 (F6)",
+            owner.L("debug.pause"),
             ArcIcons.Pause,
             "#75beff",
             owner.TriggerPauseDebugFromUi,
@@ -54,7 +54,7 @@ internal static class DebugPanel
             disabled: !isRunning);
 
         var stepOverBtn = ToolbarButton(
-            "单步跳过 (F10)",
+            owner.L("debug.stepOver"),
             ArcIcons.Redo2,
             "#75beff",
             owner.TriggerStepOverDebugFromUi,
@@ -62,7 +62,7 @@ internal static class DebugPanel
             disabled: !isPaused);
 
         var stepIntoBtn = ToolbarButton(
-            "单步调试 (F11)",
+            owner.L("debug.stepInto"),
             ArcIcons.ArrowDown,
             "#75beff",
             owner.TriggerStepIntoDebugFromUi,
@@ -70,7 +70,7 @@ internal static class DebugPanel
             disabled: !isPaused);
 
         var stepOutBtn = ToolbarButton(
-            "单步跳出 (⇧F11)",
+            owner.L("debug.stepOut"),
             ArcIcons.ArrowUp,
             "#75beff",
             owner.TriggerStepOutDebugFromUi,
@@ -78,7 +78,7 @@ internal static class DebugPanel
             disabled: !isPaused);
 
         var restartBtn = ToolbarButton(
-            "重启 (⇧⌘F5)",
+            owner.L("debug.restart"),
             ArcIcons.RotateCw,
             "#89d185",
             owner.TriggerRestartDebugFromUi,
@@ -86,7 +86,7 @@ internal static class DebugPanel
             disabled: state == DebugSessionState.Initializing);
 
         var stopBtn = ToolbarButton(
-            "停止 (⇧F5)",
+            owner.L("debug.stop"),
             ArcIcons.Square,
             "#f48771",
             owner.TriggerStopDebugFromUi,
@@ -99,7 +99,7 @@ internal static class DebugPanel
             Style = "width:6px;height:6px;border-radius:3px;background:#cc6633;margin:0 4px 0 2px;flex-shrink:0;",
         };
         if (!string.IsNullOrWhiteSpace(configName))
-            gripDot.Attributes["title"] = $"活动调试会话: {configName}";
+            gripDot.Attributes["title"] = owner.L("debug.activeSession", configName);
 
         var bar = new Div
         {
@@ -110,7 +110,7 @@ internal static class DebugPanel
         bar.Attributes["data-slot"] = "debug-floating-toolbar";
         bar.Attributes["data-debug-state"] = state.ToString().ToLowerInvariant();
         bar.Attributes["role"] = "toolbar";
-        bar.Attributes["aria-label"] = "调试操作浮动工具栏";
+        bar.Attributes["aria-label"] = owner.L("debug.toolbarAria");
         return bar;
     }
 
@@ -149,21 +149,21 @@ internal static class DebugPanel
 
         // Heading bar actions: add configuration (+), open/create launch.json (gear), refresh launch.json.
         heading.Add(DebugTool(
-            "添加调试配置...",
+            owner.L("debug.addConfig"),
             ArcIcons.Plus,
             owner.TriggerCreateOrAddLaunchConfigFromUi,
             "debug-action-add-config",
             disabled: false));
 
         heading.Add(DebugTool(
-            "打开或创建 launch.json",
+            owner.L("debug.openLaunch"),
             ArcIcons.Settings,
             owner.TriggerOpenOrCreateLaunchJsonFromUi,
             "debug-action-configure",
             disabled: false));
 
         heading.Add(DebugTool(
-            "刷新调试配置 (launch.json)",
+            owner.L("debug.refreshConfig"),
             ArcIcons.RefreshCw,
             owner.TriggerReloadLaunchConfigurationsFromUi,
             "debug-action-refresh",
@@ -222,12 +222,12 @@ internal static class DebugPanel
         playIcon.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;color:#89d185;";
 
         var startBtn = CreateActionButton(
-            label: "启动调试 (F5)",
+            label: owner.L("debug.start"),
             cls: "wb-ext-btn",
             onClick: owner.TriggerStartDebuggingFromUi,
             disabled: startDisabled,
             playIcon,
-            new Text("启动调试"));
+            new Text(owner.L("debug.startShort")));
         startBtn.Style = startDisabled
             ? "height:24px;padding:0 8px;gap:5px;background:#1e3a24;border:1px solid #2f6840;color:#89d185;opacity:0.55;cursor:default;"
             : "height:24px;padding:0 8px;gap:5px;background:#1e3a24;border:1px solid #2f6840;color:#d7f7d6;";
@@ -244,11 +244,11 @@ internal static class DebugPanel
                 ? configs[0].Name
                 : compounds.Count > 0
                     ? compounds[0].Name
-                    : "默认配置";
-        var activeName = isCompoundSelected ? $"[组合] {rawActiveName}" : rawActiveName;
+                    : owner.L("debug.defaultConfig");
+        var activeName = isCompoundSelected ? owner.L("debug.compound", rawActiveName) : rawActiveName;
 
         var configSelector = CreateActionButton(
-            label: totalCount > 1 ? $"当前配置: {activeName}（点击切换下一个配置）" : $"当前配置: {activeName}",
+            label: totalCount > 1 ? owner.L("debug.currentConfig", activeName) : activeName,
             cls: "wb-ext-btn",
             onClick: owner.CycleSelectedLaunchConfigurationOnUi,
             disabled: totalCount <= 1,
@@ -259,7 +259,7 @@ internal static class DebugPanel
         configSelector.Attributes["data-compound-count"] = compounds.Count.ToString(CultureInfo.InvariantCulture);
 
         var refreshBtn = DebugMiniButton(
-            "重新加载 .vscode/launch.json",
+            owner.L("debug.reloadLaunch"),
             ArcIcons.RefreshCw,
             owner.TriggerReloadLaunchConfigurationsFromUi,
             "debug-launch-refresh",
@@ -281,18 +281,18 @@ internal static class DebugPanel
         var recommended = owner.GetRecommendedLaunchTemplateOnUi();
 
         var createBtn = CreateActionButton(
-            "选择模板并创建 .vscode/launch.json 文件",
+            owner.L("debug.chooseTemplate"),
             "wb-ext-btn wb-ext-btn-primary",
             owner.TriggerCreateOrAddLaunchConfigFromUi,
             disabled: false,
             Workbench.Glyph(ArcIcons.FilePlus, 12),
-            new Text("创建 launch.json 文件"));
+            new Text(owner.L("debug.createLaunch")));
         createBtn.Style = "height:24px;padding:0 8px;gap:5px;justify-content:center;width:100%;";
         createBtn.Attributes["data-slot"] = "debug-create-launch-json-btn";
 
         var ctaChildren = new NodeList
         {
-            new Text("尚未配置 .vscode/launch.json。")
+            new Text(owner.L("debug.noLaunchConfig"))
             {
                 Style = "font-size:11px;color:#cccccc;line-height:1.4;white-space:normal;",
             },
@@ -301,9 +301,9 @@ internal static class DebugPanel
 
         if (recommended is not null)
         {
-            var quickLabel = $"一键配置: {recommended.ConfigName}";
+            var quickLabel = owner.L("debug.oneClickConfig", recommended.ConfigName);
             var quickBtn = CreateActionButton(
-                $"一键生成 {recommended.ConfigName} 到 .vscode/launch.json",
+                owner.L("debug.generateConfig", recommended.ConfigName),
                 "wb-ext-btn",
                 owner.TriggerQuickGenerateTopLaunchConfigFromUi,
                 disabled: false,
@@ -333,7 +333,7 @@ internal static class DebugPanel
         bool isRunning)
     {
         var continueBtn = ToolbarButton(
-            "继续 (F5)",
+            owner.L("debug.continue"),
             ArcIcons.Play,
             "#89d185",
             owner.TriggerContinueDebugFromUi,
@@ -341,7 +341,7 @@ internal static class DebugPanel
             disabled: !isPaused);
 
         var pauseBtn = ToolbarButton(
-            "暂停 (F6)",
+            owner.L("debug.pause"),
             ArcIcons.Pause,
             "#75beff",
             owner.TriggerPauseDebugFromUi,
@@ -349,7 +349,7 @@ internal static class DebugPanel
             disabled: !isRunning);
 
         var stepOverBtn = ToolbarButton(
-            "单步跳过 (F10)",
+            owner.L("debug.stepOver"),
             ArcIcons.Redo2,
             "#75beff",
             owner.TriggerStepOverDebugFromUi,
@@ -357,7 +357,7 @@ internal static class DebugPanel
             disabled: !isPaused);
 
         var stepIntoBtn = ToolbarButton(
-            "单步调试 (F11)",
+            owner.L("debug.stepInto"),
             ArcIcons.ArrowDown,
             "#75beff",
             owner.TriggerStepIntoDebugFromUi,
@@ -365,7 +365,7 @@ internal static class DebugPanel
             disabled: !isPaused);
 
         var stepOutBtn = ToolbarButton(
-            "单步跳出 (Shift+F11)",
+            owner.L("debug.stepOut"),
             ArcIcons.ArrowUp,
             "#75beff",
             owner.TriggerStepOutDebugFromUi,
@@ -373,7 +373,7 @@ internal static class DebugPanel
             disabled: !isPaused);
 
         var restartBtn = ToolbarButton(
-            "重启调试 (Shift+Cmd+F5)",
+            owner.L("debug.restart"),
             ArcIcons.RotateCw,
             "#89d185",
             owner.TriggerRestartDebugFromUi,
@@ -381,7 +381,7 @@ internal static class DebugPanel
             disabled: state == DebugSessionState.Initializing);
 
         var stopBtn = ToolbarButton(
-            "停止调试 (Shift+F5)",
+            owner.L("debug.stop"),
             ArcIcons.Square,
             "#f48771",
             owner.TriggerStopDebugFromUi,
@@ -412,7 +412,7 @@ internal static class DebugPanel
     {
         body.Add(BuildGroupHeader(
             slot: "debug-section-variables",
-            title: "变量",
+            title: owner.L("debug.variables"),
             count: isPaused ? scopes.Count : null,
             expanded: expanded,
             badgeClass: "wb-ext-badge wb-ext-badge-muted",
@@ -424,13 +424,13 @@ internal static class DebugPanel
 
         if (!isPaused)
         {
-            body.Add(new Text(isActive ? $"正在运行 ({state})…" : "未处于暂停状态") { Class = "wb-hint" });
+            body.Add(new Text(isActive ? owner.L("debug.runningState", state) : owner.L("debug.notPaused")) { Class = "wb-hint" });
             return;
         }
 
         if (scopes.Count == 0)
         {
-            body.Add(new Text("当前栈帧暂无变量作用域") { Class = "wb-hint" });
+            body.Add(new Text(owner.L("debug.noScopes")) { Class = "wb-hint" });
             return;
         }
 
@@ -476,11 +476,11 @@ internal static class DebugPanel
             {
                 var capturedRef = scope.VariablesReference;
                 var loadBtn = CreateActionButton(
-                    $"加载 {scope.Name}",
+                    owner.L("debug.loadScope", scope.Name),
                     "wb-button",
                     () => owner.TriggerToggleVariableExpandedFromUi(capturedRef),
                     disabled: false,
-                    new Text($"点击加载 {scope.Name}…") { Style = "font-size:11px;color:#75beff;" });
+                    new Text(owner.L("debug.clickToLoad", scope.Name)) { Style = "font-size:11px;color:#75beff;" });
                 loadBtn.Style = "height:20px;padding:0 10px 0 26px;";
                 loadBtn.Attributes["data-slot"] = "debug-scope-load";
                 body.Add(loadBtn);
@@ -514,7 +514,7 @@ internal static class DebugPanel
         {
             var capturedRef = variable.VariablesReference;
             var expandBtn = CreateActionButton(
-                isExpanded ? $"折叠 {variable.Name}" : $"展开 {variable.Name}",
+                isExpanded ? owner.L("debug.collapseVariable", variable.Name) : owner.L("debug.expandVariable", variable.Name),
                 "wb-tool",
                 () => owner.TriggerToggleVariableExpandedFromUi(capturedRef),
                 disabled: false,
@@ -553,7 +553,7 @@ internal static class DebugPanel
             var capturedParentRef = parentVariablesReference;
             var capturedVar = variable;
             var editBtn = DebugMiniButton(
-                $"修改变量 {variable.Name} 的值",
+                owner.L("debug.editVariable", variable.Name),
                 ArcIcons.Pencil,
                 () => owner.BeginEditDebugVariableOnUi(capturedParentRef, capturedVar),
                 "debug-var-edit",
@@ -577,13 +577,13 @@ internal static class DebugPanel
             var inputAttrs = new AttributeDictionary
             {
                 ["data-slot"] = "debug-var-edit-input",
-                ["aria-label"] = $"编辑变量 {variable.Name}",
+                ["aria-label"] = owner.L("debug.editVariableAria", variable.Name),
             };
             var editInput = new AwA.Arc.Input
             {
                 Size = ControlSize.Small,
                 Value = editingVarInput,
-                Placeholder = "新值 (Enter 提交, Esc 取消)",
+                Placeholder = owner.L("debug.newValue"),
                 ValueChanged = owner.SetDebugEditVariableInputOnUi,
                 OnSubmit = _ => owner.CommitEditDebugVariableFromUi(),
                 Rest = inputAttrs,
@@ -602,8 +602,8 @@ internal static class DebugPanel
                 },
                 Children = [editInput],
             };
-            var commitBtn = DebugMiniButton("提交新值", ArcIcons.Check, owner.CommitEditDebugVariableFromUi, "debug-var-edit-commit", disabled: false);
-            var cancelBtn = DebugMiniButton("取消编辑", ArcIcons.X, owner.CancelEditDebugVariableOnUi, "debug-var-edit-cancel", disabled: false);
+            var commitBtn = DebugMiniButton(owner.L("debug.commitValue"), ArcIcons.Check, owner.CommitEditDebugVariableFromUi, "debug-var-edit-commit", disabled: false);
+            var cancelBtn = DebugMiniButton(owner.L("debug.cancelEdit"), ArcIcons.X, owner.CancelEditDebugVariableOnUi, "debug-var-edit-cancel", disabled: false);
 
             var editRow = new Div
             {
@@ -646,7 +646,7 @@ internal static class DebugPanel
     {
         body.Add(BuildGroupHeader(
             slot: "debug-section-watch",
-            title: "监视",
+            title: owner.L("debug.watch"),
             count: watchExprs.Count,
             expanded: expanded,
             badgeClass: "wb-ext-badge wb-ext-badge-muted",
@@ -659,20 +659,20 @@ internal static class DebugPanel
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "debug-watch-input",
-            ["aria-label"] = "添加监视表达式",
+            ["aria-label"] = owner.L("debug.addWatchAria"),
         };
         var input = new AwA.Arc.Input
         {
             Size = ControlSize.Small,
             Value = watchInput,
-            Placeholder = "添加监视表达式，按 Enter",
+            Placeholder = owner.L("debug.addWatch"),
             ValueChanged = owner.SetDebugWatchInputTextOnUi,
             OnSubmit = _ => owner.TriggerSubmitWatchInputFromUi(),
             Rest = inputAttrs,
         };
 
         var addBtn = DebugMiniButton(
-            "添加监视表达式",
+            owner.L("debug.addWatchAria"),
             ArcIcons.Plus,
             () => owner.TriggerSubmitWatchInputFromUi(),
             "debug-watch-add",
@@ -688,7 +688,7 @@ internal static class DebugPanel
 
         if (watchExprs.Count == 0)
         {
-            body.Add(new Text("暂无监视表达式") { Class = "wb-hint" });
+            body.Add(new Text(owner.L("debug.noWatches")) { Class = "wb-hint" });
             return;
         }
 
@@ -702,16 +702,16 @@ internal static class DebugPanel
             valueLookup.TryGetValue(expr, out var entry);
             var displayVal = entry switch
             {
-                { IsEvaluating: true } => "求值中…",
+                { IsEvaluating: true } => owner.L("debug.evaluating"),
                 { Value: { } v } => v,
                 { ErrorMessage: { } err } => err,
-                _ => "不可用",
+                _ => owner.L("debug.unavailable"),
             };
             var valueColor = entry?.Value is not null ? "#b5cea8" : "#9d9d9d";
 
             var capturedExpr = expr;
             var removeBtn = DebugMiniButton(
-                $"移除监视 {expr}",
+                owner.L("debug.removeWatch", expr),
                 ArcIcons.X,
                 () => owner.RemoveDebugWatchExpression(capturedExpr),
                 "debug-watch-remove",
@@ -753,7 +753,7 @@ internal static class DebugPanel
     {
         body.Add(BuildGroupHeader(
             slot: "debug-section-callstack",
-            title: "调用堆栈",
+            title: owner.L("debug.callStack"),
             count: frames.Count > 0 ? frames.Count : null,
             expanded: expanded,
             badgeClass: "wb-ext-badge wb-ext-badge-muted",
@@ -765,7 +765,7 @@ internal static class DebugPanel
 
         if (!isActive)
         {
-            body.Add(new Text("未启动调试会话") { Class = "wb-hint" });
+            body.Add(new Text(owner.L("debug.noSession")) { Class = "wb-hint" });
             return;
         }
 
@@ -774,7 +774,7 @@ internal static class DebugPanel
             for (int i = 0; i < threads.Count; i++)
             {
                 var thread = threads[i];
-                var statusLabel = state == DebugSessionState.Stopped ? "已暂停" : "运行中";
+                var statusLabel = state == DebugSessionState.Stopped ? owner.L("debug.paused") : owner.L("debug.running");
                 var statusBadgeClass = state == DebugSessionState.Stopped
                     ? "wb-ext-badge wb-ext-badge-warn"
                     : "wb-ext-badge wb-ext-badge-ok";
@@ -802,7 +802,7 @@ internal static class DebugPanel
 
         if (frames.Count == 0)
         {
-            body.Add(new Text(state == DebugSessionState.Stopped ? "暂无堆栈帧" : "程序运行中…") { Class = "wb-hint" });
+            body.Add(new Text(state == DebugSessionState.Stopped ? owner.L("debug.noFrames") : owner.L("debug.programRunning")) { Class = "wb-hint" });
             return;
         }
 
@@ -819,7 +819,7 @@ internal static class DebugPanel
 
             var capturedFrameId = frame.Id;
             var frameBtn = CreateActionButton(
-                $"切换到栈帧 {frame.Name} ({loc})",
+                owner.L("debug.switchFrame", frame.Name, loc),
                 isSelected ? "wb-current" : "",
                 () => owner.TriggerSelectDebugStackFrameFromUi(capturedFrameId),
                 disabled: false,
@@ -863,15 +863,15 @@ internal static class DebugPanel
         bool anyEnabled = flattened.Any(static p => p.Intent.Enabled);
         var toggleAllBtn = DebugMiniButton(
             flattened.Count == 0
-                ? "启用/禁用全部断点（当前无断点）"
-                : anyEnabled ? "全部禁用断点" : "全部启用断点",
+                ? owner.L("debug.disableAllBpNoBp")
+                : anyEnabled ? owner.L("debug.disableAllBp") : owner.L("debug.enableAllBp"),
             anyEnabled ? ArcIcons.Ban : ArcIcons.CircleCheck,
             () => owner.SetAllDebugBreakpointsEnabledOnUi(!anyEnabled),
             "debug-breakpoints-toggle-all",
             disabled: flattened.Count == 0);
 
         var clearAllBtn = DebugMiniButton(
-            flattened.Count == 0 ? "清除所有断点（当前无断点）" : "清除所有断点",
+            flattened.Count == 0 ? owner.L("debug.clearAllBpNoBp") : owner.L("debug.clearAllBp"),
             ArcIcons.Trash2,
             owner.TriggerClearAllBreakpointsFromUi,
             "debug-breakpoints-clear-all",
@@ -879,7 +879,7 @@ internal static class DebugPanel
 
         body.Add(BuildGroupHeader(
             slot: "debug-section-breakpoints",
-            title: "断点",
+            title: owner.L("debug.breakpoints"),
             count: flattened.Count,
             expanded: expanded,
             badgeClass: flattened.Count > 0 ? "wb-ext-badge wb-ext-badge-ok" : "wb-ext-badge wb-ext-badge-muted",
@@ -932,7 +932,7 @@ internal static class DebugPanel
 
         if (flattened.Count == 0)
         {
-            body.Add(new Text("点击编辑器行号栏左侧可添加断点") { Class = "wb-hint" });
+            body.Add(new Text(owner.L("debug.clickLineToAddBp")) { Class = "wb-hint" });
             return;
         }
 
@@ -951,7 +951,7 @@ internal static class DebugPanel
                 ? (Node)Workbench.Glyph(ArcIcons.Check, 11)
                 : new Div { Style = "width:11px;height:11px;" };
             var toggleBtn = CreateActionButton(
-                bp.Enabled ? $"禁用断点 {fileName}:{displayLine}" : $"启用断点 {fileName}:{displayLine}",
+                bp.Enabled ? owner.L("debug.disableBp", fileName, displayLine) : owner.L("debug.enableBp", fileName, displayLine),
                 "wb-button",
                 () => owner.TriggerToggleBreakpointEnabledFromUi(capturedPath, capturedLine),
                 disabled: false,
@@ -975,7 +975,7 @@ internal static class DebugPanel
             };
 
             var jumpBtn = CreateActionButton(
-                $"跳转到 {bp.FilePath}:{displayLine}",
+                owner.L("debug.gotoBp", bp.FilePath, displayLine),
                 "wb-button",
                 () => owner.TriggerJumpToBreakpointFromUi(capturedPath, displayLine),
                 disabled: false,
@@ -997,7 +997,7 @@ internal static class DebugPanel
                     Children = [new Text("cond")],
                 };
                 condBadge.Attributes["data-slot"] = "debug-breakpoint-badge-cond";
-                condBadge.Attributes["title"] = $"条件: {bp.Condition}";
+                condBadge.Attributes["title"] = owner.L("debug.condition", bp.Condition);
                 rowChildren.Add(condBadge);
             }
             if (!string.IsNullOrWhiteSpace(bp.HitCondition))
@@ -1008,7 +1008,7 @@ internal static class DebugPanel
                     Children = [new Text("hit")],
                 };
                 hitBadge.Attributes["data-slot"] = "debug-breakpoint-badge-hit";
-                hitBadge.Attributes["title"] = $"命中次数: {bp.HitCondition}";
+                hitBadge.Attributes["title"] = owner.L("debug.hitCount", bp.HitCondition);
                 rowChildren.Add(hitBadge);
             }
             if (!string.IsNullOrWhiteSpace(bp.LogMessage))
@@ -1019,12 +1019,12 @@ internal static class DebugPanel
                     Children = [new Text("log")],
                 };
                 logBadge.Attributes["data-slot"] = "debug-breakpoint-badge-log";
-                logBadge.Attributes["title"] = $"日志点: {bp.LogMessage}";
+                logBadge.Attributes["title"] = owner.L("debug.logpoint", bp.LogMessage);
                 rowChildren.Add(logBadge);
             }
 
             var editBtn = DebugMiniButton(
-                $"编辑断点条件/命中次数/日志点 {fileName}:{displayLine}",
+                owner.L("debug.editBp", fileName, displayLine),
                 ArcIcons.Pencil,
                 () => owner.BeginEditBreakpointOnUi(capturedBp),
                 "debug-breakpoint-edit",
@@ -1032,7 +1032,7 @@ internal static class DebugPanel
             rowChildren.Add(editBtn);
 
             var removeBtn = DebugMiniButton(
-                $"移除断点 {fileName}:{displayLine}",
+                owner.L("debug.removeBp", fileName, displayLine),
                 ArcIcons.X,
                 () => owner.TriggerRemoveBreakpointFromUi(capturedPath, capturedLine),
                 "debug-breakpoint-remove",
@@ -1056,7 +1056,7 @@ internal static class DebugPanel
                 {
                     Size = ControlSize.Small,
                     Value = editCond,
-                    Placeholder = "条件表达式 (如 x > 10)",
+                    Placeholder = owner.L("debug.conditionPlaceholder"),
                     ValueChanged = owner.SetDebugEditBpConditionOnUi,
                     OnSubmit = _ => owner.CommitEditBreakpointOnUi(capturedPath, capturedLine),
                     Rest = new AttributeDictionary { ["data-slot"] = "debug-bp-input-condition" },
@@ -1065,7 +1065,7 @@ internal static class DebugPanel
                 {
                     Size = ControlSize.Small,
                     Value = editHit,
-                    Placeholder = "命中次数 (如 3 或 >= 2)",
+                    Placeholder = owner.L("debug.hitPlaceholder"),
                     ValueChanged = owner.SetDebugEditBpHitConditionOnUi,
                     OnSubmit = _ => owner.CommitEditBreakpointOnUi(capturedPath, capturedLine),
                     Rest = new AttributeDictionary { ["data-slot"] = "debug-bp-input-hit" },
@@ -1074,24 +1074,24 @@ internal static class DebugPanel
                 {
                     Size = ControlSize.Small,
                     Value = editLog,
-                    Placeholder = "日志点消息 (如 value={x})",
+                    Placeholder = owner.L("debug.logPlaceholder"),
                     ValueChanged = owner.SetDebugEditBpLogMessageOnUi,
                     OnSubmit = _ => owner.CommitEditBreakpointOnUi(capturedPath, capturedLine),
                     Rest = new AttributeDictionary { ["data-slot"] = "debug-bp-input-log" },
                 };
                 var saveBtn = CreateActionButton(
-                    "保存断点条件",
+                    owner.L("debug.saveBpCondition"),
                     "wb-ext-btn wb-ext-btn-primary",
                     () => owner.CommitEditBreakpointOnUi(capturedPath, capturedLine),
                     disabled: false,
-                    new Text("保存"));
+                    new Text(owner.L("debug.save")));
                 saveBtn.Attributes["data-slot"] = "debug-breakpoint-editor-save";
                 var cancelBtn = CreateActionButton(
-                    "取消编辑",
+                    owner.L("debug.cancelEdit"),
                     "wb-ext-btn",
                     owner.CancelEditBreakpointOnUi,
                     disabled: false,
-                    new Text("取消"));
+                    new Text(owner.L("debug.cancel")));
                 cancelBtn.Attributes["data-slot"] = "debug-breakpoint-editor-cancel";
 
                 var editorBox = new Div
@@ -1138,7 +1138,7 @@ internal static class DebugPanel
         };
         if (onDismiss is not null)
         {
-            topChildren.Add(DebugMiniButton("关闭提示", ArcIcons.X, onDismiss, "debug-feedback-dismiss", disabled: false));
+            topChildren.Add(DebugMiniButton(owner.L("debug.closeNotice"), ArcIcons.X, onDismiss, "debug-feedback-dismiss", disabled: false));
         }
 
         var bannerChildren = new NodeList
@@ -1163,14 +1163,14 @@ internal static class DebugPanel
         if (!owner.IsWorkspaceTrusted && !string.IsNullOrWhiteSpace(owner.GetCurrentWorkspaceTrustRoot()))
         {
             var trustBtn = CreateActionButton(
-                "信任当前工作区以启用调试",
+                owner.L("debug.trustToDebug"),
                 "wb-ext-btn wb-ext-btn-primary",
                 () => owner.OpenWorkspaceTrustPromptOnUi(
-                    actionReason: "启动调试适配器与 preLaunchTask 需要受信任的工作区。",
+                    actionReason: owner.L("debug.trustReason"),
                     onTrustedAction: owner.TriggerStartDebuggingFromUi),
                 disabled: false,
                 Workbench.Glyph(ArcIcons.ShieldCheck, 12),
-                new Text("信任此工作区"));
+                new Text(owner.L("debug.trustWorkspace")));
             trustBtn.Style = "height:22px;padding:0 8px;gap:5px;align-self:flex-start;";
             trustBtn.Attributes["data-slot"] = "debug-trust-workspace-btn";
             bannerChildren.Add(trustBtn);
@@ -1180,12 +1180,12 @@ internal static class DebugPanel
             if (message.Contains("未找到可用的调试配置", StringComparison.Ordinal))
             {
                 var createBtn = CreateActionButton(
-                    "一键创建 .vscode/launch.json",
+                    owner.L("debug.oneClickLaunch"),
                     "wb-ext-btn wb-ext-btn-primary",
                     owner.TriggerCreateOrAddLaunchConfigFromUi,
                     disabled: false,
                     Workbench.Glyph(ArcIcons.FilePlus, 12),
-                    new Text("一键创建 launch.json"));
+                    new Text(owner.L("debug.oneClickLaunchShort")));
                 createBtn.Style = "height:22px;padding:0 8px;gap:5px;align-self:flex-start;";
                 createBtn.Attributes["data-slot"] = "debug-banner-create-launch-btn";
                 bannerChildren.Add(createBtn);
@@ -1195,13 +1195,13 @@ internal static class DebugPanel
                 var actionButtons = new NodeList();
                 var installBtn = CreateActionButton(
                     isInstallingNetCoreDbg
-                        ? "正在下载安装 Samsung netcoredbg…"
-                        : "自动下载安装 Samsung netcoredbg 到 ~/.awacode/tools/netcoredbg 并启动调试",
+                        ? owner.L("debug.installingNetcoredbg")
+                        : owner.L("debug.installNetcoredbgHint"),
                     "wb-ext-btn wb-ext-btn-primary",
                     () => owner.TriggerInstallNetCoreDbgFromUi(autoStartDebugAfterInstall: true),
                     disabled: isInstallingNetCoreDbg,
                     Workbench.Glyph(isInstallingNetCoreDbg ? ArcIcons.LoaderCircle : ArcIcons.Download, 12),
-                    new Text(isInstallingNetCoreDbg ? "正在下载安装 netcoredbg…" : "一键下载安装 netcoredbg 并调试"));
+                    new Text(isInstallingNetCoreDbg ? owner.L("debug.installingNetcoredbg") : owner.L("debug.installNetcoredbg")));
                 installBtn.Style = isInstallingNetCoreDbg
                     ? "height:22px;padding:0 8px;gap:5px;opacity:0.7;cursor:default;"
                     : "height:22px;padding:0 8px;gap:5px;";
@@ -1211,12 +1211,12 @@ internal static class DebugPanel
                 if (owner.HasWorkspaceLaunchJsonFile)
                 {
                     var openLaunchBtn = CreateActionButton(
-                        "打开 .vscode/launch.json",
+                        owner.L("debug.openLaunch"),
                         "wb-ext-btn",
                         owner.TriggerOpenExistingLaunchJsonFromUi,
                         disabled: false,
                         Workbench.Glyph(ArcIcons.FileCode, 12),
-                        new Text("打开 launch.json"));
+                        new Text(owner.L("debug.openLaunchShort")));
                     openLaunchBtn.Style = "height:22px;padding:0 8px;gap:5px;";
                     openLaunchBtn.Attributes["data-slot"] = "debug-banner-open-launch-btn";
                     actionButtons.Add(openLaunchBtn);
@@ -1233,12 +1233,12 @@ internal static class DebugPanel
                      owner.HasWorkspaceLaunchJsonFile)
             {
                 var openLaunchBtn = CreateActionButton(
-                    "打开 .vscode/launch.json",
+                    owner.L("debug.openLaunch"),
                     "wb-ext-btn",
                     owner.TriggerOpenExistingLaunchJsonFromUi,
                     disabled: false,
                     Workbench.Glyph(ArcIcons.FileCode, 12),
-                    new Text("打开 launch.json"));
+                    new Text(owner.L("debug.openLaunchShort")));
                 openLaunchBtn.Style = "height:22px;padding:0 8px;gap:5px;align-self:flex-start;";
                 openLaunchBtn.Attributes["data-slot"] = "debug-banner-open-launch-btn";
                 bannerChildren.Add(openLaunchBtn);

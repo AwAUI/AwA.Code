@@ -63,7 +63,7 @@ internal static class OpenVsxMarketplaceView
 
         // ---- 1. Clean VS Code Header Actions: Refresh (↻) + More (···) ----
         var refreshBtn = Workbench.ActionButton(
-            "刷新扩展",
+            owner.L("extensions.refresh"),
             "wb-tool",
             owner.RefreshAllExtensionsAndMarketplaceFromUi,
             Workbench.Glyph(ArcIcons.RefreshCw, 14));
@@ -71,13 +71,13 @@ internal static class OpenVsxMarketplaceView
         heading.Add(new Tooltip
         {
             Key = "ext-refresh-tip",
-            Content = "刷新",
+            Content = owner.L("extensions.refreshShort"),
             Side = AwAUI.Controls.Primitives.Side.Bottom,
             Children = [refreshBtn],
         });
 
         var moreBtn = Workbench.ActionButton(
-            "更多操作...",
+            owner.L("extensions.more"),
             moreMenuOpen ? "wb-tool wb-tool-active" : "wb-tool",
             owner.ToggleExtensionsMoreMenuOnUi,
             Workbench.Glyph(ArcIcons.Ellipsis, 14));
@@ -86,7 +86,7 @@ internal static class OpenVsxMarketplaceView
         heading.Add(new Tooltip
         {
             Key = "ext-more-tip",
-            Content = "视图和更多操作...",
+            Content = owner.L("extensions.moreShort"),
             Side = AwAUI.Controls.Primitives.Side.Bottom,
             Children = [moreBtn],
         });
@@ -132,7 +132,7 @@ internal static class OpenVsxMarketplaceView
                 [
                     Workbench.Glyph(ArcIcons.CircleAlert, 13),
                     new Text(errorText) { Class = "wb-truncate", Style = "flex:1;min-width:0;" },
-                    Workbench.ActionButton("关闭市场错误提示", "wb-close", owner.ClearOpenVsxErrorFromUi, Workbench.Glyph(ArcIcons.X, 12)),
+            Workbench.ActionButton(owner.L("extensions.closeNotice"), "wb-close", owner.ClearOpenVsxErrorFromUi, Workbench.Glyph(ArcIcons.X, 12)),
                 ],
             };
             errorBox.Attributes["data-slot"] = "openvsx-error";
@@ -147,7 +147,7 @@ internal static class OpenVsxMarketplaceView
                 Children =
                 [
                     new Text(noticeText) { Class = "wb-truncate" },
-                    Workbench.ActionButton("关闭提示", "wb-close", owner.ClearExtensionNoticeOnUi, Workbench.Glyph(ArcIcons.X, 12)),
+                    Workbench.ActionButton(owner.L("extensions.closeNotice"), "wb-close", owner.ClearExtensionNoticeOnUi, Workbench.Glyph(ArcIcons.X, 12)),
                 ],
             });
         }
@@ -156,11 +156,11 @@ internal static class OpenVsxMarketplaceView
         {
             bool updatingAll = owner.ExtensionUpdatingAllState.Value;
             var updateAllBtn = CreateCompactButton(
-                label: "全部更新",
+                label: owner.L("extensions.updateAll"),
                 cls: "wb-ext-install-btn",
                 onClick: owner.TriggerUpdateAllExtensionsFromUi,
                 disabled: updatingAll,
-                new Text(updatingAll ? "更新中…" : "全部更新"));
+                new Text(updatingAll ? owner.L("extensions.updating") : owner.L("extensions.updateAll")));
             updateAllBtn.Attributes["data-slot"] = "extensions-update-all-inline-btn";
 
             var banner = new Div
@@ -169,7 +169,7 @@ internal static class OpenVsxMarketplaceView
                 Children =
                 [
                     Workbench.Glyph(ArcIcons.Download, 12),
-                    new Text($"{updateCandidates.Count} 个扩展可更新") { Class = "wb-truncate", Style = "flex:1;min-width:0;" },
+                    new Text(owner.L("extensions.updateAvailableCount", updateCandidates.Count)) { Class = "wb-truncate", Style = "flex:1;min-width:0;" },
                     updateAllBtn,
                 ],
             };
@@ -209,10 +209,10 @@ internal static class OpenVsxMarketplaceView
             var filtered = FilterInstalledExtensions(owner, catalog.Extensions, parsedMode, cleanQuery);
             string sectionTitle = parsedMode switch
             {
-                ExtensionSidebarFilterMode.Enabled => "已启用",
-                ExtensionSidebarFilterMode.Disabled => "已禁用",
-                ExtensionSidebarFilterMode.Outdated => "已过时",
-                _ => "已安装",
+                ExtensionSidebarFilterMode.Enabled => owner.L("extensions.enabled"),
+                ExtensionSidebarFilterMode.Disabled => owner.L("extensions.disabled"),
+                ExtensionSidebarFilterMode.Outdated => owner.L("extensions.outdated"),
+                _ => owner.L("extensions.installed"),
             };
 
             RenderInstalledSection(
@@ -228,8 +228,8 @@ internal static class OpenVsxMarketplaceView
                 updateCandidates,
                 manageMenuTargetId,
                 emptyText: parsedMode == ExtensionSidebarFilterMode.Outdated
-                    ? "当前没有可更新的已安装扩展。"
-                    : "没有符合条件的已安装扩展。",
+                    ? owner.L("extensions.noUpdatableInstalled")
+                    : owner.L("extensions.noMatchingInstalledShort"),
                 emptySlot: parsedMode == ExtensionSidebarFilterMode.Outdated ? "extensions-outdated-empty" : null);
         }
         else if (parsedMode == ExtensionSidebarFilterMode.Recommended)
@@ -253,7 +253,7 @@ internal static class OpenVsxMarketplaceView
             RenderInstalledSection(
                 owner,
                 scrollChildren,
-                "已安装",
+                owner.L("extensions.installed"),
                 expanded: installedExpanded,
                 collapsible: true,
                 catalog.Extensions,
@@ -262,7 +262,7 @@ internal static class OpenVsxMarketplaceView
                 updatesMap,
                 updateCandidates,
                 manageMenuTargetId,
-                emptyText: "尚未安装任何扩展。",
+                emptyText: owner.L("extensions.noneInstalled"),
                 emptySlot: null);
 
             RenderRecommendedSection(
@@ -304,14 +304,14 @@ internal static class OpenVsxMarketplaceView
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "openvsx-search-input",
-            ["aria-label"] = "在应用商店中搜索扩展",
+            ["aria-label"] = owner.L("extensions.searchAria"),
         };
         var input = new AwA.Arc.Input
         {
             Size = ControlSize.Small,
             Class = "wb-ext-search-input",
             Value = query,
-            Placeholder = "在应用商店中搜索扩展",
+            Placeholder = owner.L("extensions.searchPlaceholder"),
             ValueChanged = owner.SetOpenVsxSearchQueryFromUi,
             OnSubmit = _ => owner.TriggerOpenVsxSearchFromUi(offset: 0),
             Rest = inputAttrs,
@@ -321,7 +321,7 @@ internal static class OpenVsxMarketplaceView
         if (!string.IsNullOrEmpty(query))
         {
             var clearBtn = Workbench.ActionButton(
-                "清除扩展搜索结果",
+                owner.L("extensions.clearSearch"),
                 "wb-ext-search-icon-btn",
                 owner.ClearUnifiedExtensionSearchFromUi,
                 Workbench.Glyph(ArcIcons.FilterX, 13));
@@ -330,7 +330,7 @@ internal static class OpenVsxMarketplaceView
         }
 
         var filterBtn = Workbench.ActionButton(
-            "筛选扩展...",
+            owner.L("extensions.filter"),
             filterMenuOpen ? "wb-ext-search-icon-btn wb-ext-search-icon-btn-active" : "wb-ext-search-icon-btn",
             owner.ToggleExtensionsFilterMenuOnUi,
             Workbench.Glyph(ArcIcons.Filter, 13));
@@ -361,7 +361,7 @@ internal static class OpenVsxMarketplaceView
         var items = new NodeList
         {
             BuildDropdownRow(
-                checkingUpdates ? "正在检查扩展更新…" : "检查扩展更新",
+                checkingUpdates ? owner.L("extensions.checkingUpdates") : owner.L("extensions.checkUpdates"),
                 disabled: checkingUpdates,
                 onClick: () =>
                 {
@@ -373,7 +373,7 @@ internal static class OpenVsxMarketplaceView
         if (updatesCount > 0)
         {
             items.Add(BuildDropdownRow(
-                $"全部更新 ({updatesCount})",
+                owner.L("extensions.updateAllCount", updatesCount),
                 disabled: owner.ExtensionUpdatingAllState.Value,
                 onClick: () =>
                 {
@@ -383,7 +383,7 @@ internal static class OpenVsxMarketplaceView
         }
 
         var vsixRow = BuildDropdownRow(
-            "从 VSIX 安装...",
+            owner.L("extensions.installVsixShort"),
             disabled: false,
             onClick: () =>
             {
@@ -394,9 +394,9 @@ internal static class OpenVsxMarketplaceView
         items.Add(vsixRow);
 
         items.Add(new Div { Class = "wb-ext-dropdown-sep" });
-        items.Add(BuildDropdownRow("显示已安装扩展 (@installed)", false, () => owner.ApplyExtensionSearchPresetFromUi("@installed")));
-        items.Add(BuildDropdownRow("显示过时扩展 (@outdated)", false, () => owner.ApplyExtensionSearchPresetFromUi("@outdated")));
-        items.Add(BuildDropdownRow("显示推荐扩展 (@recommended)", false, () => owner.ApplyExtensionSearchPresetFromUi("@recommended")));
+        items.Add(BuildDropdownRow(owner.L("extensions.showInstalled"), false, () => owner.ApplyExtensionSearchPresetFromUi("@installed")));
+        items.Add(BuildDropdownRow(owner.L("extensions.showOutdated"), false, () => owner.ApplyExtensionSearchPresetFromUi("@outdated")));
+        items.Add(BuildDropdownRow(owner.L("extensions.showRecommended"), false, () => owner.ApplyExtensionSearchPresetFromUi("@recommended")));
         items.Add(BuildDropdownRow(owner.L("languagePack.marketplaceFilter"), false, () => owner.ApplyExtensionSearchPresetFromUi("@languagepacks")));
 
         var menu = new Div
@@ -417,28 +417,28 @@ internal static class OpenVsxMarketplaceView
 
         var items = new NodeList
         {
-            new Text("筛选") { Class = "wb-ext-dropdown-header" },
-            BuildDropdownRow("已安装 (@installed)", false, () => owner.ApplyExtensionSearchPresetFromUi("@installed"), active: mode == ExtensionSidebarFilterMode.Installed),
-            BuildDropdownRow("已启用 (@enabled)", false, () => owner.ApplyExtensionSearchPresetFromUi("@enabled"), active: mode == ExtensionSidebarFilterMode.Enabled),
-            BuildDropdownRow("已禁用 (@disabled)", false, () => owner.ApplyExtensionSearchPresetFromUi("@disabled"), active: mode == ExtensionSidebarFilterMode.Disabled),
-            BuildDropdownRow("可更新 (@outdated)", false, () => owner.ApplyExtensionSearchPresetFromUi("@outdated"), active: mode == ExtensionSidebarFilterMode.Outdated),
-            BuildDropdownRow("推荐 (@recommended)", false, () => owner.ApplyExtensionSearchPresetFromUi("@recommended"), active: mode == ExtensionSidebarFilterMode.Recommended),
+            new Text(owner.L("extensions.filterHeading")) { Class = "wb-ext-dropdown-header" },
+            BuildDropdownRow(owner.L("extensions.filterInstalled"), false, () => owner.ApplyExtensionSearchPresetFromUi("@installed"), active: mode == ExtensionSidebarFilterMode.Installed),
+            BuildDropdownRow(owner.L("extensions.filterEnabled"), false, () => owner.ApplyExtensionSearchPresetFromUi("@enabled"), active: mode == ExtensionSidebarFilterMode.Enabled),
+            BuildDropdownRow(owner.L("extensions.filterDisabled"), false, () => owner.ApplyExtensionSearchPresetFromUi("@disabled"), active: mode == ExtensionSidebarFilterMode.Disabled),
+            BuildDropdownRow(owner.L("extensions.filterOutdated"), false, () => owner.ApplyExtensionSearchPresetFromUi("@outdated"), active: mode == ExtensionSidebarFilterMode.Outdated),
+            BuildDropdownRow(owner.L("extensions.filterRecommended"), false, () => owner.ApplyExtensionSearchPresetFromUi("@recommended"), active: mode == ExtensionSidebarFilterMode.Recommended),
             languagePackRow,
             new Div { Class = "wb-ext-dropdown-sep" },
-            new Text("排序方式") { Class = "wb-ext-dropdown-header" },
+            new Text(owner.L("extensions.sortHeading")) { Class = "wb-ext-dropdown-header" },
         };
 
-        var sortInstalls = BuildDropdownRow("安装次数", false, () => owner.SetOpenVsxSortByFromUi(OpenVsxSortBy.DownloadCount), active: sortBy == OpenVsxSortBy.DownloadCount);
+        var sortInstalls = BuildDropdownRow(owner.L("extensions.installs"), false, () => owner.SetOpenVsxSortByFromUi(OpenVsxSortBy.DownloadCount), active: sortBy == OpenVsxSortBy.DownloadCount);
         sortInstalls.Attributes["data-slot"] = "openvsx-sort-download";
         sortInstalls.Attributes["aria-pressed"] = sortBy == OpenVsxSortBy.DownloadCount ? "true" : "false";
         items.Add(sortInstalls);
 
-        var sortRating = BuildDropdownRow("评分", false, () => owner.SetOpenVsxSortByFromUi(OpenVsxSortBy.AverageRating), active: sortBy == OpenVsxSortBy.AverageRating);
+        var sortRating = BuildDropdownRow(owner.L("extensions.rating"), false, () => owner.SetOpenVsxSortByFromUi(OpenVsxSortBy.AverageRating), active: sortBy == OpenVsxSortBy.AverageRating);
         sortRating.Attributes["data-slot"] = "openvsx-sort-rating";
         sortRating.Attributes["aria-pressed"] = sortBy == OpenVsxSortBy.AverageRating ? "true" : "false";
         items.Add(sortRating);
 
-        var sortTimestamp = BuildDropdownRow("发布日期", false, () => owner.SetOpenVsxSortByFromUi(OpenVsxSortBy.Timestamp), active: sortBy == OpenVsxSortBy.Timestamp);
+        var sortTimestamp = BuildDropdownRow(owner.L("extensions.releaseDate"), false, () => owner.SetOpenVsxSortByFromUi(OpenVsxSortBy.Timestamp), active: sortBy == OpenVsxSortBy.Timestamp);
         sortTimestamp.Attributes["data-slot"] = "openvsx-sort-timestamp";
         sortTimestamp.Attributes["aria-pressed"] = sortBy == OpenVsxSortBy.Timestamp ? "true" : "false";
         items.Add(sortTimestamp);
@@ -615,7 +615,7 @@ internal static class OpenVsxMarketplaceView
         };
         if (!healthyEnabled)
         {
-            var statusLabel = !ext.IsEnabled ? "已禁用" : (!trusted ? "未信任" : "异常");
+            var statusLabel = !ext.IsEnabled ? owner.L("extensions.disabled") : (!trusted ? owner.L("extensions.untrusted") : owner.L("extensions.error"));
             line1Children.Add(new Text(statusLabel) { Class = "wb-ext-row-status-tag" });
         }
         else
@@ -643,11 +643,11 @@ internal static class OpenVsxMarketplaceView
         {
             var captured = ext;
             var trustBtn = CreateCompactButton(
-                ext.IsLanguagePack ? owner.L("languagePack.enableNamed", ext.ExtensionId) : $"信任并启用 {ext.ExtensionId}",
+                ext.IsLanguagePack ? owner.L("languagePack.enableNamed", ext.ExtensionId) : owner.L("extensions.trustEnableNamed", ext.ExtensionId),
                 "wb-ext-install-btn",
                 () => owner.RequestEnableInstalledExtensionOnUi(captured),
                 disabled: false,
-                new Text(ext.IsLanguagePack ? owner.L("languagePack.enable") : ext.IsEnabled ? "信任" : "启用"));
+                new Text(ext.IsLanguagePack ? owner.L("languagePack.enable") : ext.IsEnabled ? owner.L("extensions.trust") : owner.L("extensions.enable")));
             trustBtn.Attributes["data-slot"] = ext.IsLanguagePack ? "enable-language-pack" : "extensions-installed-trust-btn";
             rightControls.Add(trustBtn);
         }
@@ -655,11 +655,11 @@ internal static class OpenVsxMarketplaceView
         {
             var updId = unifiedUpdate.ExtensionId;
             var updBtn = CreateCompactButton(
-                $"更新 {updId}",
+                owner.L("extensions.updatingNamed", updId),
                 "wb-ext-install-btn",
                 () => owner.TriggerUpdateSingleExtensionFromUi(updId),
                 disabled: false,
-                new Text("更新"));
+                new Text(owner.L("extensions.update")));
             rightControls.Add(updBtn);
         }
         else if (openVsxUpdate is not null)
@@ -668,17 +668,17 @@ internal static class OpenVsxMarketplaceView
             var capturedName = openVsxUpdate.Name;
             var targetVer = openVsxUpdate.Version;
             var updBtn = CreateCompactButton(
-                $"更新 {ext.ExtensionId}",
+                owner.L("extensions.updatingNamed", ext.ExtensionId),
                 "wb-ext-install-btn",
                 () => owner.TriggerInstallFromOpenVsxUi(capturedNs, capturedName, targetVer),
                 disabled: false,
-                new Text("更新"));
+                new Text(owner.L("extensions.update")));
             rightControls.Add(updBtn);
         }
 
         var extIdCaptured = ext.ExtensionId;
         var gearBtn = CreateCompactButton(
-            $"管理 {ext.ExtensionId}",
+            owner.L("extensions.manage", ext.ExtensionId),
             "wb-ext-row-gear",
             () => owner.ToggleInstalledExtensionManageMenuOnUi(extIdCaptured),
             disabled: false,
@@ -722,11 +722,12 @@ internal static class OpenVsxMarketplaceView
             $"SHA-256: #{shortSha}",
         };
         if (ext.Commands.Count > 0)
-            tooltipLines.Add($"命令：{ext.Commands.Count} 项（{(ext.HasNodeMainEntry ? "Node 宿主" : "声明式")}）");
+            tooltipLines.Add(owner.L("extensions.commandCount", ext.Commands.Count,
+                ext.HasNodeMainEntry ? owner.L("extensions.nodeHost") : owner.L("extensions.declarative")));
         if (ext.RollbackTarget is { } rb)
         {
             var rbSha = rb.PackageSha256.Length > 12 ? rb.PackageSha256[..12] : rb.PackageSha256;
-            tooltipLines.Add($"可回退版本：v{rb.Version}（#{rbSha}）");
+            tooltipLines.Add(owner.L("extensions.rollbackVersion", rb.Version, rbSha));
         }
         rowMain.Attributes["title"] = string.Join("\n", tooltipLines);
 
@@ -738,7 +739,7 @@ internal static class OpenVsxMarketplaceView
         if (!ext.IsEnabled || !trusted)
         {
             menuItems.Add(BuildDropdownRow(ext.IsLanguagePack ? owner.L("languagePack.enableNamed", ext.ExtensionId) :
-                $"信任并启用 {ext.ExtensionId}", false, () =>
+                owner.L("extensions.trustEnableNamed", ext.ExtensionId), false, () =>
             {
                 owner.CloseExtensionsMenusOnUi();
                 owner.RequestEnableInstalledExtensionOnUi(capturedExt);
@@ -746,14 +747,14 @@ internal static class OpenVsxMarketplaceView
         }
         if (ext.IsEnabled)
         {
-            menuItems.Add(BuildDropdownRow($"禁用 {ext.ExtensionId}", false, () => owner.TriggerDisableInstalledExtensionFromUi(extIdCaptured)));
+            menuItems.Add(BuildDropdownRow(owner.L("extensions.disableNamed", ext.ExtensionId), false, () => owner.TriggerDisableInstalledExtensionFromUi(extIdCaptured)));
         }
-        menuItems.Add(BuildDropdownRow($"升级 {ext.ExtensionId}", false, () => owner.TriggerUpgradeInstalledExtensionFromUi(extIdCaptured)));
+        menuItems.Add(BuildDropdownRow(owner.L("extensions.upgradeNamed", ext.ExtensionId), false, () => owner.TriggerUpgradeInstalledExtensionFromUi(extIdCaptured)));
         if (ext.RollbackTarget is not null)
         {
-            menuItems.Add(BuildDropdownRow($"回退 {ext.ExtensionId}", false, () => owner.TriggerRollbackInstalledExtensionFromUi(extIdCaptured)));
+            menuItems.Add(BuildDropdownRow(owner.L("extensions.rollbackNamed", ext.ExtensionId), false, () => owner.TriggerRollbackInstalledExtensionFromUi(extIdCaptured)));
         }
-        menuItems.Add(BuildDropdownRow($"卸载 {ext.ExtensionId}", false, () => owner.TriggerUninstallInstalledExtensionFromUi(extIdCaptured)));
+        menuItems.Add(BuildDropdownRow(owner.L("extensions.uninstallNamed", ext.ExtensionId), false, () => owner.TriggerUninstallInstalledExtensionFromUi(extIdCaptured)));
 
         var manageMenu = new Div
         {
@@ -793,7 +794,7 @@ internal static class OpenVsxMarketplaceView
         }
 
         target.Add(BuildAccordionHeader(
-            "推荐",
+            owner.L("extensions.recommended"),
             unInstalledRecs.Count,
             expanded,
             collapsible,
@@ -805,18 +806,18 @@ internal static class OpenVsxMarketplaceView
 
         if (loading && unInstalledRecs.Count == 0)
         {
-            target.Add(new Text("正在加载推荐扩展…") { Class = "wb-hint" });
+            target.Add(new Text(owner.L("extensions.loadingRecommended")) { Class = "wb-hint" });
             return;
         }
 
         if (unInstalledRecs.Count == 0)
         {
             var browseBtn = CreateCompactButton(
-                label: "浏览 Open VSX 热门扩展",
+                label: owner.L("extensions.browsePopular"),
                 cls: "wb-ext-install-btn",
                 onClick: () => owner.TriggerLoadRecommendedExtensionsFromUi(force: true),
                 disabled: loading,
-                new Text("浏览热门扩展"));
+                new Text(owner.L("extensions.browsePopular")));
             browseBtn.Attributes["data-slot"] = "openvsx-browse-popular";
 
             target.Add(new Div
@@ -824,7 +825,7 @@ internal static class OpenVsxMarketplaceView
                 Class = "wb-ext-empty-rec",
                 Children =
                 [
-                    new Text("在上方搜索框输入关键词，或加载 Open VSX 热门扩展。") { Class = "wb-ext-empty-rec-text" },
+                    new Text(owner.L("extensions.emptyRecommended")) { Class = "wb-ext-empty-rec-text" },
                     browseBtn,
                 ],
             });
@@ -875,13 +876,13 @@ internal static class OpenVsxMarketplaceView
         {
             if (isSearching)
             {
-                var loadingNode = new Text("正在搜索应用商店…") { Class = "wb-hint" };
+                var loadingNode = new Text(owner.L("extensions.loadingMarketplace")) { Class = "wb-hint" };
                 loadingNode.Attributes["data-slot"] = "openvsx-loading";
                 target.Add(loadingNode);
             }
             else if (hasSearched)
             {
-                var emptyNode = new Text(languagePacks ? owner.L("languagePack.marketplaceEmpty") : $"未找到与“{cleanQuery}”匹配的扩展。") { Class = "wb-hint" };
+                var emptyNode = new Text(languagePacks ? owner.L("languagePack.marketplaceEmpty") : owner.L("extensions.searchEmpty", cleanQuery)) { Class = "wb-hint" };
                 emptyNode.Attributes["data-slot"] = "openvsx-empty";
                 target.Add(emptyNode);
             }
@@ -914,14 +915,14 @@ internal static class OpenVsxMarketplaceView
             if (offset > 0)
             {
                 int prevOffset = Math.Max(0, offset - 20);
-                var prevBtn = CreateCompactButton("上一页", "wb-ext-btn", () => owner.TriggerOpenVsxSearchFromUi(prevOffset), isSearching, new Text("上一页"));
+                var prevBtn = CreateCompactButton(owner.L("extensions.previousPage"), "wb-ext-btn", () => owner.TriggerOpenVsxSearchFromUi(prevOffset), isSearching, new Text(owner.L("extensions.previousPage")));
                 prevBtn.Attributes["data-slot"] = "openvsx-page-prev";
                 pagerChildren.Add(prevBtn);
             }
             pagerChildren.Add(new Div { Class = "wb-fill" });
             if (nextOffset is int next)
             {
-                var nextBtn = CreateCompactButton("下一页", "wb-ext-btn", () => owner.TriggerOpenVsxSearchFromUi(next), isSearching, new Text("下一页"));
+                var nextBtn = CreateCompactButton(owner.L("extensions.nextPage"), "wb-ext-btn", () => owner.TriggerOpenVsxSearchFromUi(next), isSearching, new Text(owner.L("extensions.nextPage")));
                 nextBtn.Attributes["data-slot"] = "openvsx-page-next";
                 pagerChildren.Add(nextBtn);
             }
@@ -1066,11 +1067,11 @@ internal static class OpenVsxMarketplaceView
             var name = ext.Name;
             var version = ext.Version;
             var btn = CreateCompactButton(
-                label: languagePack ? owner.L("languagePack.marketplaceInstallNamed", ext.ExtensionId) : $"安装 {ext.ExtensionId}",
+                label: languagePack ? owner.L("languagePack.marketplaceInstallNamed", ext.ExtensionId) : owner.L("extensions.installNamed", ext.ExtensionId),
                 cls: "wb-ext-install-btn",
                 onClick: () => owner.TriggerInstallFromOpenVsxUi(ns, name, version, requireWorkbenchLanguagePack: languagePack),
                 disabled: false,
-                new Text(languagePack ? owner.L("languagePack.marketplaceInstallCompact") : "安装"));
+                new Text(languagePack ? owner.L("languagePack.marketplaceInstallCompact") : owner.L("extensions.install")));
             btn.Attributes["data-slot"] = "openvsx-action-install";
             return btn;
         }
@@ -1079,11 +1080,11 @@ internal static class OpenVsxMarketplaceView
         {
             var captured = installed;
             var btn = CreateCompactButton(
-                label: installed.IsLanguagePack ? owner.L("languagePack.enableNamed", installed.ExtensionId) : $"信任并启用 {installed.ExtensionId}",
+                label: installed.IsLanguagePack ? owner.L("languagePack.enableNamed", installed.ExtensionId) : owner.L("extensions.trustEnableNamed", installed.ExtensionId),
                 cls: "wb-ext-install-btn",
                 onClick: () => owner.RequestEnableInstalledExtensionOnUi(captured),
                 disabled: false,
-                new Text(installed.IsLanguagePack ? owner.L("languagePack.enable") : "信任并启用"));
+                new Text(installed.IsLanguagePack ? owner.L("languagePack.enable") : owner.L("extensions.trustEnable")));
             btn.Attributes["data-slot"] = installed.IsLanguagePack ? "enable-language-pack" : "openvsx-action-trust";
             return btn;
         }
@@ -1092,11 +1093,11 @@ internal static class OpenVsxMarketplaceView
         {
             var updId = unifiedUpdate.ExtensionId;
             var btn = CreateCompactButton(
-                label: $"更新 {updId}",
+                label: owner.L("extensions.updatingNamed", updId),
                 cls: "wb-ext-install-btn",
                 onClick: () => owner.TriggerUpdateSingleExtensionFromUi(updId),
                 disabled: false,
-                new Text("更新"));
+                new Text(owner.L("extensions.update")));
             btn.Attributes["data-slot"] = "openvsx-action-update";
             return btn;
         }
@@ -1107,17 +1108,17 @@ internal static class OpenVsxMarketplaceView
             var ns = ext.Namespace;
             var name = ext.Name;
             var btn = CreateCompactButton(
-                label: $"更新 {ext.ExtensionId} 至 v{targetVer}",
+                label: owner.L("extensions.updateNamedTo", ext.ExtensionId, targetVer),
                 cls: "wb-ext-install-btn",
                 onClick: () => owner.TriggerInstallFromOpenVsxUi(ns, name, targetVer),
                 disabled: false,
-                new Text("更新"));
+                new Text(owner.L("extensions.update")));
             btn.Attributes["data-slot"] = "openvsx-action-update";
             return btn;
         }
 
         var gearBtn = Workbench.ActionButton(
-            $"已安装 {installed.ExtensionId}",
+            owner.L("extensions.installedNamed", installed.ExtensionId),
             "wb-ext-row-gear",
             () => owner.OpenInstalledExtensionDetailOnUi(installed),
             Workbench.Glyph(ArcIcons.Settings, 13));

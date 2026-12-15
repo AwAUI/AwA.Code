@@ -813,7 +813,7 @@ internal static class SourceControlView
         if (!string.IsNullOrEmpty(branchText))
         {
             var branchPill = CreateActionButton(
-                label: $"切换或创建分支（当前: {branchText}）",
+                label: owner.L("scm.switchBranch", branchText),
                 cls: "wb-ext-btn",
                 onClick: owner.OpenGitBranchQuickPickOnUi,
                 disabled: isBusy,
@@ -829,7 +829,7 @@ internal static class SourceControlView
                 repoChildren.Add(new Div
                 {
                     Class = "wb-ext-badge wb-ext-badge-muted",
-                    Children = [new Text("首次提交")],
+                    Children = [new Text(owner.L("scm.firstCommit"))],
                 });
             }
             var repoHeader = new Div
@@ -849,18 +849,18 @@ internal static class SourceControlView
             Style = "display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:3px;padding:2px 10px 4px;",
             Children =
             [
-                ScmMiniButton("拉取 (Pull)", ArcIcons.ArrowDown, owner.TriggerGitPullFromUi, "scm-action-pull", disabled: isBusy),
-                ScmMiniButton("推送 (Push)", ArcIcons.ArrowUp, owner.TriggerGitPushFromUi, "scm-action-push", disabled: isBusy),
-                ScmMiniButton("获取 (Fetch)", ArcIcons.Download, owner.TriggerGitFetchFromUi, "scm-action-fetch", disabled: isBusy),
-                ScmMiniButton("储藏 (Stash)", ArcIcons.Archive, owner.OpenGitStashQuickPickOnUi, "scm-action-stash", disabled: isBusy),
+                ScmMiniButton(owner.L("scm.pull"), ArcIcons.ArrowDown, owner.TriggerGitPullFromUi, "scm-action-pull", disabled: isBusy),
+                ScmMiniButton(owner.L("scm.push"), ArcIcons.ArrowUp, owner.TriggerGitPushFromUi, "scm-action-push", disabled: isBusy),
+                ScmMiniButton(owner.L("scm.fetch"), ArcIcons.Download, owner.TriggerGitFetchFromUi, "scm-action-fetch", disabled: isBusy),
+                ScmMiniButton(owner.L("scm.stash"), ArcIcons.Archive, owner.OpenGitStashQuickPickOnUi, "scm-action-stash", disabled: isBusy),
                 ScmMiniButton(
-                    "修改上次提交 (Amend)",
+                    owner.L("scm.amend"),
                     ArcIcons.Pencil,
                     owner.TriggerGitAmendCommitFromUi,
                     "scm-action-amend",
                     disabled: isBusy || !status.HasHead || status.HasConflicts),
                 ScmMiniButton(
-                    "撤销上次提交",
+                    owner.L("scm.undoCommit"),
                     ArcIcons.Undo2,
                     owner.TriggerGitUndoLastCommitFromUi,
                     "scm-action-undo-commit",
@@ -875,13 +875,13 @@ internal static class SourceControlView
         var commitInputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "scm-commit-input",
-            ["aria-label"] = "提交信息",
+            ["aria-label"] = owner.L("scm.commitMessageAria"),
         };
         var commitInput = new AwA.Arc.Input
         {
             Size = ControlSize.Small,
             Value = commitMessage,
-            Placeholder = "消息（输入提交说明，按 Enter 提交）",
+            Placeholder = owner.L("scm.commitPlaceholder"),
             Disabled = isBusy,
             ValueChanged = owner.SetGitCommitMessage,
             OnSubmit = _ => owner.TriggerCommitGitChanges(),
@@ -890,15 +890,15 @@ internal static class SourceControlView
 
         bool commitDisabled = isBusy || status.HasConflicts || stagedCount == 0;
         var commitButtonText = stagedCount > 0
-            ? string.Create(CultureInfo.InvariantCulture, $"提交 ({stagedCount})")
-            : "提交";
+            ? owner.L("scm.commitCount", stagedCount)
+            : owner.L("scm.commit");
         var commitButtonTooltip = isBusy
-            ? "正在执行 Git 操作…"
+            ? owner.L("scm.busy")
             : status.HasConflicts
-                ? "存在未解决的合并冲突，无法提交"
+                ? owner.L("scm.conflicts")
                 : stagedCount == 0
-                    ? "没有已暂存的更改可提交"
-                    : $"提交 {stagedCount} 项已暂存的更改";
+                    ? owner.L("scm.noStaged")
+                    : owner.L("scm.commitTooltip", stagedCount);
 
         var commitButton = CreateActionButton(
             label: commitButtonTooltip,
@@ -967,7 +967,7 @@ internal static class SourceControlView
                 disabled: isBusy);
             body.Add(BuildGroupHeader(
                 slot: "scm-section-staged",
-                title: "暂存的更改",
+                title: owner.L("scm.stagedChanges"),
                 count: status.StagedChanges.Count,
                 expanded: stagedExpanded,
                 badgeClass: "wb-ext-badge wb-ext-badge-ok",
@@ -991,14 +991,14 @@ internal static class SourceControlView
         // Group 3: Working Tree Changes + Untracked Files (Index ↔ Working Tree).
         int changesTotal = status.WorkingTreeChanges.Count + status.UntrackedFiles.Count;
         var groupStageBtn = ScmMiniButton(
-            status.HasConflicts ? "存在未解决的合并冲突，禁止全部暂存" : "全部暂存",
+            status.HasConflicts ? owner.L("scm.stageAllConflicts") : owner.L("scm.stageAll"),
             ArcIcons.Plus,
             owner.TriggerStageAllGitChanges,
             "scm-group-stage-all",
             disabled: isBusy || status.HasConflicts || changesTotal == 0);
         body.Add(BuildGroupHeader(
             slot: "scm-section-changes",
-            title: "更改",
+            title: owner.L("scm.changes"),
             count: changesTotal,
             expanded: changesExpanded,
             badgeClass: "wb-ext-badge wb-ext-badge-muted",
@@ -1010,7 +1010,7 @@ internal static class SourceControlView
         if (changesTotal == 0)
         {
             if (status.StagedChanges.Count == 0 && !status.HasConflicts)
-                changeRows.Add(new Text("工作区没有待提交的 Git 更改") { Class = "wb-hint" });
+                changeRows.Add(new Text(owner.L("scm.noChanges")) { Class = "wb-hint" });
         }
         else
         {
@@ -1039,14 +1039,14 @@ internal static class SourceControlView
 
         // Group 4: Recent Commits (collapsible).
         var refreshCommitsBtn = ScmMiniButton(
-            "刷新提交历史",
+            owner.L("scm.refreshHistory"),
             ArcIcons.RefreshCw,
             owner.TriggerLoadRecentGitCommits,
             "scm-commits-refresh",
             disabled: isBusy);
         body.Add(BuildGroupHeader(
             slot: "scm-section-commits",
-            title: "最近提交",
+            title: owner.L("scm.recentCommits"),
             count: commitsLoaded ? commits.Count : null,
             expanded: commitsExpanded,
             badgeClass: "wb-ext-badge wb-ext-badge-muted",
@@ -1057,7 +1057,7 @@ internal static class SourceControlView
         var commitRows = new NodeList(Math.Max(1, commits.Count));
         if (commits.Count == 0)
         {
-            commitRows.Add(new Text(commitsLoaded ? "暂无提交历史" : "正在加载提交历史…") { Class = "wb-hint" });
+            commitRows.Add(new Text(commitsLoaded ? owner.L("scm.noHistory") : owner.L("scm.loadingHistory")) { Class = "wb-hint" });
         }
         else
         {

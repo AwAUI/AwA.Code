@@ -125,7 +125,7 @@ internal sealed class TestingView(Workbench owner) : Component
     {
         var refreshIcon = Workbench.Glyph(isDiscovering ? ArcIcons.LoaderCircle : ArcIcons.RefreshCw, 14);
         var refreshBtn = Workbench.ActionButton(
-            "刷新测试",
+            owner.L("testing.toolbar.refresh"),
             "wb-tool wb-testing-action",
             owner.TriggerRefreshWorkspaceTestsFromUi,
             refreshIcon);
@@ -134,7 +134,7 @@ internal sealed class TestingView(Workbench owner) : Component
         var runAllIcon = Workbench.Glyph(ArcIcons.Play, 14);
         runAllIcon.Style = $"width:14px;height:14px;flex-shrink:0;pointer-events:none;color:{palette.PassedColor};";
         var runAllBtn = Workbench.ActionButton(
-            "运行全部测试",
+            owner.L("testing.toolbar.runAll"),
             "wb-tool wb-testing-action",
             owner.TriggerRunAllWorkspaceTestsFromUi,
             runAllIcon);
@@ -143,7 +143,7 @@ internal sealed class TestingView(Workbench owner) : Component
         var runFailedIcon = Workbench.Glyph(ArcIcons.RotateCcw, 14);
         runFailedIcon.Style = $"width:14px;height:14px;flex-shrink:0;pointer-events:none;color:{palette.FailedColor};";
         var runFailedBtn = Workbench.ActionButton(
-            "运行失败的测试",
+            owner.L("testing.toolbar.runFailed"),
             "wb-tool wb-testing-action",
             owner.TriggerRunFailedWorkspaceTestsFromUi,
             runFailedIcon);
@@ -152,9 +152,9 @@ internal sealed class TestingView(Workbench owner) : Component
         NodeList actions =
         [
             with(capacity: isRunning ? 4 : 3),
-            new Tooltip { Key = "testing-tip-refresh", Content = "刷新测试", Side = Side.Bottom, Children = [refreshBtn] },
-            new Tooltip { Key = "testing-tip-run-all", Content = "运行全部测试", Side = Side.Bottom, Children = [runAllBtn] },
-            new Tooltip { Key = "testing-tip-run-failed", Content = "运行失败的测试", Side = Side.Bottom, Children = [runFailedBtn] },
+            new Tooltip { Key = "testing-tip-refresh", Content = owner.L("testing.toolbar.refresh"), Side = Side.Bottom, Children = [refreshBtn] },
+            new Tooltip { Key = "testing-tip-run-all", Content = owner.L("testing.toolbar.runAll"), Side = Side.Bottom, Children = [runAllBtn] },
+            new Tooltip { Key = "testing-tip-run-failed", Content = owner.L("testing.toolbar.runFailed"), Side = Side.Bottom, Children = [runFailedBtn] },
         ];
 
         if (isRunning)
@@ -162,12 +162,12 @@ internal sealed class TestingView(Workbench owner) : Component
             var stopIcon = Workbench.Glyph(ArcIcons.Square, 13);
             stopIcon.Style = $"width:13px;height:13px;flex-shrink:0;pointer-events:none;color:{palette.FailedColor};";
             var stopBtn = Workbench.ActionButton(
-                "停止测试运行",
+                owner.L("testing.toolbar.stop"),
                 "wb-tool wb-testing-action",
                 owner.CancelWorkspaceTestRunOnUi,
                 stopIcon);
             stopBtn.Attributes["data-slot"] = "testing-stop-btn";
-            actions.Add(new Tooltip { Key = "testing-tip-stop", Content = "停止测试运行", Side = Side.Bottom, Children = [stopBtn] });
+            actions.Add(new Tooltip { Key = "testing-tip-stop", Content = owner.L("testing.toolbar.stop"), Side = Side.Bottom, Children = [stopBtn] });
         }
 
         var actionCluster = new Div
@@ -188,10 +188,10 @@ internal sealed class TestingView(Workbench owner) : Component
             Children =
             [
                 with(capacity: 4),
-                BuildSummaryPill($"通过 {passedStr}", summary.Passed > 0 ? palette.PassedColor : palette.MutedForeground, palette, "testing-summary-passed"),
-                BuildSummaryPill($"失败 {failedStr}", summary.Failed > 0 ? palette.FailedColor : palette.MutedForeground, palette, "testing-summary-failed"),
-                BuildSummaryPill($"跳过 {skippedStr}", summary.Skipped > 0 ? palette.SkippedColor : palette.MutedForeground, palette, "testing-summary-skipped"),
-                BuildSummaryPill($"总计 {totalStr}", palette.MutedForeground, palette, "testing-summary-total"),
+                BuildSummaryPill(owner.L("testing.summary.passed", passedStr), summary.Passed > 0 ? palette.PassedColor : palette.MutedForeground, palette, "testing-summary-passed"),
+                BuildSummaryPill(owner.L("testing.summary.failed", failedStr), summary.Failed > 0 ? palette.FailedColor : palette.MutedForeground, palette, "testing-summary-failed"),
+                BuildSummaryPill(owner.L("testing.summary.skipped", skippedStr), summary.Skipped > 0 ? palette.SkippedColor : palette.MutedForeground, palette, "testing-summary-skipped"),
+                BuildSummaryPill(owner.L("testing.summary.total", totalStr), palette.MutedForeground, palette, "testing-summary-total"),
             ],
         };
         summaryBar.Attributes["data-slot"] = "testing-summary";
@@ -243,14 +243,14 @@ internal sealed class TestingView(Workbench owner) : Component
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "testing-filter-input",
-            ["aria-label"] = "筛选测试",
+            ["aria-label"] = owner.L("testing.filter.aria"),
         };
 
         Node? clearTrailing = null;
         if (!string.IsNullOrEmpty(filterText))
         {
             var clearBtn = Workbench.ActionButton(
-                "清除筛选文本",
+                owner.L("testing.filter.clearInput"),
                 "wb-problems-input-clear",
                 () => owner.SetTestingFilterTextOnUi(string.Empty),
                 Workbench.Glyph(ArcIcons.X, 12));
@@ -263,7 +263,7 @@ internal sealed class TestingView(Workbench owner) : Component
             Size = ControlSize.Small,
             Class = "wb-testing-filter-input",
             Value = filterText,
-            Placeholder = "筛选测试...",
+            Placeholder = owner.L("testing.filter.placeholder"),
             ValueChanged = owner.SetTestingFilterTextOnUi,
             Trailing = clearTrailing,
             Rest = inputAttrs,
@@ -290,9 +290,9 @@ internal sealed class TestingView(Workbench owner) : Component
             Children =
             [
                 with(capacity: 3),
-                BuildStatusFilterPill("全部", "all", "testing-filter-all", string.Equals(statusFilter, "all", StringComparison.Ordinal), palette),
-                BuildStatusFilterPill("失败", "failed", "testing-filter-failed", string.Equals(statusFilter, "failed", StringComparison.Ordinal), palette),
-                BuildStatusFilterPill("通过", "passed", "testing-filter-passed", string.Equals(statusFilter, "passed", StringComparison.Ordinal), palette),
+                BuildStatusFilterPill(owner.L("testing.filter.all"), "all", "testing-filter-all", string.Equals(statusFilter, "all", StringComparison.Ordinal), palette),
+                BuildStatusFilterPill(owner.L("testing.filter.failed"), "failed", "testing-filter-failed", string.Equals(statusFilter, "failed", StringComparison.Ordinal), palette),
+                BuildStatusFilterPill(owner.L("testing.filter.passed"), "passed", "testing-filter-passed", string.Equals(statusFilter, "passed", StringComparison.Ordinal), palette),
             ],
         };
 
@@ -320,7 +320,7 @@ internal sealed class TestingView(Workbench owner) : Component
             : (palette.IsHighContrast ? palette.BorderColor : "transparent");
 
         var btn = Workbench.ActionButton(
-            $"按状态筛选：{label}",
+            owner.L("testing.filter.byStatus", label),
             isActive ? "wb-testing-filter-pill wb-testing-filter-pill-active" : "wb-testing-filter-pill",
             () => owner.SetTestingStatusFilterOnUi(filterValue),
             new Text(label));
@@ -339,10 +339,10 @@ internal sealed class TestingView(Workbench owner) : Component
         shieldIcon.Style = $"width:14px;height:14px;flex-shrink:0;pointer-events:none;color:{palette.SkippedColor};";
 
         var trustBtn = Workbench.ActionButton(
-            "信任工作区",
+            owner.L("testing.restricted.trustWorkspace"),
             "wb-testing-trust-btn",
-            () => owner.OpenWorkspaceTrustPromptOnUi(actionReason: "运行工作区测试会执行测试命令与代码，需要受信任的工作区。"),
-            new Text("信任工作区"));
+            () => owner.OpenWorkspaceTrustPromptOnUi(actionReason: owner.L("testing.restricted.reason")),
+            new Text(owner.L("testing.restricted.trustWorkspace")));
         trustBtn.Style = $"height:22px;padding:0 8px;border-radius:4px;font-size:11px;font-weight:600;background:{palette.Accent};color:#ffffff;justify-content:center;flex-shrink:0;";
         trustBtn.Attributes["data-slot"] = "testing-trust-workspace-btn";
 
@@ -354,13 +354,13 @@ internal sealed class TestingView(Workbench owner) : Component
             [
                 with(capacity: 3),
                 shieldIcon,
-                new Text("受限模式下无法运行测试") { Class = "wb-truncate", Style = $"flex:1;font-size:11px;color:{palette.Foreground};" },
+                new Text(owner.L("testing.restricted.cannotRun")) { Class = "wb-truncate", Style = $"flex:1;font-size:11px;color:{palette.Foreground};" },
                 trustBtn,
             ],
         };
         banner.Attributes["data-slot"] = "testing-restricted-banner";
         banner.Attributes["role"] = "region";
-        banner.Attributes["aria-label"] = "受限模式测试提示";
+        banner.Attributes["aria-label"] = owner.L("testing.restricted.aria");
         return banner;
     }
 
@@ -392,11 +392,11 @@ internal sealed class TestingView(Workbench owner) : Component
             emptyIcon.Style = $"width:24px;height:24px;flex-shrink:0;pointer-events:none;color:{palette.MutedForeground};opacity:0.75;";
 
             var rescanBtn = Workbench.ActionButton(
-                "重新扫描",
+                owner.L("testing.empty.rescan"),
                 "wb-testing-rescan-btn",
                 owner.TriggerRefreshWorkspaceTestsFromUi,
                 Workbench.Glyph(ArcIcons.RefreshCw, 12),
-                new Text("重新扫描"));
+                new Text(owner.L("testing.empty.rescan")));
             rescanBtn.Style = $"height:26px;padding:0 12px;border-radius:4px;font-size:12px;font-weight:500;background:{palette.Accent};color:#ffffff;justify-content:center;gap:5px;";
             rescanBtn.Attributes["data-slot"] = "testing-empty-rescan-btn";
 
@@ -408,7 +408,7 @@ internal sealed class TestingView(Workbench owner) : Component
                 [
                     with(capacity: 3),
                     emptyIcon,
-                    new Text("未发现测试。支持 .NET (xUnit/NUnit/MSTest)、JS/TS、Python、Go、Rust 与测试扩展。")
+                    new Text(owner.L("testing.empty.message"))
                     {
                         Style = "font-size:12px;line-height:1.5;",
                     },
@@ -430,14 +430,14 @@ internal sealed class TestingView(Workbench owner) : Component
         if (filteredRoots.Count == 0)
         {
             var clearFilterBtn = Workbench.ActionButton(
-                "清除筛选",
+                owner.L("testing.filtered.clear"),
                 "wb-testing-clear-filter-btn",
                 () =>
                 {
                     owner.SetTestingFilterTextOnUi(string.Empty);
                     owner.SetTestingStatusFilterOnUi("all");
                 },
-                new Text("清除筛选"));
+                new Text(owner.L("testing.filtered.clear")));
             clearFilterBtn.Style = $"height:24px;padding:0 10px;border-radius:4px;font-size:11px;background:{palette.PillBg};color:{palette.Foreground};border:1px solid {palette.BorderColor};justify-content:center;";
             clearFilterBtn.Attributes["data-slot"] = "testing-clear-filter-btn";
 
@@ -448,7 +448,7 @@ internal sealed class TestingView(Workbench owner) : Component
                 Children =
                 [
                     with(capacity: 2),
-                    new Text("没有符合当前筛选条件的测试。") { Style = "font-size:12px;" },
+                    new Text(owner.L("testing.filtered.empty")) { Style = "font-size:12px;" },
                     clearFilterBtn,
                 ],
             };
@@ -475,7 +475,7 @@ internal sealed class TestingView(Workbench owner) : Component
         };
         tree.Attributes["data-slot"] = "testing-tree";
         tree.Attributes["role"] = "tree";
-        tree.Attributes["aria-label"] = "测试资源管理器树";
+        tree.Attributes["aria-label"] = owner.L("testing.tree.aria");
         return tree;
     }
 
@@ -530,7 +530,9 @@ internal sealed class TestingView(Workbench owner) : Component
                 Children = [with(capacity: 1), chevron],
             };
             toggleBtn.Attributes["type"] = "button";
-            toggleBtn.Attributes["aria-label"] = isCollapsed ? $"展开 {node.Label}" : $"折叠 {node.Label}";
+            toggleBtn.Attributes["aria-label"] = isCollapsed
+                ? owner.L("testing.tree.expand", node.Label)
+                : owner.L("testing.tree.collapse", node.Label);
             toggleBtn.Attributes["data-slot"] = "testing-node-toggle";
             leadingToggle = toggleBtn;
         }
@@ -580,8 +582,8 @@ internal sealed class TestingView(Workbench owner) : Component
             Children = [with(capacity: 1), runIcon],
         };
         runBtn.Attributes["type"] = "button";
-        runBtn.Attributes["title"] = $"运行 {node.Label}";
-        runBtn.Attributes["aria-label"] = $"运行 {node.Label}";
+        runBtn.Attributes["title"] = owner.L("testing.tree.run", node.Label);
+        runBtn.Attributes["aria-label"] = owner.L("testing.tree.run", node.Label);
         runBtn.Attributes["data-slot"] = "testing-node-run";
         rowChildren.Add(runBtn);
 
@@ -601,8 +603,8 @@ internal sealed class TestingView(Workbench owner) : Component
                 Children = [with(capacity: 1), gotoIcon],
             };
             gotoBtn.Attributes["type"] = "button";
-            gotoBtn.Attributes["title"] = $"跳转到源码 ({Path.GetFileName(capturedFilePath)}:{capturedLine})";
-            gotoBtn.Attributes["aria-label"] = $"跳转到 {node.Label} 源码";
+            gotoBtn.Attributes["title"] = owner.L("testing.tree.gotoSource", Path.GetFileName(capturedFilePath), capturedLine);
+            gotoBtn.Attributes["aria-label"] = owner.L("testing.tree.gotoSourceAria", node.Label);
             gotoBtn.Attributes["data-slot"] = "testing-node-goto";
             rowChildren.Add(gotoBtn);
         }
@@ -773,7 +775,7 @@ internal sealed class TestingView(Workbench owner) : Component
         panel.Attributes["data-slot"] = "testing-failure-panel";
         panel.Attributes["data-test-id"] = node.Id;
         panel.Attributes["role"] = "region";
-        panel.Attributes["aria-label"] = "测试失败详情";
+        panel.Attributes["aria-label"] = owner.L("testing.failure.aria");
         return panel;
     }
 
