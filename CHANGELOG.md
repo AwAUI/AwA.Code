@@ -29,74 +29,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v0.1.2] - 2026-12-15
 
-### Fixed / 修复
+### Fixed
 
-- **Windows 首屏缩放**（[#1](https://github.com/AwAUI/AwA.Code/issues/1)）：首次绘制前按窗口实际 DPI 和客户区像素尺寸同步渲染目标，避免使用旧尺寸拉伸首帧。4K、150% 缩放场景仍待 Windows 实机确认。
-- **资源管理器交互**（[#2](https://github.com/AwAUI/AwA.Code/issues/2)）：双击文件树空白处可直接输入新文件名；选中文件或文件夹后支持 F2 重命名、剪切、复制、粘贴及带确认的删除快捷键。
-- **启动工作区恢复**（[#2](https://github.com/AwAUI/AwA.Code/issues/2)）：从安装目录无参数启动时不再把安装目录当作工作区，默认恢复上次打开且仍存在的工作区。`window.restoreWindows` 设为 `none` 时不恢复，显式路径和 `--new-window` 保持原有行为。
-- **macOS 启动环境**：从 Finder 或 Spotlight 启动时读取登录 shell 的环境，改善 Node.js 等开发工具的发现，并避免误把文件系统根目录打开为工作区。
+- **Windows initial-frame scaling** ([#1](https://github.com/AwAUI/AwA.Code/issues/1)): Synchronize the render target with the window's actual DPI and client-area pixel size before the first frame is drawn, preventing the first frame from being stretched at a stale size. The 4K, 150% scaling scenario still needs to be verified on a physical Windows machine.
+- **Explorer interactions** ([#2](https://github.com/AwAUI/AwA.Code/issues/2)): Double-click an empty area of the file tree to enter a new file name directly. After selecting a file or folder, F2 rename, cut, copy, paste, and confirmed-delete shortcuts are supported.
+- **Startup workspace restoration** ([#2](https://github.com/AwAUI/AwA.Code/issues/2)): Launching from the installation directory without arguments no longer treats the installation directory as a workspace. By default, the most recently opened workspace that still exists is restored. Setting `window.restoreWindows` to `none` disables restoration, while explicit paths and `--new-window` retain their previous behavior.
+- **macOS launch environment:** When launched from Finder or Spotlight, AwA Code reads the login shell environment, improving discovery of development tools such as Node.js and preventing the filesystem root from being opened as a workspace by mistake.
 
-### Added / 新增
+### Added
 
-- **`awacode` 命令行入口**：新增命令面板中的安装和卸载入口，支持 `--help`、`--version`、`--goto`、`--diff`、`--new-window` 和 `--wait`。
+- **`awacode` command-line entry point:** Added install and uninstall commands to the Command Palette, with support for `--help`, `--version`, `--goto`, `--diff`, `--new-window`, and `--wait`.
 
-### Changed / 变更
+### Changed
 
-- 更新扩展市场布局和扩展详情页，并改善活动栏、工作台切换和 Git 图等界面的动效与显示。
+- Updated the extension marketplace layout and extension details page, and improved animations and presentation in the activity bar, workbench switching, Git graph, and other interfaces.
 
 ## [v0.1.1] - 2026-12-15
 
-补丁发布版本：新增各平台原生安装程序，完善独立 Extension Host 构建分发，并修复安装大型真实 Open VSX 扩展包时的 VSIX 安全上限误拦截问题。
+Patch release: adds native installers for each platform, improves standalone Extension Host build distribution, and fixes false blocking by VSIX security limits when installing large, real-world Open VSX extension packages.
 
-### Fixed / 修复
+### Fixed
 
-- **扩展市场与 VSIX 安装上限**：提高默认 `VsixSecurityLimits`（`MaxEntryCount`: `5,000` -> `50,000`，`MaxArchiveBytes` 及 Open VSX `DefaultMaxPackageBytes`: `100 MiB` -> `512 MiB`，`MaxEntryUncompressedBytes`: `25 MiB` -> `256 MiB`，`MaxTotalUncompressedBytes`: `200 MiB` -> `2 GiB`，`MaxManifestBytes`: `2 MiB` -> `8 MiB`），修复安装包含大量图标或语言服务资源的真实扩展（如 `jakubkozera.csharp-dev-tools`、`muhammad-sammy.csharp`、`redhat.java`、`vmware.vscode-spring-boot` 等）时出现 `VSIX archive entry count exceeds limit (5000)` 或包体超限报错的问题。
-- **应用内自动更新兼容性**：Windows 端就地自更新现会保留 Inno Setup 卸载元数据（`unins*`），并且更新客户端在匹配资产时自动排除 `.exe` / `.dmg` / `.deb` / `.rpm` 原生安装器，确保始终选择对应的压缩包作为应用内更新载荷。
+- **Extension marketplace and VSIX installation limits:** Increased the default `VsixSecurityLimits` (`MaxEntryCount`: `5,000` -> `50,000`, `MaxArchiveBytes` and Open VSX `DefaultMaxPackageBytes`: `100 MiB` -> `512 MiB`, `MaxEntryUncompressedBytes`: `25 MiB` -> `256 MiB`, `MaxTotalUncompressedBytes`: `200 MiB` -> `2 GiB`, `MaxManifestBytes`: `2 MiB` -> `8 MiB`). This fixes errors such as `VSIX archive entry count exceeds limit (5000)` or package-size limit failures when installing real-world extensions that contain large numbers of icons or language-service resources, including `jakubkozera.csharp-dev-tools`, `muhammad-sammy.csharp`, `redhat.java`, and `vmware.vscode-spring-boot`.
+- **In-app automatic update compatibility:** In-place self-updates on Windows now preserve Inno Setup uninstall metadata (`unins*`). The update client also automatically excludes `.exe` / `.dmg` / `.deb` / `.rpm` native installers when matching assets, ensuring that the corresponding archive is always selected as the in-app update payload.
 
-### Added / 新增
+### Added
 
-- **全平台原生安装程序**：在保留便携/自动更新压缩包的基础上，为 6 大桌面目标新增原生安装器：
-  - Windows (`win-x64` / `win-arm64`)：Inno Setup 用户级安装程序（安装至 `%LOCALAPPDATA%\Programs\AwA Code`，无需管理员权限且兼容应用内自更新）；
-  - macOS (`osx-arm64` / `osx-x64`)：已签名并公证的 `.dmg` 镜像（拖拽 `AwA Code.app` 至 `Applications`）；
-  - Linux (`linux-x64` / `linux-arm64`)：`.deb` 与 `.rpm` 系统安装包（安装至 `/opt/awa-code`、注册 `/usr/bin/awa-code` 与桌面入口）。
-- **独立 Extension Host 自动构建集成**：支持 `--standalone` 独立复制运行时依赖（避免跨平台符号链接问题），并在本地 `dotnet build` / `dotnet publish` 时通过 MSBuild 增量目标自动打包同步至输出目录。
+- **Native installers for all platforms:** In addition to the portable / auto-update archives, native installers were added for all six desktop targets:
+  - Windows (`win-x64` / `win-arm64`): Inno Setup per-user installers (installed to `%LOCALAPPDATA%\Programs\AwA Code`, requiring no administrator privileges and compatible with in-app self-updates);
+  - macOS (`osx-arm64` / `osx-x64`): signed and notarized `.dmg` images (drag `AwA Code.app` to `Applications`);
+  - Linux (`linux-x64` / `linux-arm64`): `.deb` and `.rpm` system packages (installed to `/opt/awa-code`, registering `/usr/bin/awa-code` and a desktop entry).
+- **Standalone Extension Host automatic build integration:** Supports standalone copying of runtime dependencies with `--standalone` (avoiding cross-platform symbolic-link issues), and automatically packages and syncs the Extension Host to the output directory through incremental MSBuild targets during local `dotnet build` / `dotnet publish`.
 
-### Release Assets / 发布包说明
+### Release Assets
 
-| 平台 | 原生安装包 | 便携 / 自动更新包 |
+| Platform | Native installer | Portable / auto-update package |
 | --- | --- | --- |
 | Windows x64 | `AwA.Code-Setup-0.1.1-win-x64.exe` | `AwA.Code-0.1.1-win-x64.zip` |
 | Windows ARM64 | `AwA.Code-Setup-0.1.1-win-arm64.exe` | `AwA.Code-0.1.1-win-arm64.zip` |
 | macOS Apple Silicon | `AwA.Code-0.1.1-osx-arm64.dmg` | `AwA.Code-0.1.1-osx-arm64.zip` |
 | macOS Intel | `AwA.Code-0.1.1-osx-x64.dmg` | `AwA.Code-0.1.1-osx-x64.zip` |
-| Linux x64 | `AwA.Code-0.1.1-linux-x64.deb`、`AwA.Code-0.1.1-linux-x64.rpm` | `AwA.Code-0.1.1-linux-x64.tar.gz` |
-| Linux ARM64 | `AwA.Code-0.1.1-linux-arm64.deb`、`AwA.Code-0.1.1-linux-arm64.rpm` | `AwA.Code-0.1.1-linux-arm64.tar.gz` |
-| 校验与更新清单 | `SHA256SUMS.txt`、`update-manifest.json` | — |
+| Linux x64 | `AwA.Code-0.1.1-linux-x64.deb`, `AwA.Code-0.1.1-linux-x64.rpm` | `AwA.Code-0.1.1-linux-x64.tar.gz` |
+| Linux ARM64 | `AwA.Code-0.1.1-linux-arm64.deb`, `AwA.Code-0.1.1-linux-arm64.rpm` | `AwA.Code-0.1.1-linux-arm64.tar.gz` |
+| Checksums and update manifest | `SHA256SUMS.txt`, `update-manifest.json` | — |
 
 ## [v0.1.0] - 2026-12-15
 
-AwA Code 首个公开发布版本：基于 **.NET 11 / C# 15**、**AwAUI** 与 **AwA.Arc** 构建的跨平台原生桌面代码编辑器，全量通过 **Native AOT & Trimming 零警告** 校验。
+The first public release of AwA Code: a cross-platform native desktop code editor built with **.NET 11 / C# 15**, **AwAUI**, and **AwA.Arc**, fully validated with **zero Native AOT & Trimming warnings**.
 
-### Highlights / 核心亮点
+### Highlights
 
-- **原生桌面工作台与多窗口**：自定义无边框窗口、顶部菜单栏、活动栏、侧边栏与辅助侧边栏、禅模式（Zen Mode）、居中布局、多窗口独立生命周期协调，以及完整内置配色主题与紧凑/默认/舒适布局密度。
-- **编辑器与语言能力**：共享文档缓冲区与嵌套二分拆分布局、多光标/代码折叠/缩略图/代码片段/Emmet 展开、离线语法高亮与本地补全、完整 LSP 集成（诊断、悬停、补全、定义/实现/引用/重命名、代码操作、Inlay Hints、Signature Help、Call/Type Hierarchy 与 Peek View），以及 Markdown 实时侧边预览与图片/二进制文件预览。
-- **工作区、配置与首次导入**：支持文件夹与 `.code-workspace` 多根工作区、原子保存与磁盘冲突检测、崩溃恢复（Hot Exit）、分层 JSONC 设置与可视化设置界面、键盘快捷键编辑器、工作区信任管理，以及首次启动一键从 VS Code / Cursor / Windsurf / Trae / Kiro / Antigravity 导入配置。
-- **Git、任务、调试与终端**：内置真实 Git 集成（状态、暂存、逐块 Diff/Hunk 补丁、分支、Stash、提交历史、Blame、编辑器行内 Gutter Diff、Git Graph 提交图与合并冲突操作）；`tasks.json` 任务编排与问题匹配器；基于 DAP 的调试器（支持 `.NET netcoredbg`、`Python debugpy`、`Node.js`）；多会话集成终端（macOS/Linux 内核 PTY、Windows ConPTY）。
-- **扩展系统**：支持本地 VSIX 生命周期管理（安全校验、信任授权、安装/升级/回滚/卸载）、Open VSX 扩展市场浏览与自动更新检查，以及基于锁定 MIT Code OSS 1.150.0 的可选 Extension Host 桥接。
-- **自动更新与发布流水线**：
-  - 内置 GitHub Releases / 自定义 `update-manifest.json` 更新检查与后台自动下载、SHA-256 校验、防 ZipSlip 安全解压、跨卷原子替换与重启应用更新；
-  - 管理齿轮徽标、状态栏更新进度指示、帮助菜单“检查更新 / 发行说明 / 关于 AwA Code”弹窗及完整 `update.*` 设置项；
-  - GitHub Actions 跨平台 CI（Ubuntu / macOS / Windows）与 6 平台 Native AOT 打包发布流水线（`win-x64`、`win-arm64`、`osx-arm64`、`osx-x64`、`linux-x64`、`linux-arm64`），支持 macOS Developer ID 签名、Hardened Runtime 与 Apple 公证。
+- **Native desktop workbench and multi-window support:** Custom frameless windows, a top menu bar, activity bar, primary and secondary sidebars, Zen Mode, centered layout, independent multi-window lifecycle coordination, complete built-in color themes, and compact / default / comfortable layout densities.
+- **Editor and language capabilities:** Shared document buffers and nested binary split layouts; multi-cursor editing, code folding, minimap, snippets, and Emmet expansion; offline syntax highlighting and local completion; full LSP integration (diagnostics, hover, completion, definition / implementation / references / rename, code actions, Inlay Hints, Signature Help, Call / Type Hierarchy, and Peek View); and live side-by-side Markdown preview plus image and binary file preview.
+- **Workspaces, configuration, and first-run import:** Support for folders and `.code-workspace` multi-root workspaces, atomic saves and disk-conflict detection, crash recovery (Hot Exit), layered JSONC settings and a visual settings interface, keyboard shortcuts editor, workspace trust management, and one-click first-run import of settings from VS Code / Cursor / Windsurf / Trae / Kiro / Antigravity.
+- **Git, tasks, debugging, and terminal:** Built-in real Git integration (status, staging, per-hunk Diff/Hunk patches, branches, Stash, commit history, Blame, editor inline gutter diffs, Git Graph commit visualization, and merge-conflict actions); `tasks.json` task orchestration and problem matchers; a DAP-based debugger (supporting `.NET netcoredbg`, `Python debugpy`, and `Node.js`); and a multi-session integrated terminal (macOS/Linux kernel PTY and Windows ConPTY).
+- **Extension system:** Local VSIX lifecycle management (security validation, trust authorization, install / upgrade / rollback / uninstall), Open VSX extension marketplace browsing and automatic update checks, and an optional Extension Host bridge based on the locked MIT-licensed Code OSS 1.150.0.
+- **Automatic updates and release pipeline:**
+  - Built-in update checks through GitHub Releases or a custom `update-manifest.json`, background automatic downloads, SHA-256 verification, ZipSlip-safe extraction, cross-volume atomic replacement, and application restart updates;
+  - Manage gear badge, status-bar update progress indicator, Help menu **Check for Updates / Release Notes / About AwA Code** dialogs, and a complete set of `update.*` settings;
+  - Cross-platform GitHub Actions CI (Ubuntu / macOS / Windows) and a six-platform Native AOT packaging and release pipeline (`win-x64`, `win-arm64`, `osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`), with support for macOS Developer ID signing, Hardened Runtime, and Apple notarization.
 
-### Release Assets / 发布包说明
+### Release Assets
 
-| 平台 | 文件名 |
+| Platform | File name |
 | --- | --- |
 | Windows x64 | `AwA.Code-0.1.0-win-x64.zip` |
 | Windows ARM64 | `AwA.Code-0.1.0-win-arm64.zip` |
-| macOS Apple Silicon | `AwA.Code-0.1.0-osx-arm64.zip`（含已签名公证的 `AwA Code.app`） |
-| macOS Intel | `AwA.Code-0.1.0-osx-x64.zip`（含已签名公证的 `AwA Code.app`） |
+| macOS Apple Silicon | `AwA.Code-0.1.0-osx-arm64.zip` (includes the signed and notarized `AwA Code.app`) |
+| macOS Intel | `AwA.Code-0.1.0-osx-x64.zip` (includes the signed and notarized `AwA Code.app`) |
 | Linux x64 | `AwA.Code-0.1.0-linux-x64.tar.gz` |
 | Linux ARM64 | `AwA.Code-0.1.0-linux-arm64.tar.gz` |
-| 校验与更新清单 | `SHA256SUMS.txt`、`update-manifest.json` |
+| Checksums and update manifest | `SHA256SUMS.txt`, `update-manifest.json` |
