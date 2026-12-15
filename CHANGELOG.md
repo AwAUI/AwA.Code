@@ -1,0 +1,34 @@
+# Changelog
+
+All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [v0.1.0] - 2026-12-15
+
+AwA Code 首个公开发布版本：基于 **.NET 11 / C# 15**、**AwAUI** 与 **AwA.Arc** 构建的跨平台原生桌面代码编辑器，全量通过 **Native AOT & Trimming 零警告** 校验。
+
+### Highlights / 核心亮点
+
+- **原生桌面工作台与多窗口**：自定义无边框窗口、顶部菜单栏、活动栏、侧边栏与辅助侧边栏、禅模式（Zen Mode）、居中布局、多窗口独立生命周期协调，以及完整内置配色主题与紧凑/默认/舒适布局密度。
+- **编辑器与语言能力**：共享文档缓冲区与嵌套二分拆分布局、多光标/代码折叠/缩略图/代码片段/Emmet 展开、离线语法高亮与本地补全、完整 LSP 集成（诊断、悬停、补全、定义/实现/引用/重命名、代码操作、Inlay Hints、Signature Help、Call/Type Hierarchy 与 Peek View），以及 Markdown 实时侧边预览与图片/二进制文件预览。
+- **工作区、配置与首次导入**：支持文件夹与 `.code-workspace` 多根工作区、原子保存与磁盘冲突检测、崩溃恢复（Hot Exit）、分层 JSONC 设置与可视化设置界面、键盘快捷键编辑器、工作区信任管理，以及首次启动一键从 VS Code / Cursor / Windsurf / Trae / Kiro / Antigravity 导入配置。
+- **Git、任务、调试与终端**：内置真实 Git 集成（状态、暂存、逐块 Diff/Hunk 补丁、分支、Stash、提交历史、Blame、编辑器行内 Gutter Diff、Git Graph 提交图与合并冲突操作）；`tasks.json` 任务编排与问题匹配器；基于 DAP 的调试器（支持 `.NET netcoredbg`、`Python debugpy`、`Node.js`）；多会话集成终端（macOS/Linux 内核 PTY、Windows ConPTY）。
+- **扩展系统**：支持本地 VSIX 生命周期管理（安全校验、信任授权、安装/升级/回滚/卸载）、Open VSX 扩展市场浏览与自动更新检查，以及基于锁定 MIT Code OSS 1.150.0 的可选 Extension Host 桥接。
+- **自动更新与发布流水线**：
+  - 内置 GitHub Releases / 自定义 `update-manifest.json` 更新检查与后台自动下载、SHA-256 校验、防 ZipSlip 安全解压、跨卷原子替换与重启应用更新；
+  - 管理齿轮徽标、状态栏更新进度指示、帮助菜单“检查更新 / 发行说明 / 关于 AwA Code”弹窗及完整 `update.*` 设置项；
+  - GitHub Actions 跨平台 CI（Ubuntu / macOS / Windows）与 6 平台 Native AOT 打包发布流水线（`win-x64`、`win-arm64`、`osx-arm64`、`osx-x64`、`linux-x64`、`linux-arm64`），支持 macOS Developer ID 签名、Hardened Runtime 与 Apple 公证。
+
+### Release Assets / 发布包说明
+
+| 平台 | 文件名 |
+| --- | --- |
+| Windows x64 | `AwA.Code-0.1.0-win-x64.zip` |
+| Windows ARM64 | `AwA.Code-0.1.0-win-arm64.zip` |
+| macOS Apple Silicon | `AwA.Code-0.1.0-osx-arm64.zip`（含已签名公证的 `AwA Code.app`） |
+| macOS Intel | `AwA.Code-0.1.0-osx-x64.zip`（含已签名公证的 `AwA Code.app`） |
+| Linux x64 | `AwA.Code-0.1.0-linux-x64.tar.gz` |
+| Linux ARM64 | `AwA.Code-0.1.0-linux-arm64.tar.gz` |
+| 校验与更新清单 | `SHA256SUMS.txt`、`update-manifest.json` |

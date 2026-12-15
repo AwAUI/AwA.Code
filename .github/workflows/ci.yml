@@ -71,7 +71,7 @@ jobs:
           fi
 
       - name: Build solution (Release)
-        run: dotnet build AwA.Code.slnx -c Release --no-restore
+        run: dotnet build AwA.Code.slnx -c Release --no-restore -m:1
 
       - name: Verify Native AOT & Trimming analyzers (zero IL2026/IL3050/IL2070-IL2095)
         shell: bash

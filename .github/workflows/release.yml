@@ -382,13 +382,64 @@ jobs:
           path: artifacts/final-release
           merge-multiple: true
 
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+          APP_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 - << 'PY'
+          import os, re
+          from pathlib import Path
+
+          version = os.environ["APP_VERSION"]
+          tag = os.environ["APP_TAG"]
+          changelog = Path("CHANGELOG.md")
+          out_path = Path("artifacts/release-notes.md")
+          out_path.parent.mkdir(parents=True, exist_ok=True)
+
+          if not changelog.exists():
+              raise SystemExit(0)
+
+          text = changelog.read_text(encoding="utf-8")
+          # Match heading like: ## [v0.1.0] - 2026-12-15  or  ## [0.1.0]  or  ## v0.1.0
+          pattern = re.compile(
+              rf"^##\s+\[?v?{re.escape(version)}\]?(?:\s+-\s+.*)?\s*$",
+              re.MULTILINE,
+          )
+          m = pattern.search(text)
+          if not m:
+              print(f"No CHANGELOG.md section found for {tag}; will fall back to --generate-notes.")
+              raise SystemExit(0)
+
+          start = m.end()
+          next_heading = re.search(r"^##\s+", text[start:], re.MULTILINE)
+          body = text[start : start + next_heading.start()] if next_heading else text[start:]
+          body = body.strip()
+          if body:
+              out_path.write_text(body + "\n", encoding="utf-8")
+              print(f"Extracted {len(body)} chars of release notes for {tag} from CHANGELOG.md.")
+          PY
+          if [ -s artifacts/release-notes.md ]; then
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Generate SHA256SUMS.txt & update-manifest.json
         env:
           APP_VERSION: ${{ needs.prepare.outputs.version }}
           APP_TAG: ${{ needs.prepare.outputs.tag }}
           APP_CHANNEL: ${{ needs.prepare.outputs.channel }}
           APP_BUILD_TIME: ${{ needs.prepare.outputs.build_time_utc }}
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
         run: |
+          extra_args=()
+          if [ "$HAS_NOTES" = "true" ] && [ -f artifacts/release-notes.md ]; then
+            extra_args+=(--release-notes-file artifacts/release-notes.md)
+          fi
           node scripts/package-release.mjs manifest \
             --assets-dir artifacts/final-release \
             --out-dir artifacts/final-release \
@@ -396,7 +447,8 @@ jobs:
             --tag "$APP_TAG" \
             --channel "$APP_CHANNEL" \
             --repo "${{ github.repository }}" \
-            --published-at "$APP_BUILD_TIME"
+            --published-at "$APP_BUILD_TIME" \
+            "${extra_args[@]}"
           rm -f artifacts/final-release/asset-*.json artifacts/final-release/*.sha256
           echo "--- SHA256SUMS.txt ---"
           cat artifacts/final-release/SHA256SUMS.txt
@@ -418,6 +470,7 @@ jobs:
           APP_TAG: ${{ needs.prepare.outputs.tag }}
           APP_VERSION: ${{ needs.prepare.outputs.version }}
           IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -430,8 +483,16 @@ jobs:
           if gh release view "$APP_TAG" >/dev/null 2>&1; then
             echo "Release $APP_TAG already exists; uploading assets with --clobber..."
             gh release upload "$APP_TAG" "${files[@]}" --clobber
+            if [ "$HAS_NOTES" = "true" ]; then
+              gh release edit "$APP_TAG" --notes-file artifacts/release-notes.md
+            fi
           else
-            flags=(--title "AwA Code v${APP_VERSION}" --target "${{ github.sha }}" --generate-notes)
+            flags=(--title "AwA Code v${APP_VERSION}" --target "${{ github.sha }}")
+            if [ "$HAS_NOTES" = "true" ]; then
+              flags+=(--notes-file artifacts/release-notes.md)
+            else
+              flags+=(--generate-notes)
+            fi
             if [ "$IS_PRERELEASE" = "true" ]; then
               flags+=(--prerelease)
             fi

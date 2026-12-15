@@ -386,6 +386,10 @@ function buildManifest(args) {
   const repo = args.repo || 'AwAUI/AwA.Code';
   const channel = args.channel || (version && version.includes('-') ? 'prerelease' : 'stable');
   const publishedAt = args['published-at'] || new Date().toISOString();
+  const releaseNotesFile = args['release-notes-file'] ? resolve(args['release-notes-file']) : '';
+  const releaseNotes = releaseNotesFile && existsSync(releaseNotesFile)
+    ? readFileSync(releaseNotesFile, 'utf8').trim()
+    : '';
 
   if (!version || !existsSync(inputDir)) {
     throw new Error('Usage: package-release.mjs manifest --assets-dir <dir> --version <ver> [--tag <tag>] [--channel <ch>] [--repo <owner/repo>] [--out-dir <dir>]');
@@ -437,6 +441,7 @@ function buildManifest(args) {
     prerelease: channel === 'prerelease' || version.includes('-'),
     publishedAt,
     htmlUrl: `https://github.com/${repo}/releases/tag/${tag}`,
+    releaseNotes,
     platforms,
   };
 
