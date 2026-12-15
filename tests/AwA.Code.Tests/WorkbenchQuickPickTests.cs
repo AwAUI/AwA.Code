@@ -695,6 +695,108 @@ public sealed class WorkbenchQuickPickTests : IDisposable
         host.AdvanceClock(50);
     }
 
+    [Fact]
+    public void QuickPickStacksAboveEditorStickyScrollAndMainWorkspace()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("[data-sonner-toast] [data-icon] {");
+        for (int i = 0; i < 120; i++)
+            sb.AppendLine($"  --prop-{i}: {i}px;");
+        sb.AppendLine("}");
+        var cssFile = Path.Combine(WorkspaceDir, "globals.css");
+        File.WriteAllText(cssFile, sb.ToString());
+
+        using var host = new ArcTestHost(1360, 814);
+        var shell = new Workbench(new WorkbenchOptions
+        {
+            InitialPath = cssFile,
+            ProfileDirectory = ProfileDir,
+            DisableExtensionHost = true,
+        });
+        host.Mount(shell);
+        DrainUi(host, shell);
+
+        // Scroll down inside the CSS rule so editor sticky scroll activates at the top of the editor viewport.
+        var activeEditor = shell.ActiveEditor;
+        Assert.NotNull(activeEditor);
+        activeEditor!.RevealLine(90);
+        host.AdvanceClock(250);
+        host.Frame();
+        DrainUi(host, shell);
+
+        var sticky = host.FindBySlot("arc-sticky-scroll");
+        Assert.NotNull(sticky);
+        var stickyRect = sticky!.GetBoundingClientRect();
+        Assert.True(stickyRect.Height > 0f, "Expected editor sticky scroll header to be visible.");
+
+        IReadOnlyList<ExtensionQuickPickItem> items =
+        [
+            new(1, "创建新分支...", Description: "从当前 HEAD 创建并切换"),
+            new(null, "本地分支", IsSeparator: true),
+            new(2, "master", Description: "当前 · origin/master", Picked: true),
+            new(null, "远程分支", IsSeparator: true),
+            new(3, "origin/master", Description: "远程跟踪分支"),
+        ];
+
+        var pickTask = Task.Run(() => shell.ShowQuickPickAsync(
+            new ExtensionQuickPickOptions(
+                Title: "切换或创建 Git 分支",
+                PlaceHolder: "选择要切换的分支，或创建新分支"),
+            Task.FromResult(items),
+            CancellationToken.None));
+
+        WaitUntil(host, () => shell.IsQuickPickOpen);
+        host.Frame();
+
+        var mainEl = host.FindAll(e => e.Classes.Contains("wb-main")).Single();
+        Assert.NotNull(mainEl.ComputedStyle);
+        Assert.False(mainEl.ComputedStyle!.ZIndex.IsAuto);
+        Assert.Equal(0, mainEl.ComputedStyle.ZIndex.Value);
+
+        var shade = host.FindBySlot("quickpick-backdrop");
+        Assert.NotNull(shade);
+        Assert.NotNull(shade!.ComputedStyle);
+        Assert.False(shade.ComputedStyle!.ZIndex.IsAuto);
+        Assert.True(shade.ComputedStyle.ZIndex.Value >= 65);
+
+        var panel = host.FindBySlot("quickpick");
+        Assert.NotNull(panel);
+        var panelRect = panel!.GetBoundingClientRect();
+
+        float overlapLeft = Math.Max(stickyRect.Left, panelRect.Left);
+        float overlapRight = Math.Min(stickyRect.Right, panelRect.Right);
+        float overlapTop = Math.Max(stickyRect.Top, panelRect.Top);
+        float overlapBottom = Math.Min(stickyRect.Bottom, panelRect.Bottom);
+        Assert.True(
+            overlapRight > overlapLeft && overlapBottom > overlapTop,
+            $"Expected sticky scroll ({stickyRect}) and QuickPick panel ({panelRect}) to overlap.");
+
+        var overlapPoint = new AwAUI.Point(
+            (overlapLeft + overlapRight) * 0.5f,
+            (overlapTop + overlapBottom) * 0.5f);
+        var hit = host.Pipeline.HitTest(overlapPoint);
+        Assert.NotNull(hit);
+
+        bool hitInsideQuickPick = false;
+        bool hitInsideSticky = false;
+        for (var cursor = hit; cursor is not null; cursor = cursor.Parent)
+        {
+            if (ReferenceEquals(cursor, panel))
+                hitInsideQuickPick = true;
+            if (ReferenceEquals(cursor, sticky))
+                hitInsideSticky = true;
+        }
+
+        Assert.True(hitInsideQuickPick, $"Expected hit at {overlapPoint} to land inside QuickPick panel, got '{hit!.GetAttribute("data-slot") ?? hit.Tag}'.");
+        Assert.False(hitInsideSticky, "Editor sticky scroll must never paint or capture hits above QuickPick.");
+
+        host.KeyDown(host.Focused, PhysicalKey.Escape);
+        host.Frame();
+        var result = WaitTask(host, pickTask);
+        Assert.False(result.Accepted);
+        Assert.Empty(host.Diagnostics);
+    }
+
     private T WaitTask<T>(ArcTestHost host, Task<T> task)
     {
         var deadline = DateTime.UtcNow.AddSeconds(30);

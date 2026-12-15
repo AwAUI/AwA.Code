@@ -130,7 +130,7 @@ public sealed class StatusBarPickersAndExplorerOpenEditorsTests : IDisposable
             var saveWithEncItem = host.FindAllBySlot("quickpick-item")
                 .Single(e => CollectText(e).Contains("通过编码保存", StringComparison.Ordinal));
             host.Click(saveWithEncItem);
-            await ui.WaitUntilAsync(host, () => host.FindAllBySlot("quickpick-item").Count == 4);
+            await ui.WaitUntilAsync(host, () => host.FindAllBySlot("quickpick-item").Count == AwA.Code.Core.TextFileEncodings.All.Count);
             await ui.DrainUiAsync(host, shell);
 
             var utf8BomItem = host.FindAllBySlot("quickpick-item")

@@ -144,4 +144,38 @@ public sealed class AppBrandingTests
         Assert.Empty(host.FindAll(e => e.GetAttribute("data-slot") == "window-chrome-mac-controls"));
         Assert.Empty(host.FindAll(e => e.GetAttribute("data-slot") == "window-chrome-win-controls"));
     }
+
+    [Fact]
+    public void ResolveWindowFrameClasses_HandlesMacLinuxWin11AndMaximize()
+    {
+        // macOS / composited Linux (Wayland or ARGB X11): transparent 14px rounded frame.
+        Assert.Equal(
+            "wb-frame-custom wb-frame-rounded",
+            Workbench.ResolveWindowFrameClasses(
+                customChrome: true, transparentRounded: true, nativeWindowsRounded: false, maximized: false, inactive: false));
+
+        // Windows 11 (native DWM DWMWCP_ROUND): 8px rounded frame matching DWM corner radius.
+        Assert.Equal(
+            "wb-frame-custom wb-frame-rounded-win",
+            Workbench.ResolveWindowFrameClasses(
+                customChrome: true, transparentRounded: false, nativeWindowsRounded: true, maximized: false, inactive: false));
+
+        // Windows 10 / non-composited X11: square custom frame without rounded corner class.
+        Assert.Equal(
+            "wb-frame-custom",
+            Workbench.ResolveWindowFrameClasses(
+                customChrome: true, transparentRounded: false, nativeWindowsRounded: false, maximized: false, inactive: false));
+
+        // Maximized / FullScreen always drops corner rounding on every platform.
+        Assert.Equal(
+            "wb-frame-custom wb-frame-maximized wb-frame-inactive",
+            Workbench.ResolveWindowFrameClasses(
+                customChrome: true, transparentRounded: true, nativeWindowsRounded: true, maximized: true, inactive: true));
+
+        // Native OS frame (--native-frame): no custom frame classes.
+        Assert.Equal(
+            string.Empty,
+            Workbench.ResolveWindowFrameClasses(
+                customChrome: false, transparentRounded: true, nativeWindowsRounded: true, maximized: false, inactive: false));
+    }
 }

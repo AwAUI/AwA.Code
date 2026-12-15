@@ -242,7 +242,8 @@ public sealed class WorkbenchCommandTests : IDisposable
         host.Mount(shell);
         DrainUi(host, shell);
 
-        // Open A and B.
+        // Open A (double-click to promote out of VS Code preview mode) and B.
+        ClickByAriaLabel(host, shell, fileA);
         ClickByAriaLabel(host, shell, fileA);
         ClickByAriaLabel(host, shell, fileB);
         ClickByAriaLabel(host, shell, "a.txt");
