@@ -51,6 +51,9 @@ public static class ExtensionHostLocator
 
         yield return Path.Combine(AppContext.BaseDirectory, "extension-host");
 
+        // Standard macOS .app bundle layout: Contents/MacOS/<exe> -> Contents/Resources/extension-host
+        yield return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Resources", "extension-host"));
+
         var envCache = Environment.GetEnvironmentVariable("AWACODE_EXTHOST_CACHE");
         if (!string.IsNullOrWhiteSpace(envCache))
         {

@@ -89,9 +89,9 @@ function signMacAppBundle(appDir, exePath, signIdentity, entitlementsPath, cwd) 
     }
   }
 
-  // Sign nested dynamic libraries / Mach-O helper binaries inside-out before signing the main executable & bundle.
-  const macOsDir = join(appDir, 'Contents', 'MacOS');
-  const nestedBinaries = walkFiles(macOsDir).filter((filePath) => {
+  // Sign nested dynamic libraries / Mach-O native addons inside-out across Contents/ before sealing the .app bundle.
+  const contentsDir = join(appDir, 'Contents');
+  const nestedBinaries = walkFiles(contentsDir).filter((filePath) => {
     if (filePath === exePath) return false;
     return filePath.endsWith('.dylib') || filePath.endsWith('.so') || filePath.endsWith('.node');
   });
@@ -100,7 +100,6 @@ function signMacAppBundle(appDir, exePath, signIdentity, entitlementsPath, cwd) 
     run('codesign', [...baseFlags, bin], cwd);
   }
 
-  run('codesign', [...baseFlags, exePath], cwd);
   run('codesign', [...baseFlags, appDir], cwd);
   run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appDir], cwd);
 }
@@ -284,7 +283,9 @@ function packagePlatform(args) {
 
     writeFileSync(join(contentsDir, 'Info.plist'), buildInfoPlist(version), 'utf8');
     copyPublishedFiles(publishDir, macOsDir);
-    copyExtensionHostIfPresent(extHostDir, macOsDir);
+    // Keep Contents/MacOS strictly for executables; macOS codesign requires non-code assets like
+    // extension-host (JS/JSON/LICENSE/node_modules) to live under Contents/Resources/.
+    copyExtensionHostIfPresent(extHostDir, resourcesDir);
 
     const icnsSrc = join(assetsDir, 'app-icon.icns');
     if (existsSync(icnsSrc)) {
