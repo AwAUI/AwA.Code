@@ -13,6 +13,10 @@
     "src/vs/workbench/api/node/extHostExtensionService.ts": "eb4df3ccfc8d8ab250a9f2d4bf9227472b6666a875cdbad7e344ca96a37ea02d",
     "src/vs/workbench/services/extensions/common/rpcProtocol.ts": "c4c1717b952fccca234daa463b9953ba23bb98138b484054ce857b746888d94b",
     "src/vs/workbench/services/extensions/common/extensionHostProtocol.ts": "02c73544d3d92a4bb44f76789fca089ac3891e6f078e941132e9b6eb71df6628",
-    "src/vs/workbench/services/extensions/common/extensionHostEnv.ts": "3f4f988560305d4dce9503bb2ec2cc65cb1a53439ea8f01787c3d481e45bfe68"
+    "src/vs/workbench/services/extensions/common/extensionHostEnv.ts": "3f4f988560305d4dce9503bb2ec2cc65cb1a53439ea8f01787c3d481e45bfe68",
+    "src/vs/workbench/api/common/extHostChatSessions.ts": "802acbbf4b25ffff82520813f1b6cf545327a7edba964b8088c48a159b905ec2",
+    "src/vs/workbench/api/common/extHostCustomEditors.ts": "2c1f0b826e1933dff3fee788539934c56fc7fae822922fe34566bb7c67f66c90",
+    "src/vscode-dts/vscode.proposed.chatSessionsProvider.d.ts": "b03485badd63aac4dba7642b01245f1d4a5d87db8087ff3f7d1d6a2cb0c35104",
+    "src/vscode-dts/vscode.proposed.languageModelProxy.d.ts": "e9f699434f7c1fd70dd4de21512b02ccb678a373f04e8e534f034df303b4395b"
   }
 }

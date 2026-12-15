@@ -3,10 +3,14 @@
 // and a versioned bidirectional NDJSON protocol (Protocol v2) over stdin/stdout to AwA.Code (.NET).
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { ChatStageB, stageBActivationEvents, stageBDevelopmentExtension } from './chat-stage-b.js';
+import { DiagnosticTextTail, RecentDiagnostics } from './diagnostic-buffers.js';
+
+declare const __AWA_CHAT_STAGE_B__: boolean;
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
@@ -15,6 +19,7 @@ import { TabInputKind, TabModelOperationKind, type IEditorTabDto, type IEditorTa
 import { VSBuffer } from '@code-oss/vs/base/common/buffer.js';
 import { CancellationToken } from '@code-oss/vs/base/common/cancellation.js';
 import type { IMarkdownString } from '@code-oss/vs/base/common/htmlContent.js';
+import { removeDangerousEnvVariables, sanitizeProcessEnvironment } from '@code-oss/vs/base/common/processes.js';
 import { URI, type UriComponents } from '@code-oss/vs/base/common/uri.js';
 import { PersistentProtocol } from '@code-oss/vs/base/parts/ipc/common/ipc.net.js';
 import { NodeSocket } from '@code-oss/vs/base/parts/ipc/node/ipc.net.js';
@@ -70,7 +75,7 @@ import {
 	type TransferQuickPickItemOrSeparator,
 } from '@code-oss/vs/workbench/api/common/extHost.protocol.js';
 import type { IRevealOptions, ITreeItem, IViewBadge } from '@code-oss/vs/workbench/common/views.js';
-import { IPCExtHostConnection } from '@code-oss/vs/workbench/services/extensions/common/extensionHostEnv.js';
+import { IPCExtHostConnection, writeExtHostConnection } from '@code-oss/vs/workbench/services/extensions/common/extensionHostEnv.js';
 import {
 	createMessageOfType,
 	type IExtensionHostInitData,
@@ -95,6 +100,7 @@ const BRIDGE_CAPABILITIES = [
 	'workbenchCommandCallback',
 	'documentOpenCallback',
 	'quickPick',
+	'workspaceTrust',
 	'layeredConfiguration',
 	'inputBox',
 	'quickInputSessions',
@@ -262,10 +268,12 @@ interface ManifestTextPatch {
 }
 
 interface InitializeParams {
+	chatStageBProbe?: boolean;
 	uiLocale?: string;
 	manifestLocalizations?: Record<string, readonly ManifestTextPatch[]>;
 	extensionPaths?: string[];
 	developmentExtensionPaths?: string[];
+	isWorkspaceTrusted?: boolean;
 	workspaceFolder?: string;
 	workspaceFolders?: WireWorkspaceFolderData[];
 	initialConfiguration?: WireConfigurationSnapshot | null;
@@ -1761,6 +1769,7 @@ function loadExtensionDescription(
 }
 
 interface WireEditorTab {
+	customResource?: string;
 	id: string; label: string; active: boolean; pinned: boolean; preview: boolean; dirty: boolean;
 	uri?: string; viewType?: string; original?: string; modified?: string;
 }
@@ -1776,6 +1785,7 @@ type WebviewAction = {
 };
 
 class CodeOssHostSession {
+	private chatStageB: ChatStageB | undefined;
 	// `inflight` counts posts awaiting a desktop receipt. The limit is per webview: one slow or hidden view must not
 	// make postMessage fail for every other view. The desktop queues up to the same number per view until ready.
 	private readonly webviews = new Map<string, { viewType: string; sidebar: boolean; inflight: number }>();
@@ -1794,6 +1804,7 @@ class CodeOssHostSession {
 			tabs: group.tabs.map((tab): IEditorTabDto => ({
 				id: tab.id, label: tab.label, isActive: tab.active, isPinned: tab.pinned, isPreview: tab.preview, isDirty: tab.dirty,
 				input: tab.original && tab.modified ? { kind: TabInputKind.TextDiffInput, original: URI.parse(tab.original), modified: URI.parse(tab.modified) }
+					: tab.viewType && tab.customResource && this.chatStageB ? { kind: TabInputKind.CustomEditorInput, viewType: tab.viewType, uri: URI.parse(tab.customResource, true) }
 					: tab.viewType ? { kind: TabInputKind.WebviewEditorInput, viewType: tab.viewType }
 					: tab.uri ? { kind: TabInputKind.TextInput, uri: URI.parse(tab.uri) } : { kind: TabInputKind.UnknownInput },
 			})),
@@ -1910,7 +1921,27 @@ class CodeOssHostSession {
 		if (!rpc) return;
 		// The ext host only forgets the panel/view (its handle maps) when the main thread reports the disposal.
 		if (current.sidebar) rpc.getProxy(ExtHostContext.ExtHostWebviewViews).$disposeWebviewView(handle);
-		else void rpc.getProxy(ExtHostContext.ExtHostWebviewPanels).$onDidDisposeWebviewPanel(handle).catch(() => undefined);
+		else void this.disposeEditorPanel(rpc, handle).catch(() => undefined);
+	}
+
+	private async disposeEditorPanel(rpc: RPCProtocol, handle: string) {
+		const dispose = () => rpc.getProxy(ExtHostContext.ExtHostWebviewPanels).$onDidDisposeWebviewPanel(handle);
+		if (__AWA_CHAT_STAGE_B__ && this.chatStageB) await this.chatStageB.release(handle, dispose);
+		else await dispose();
+	}
+
+	async chatStageBRequest(params: { action?: string; type?: string; uri?: string; knownRevision?: number }) {
+		if (!__AWA_CHAT_STAGE_B__ || !this.chatStageB) throw new Error('Chat stage B is only enabled in the isolated probe');
+		const type = params.type ?? '';
+		switch (params.action) {
+			case 'types': return { types: this.chatStageB.types() };
+			case 'refresh': return this.chatStageB.list(type, true, params.knownRevision);
+			case 'list': return this.chatStageB.list(type, false, params.knownRevision);
+			case 'new': return this.chatStageB.create(type);
+			case 'resolve': return this.chatStageB.resolve(type, params.uri ?? '');
+			case 'open': return this.chatStageB.openSession(type, params.uri ?? '');
+			default: throw new Error('Unknown chat stage B probe request');
+		}
 	}
 
 	async webviewAction(p: WebviewAction): Promise<void> {
@@ -1956,7 +1987,7 @@ class CodeOssHostSession {
 			case 'dispose':
 				this.forgetWebview(handle);
 				if (current.sidebar) rpc.getProxy(ExtHostContext.ExtHostWebviewViews).$disposeWebviewView(handle);
-				else await rpc.getProxy(ExtHostContext.ExtHostWebviewPanels).$onDidDisposeWebviewPanel(handle);
+				else await this.disposeEditorPanel(rpc, handle);
 				break;
 			default: throw new Error('Unknown Webview action: ' + action);
 		}
@@ -1969,6 +2000,7 @@ class CodeOssHostSession {
 	private ownedTempDir: string | null = null;
 	private socketPath: string | null = null;
 
+	private chatStageBRequested = false;
 	private generation = 1;
 	private callbackTimeoutMs = 30000;
 	private nextCallbackId = 1;
@@ -2005,16 +2037,17 @@ class CodeOssHostSession {
 
 	private readonly registeredCommands = new Set<string>();
 	private readonly activatedExtensions = new Map<string, { activationCount: number; lastReason: unknown }>();
-	private readonly activationErrors: Array<{ extensionId: string; error: unknown }> = [];
-	private readonly runtimeErrors: Array<{ extensionId: string; error: unknown }> = [];
-	private readonly unexpectedErrors: unknown[] = [];
+	private readonly activationErrors = new RecentDiagnostics<{ extensionId: string; error: unknown }>(128);
+	private readonly runtimeErrors = new RecentDiagnostics<{ extensionId: string; error: unknown }>(128);
+	private readonly unexpectedErrors = new RecentDiagnostics(128);
 	private readonly observedCalls: string[] = [];
-	private readonly unsupportedCalls: string[] = [];
-	private readonly rejectedWorkspaceEdits: Array<{ reason: string; detail?: unknown }> = [];
-	private readonly startupRegistrations: Array<{ actor: string; method: string; detail?: unknown }> = [];
-	private readonly consoleEntries: unknown[] = [];
-	private readonly hostStderr: string[] = [];
-	private readonly hostStdout: string[] = [];
+	private readonly observedMethodsByActor = new Map<string, Set<string>>();
+	private readonly unsupportedCalls = new Set<string>();
+	private readonly rejectedWorkspaceEdits = new RecentDiagnostics<{ reason: string; detail?: unknown }>(128);
+	private readonly startupRegistrations = new RecentDiagnostics<{ actor: string; method: string; detail?: unknown }>(256);
+	private readonly consoleEntries = new RecentDiagnostics(256);
+	private readonly hostStderr = new DiagnosticTextTail();
+	private readonly hostStdout = new DiagnosticTextTail();
 	private readonly storageGlobal = new Map<string, Record<string, unknown>>();
 	private readonly storageWorkspace = new Map<string, Record<string, unknown>>();
 	private readonly syncedDocuments = new Map<string, SyncedDocumentRecord>();
@@ -2047,6 +2080,10 @@ class CodeOssHostSession {
 	}
 
 	private recordCall(actor: string, method: string): void {
+		let methods = this.observedMethodsByActor.get(actor);
+		if (methods?.has(method) || this.observedCalls.length >= 2048) return;
+		if (!methods) this.observedMethodsByActor.set(actor, methods = new Set());
+		methods.add(method);
 		this.observedCalls.push(`${actor}.${method}`);
 	}
 
@@ -2182,7 +2219,7 @@ class CodeOssHostSession {
 				return (..._args: unknown[]) => {
 					this.recordCall(actorName, prop);
 					const sig = `${actorName}.${prop}`;
-					this.unsupportedCalls.push(sig);
+					if (this.unsupportedCalls.size < 512) this.unsupportedCalls.add(sig);
 					throw new Error(`[AwA.Code Bridge] Unsupported MainThread RPC: ${sig}`);
 				};
 			},
@@ -2193,6 +2230,26 @@ class CodeOssHostSession {
 		// Install strict unsupported trap on every MainContext actor first so no silent no-op exists.
 		for (const [name, identifier] of Object.entries(MainContext)) {
 			rpc.set(identifier as ProxyIdentifier<unknown>, this.createPartialActor(name));
+		}
+
+		if (__AWA_CHAT_STAGE_B__ && this.chatStageBRequested) {
+			const chat = new ChatStageB(rpc, this.extensionDescriptions.values(), {
+				event: (method, value) => this.emitEvent(method, value),
+				showEditor: (handle, value) => {
+					this.webviews.set(handle, { viewType: String(value.viewType), sidebar: false, inflight: 0 });
+					this.webviewEvent(handle, 'custom', value);
+				},
+				revealEditor: (handle, preserveFocus) => this.webviewEvent(handle, 'reveal', { preserveFocus }),
+				closeEditor: async handle => {
+					this.webviewEvent(handle, 'dispose');
+					this.forgetWebview(handle);
+					await this.disposeEditorPanel(rpc, handle);
+				},
+				runCommand: command => this.executeCommand({ command }),
+			});
+			this.chatStageB = chat;
+			rpc.set(MainContext.MainThreadChatSessions, this.createPartialActor('MainThreadChatSessions', chat.sessionsActor) as never);
+			rpc.set(MainContext.MainThreadCustomEditors, this.createPartialActor('MainThreadCustomEditors', chat.editorsActor) as never);
 		}
 
 		// --- MainThreadExtensionService ---
@@ -2274,6 +2331,16 @@ class CodeOssHostSession {
 			},
 			$executeCommand: async <T>(id: string, args: unknown[], retry: boolean): Promise<T | undefined> => {
 				this.recordCall('MainThreadCommands', '$executeCommand');
+				if (__AWA_CHAT_STAGE_B__ && this.chatStageB && (id === '_workbench.openWith' || id === 'vscode.openWith') && typeof args[1] === 'string') {
+					const uri = typeof args[0] === 'string' ? URI.parse(args[0], true) : URI.revive(args[0] as UriComponents);
+					if (uri && this.chatStageB.canOpen(uri, args[1])) {
+						const wire = args[2];
+						const opts = (Array.isArray(wire) ? wire[1] : wire) as { viewColumn?: number; preserveFocus?: boolean } | undefined;
+						const column = Array.isArray(wire) ? wire[0] : (typeof wire === 'number' ? wire : opts?.viewColumn ?? 1) - 1;
+						await this.chatStageB.open(uri, args[1], undefined, !!opts?.preserveFocus, typeof column === 'number' && column >= 0 ? column : 0);
+						return undefined;
+					}
+				}
 				if (!this.registeredCommands.has(id)) {
 					const extHostExt = rpc.getProxy(ExtHostContext.ExtHostExtensionService);
 					await extHostExt.$activateByEvent(`onCommand:${id}`, ActivationKind.Normal);
@@ -2908,7 +2975,7 @@ class CodeOssHostSession {
 					return;
 				}
 				const sig = 'MainThreadFileSystem.$mkdir';
-				this.unsupportedCalls.push(sig);
+				if (this.unsupportedCalls.size < 512) this.unsupportedCalls.add(sig);
 				throw new Error(`[AwA.Code Bridge] Unsupported MainThread RPC: ${sig}`);
 			},
 		}) as never);
@@ -3002,7 +3069,7 @@ class CodeOssHostSession {
 				} catch (err) {
 					if (err instanceof HostCallbackError && err.code === 'UNSUPPORTED_HOST_CALLBACK') {
 						const sig = 'MainThreadDocuments.$trySaveDocument';
-						this.unsupportedCalls.push(sig);
+						if (this.unsupportedCalls.size < 512) this.unsupportedCalls.add(sig);
 						throw new Error(`[AwA.Code Bridge] Unsupported MainThread RPC: ${sig}`);
 					}
 					throw err;
@@ -3050,7 +3117,7 @@ class CodeOssHostSession {
 				} catch (err) {
 					if (err instanceof HostCallbackError && err.code === 'UNSUPPORTED_HOST_CALLBACK') {
 						const sig = 'MainThreadTextEditors.$tryShowTextDocument';
-						this.unsupportedCalls.push(sig);
+						if (this.unsupportedCalls.size < 512) this.unsupportedCalls.add(sig);
 						throw new Error(`[AwA.Code Bridge] Unsupported MainThread RPC: ${sig}`);
 					}
 					throw err;
@@ -3097,7 +3164,7 @@ class CodeOssHostSession {
 				} catch (err) {
 					if (err instanceof HostCallbackError && err.code === 'UNSUPPORTED_HOST_CALLBACK') {
 						const sig = 'MainThreadTextEditors.$tryApplyEdits';
-						this.unsupportedCalls.push(sig);
+						if (this.unsupportedCalls.size < 512) this.unsupportedCalls.add(sig);
 						throw new Error(`[AwA.Code Bridge] Unsupported MainThread RPC: ${sig}`);
 					}
 					throw err;
@@ -3123,7 +3190,7 @@ class CodeOssHostSession {
 				} catch (err) {
 					if (err instanceof HostCallbackError && err.code === 'UNSUPPORTED_HOST_CALLBACK') {
 						const sig = 'MainThreadTextEditors.$trySetSelections';
-						this.unsupportedCalls.push(sig);
+						if (this.unsupportedCalls.size < 512) this.unsupportedCalls.add(sig);
 						throw new Error(`[AwA.Code Bridge] Unsupported MainThread RPC: ${sig}`);
 					}
 					throw err;
@@ -3328,7 +3395,7 @@ class CodeOssHostSession {
 				} catch (err) {
 					if (err instanceof HostCallbackError && err.code === 'UNSUPPORTED_HOST_CALLBACK') {
 						const sig = 'MainThreadBulkEdits.$tryApplyWorkspaceEdit';
-						this.unsupportedCalls.push(sig);
+						if (this.unsupportedCalls.size < 512) this.unsupportedCalls.add(sig);
 						throw new Error(`[AwA.Code Bridge] Unsupported MainThread RPC: ${sig}`);
 					}
 					throw err;
@@ -3339,7 +3406,7 @@ class CodeOssHostSession {
 			): Promise<boolean> => {
 				this.recordCall('MainThreadBulkEdits', '$tryApplyWorkspaceEditSequence');
 				const sig = 'MainThreadBulkEdits.$tryApplyWorkspaceEditSequence';
-				this.unsupportedCalls.push(sig);
+				if (this.unsupportedCalls.size < 512) this.unsupportedCalls.add(sig);
 				this.rejectedWorkspaceEdits.push({
 					reason: 'unsupported_operations',
 					detail: { unsupportedOperations: [{ kind: 'steppedSequence', detail: 'Stepped workspace edits are not supported.' }] },
@@ -3439,7 +3506,7 @@ class CodeOssHostSession {
 				} catch (err) {
 					if (err instanceof HostCallbackError && err.code === 'UNSUPPORTED_HOST_CALLBACK') {
 						const sig = 'MainThreadQuickOpen.$show';
-						this.unsupportedCalls.push(sig);
+						if (this.unsupportedCalls.size < 512) this.unsupportedCalls.add(sig);
 						throw new Error(`[AwA.Code Bridge] Unsupported MainThread RPC: ${sig}`);
 					}
 					throw err;
@@ -3559,7 +3626,7 @@ class CodeOssHostSession {
 				} catch (err) {
 					if (err instanceof HostCallbackError && err.code === 'UNSUPPORTED_HOST_CALLBACK') {
 						const sig = 'MainThreadQuickOpen.$input';
-						this.unsupportedCalls.push(sig);
+						if (this.unsupportedCalls.size < 512) this.unsupportedCalls.add(sig);
 						throw new Error(`[AwA.Code Bridge] Unsupported MainThread RPC: ${sig}`);
 					}
 					throw err;
@@ -3698,7 +3765,7 @@ class CodeOssHostSession {
 					}
 					if (err instanceof HostCallbackError && err.code === 'UNSUPPORTED_HOST_CALLBACK') {
 						const sig = 'MainThreadQuickOpen.$createOrUpdate';
-						this.unsupportedCalls.push(sig);
+						if (this.unsupportedCalls.size < 512) this.unsupportedCalls.add(sig);
 						throw new Error(`[AwA.Code Bridge] Unsupported MainThread RPC: ${sig}`);
 					}
 					throw err;
@@ -4930,6 +4997,29 @@ class CodeOssHostSession {
 		const loadedProduction = prodPaths.map(p => loadExtensionDescription(p, false, patchesFor(p)));
 		const loadedDevelopment = devPaths.map(p => loadExtensionDescription(p, true, patchesFor(p)));
 		const loadedExtensions = [...loadedProduction, ...loadedDevelopment];
+		if (params.chatStageBProbe) {
+			if (!__AWA_CHAT_STAGE_B__ || prodPaths.length || !loadedDevelopment.length || loadedDevelopment.some(e => !stageBDevelopmentExtension(e.description))) {
+				throw new Error('Chat stage B requires a separate bundle and explicitly scoped development extensions');
+			}
+			this.chatStageBRequested = true;
+			for (const e of loadedDevelopment) {
+				const id = ExtensionIdentifier.toKey(e.description.identifier);
+				const allow = id === 'openai.chatgpt' ? ['chatSessionsProvider', 'languageModelProxy'] : ['chatSessionsProvider', 'chatParticipantPrivate'];
+				e.description = { ...e.description, enabledApiProposals: e.description.enabledApiProposals?.filter(p => allow.includes(p)) };
+				e.implicitActivationEvents.push(...stageBActivationEvents(e.description));
+			}
+		}
+
+		const probeProfile = dirname(dirname(baseDir));
+		const preparedProbe = this.chatStageBRequested && basename(probeProfile).startsWith('awa-chat-stage-b-')
+			&& baseDir === join(probeProfile, 'profile', 'host-data')
+			&& existsSync(join(probeProfile, 'isolated-chat-stage-b'));
+		const probeModelReport = preparedProbe && process.env.AWA_STAGE_B_MODEL_REPORT === join(probeProfile, 'model.ndjson')
+			? process.env.AWA_STAGE_B_MODEL_REPORT : undefined;
+		if (probeModelReport) {
+			// The fixture is the only provider in this isolated host. Select it without account credentials.
+			this.storageGlobal.set('openai.chatgpt', { 'use-copilot-auth-if-available': true, 'show-copilot-login-first': true });
+		}
 
 		const activationEventsMap: Record<string, string[]> = Object.create(null);
 		for (const item of loadedExtensions) {
@@ -5033,7 +5123,7 @@ class CodeOssHostSession {
 			const timer = setTimeout(() => {
 				rejectReady(
 					new Error(
-						`Timed out after ${timeoutMs}ms waiting for Code OSS ExtensionHost handshake. stderr=${this.hostStderr.join('')}`
+						`Timed out after ${timeoutMs}ms waiting for Code OSS ExtensionHost handshake. stderr=${this.hostStderr.text()}`
 					)
 				);
 			}, timeoutMs);
@@ -5096,7 +5186,7 @@ class CodeOssHostSession {
 											}
 										: null,
 									WorkbenchMode.Editor,
-									true
+									params.isWorkspaceTrusted === true
 								);
 								const echoLatency = await extHostExtService.$test_latency(42);
 								if (echoLatency !== 42) {
@@ -5120,16 +5210,17 @@ class CodeOssHostSession {
 			});
 
 			server.listen(socketPath, () => {
-				const childEnv: NodeJS.ProcessEnv = {
-					PATH: process.env.PATH,
-					HOME: baseDir,
-					TMPDIR: baseDir,
-					// Let an explicitly configured Claude CLI find its own profile. Never forward
-					// the parent environment wholesale or put authentication data on the wire.
-					...(process.env.CLAUDE_CONFIG_DIR ? { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR } : {}),
-					LANG: process.env.LANG || 'en_US.UTF-8',
-					[IPCExtHostConnection.ENV_KEY]: socketPath,
-				};
+				// Keep host storage separate from the user's home. Only the automated probe
+				// runs with a disposable profile and a minimal environment.
+				const childEnv: NodeJS.ProcessEnv = this.chatStageBRequested
+					? { PATH: process.env.PATH, HOME: baseDir, TMPDIR: baseDir, LANG: process.env.LANG || 'en_US.UTF-8',
+						CODEX_HOME: join(preparedProbe ? probeProfile : baseDir, 'codex-home'),
+						...(probeModelReport ? { AWA_STAGE_B_MODEL_REPORT: probeModelReport } : {}),
+					}
+					: { ...process.env };
+				sanitizeProcessEnvironment(childEnv);
+				removeDangerousEnvVariables(childEnv);
+				writeExtHostConnection(new IPCExtHostConnection(socketPath), childEnv);
 				const child = spawn(process.execPath, [extHostScript], {
 					cwd: baseDir,
 					env: childEnv,
@@ -5139,8 +5230,8 @@ class CodeOssHostSession {
 				this.exitPromise = new Promise(resolveExit => {
 					child.once('exit', (code, signal) => resolveExit({ code, signal }));
 				});
-				child.stdout?.on('data', chunk => this.hostStdout.push(chunk.toString('utf8')));
-				child.stderr?.on('data', chunk => this.hostStderr.push(chunk.toString('utf8')));
+				child.stdout?.setEncoding('utf8').on('data', (text: string) => this.hostStdout.append(text));
+				child.stderr?.setEncoding('utf8').on('data', (text: string) => this.hostStderr.append(text));
 				child.once('error', err => {
 					clearTimeout(timer);
 					rejectReady(err);
@@ -5150,7 +5241,7 @@ class CodeOssHostSession {
 						clearTimeout(timer);
 						rejectReady(
 							new Error(
-								`Code OSS ExtensionHost exited prematurely during startup (code=${code}, signal=${signal}). stderr=${this.hostStderr.join('')}`
+								`Code OSS ExtensionHost exited prematurely during startup (code=${code}, signal=${signal}). stderr=${this.hostStderr.text()}`
 							)
 						);
 						return;
@@ -5191,7 +5282,7 @@ class CodeOssHostSession {
 				isUnderDevelopment: e.description.isUnderDevelopment,
 				activationEvents: e.implicitActivationEvents,
 			})),
-			observedMainThreadCalls: [...this.observedCalls],
+			observedMainThreadCalls: this.observedCalls,
 			unsupportedMainThreadCalls: [...this.unsupportedCalls],
 		};
 	}
@@ -5218,7 +5309,7 @@ class CodeOssHostSession {
 		if (!this.registeredCommands.has(command)) {
 			throw new BridgeCodedError(
 				'COMMAND_NOT_FOUND',
-				`Command '${command}' was not registered after activation. activationErrors=${JSON.stringify(this.activationErrors)}`
+				`Command '${command}' was not registered after activation. activationErrors=${JSON.stringify(this.activationErrors.snapshot())}`
 			);
 		}
 
@@ -5553,6 +5644,11 @@ class CodeOssHostSession {
 		const extHostQuickOpen = rpc.getProxy(ExtHostContext.ExtHostQuickOpen);
 		await extHostQuickOpen.$onItemSelected(params.handle);
 		return { instance: params.instance, handle: params.handle };
+	}
+
+	async grantWorkspaceTrust(): Promise<void> {
+		const rpc = this.ensureConnectedRpc();
+		await rpc.getProxy(ExtHostContext.ExtHostWorkspace).$onDidGrantWorkspaceTrust();
 	}
 
 	async syncConfigurationChanged(params: {
@@ -6360,17 +6456,27 @@ class CodeOssHostSession {
 			activeEditorId: this.activeEditorId,
 			configurationDefaultKeys: [...this.configurationDefaultKeys],
 			activatedExtensions: Object.fromEntries(this.activatedExtensions.entries()),
-			activationErrors: this.activationErrors,
-			runtimeErrors: this.runtimeErrors,
-			unexpectedErrors: this.unexpectedErrors,
-			rejectedWorkspaceEdits: this.rejectedWorkspaceEdits,
-			observedMainThreadCalls: [...this.observedCalls],
+			activationErrors: this.activationErrors.snapshot(),
+			runtimeErrors: this.runtimeErrors.snapshot(),
+			unexpectedErrors: this.unexpectedErrors.snapshot(),
+			rejectedWorkspaceEdits: this.rejectedWorkspaceEdits.snapshot(),
+			observedMainThreadCalls: this.observedCalls,
 			unsupportedMainThreadCalls: [...this.unsupportedCalls],
-			startupRegistrations: [...this.startupRegistrations],
+			startupRegistrations: this.startupRegistrations.snapshot(),
 			performanceMarksReceived: this.performanceMarksReceived,
-			consoleEntries: this.consoleEntries,
-			hostStdout: this.hostStdout.join(''),
-			hostStderr: this.hostStderr.join(''),
+			consoleEntries: this.consoleEntries.snapshot(),
+			hostStdout: this.hostStdout.text(),
+			hostStderr: this.hostStderr.text(),
+			droppedDiagnostics: {
+				activationErrors: this.activationErrors.dropped,
+				runtimeErrors: this.runtimeErrors.dropped,
+				unexpectedErrors: this.unexpectedErrors.dropped,
+				rejectedWorkspaceEdits: this.rejectedWorkspaceEdits.dropped,
+				startupRegistrations: this.startupRegistrations.dropped,
+				consoleEntries: this.consoleEntries.dropped,
+				hostStdout: this.hostStdout.dropped,
+				hostStderr: this.hostStderr.dropped,
+			},
 		};
 	}
 
@@ -6418,12 +6524,12 @@ class CodeOssHostSession {
 		return {
 			extHostExitCode: exitInfo.code,
 			extHostSignal: exitInfo.signal,
-			activationErrors: this.activationErrors,
-			runtimeErrors: this.runtimeErrors,
-			unexpectedErrors: this.unexpectedErrors,
-			rejectedWorkspaceEdits: this.rejectedWorkspaceEdits,
-			unsupportedMainThreadCalls: this.unsupportedCalls,
-			observedMainThreadCalls: [...new Set(this.observedCalls)],
+			activationErrors: this.activationErrors.snapshot(),
+			runtimeErrors: this.runtimeErrors.snapshot(),
+			unexpectedErrors: this.unexpectedErrors.snapshot(),
+			rejectedWorkspaceEdits: this.rejectedWorkspaceEdits.snapshot(),
+			unsupportedMainThreadCalls: [...this.unsupportedCalls],
+			observedMainThreadCalls: this.observedCalls,
 		};
 	}
 }
@@ -6482,6 +6588,10 @@ async function handleRequest(req: InboundRequestMessage): Promise<boolean> {
 			case 'quickPickItemSelected':
 				result = await session.quickPickItemSelected((req.params ?? {}) as unknown as { instance: number; handle: number });
 				break;
+			case 'grantWorkspaceTrust':
+				await session.grantWorkspaceTrust();
+				result = {};
+				break;
 			case 'syncConfigurationChanged':
 				result = await session.syncConfigurationChanged(
 					(req.params ?? {}) as unknown as {
@@ -6521,6 +6631,9 @@ async function handleRequest(req: InboundRequestMessage): Promise<boolean> {
 			case 'editorTabs/sync':
 				session.syncEditorTabs((req.params as unknown as { groups: WireEditorGroup[] }).groups);
 				result = {};
+				break;
+			case 'chatStageB':
+				result = await session.chatStageBRequest((req.params ?? {}) as { action?: string; type?: string; uri?: string; knownRevision?: number });
 				break;
 			case 'webview/action':
 				await session.webviewAction(req.params as unknown as WebviewAction);

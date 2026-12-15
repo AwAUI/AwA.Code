@@ -35,6 +35,7 @@ function parseArgs(argv) {
 	let cacheOverride = process.env.AWACODE_EXTHOST_CACHE || '';
 	let offline = process.env.AWACODE_EXTHOST_OFFLINE === '1';
 	let standalone = process.env.AWACODE_EXTHOST_STANDALONE === '1';
+	let chatStageB = false;
 
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
@@ -44,12 +45,15 @@ function parseArgs(argv) {
 			cacheOverride = argv[++i];
 		} else if (arg === '--offline') {
 			offline = true;
+		} else if (arg === '--chat-stage-b-probe') {
+			chatStageB = true;
 		} else if (arg === '--standalone') {
 			standalone = true;
 		}
 	}
 
-	return { outDir, cacheOverride, offline, standalone };
+	if (chatStageB && !outDir) throw new Error('The chat probe requires a separate --out directory.');
+	return { outDir, cacheOverride, offline, standalone, chatStageB };
 }
 
 const cli = parseArgs(process.argv.slice(2));
@@ -265,6 +269,31 @@ function desktopWebviewUrls() {
 	};
 }
 
+// Only the isolated probe bundle changes registration operands in the paired ExtHost.
+// This transports genuine registration ownership; the bridge never guesses from active extensions.
+function stageBRegistrationOperands() {
+	return {
+		name: 'awacode-chat-stage-b-registration',
+		setup(build) {
+			build.onLoad({ filter: /[\\/]api[\\/]common[\\/]extHost(ChatSessions|CustomEditors)\.ts$/ }, ({ path }) => {
+				let contents = readFileSync(path, 'utf8');
+				const adapt = (old, next) => {
+					if (contents.split(old).length !== 2) throw new Error('Locked Stage B registration site changed: ' + path);
+					contents = contents.replace(old, next);
+				};
+				if (path.endsWith('extHostChatSessions.ts')) {
+					adapt('!!provider.resolveChatSessionItem);', '!!provider.resolveChatSessionItem, extension.identifier.value);');
+					adapt('!!resolveChatSessionItemHandler);', '!!resolveChatSessionItemHandler, extension.identifier.value);');
+				} else {
+					adapt('}, !!options.supportsMultipleEditorsPerDocument, shouldSerializeBuffersForPostMessage(extension));',
+						'}, !!options.supportsMultipleEditorsPerDocument, shouldSerializeBuffersForPostMessage(extension), !isCustomEditorProviderWithEditingCapability(provider));');
+				}
+				return { contents, loader: 'ts' };
+			});
+		},
+	};
+}
+
 async function bundle() {
 	ensureUpstreamSource();
 	const verifiedHashes = verifySourceHashes();
@@ -310,7 +339,7 @@ async function bundle() {
 		outfile: extHostOut,
 		metafile: true,
 		banner: { js: productBanner },
-		plugins: [desktopWebviewUrls(), createCodeOssResolverPlugin(srcRoot, externals)],
+		plugins: [desktopWebviewUrls(), ...(cli.chatStageB ? [stageBRegistrationOperands()] : []), createCodeOssResolverPlugin(srcRoot, externals)],
 	});
 
 	const bridgeOut = join(distDir, 'bridge.mjs');
@@ -323,6 +352,7 @@ async function bundle() {
 		outfile: bridgeOut,
 		metafile: true,
 		banner: { js: productBanner },
+		define: { __AWA_CHAT_STAGE_B__: String(cli.chatStageB) },
 		plugins: [createCodeOssResolverPlugin(srcRoot, externals)],
 	});
 
@@ -332,6 +362,7 @@ async function bundle() {
 
 	const manifest = {
 		protocolVersion: PROTOCOL_VERSION,
+		...(cli.chatStageB ? { experimentalProbe: 'chat-stage-b' } : {}),
 		source: {
 			repository: UPSTREAM_REPO,
 			license: 'MIT',
