@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.1.6] - 2026-12-17
+
+### Changed
+
+- **Display language:** The remaining hardcoded Chinese strings across the workbench now follow the selected display language ([#3](https://github.com/AwAUI/AwA.Code/issues/3)). This covers editor context menus, all built-in command titles, CodeLens reference counts, hover and navigation labels, peek views, update notifications, Git blame and conflict actions, source control diff labels, the status bar pickers, tab and editor toolbar menus, save dialogs, debug, tasks, theme and keybinding editors, and the manage menu.
+
+### Fixed
+
+- **Editor:** Lines below the initial viewport are now syntax-colored and laid out correctly when a file is first opened, instead of only after scrolling ([#14](https://github.com/AwAUI/AwA.Code/issues/14), via AwAUI.Arc 0.1.11).
+- **Extension webviews:** Sidebar and editor webviews now load on Windows and Linux. The WebView2 and WebKitGTK backends advertised custom scheme support without implementing it, so every extension webview failed to load — most visibly the Claude Code extension's Sessions view ([#15](https://github.com/AwAUI/AwA.Code/issues/15)).
+- **Linux input:** Fixed three X11/XI2 defects that could make the window impossible to click on Ubuntu ([#5](https://github.com/AwAUI/AwA.Code/issues/5)): duplicate master/slave device events (a single title-bar click was misread as a double click), silently failed XI2 event selection dropping all pointer input while rendering continued, and a missing pointer-ungrab before window manager move/resize.
+- **Linux diagnostics:** `AWAUI_LINUX_LOG` now records backend selection and fallback reasons, session type, display scale, XI2 selection results, the GL renderer, and accessibility bridge status to help diagnose remaining Linux input and rendering reports.
+- Repeated workspace file lookups no longer allocate unnecessarily, restoring the zero-allocation behavior covered by the performance tests.
+
+### Verification
+
+- Full test suite passes (1116 tests) with zero build warnings and clean AOT/trim analyzer output. The X11 input paths and the WebView2 custom scheme implementation still require on-device confirmation on Ubuntu and Windows; please report results in [#5](https://github.com/AwAUI/AwA.Code/issues/5) and [#15](https://github.com/AwAUI/AwA.Code/issues/15).
+
 ## [v0.1.5] - 2026-12-16
 
 ### Changed
