@@ -7,9 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.1.5] - 2026-12-16
+
+### Changed
+
+- Search, source control, the debug console, and more workbench commands now follow the selected display language.
+
 ### Fixed
 
 - Opening a document can now start the extension host and activate trusted language extensions. Vue (Official) v3.4.2 starts from `.vue` files in trusted workspaces and provides template completions, TypeScript member completions, and go to definition.
+- Terminal context menus stay above the panel resize handle, and Explorer menus stay inside the window near the right edge.
+- Closing a window no longer tries to reopen an editor whose document has already been released.
+- Installing the shell command on Linux now works when the target launcher does not yet exist.
+- Repeated settings lookups for the same file avoid redundant path conversions on Windows.
 
 ## [v0.1.4] - 2026-12-16
 
