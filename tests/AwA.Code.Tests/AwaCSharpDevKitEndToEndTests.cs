@@ -498,6 +498,8 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
                 ConfigurationDebounceDelay = TimeSpan.FromMilliseconds(20),
             });
 
+            using var marketClient = new AwA.Code.Core.Extensions.OpenVsxRegistryClient(new EmptyRegistryHandler());
+            shell.SetOpenVsxClientForTesting(marketClient);
             host.Mount(shell);
             try
             {

@@ -17,7 +17,7 @@ internal static class TestShell
     // shell to the actual pseudoconsole devices, not testhost's redirected handles.
     // The outer cmd waits for the interactive shell and forwards its exit code.
     public static string[] InteractiveArgs => OperatingSystem.IsWindows()
-        ? ["/d", "/s", "/c", @"set PROMPT=$G& %SystemRoot%\System32\cmd.exe /d /q /k chcp 65001 <CONIN$ >CONOUT$ 2>&1"]
+        ? ["/d", "/s", "/c", @"set PROMPT=$G& %SystemRoot%\System32\cmd.exe /d /q /k <CONIN$ >CONOUT$ 2>&1"]
         : ["-i"];
 
     // Split the marker so PTY input echo cannot satisfy the output assertion.

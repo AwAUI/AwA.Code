@@ -656,6 +656,8 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
                 DisableExtensionHost = true,
                 DisableConfigurationWatching = true,
             });
+            using var registry = new AwA.Code.Core.Extensions.OpenVsxRegistryClient(new EmptyRegistryHandler());
+            shell.SetOpenVsxClientForTesting(registry);
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
             await ui.PumpWhileWaitingAsync(host, shell.ReloadConfigurationAsync());
