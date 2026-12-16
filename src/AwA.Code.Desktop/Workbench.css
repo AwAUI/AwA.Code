@@ -149,15 +149,20 @@
 .wb-win-glyph { width: 10px; height: 10px; pointer-events: none; flex-shrink: 0; }
 
 /* Cross-platform interactive resize edge & corner grips (Win32 / Linux) */
-.wb-resize-grip { position: absolute; background: transparent; z-index: 950; }
-.wb-resize-n { top: 0; left: 14px; right: 14px; height: 4px; cursor: ns-resize; }
-.wb-resize-s { bottom: 0; left: 14px; right: 14px; height: 4px; cursor: ns-resize; }
-.wb-resize-w { left: 0; top: 14px; bottom: 14px; width: 4px; cursor: ew-resize; }
-.wb-resize-e { right: 0; top: 14px; bottom: 14px; width: 4px; cursor: ew-resize; }
-.wb-resize-nw { top: 0; left: 0; width: 14px; height: 14px; cursor: nwse-resize; }
-.wb-resize-ne { top: 0; right: 0; width: 14px; height: 14px; cursor: nesw-resize; }
-.wb-resize-sw { bottom: 0; left: 0; width: 14px; height: 14px; cursor: nesw-resize; }
-.wb-resize-se { bottom: 0; right: 0; width: 14px; height: 14px; cursor: nwse-resize; }
+/* Window resize grips stand in for the native frame, so they keep a constant on-screen size: divide the
+   window.zoomLevel content scale (--wb-zoom, applied by UIHost.ContentScale) back out. */
+.wb-resize-grip {
+  position: absolute; background: transparent; z-index: 950;
+  --wb-grip-edge: calc(4px / var(--wb-zoom, 1)); --wb-grip-corner: calc(14px / var(--wb-zoom, 1));
+}
+.wb-resize-n { top: 0; left: var(--wb-grip-corner); right: var(--wb-grip-corner); height: var(--wb-grip-edge); cursor: ns-resize; }
+.wb-resize-s { bottom: 0; left: var(--wb-grip-corner); right: var(--wb-grip-corner); height: var(--wb-grip-edge); cursor: ns-resize; }
+.wb-resize-w { left: 0; top: var(--wb-grip-corner); bottom: var(--wb-grip-corner); width: var(--wb-grip-edge); cursor: ew-resize; }
+.wb-resize-e { right: 0; top: var(--wb-grip-corner); bottom: var(--wb-grip-corner); width: var(--wb-grip-edge); cursor: ew-resize; }
+.wb-resize-nw { top: 0; left: 0; width: var(--wb-grip-corner); height: var(--wb-grip-corner); cursor: nwse-resize; }
+.wb-resize-ne { top: 0; right: 0; width: var(--wb-grip-corner); height: var(--wb-grip-corner); cursor: nesw-resize; }
+.wb-resize-sw { bottom: 0; left: 0; width: var(--wb-grip-corner); height: var(--wb-grip-corner); cursor: nesw-resize; }
+.wb-resize-se { bottom: 0; right: 0; width: var(--wb-grip-corner); height: var(--wb-grip-corner); cursor: nwse-resize; }
 
 .wb-title-center { display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 4px; flex: 1 1 200px; max-width: 560px; min-width: 120px; margin: 0 auto; }
 .wb-nav-btn { color: #9d9d9d; width: 24px; height: 24px; border-radius: 6px; }

@@ -88,7 +88,11 @@ internal sealed class ExtensionWebview(ExtensionHostClient client, string handle
         revision.Value = revision.Peek() + 1;
     }
 
-    public Node Build(WebviewTheme currentTheme)
+    /// <param name="zoomScale">
+    /// Window zoom (<c>window.zoomLevel</c>). The host scales the native view's bounds, but the page inside a native
+    /// WebView keeps its own zoom, so apply the same factor to it (VS Code zooms webviews together with the workbench).
+    /// </param>
+    public Node Build(WebviewTheme currentTheme, double zoomScale = 1.0)
     {
         _ = revision.Value;
         if (failure.Value is { } error) return new Text(error);
@@ -132,6 +136,7 @@ internal sealed class ExtensionWebview(ExtensionHostClient client, string handle
             Controller = controller,
             Key = controller,
             AutoFreezeOnOverlay = true,
+            ZoomFactor = zoomScale,
             AriaLabel = Title.Value,
             Style = "flex:1;width:100%;height:100%;min-height:0;overflow:hidden;",
         };
@@ -374,7 +379,7 @@ internal sealed class WebviewPane(Workbench owner, ExtensionWebview view) : Comp
     {
         // Retained editors and sidebar views can skip parent renders. Track preview and settings changes here.
         _ = owner.AppearanceRevisionState.Value;
-        return session.Build(WebviewTheme.Resolve(owner.EffectivePreviewOrConfiguredThemeIdOnUi));
+        return session.Build(WebviewTheme.Resolve(owner.EffectivePreviewOrConfiguredThemeIdOnUi), owner.EffectiveZoomScaleOnUi);
     }
 
     protected override void OnUnmount() => session.Unmount();

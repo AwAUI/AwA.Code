@@ -42,7 +42,11 @@ public sealed partial class Workbench
     internal string EffectiveColorThemeIdOnUi => liveColorThemeOverride.Value ?? CurrentColorThemeId;
     internal string EffectiveLayoutDensityOnUi => liveLayoutDensityOverride.Value ?? CurrentLayoutDensity;
     public double EffectiveZoomLevelOnUi => Math.Clamp(liveZoomLevelOverride.Value ?? CurrentZoomLevel, -3, 3);
-    internal double EffectiveZoomScaleOnUi => Math.Round(Math.Pow(1.1, EffectiveZoomLevelOnUi), 3);
+    internal double EffectiveZoomScaleOnUi => ZoomLevelToScale(EffectiveZoomLevelOnUi);
+
+    /// <summary>Maps <c>window.zoomLevel</c> (clamped to -3..3) to the window content scale factor.</summary>
+    internal static double ZoomLevelToScale(double zoomLevel) =>
+        Math.Round(Math.Pow(1.1, Math.Clamp(double.IsFinite(zoomLevel) ? zoomLevel : 0, -3, 3)), 3);
     internal bool IsLightColorThemeOnUi =>
         BuiltInColorThemeCatalog.ResolveDescriptor(EffectivePreviewOrConfiguredThemeIdOnUi).IsLight;
 
@@ -1729,16 +1733,17 @@ public sealed partial class Workbench
         var frameClasses = BuildWindowFrameRootClassesOnUi();
         SyncHostClearColorOnUi();
         SyncHostWindowTitleOnUi();
+        SyncHostContentScaleOnUi(zoomScale);
         var rootClassParts = new List<string>(8) { "wb-root", themeClass, densityClass };
         if (!string.IsNullOrEmpty(motionClass)) rootClassParts.Add(motionClass);
         if (!string.IsNullOrEmpty(frameClasses)) rootClassParts.Add(frameClasses);
         if (isZenMode) rootClassParts.Add("wb-zen-mode");
         if (isCenteredLayout) rootClassParts.Add("wb-centered-layout");
         var rootClass = string.Join(' ', rootClassParts);
-        var rootFontPx = Math.Round(13.0 * zoomScale, 2);
-        var rootStyle = string.Create(
-            CultureInfo.InvariantCulture,
-            $"--wb-zoom:{zoomScale:0.###};font-size:{rootFontPx:0.##}px;");
+        // window.zoomLevel scales the whole window (layout, text, hit testing, overlays and portals) through
+        // UIHost.ContentScale, so CSS px stay unscaled here. --wb-zoom only lets chrome that must keep a constant
+        // on-screen size (window resize grips) divide the zoom back out.
+        var rootStyle = string.Create(CultureInfo.InvariantCulture, $"--wb-zoom:{zoomScale:0.###};");
         // Portal content is outside the physical workbench subtree, so events do not bubble to
         // the root below. Mirror its theme, key and external-drop handling without adding a
         // full-window hit-test surface (the drop overlay itself lives in this portal).

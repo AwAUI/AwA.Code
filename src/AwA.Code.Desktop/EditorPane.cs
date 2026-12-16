@@ -636,10 +636,9 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         var effectiveMinimap = !isLargeReadOnly && (editorSettings.MinimapOverride ?? minimap.Value);
         var effectiveWrap = editorSettings.WordWrapOverride ?? wrap.Value;
         var effectiveFontFamily = editorSettings.FontFamily ?? CodeFontPreferences.DefaultFontFamilies;
-        var zoomScale = ownerWorkbench?.EffectiveZoomScaleOnUi ?? 1.0;
-        var effectiveFontSize = Math.Abs(zoomScale - 1.0) < 0.0005
-            ? editorSettings.FontSize
-            : Math.Clamp(Math.Round(editorSettings.FontSize * zoomScale, 2), 6, 100);
+        // window.zoomLevel is applied once for the whole window through UIHost.ContentScale (see
+        // Workbench.SyncHostContentScaleOnUi); multiplying the editor font here as well would double-scale it.
+        var effectiveFontSize = editorSettings.FontSize;
         var effectiveTabSize = editorSettings.TabSize;
         var effectiveInsertSpaces = editorSettings.InsertSpaces;
         if (editorSettings.DetectIndentation && tab.TryGetDetectedIndentation(out var detectedInsertSpaces, out var detectedTabSize))
