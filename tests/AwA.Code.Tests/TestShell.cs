@@ -13,7 +13,12 @@ internal sealed class UnixPtyFactAttribute : FactAttribute
 internal static class TestShell
 {
     public static string Interactive => OperatingSystem.IsWindows() ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : Sh;
-    public static string[] InteractiveArgs => OperatingSystem.IsWindows() ? ["/d", "/q", "/k"] : ["-i"];
+    // The Windows test runner redirects its standard streams. Bind the interactive
+    // shell to the actual pseudoconsole devices, not testhost's redirected handles.
+    // The outer cmd waits for the interactive shell and forwards its exit code.
+    public static string[] InteractiveArgs => OperatingSystem.IsWindows()
+        ? ["/d", "/s", "/c", @"%SystemRoot%\System32\cmd.exe /d /q /k <CONIN$ >CONOUT$ 2>&1"]
+        : ["-i"];
 
     // Split the marker so PTY input echo cannot satisfy the output assertion.
     public static string Print(string prefix, string suffix, bool exit = false) => OperatingSystem.IsWindows()

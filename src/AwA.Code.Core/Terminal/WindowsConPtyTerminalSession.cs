@@ -22,7 +22,6 @@ public sealed class WindowsConPtyTerminalSession : ITerminalSession
     private const int ReadBufferSize = 4096;
     private const uint ExtendedStartupInfoPresent = 0x00080000;
     private const uint CreateUnicodeEnvironment = 0x00000400;
-    private const uint CreateNewConsole = 0x00000010;
     private const uint InfiniteWait = 0xFFFFFFFF;
     private static readonly IntPtr ProcThreadAttributePseudoConsole = new(0x00020016);
     private static readonly Lazy<bool> ConPtySupported = new(DetectConPtySupport);
@@ -211,9 +210,7 @@ public sealed class WindowsConPtyTerminalSession : ITerminalSession
                     lpProcessAttributes: IntPtr.Zero,
                     lpThreadAttributes: IntPtr.Zero,
                     bInheritHandles: false,
-                    // Initialize standard handles from the supplied pseudoconsole even when
-                // our launcher (for example, testhost) has redirected stdin/stdout.
-                dwCreationFlags: ExtendedStartupInfoPresent | CreateUnicodeEnvironment | CreateNewConsole,
+                    dwCreationFlags: ExtendedStartupInfoPresent | CreateUnicodeEnvironment,
                     lpEnvironment: envPin.AddrOfPinnedObject(),
                     lpCurrentDirectory: config.WorkingDirectory,
                     lpStartupInfo: ref startupInfo,
