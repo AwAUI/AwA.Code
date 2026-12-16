@@ -68,7 +68,7 @@ public sealed class AppBrandingTests
         Assert.Single(host.FindAll(e => e.GetAttribute("data-slot") == "window-chrome-close"));
         Assert.Single(host.FindAll(e => e.GetAttribute("data-slot") == "window-chrome-minimize"));
         var maxBtn = Assert.Single(host.FindAll(e => e.GetAttribute("data-slot") == "window-chrome-maximize"));
-        Assert.Equal("最大化窗口", maxBtn.GetAttribute("aria-label"));
+        Assert.Equal(shell.L("window.chrome.maximize"), maxBtn.GetAttribute("aria-label"));
 
         // Inactive + maximized state updates frame attributes & maximize button label.
         shell.SetWindowChromeVisualStateForTests(active: false, maximized: true);
@@ -78,7 +78,7 @@ public sealed class AppBrandingTests
         Assert.Equal("custom-maximized", root.GetAttribute("data-window-frame"));
         Assert.Equal("false", root.GetAttribute("data-window-active"));
         maxBtn = Assert.Single(host.FindAll(e => e.GetAttribute("data-slot") == "window-chrome-maximize"));
-        Assert.Equal("还原窗口", maxBtn.GetAttribute("aria-label"));
+        Assert.Equal(shell.L("window.chrome.restore"), maxBtn.GetAttribute("aria-label"));
     }
 
     [Fact]

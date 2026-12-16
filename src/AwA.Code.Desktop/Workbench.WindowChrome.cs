@@ -298,7 +298,7 @@ public sealed partial class Workbench
                 ? [new Svg(MacCloseGlyph) { Class = "wb-tl-glyph wb-tl-glyph-close" }]
                 : [],
         };
-        closeBtn.Attributes["aria-label"] = "关闭窗口";
+        closeBtn.Attributes["aria-label"] = L("window.chrome.close");
         closeBtn.Attributes["data-slot"] = "window-chrome-close";
 
         var minBtn = new Button
@@ -310,7 +310,7 @@ public sealed partial class Workbench
                 ? [new Svg(MacMinimizeGlyph) { Class = "wb-tl-glyph wb-tl-glyph-min" }]
                 : [],
         };
-        minBtn.Attributes["aria-label"] = "最小化窗口";
+        minBtn.Attributes["aria-label"] = L("window.chrome.minimize");
         minBtn.Attributes["data-slot"] = "window-chrome-minimize";
 
         var maxBtn = new Button
@@ -322,7 +322,7 @@ public sealed partial class Workbench
                 ? [new Svg(maximized ? MacRestoreGlyph : MacExpandGlyph) { Class = "wb-tl-glyph wb-tl-glyph-max" }]
                 : [],
         };
-        maxBtn.Attributes["aria-label"] = maximized ? "还原窗口" : "最大化窗口";
+        maxBtn.Attributes["aria-label"] = maximized ? L("window.chrome.restore") : L("window.chrome.maximize");
         maxBtn.Attributes["data-slot"] = "window-chrome-maximize";
 
         var group = new Div
@@ -348,7 +348,7 @@ public sealed partial class Workbench
             OnClick = _ => MinimizeWindowOnUi(),
             Children = [new Svg(WinMinimizeGlyph) { Class = "wb-win-glyph" }],
         };
-        minBtn.Attributes["aria-label"] = "最小化窗口";
+        minBtn.Attributes["aria-label"] = L("window.chrome.minimize");
         minBtn.Attributes["data-slot"] = "window-chrome-minimize";
 
         var maxBtn = new Button
@@ -358,7 +358,7 @@ public sealed partial class Workbench
             OnClick = _ => ToggleMaximizeWindowOnUi(),
             Children = [new Svg(maximized ? WinRestoreGlyph : WinMaximizeGlyph) { Class = "wb-win-glyph" }],
         };
-        maxBtn.Attributes["aria-label"] = maximized ? "还原窗口" : "最大化窗口";
+        maxBtn.Attributes["aria-label"] = maximized ? L("window.chrome.restore") : L("window.chrome.maximize");
         maxBtn.Attributes["data-slot"] = "window-chrome-maximize";
 
         var closeBtn = new Button
@@ -368,7 +368,7 @@ public sealed partial class Workbench
             OnClick = _ => CloseWindowFromChromeOnUi(),
             Children = [new Svg(WinCloseGlyph) { Class = "wb-win-glyph" }],
         };
-        closeBtn.Attributes["aria-label"] = "关闭窗口";
+        closeBtn.Attributes["aria-label"] = L("window.chrome.close");
         closeBtn.Attributes["data-slot"] = "window-chrome-close";
 
         var container = new Div

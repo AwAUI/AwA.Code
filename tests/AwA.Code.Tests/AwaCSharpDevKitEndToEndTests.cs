@@ -513,8 +513,8 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
                 var recToast = Assert.Single(
                     shell.ActiveToastNotifications,
                     n => n.Message.Contains("AwA C# (Dev Kit)", StringComparison.Ordinal));
-                Assert.Contains(recToast.Actions, a => a.Label == "安装" && a.IsPrimary);
-                Assert.Contains(recToast.Actions, a => a.Label == "暂不" && !a.IsPrimary);
+                Assert.Contains(recToast.Actions, a => a.Label == shell.L("extensions.install") && a.IsPrimary);
+                Assert.Contains(recToast.Actions, a => a.Label == shell.L("extui.notNow") && !a.IsPrimary);
 
                 // The recommendation is now a toast rather than an Extensions sidebar banner.
                 var catalog = shell.OfficialExtensionCatalog;

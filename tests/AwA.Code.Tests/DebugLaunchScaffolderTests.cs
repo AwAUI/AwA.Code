@@ -501,7 +501,7 @@ public sealed class DebugLaunchScaffolderTests : IDisposable
             var started = await ui.PumpWhileWaitingAsync(host, shell.StartDebuggingAsync());
             Assert.False(started);
             await ui.WaitUntilAsync(host, () => host.FindAllBySlot("debug-banner-create-launch-btn").Count == 1);
-            Assert.Contains("未找到可用的调试配置", shell.DebugFeedbackMessageState.Peek() ?? string.Empty, StringComparison.Ordinal);
+            Assert.Contains(shell.L("debug.noConfigFound"), shell.DebugFeedbackMessageState.Peek() ?? string.Empty, StringComparison.Ordinal);
 
             host.Dispose();
             await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));

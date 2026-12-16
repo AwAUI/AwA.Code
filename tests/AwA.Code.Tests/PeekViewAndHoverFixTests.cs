@@ -465,13 +465,13 @@ public sealed class PeekViewAndHoverFixTests : IDisposable
         RunOnSingleUiThreadAsync(async ui =>
         {
             // 1) Verify CodeLens FormatReferenceLabel 99+ cap & backward-compatible counts!
-            Assert.Equal("0 个引用", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(-5));
-            Assert.Equal("0 个引用", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(0));
-            Assert.Equal("1 个引用", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(1));
-            Assert.Equal("2 个引用", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(2));
-            Assert.Equal("99 个引用", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(99));
-            Assert.Equal("99+ 个引用", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(100));
-            Assert.Equal("99+ 个引用", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(148));
+            Assert.Equal("0 references", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(-5));
+            Assert.Equal("0 references", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(0));
+            Assert.Equal("1 reference", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(1));
+            Assert.Equal("2 references", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(2));
+            Assert.Equal("99 references", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(99));
+            Assert.Equal("99+ references", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(100));
+            Assert.Equal("99+ references", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(148));
 
             var wsDir = CreateSubdir("ws-codelens-peek");
             var profileDir = CreateSubdir("profile-codelens-peek");

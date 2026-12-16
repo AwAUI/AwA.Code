@@ -64,6 +64,7 @@ public sealed partial class Workbench : Component
     {
         ArgumentNullException.ThrowIfNull(options);
         this.options = options;
+        untitledRecoveryDocuments = new(new UntitledRecoveryTextFiles(this));
         composition = WorkbenchCompositionRoot.ComposeWindow(options);
         Localizer = composition.ApplicationScope.Localizer ??
             new(composition.ApplicationScope.DisplayLocale, Localization.WorkbenchCatalog.Instance);
@@ -396,7 +397,7 @@ public sealed partial class Workbench : Component
     {
         if (Root?.StorageProvider is not { } storage)
         {
-            error.Value = "当前平台没有可用的文件选择器。";
+            error.Value = L("misc.noFilePicker");
             return;
         }
         Run(async () =>
@@ -955,7 +956,7 @@ public sealed partial class Workbench : Component
         UpdateOnUiOrInline(() => ShowNotificationOnUi(
             result.Success ? NotificationSeverity.Info : NotificationSeverity.Warning,
             result.Message,
-            source: "Shell 命令"));
+            source: L("misc.shellCommandSource")));
 
         return result;
     }
@@ -969,7 +970,7 @@ public sealed partial class Workbench : Component
         UpdateOnUiOrInline(() => ShowNotificationOnUi(
             result.Success ? NotificationSeverity.Info : NotificationSeverity.Warning,
             result.Message,
-            source: "Shell 命令"));
+            source: L("misc.shellCommandSource")));
 
         return result;
     }

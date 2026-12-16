@@ -146,7 +146,7 @@ public sealed partial class Workbench
         {
             openVsxCheckingUpdates.Value = true;
             openVsxError.Value = null;
-            extensionUpdateProgressText.Value = "正在检查扩展更新...";
+            extensionUpdateProgressText.Value = L("extupd.checking");
         }, ct).ConfigureAwait(false);
 
         try
@@ -171,8 +171,8 @@ public sealed partial class Workbench
                     {
                         ShowNotificationOnUi(
                             NotificationSeverity.Info,
-                            "当前尚未安装任何扩展。",
-                            source: "扩展市场");
+                            L("extupd.noneInstalled"),
+                            source: L("extupd.source"));
                     }
                 }, CancellationToken.None).ConfigureAwait(false);
 
@@ -241,20 +241,20 @@ public sealed partial class Workbench
                     {
                         ShowNotificationOnUi(
                             NotificationSeverity.Info,
-                            $"发现 {candidateCount} 个扩展可更新",
-                            source: "扩展市场",
+                            L("extupd.foundUpdates", candidateCount),
+                            source: L("extupd.source"),
                             actions:
                             [
-                                new WorkbenchNotificationAction($"全部更新 ({candidateCount})", true, TriggerUpdateAllExtensionsFromUi),
-                                new WorkbenchNotificationAction("查看更新", false, ShowOutdatedExtensionsOnUi),
+                                new WorkbenchNotificationAction(L("extupd.updateAllCount", candidateCount), true, TriggerUpdateAllExtensionsFromUi),
+                                new WorkbenchNotificationAction(L("extupd.viewUpdates"), false, ShowOutdatedExtensionsOnUi),
                             ]);
                     }
                     else
                     {
                         ShowNotificationOnUi(
                             NotificationSeverity.Info,
-                            $"所有已安装扩展（共 {installedCount} 个）均为最新版本。",
-                            source: "扩展市场");
+                            L("extupd.allUpToDateCount", installedCount),
+                            source: L("extupd.source"));
                     }
                 }
             }, CancellationToken.None).ConfigureAwait(false);
@@ -276,7 +276,7 @@ public sealed partial class Workbench
             {
                 openVsxCheckingUpdates.Value = false;
                 extensionUpdateProgressText.Value = null;
-                openVsxError.Value = $"检查扩展更新失败：{ex.Message}";
+                openVsxError.Value = L("extupd.checkFailed", ex.Message);
             }, CancellationToken.None).ConfigureAwait(false);
             return [];
         }
@@ -301,7 +301,7 @@ public sealed partial class Workbench
             return new VsixOperationResult(
                 Succeeded: false,
                 FailureCode: VsixFailureCode.ExtensionNotFound,
-                FailureMessage: "扩展 ID 不能为空。",
+                FailureMessage: L("extupd.emptyId"),
                 Extension: null,
                 Snapshot: currentSnapshot);
         }
@@ -312,7 +312,7 @@ public sealed partial class Workbench
             return new VsixOperationResult(
                 Succeeded: false,
                 FailureCode: VsixFailureCode.ExtensionNotFound,
-                FailureMessage: $"未找到扩展“{trimmedId}”的可用更新，请先检查更新。",
+                FailureMessage: L("extupd.noUpdateFound", trimmedId),
                 Extension: currentSnapshot.FindExtension(trimmedId),
                 Snapshot: currentSnapshot);
         }
@@ -352,7 +352,7 @@ public sealed partial class Workbench
 
         if (string.IsNullOrWhiteSpace(candidate.LocalVsixPath) || !File.Exists(candidate.LocalVsixPath))
         {
-            var missingMsg = $"本地官方扩展包不存在：{candidate.LocalVsixPath ?? "(未指定)"}";
+            var missingMsg = L("extupd.localVsixMissing", candidate.LocalVsixPath ?? L("extupd.unspecified"));
             await ReportOpenVsxErrorOnUiAsync(missingMsg).ConfigureAwait(false);
             return new VsixOperationResult(
                 Succeeded: false,
@@ -362,7 +362,7 @@ public sealed partial class Workbench
                 Snapshot: currentSnapshot);
         }
 
-        await SetInstallingStatusOnUiAsync(candidate.ExtensionId, "校验中…", ct).ConfigureAwait(false);
+        await SetInstallingStatusOnUiAsync(candidate.ExtensionId, L("extupd.verifying"), ct).ConfigureAwait(false);
 
         try
         {
@@ -371,7 +371,7 @@ public sealed partial class Workbench
                 var actualSha = await ComputeFileSha256HexAsync(candidate.LocalVsixPath, ct).ConfigureAwait(false);
                 if (!string.Equals(actualSha, candidate.ExpectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
-                    var tamperMsg = $"官方扩展“{candidate.DisplayName}”SHA-256 校验失败，已中止更新以保护当前安装版本。";
+                    var tamperMsg = L("extupd.hashMismatch", candidate.DisplayName);
                     await ReportOpenVsxErrorOnUiAsync(tamperMsg).ConfigureAwait(false);
                     return new VsixOperationResult(
                         Succeeded: false,
@@ -382,7 +382,7 @@ public sealed partial class Workbench
                 }
             }
 
-            await SetInstallingStatusOnUiAsync(candidate.ExtensionId, "更新中…", ct).ConfigureAwait(false);
+            await SetInstallingStatusOnUiAsync(candidate.ExtensionId, L("extupd.updating"), ct).ConfigureAwait(false);
 
             // Hydrate persisted state if needed before deciding upgrade vs fresh install.
             if (currentSnapshot.CatalogVersion == 0 && File.Exists(Path.Combine(ProfileDirectory, "state.json")))
@@ -413,7 +413,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            var errMsg = $"更新本地官方扩展“{candidate.DisplayName}”失败：{ex.Message}";
+            var errMsg = L("extupd.localUpdateFailed", candidate.DisplayName, ex.Message);
             await ReportOpenVsxErrorOnUiAsync(errMsg).ConfigureAwait(false);
             var latestSnap = extensions.Manager.GetSnapshot();
             return new VsixOperationResult(
@@ -455,7 +455,7 @@ public sealed partial class Workbench
             {
                 extensionUpdatingAll.Value = true;
                 openVsxError.Value = null;
-                extensionUpdateProgressText.Value = "正在准备更新...";
+                extensionUpdateProgressText.Value = L("extupd.preparing");
             }, ct).ConfigureAwait(false);
 
             if (extensionUpdateCandidates.Peek().Count == 0)
@@ -479,8 +479,8 @@ public sealed partial class Workbench
                     extensionUpdateProgressText.Value = null;
                     ShowNotificationOnUi(
                         NotificationSeverity.Info,
-                        checkedCount == 0 ? "当前尚未安装任何扩展。" : $"所有已安装扩展（共 {checkedCount} 个）均为最新版本。",
-                        source: "扩展市场");
+                        checkedCount == 0 ? L("extupd.noneInstalled") : L("extupd.allUpToDateCount", checkedCount),
+                        source: L("extupd.source"));
                 }, CancellationToken.None).ConfigureAwait(false);
 
                 return new ExtensionBatchUpdateReport(checkedCount, 0, 0, 0, [], []);
@@ -494,7 +494,7 @@ public sealed partial class Workbench
                 ct.ThrowIfCancellationRequested();
                 var cand = pending[i];
                 int step = i + 1;
-                var progressMsg = $"正在更新 {step}/{pending.Count}: {cand.DisplayName}...";
+                var progressMsg = L("extupd.updatingProgress", step, pending.Count, cand.DisplayName);
 
                 await ApplyOpenVsxUiUpdateAsync(() =>
                 {
@@ -511,7 +511,7 @@ public sealed partial class Workbench
                     else
                     {
                         var reason = string.IsNullOrWhiteSpace(result.FailureMessage)
-                            ? $"更新失败（{result.FailureCode}）"
+                            ? L("extupd.updateFailedCode", result.FailureCode)
                             : result.FailureMessage;
                         failures.Add((cand.ExtensionId, reason));
                     }
@@ -543,22 +543,22 @@ public sealed partial class Workbench
                 {
                     ShowNotificationOnUi(
                         NotificationSeverity.Info,
-                        $"已更新 {updatedCount} 个扩展",
-                        source: "扩展市场");
+                        L("extupd.updatedCount", updatedCount),
+                        source: L("extupd.source"));
                 }
                 else if (updatedCount > 0)
                 {
                     ShowNotificationOnUi(
                         NotificationSeverity.Warning,
-                        $"已更新 {updatedCount} 个扩展，{failedCount} 个失败",
-                        source: "扩展市场");
+                        L("extupd.updatedCountWithFailures", updatedCount, failedCount),
+                        source: L("extupd.source"));
                 }
                 else
                 {
                     ShowNotificationOnUi(
                         NotificationSeverity.Warning,
-                        $"扩展批量更新失败（{failedCount} 个失败）：{failures[0].Error}",
-                        source: "扩展市场");
+                        L("extupd.batchFailed", failedCount, failures[0].Error),
+                        source: L("extupd.source"));
                 }
             }, CancellationToken.None).ConfigureAwait(false);
 
@@ -648,16 +648,16 @@ public sealed partial class Workbench
                             ShowNotificationOnUi(
                                 NotificationSeverity.Info,
                                 string.IsNullOrWhiteSpace(version)
-                                    ? $"已更新扩展 {displayName}"
-                                    : $"已更新扩展 {displayName} 至 v{version}",
-                                source: "扩展市场");
+                                    ? L("extupd.updatedExtension", displayName)
+                                    : L("extupd.updatedExtensionVersion", displayName, version),
+                                source: L("extupd.source"));
                         }
                         else
                         {
                             ShowNotificationOnUi(
                                 NotificationSeverity.Warning,
-                                result.FailureMessage ?? $"更新扩展 {displayName} 失败。",
-                                source: "扩展市场");
+                                result.FailureMessage ?? L("extupd.updateExtensionFailed", displayName),
+                                source: L("extupd.source"));
                         }
                     }, CancellationToken.None).ConfigureAwait(false);
                 }
@@ -784,13 +784,13 @@ public sealed partial class Workbench
         bool checkDisabled = isChecking || isUpdatingAll;
         var checkIcon = Glyph(isChecking ? ArcIcons.LoaderCircle : ArcIcons.RefreshCw, 12);
         var checkBtn = CreateUpdatePanelButton(
-            label: isChecking ? "正在检查扩展更新" : "检查扩展更新",
+            label: isChecking ? L("extupd.checkingShort") : L("extupd.checkForUpdates"),
             cls: "wb-ext-btn",
             onClick: () => TriggerCheckAllExtensionUpdatesFromUi(notifyUser: true),
             disabled: checkDisabled,
             style: BuildSecondaryButtonStyle(palette, checkDisabled),
             checkIcon,
-            new Text(isChecking ? "检查中..." : "检查更新"));
+            new Text(isChecking ? L("extupd.checkingEllipsis") : L("extupd.checkAction")));
         checkBtn.Attributes["data-slot"] = "extensions-check-updates-btn";
 
         var filterIcon = Glyph(ArcIcons.Filter, 11);
@@ -798,7 +798,7 @@ public sealed partial class Workbench
             ? string.Create(CultureInfo.InvariantCulture, $"@outdated ({candidates.Count})")
             : "@outdated";
         var filterBtn = CreateUpdatePanelButton(
-            label: outdatedFilter ? "取消仅显示可更新扩展" : "仅显示可更新扩展 (@outdated)",
+            label: outdatedFilter ? L("extupd.clearOutdatedFilter") : L("extupd.showOutdatedOnly"),
             cls: "wb-ext-btn",
             onClick: ToggleExtensionOutdatedFilterOnUi,
             disabled: false,
@@ -824,10 +824,10 @@ public sealed partial class Workbench
 
             bool updateAllDisabled = isUpdatingAll || isChecking;
             var updateAllLabel = isUpdatingAll
-                ? "更新中..."
-                : string.Create(CultureInfo.InvariantCulture, $"全部更新 ({candidates.Count})");
+                ? L("extupd.updatingEllipsis")
+                : L("extupd.updateAllCount", candidates.Count);
             var updateAllBtn = CreateUpdatePanelButton(
-                label: $"全部更新 {candidates.Count} 个扩展",
+                label: L("extupd.updateAllTooltip", candidates.Count),
                 cls: "wb-ext-btn wb-ext-btn-primary",
                 onClick: TriggerUpdateAllExtensionsFromUi,
                 disabled: updateAllDisabled,
@@ -916,7 +916,7 @@ public sealed partial class Workbench
         ExtensionUpdatesThemePalette palette)
     {
         bool isOfficial = cand.Source == ExtensionUpdateSource.LocalOfficialCatalog;
-        var sourceLabel = isOfficial ? "官方扩展库" : "Open VSX";
+        var sourceLabel = isOfficial ? L("extupd.officialGallery") : "Open VSX";
         var sourceBg = isOfficial ? palette.OfficialBadgeBg : palette.OpenVsxBadgeBg;
         var sourceBorder = isOfficial ? palette.OfficialBadgeBorder : palette.OpenVsxBadgeBorder;
         var sourceFg = isOfficial ? palette.OfficialBadgeFg : palette.OpenVsxBadgeFg;
@@ -952,11 +952,11 @@ public sealed partial class Workbench
         bool singleDisabled = isUpdatingAll || hasPerExtStatus;
         var singleBtnText = hasPerExtStatus
             ? perExtStatus!
-            : (isUpdatingAll ? "等待中..." : "更新");
+            : (isUpdatingAll ? L("extupd.waiting") : L("extupd.updateAction"));
 
         var capturedId = cand.ExtensionId;
         var singleBtn = CreateUpdatePanelButton(
-            label: $"更新 {cand.DisplayName} 至 v{cand.AvailableVersion}",
+            label: L("extupd.updateTooltip", cand.DisplayName, cand.AvailableVersion),
             cls: "wb-ext-btn wb-ext-btn-primary",
             onClick: () => TriggerUpdateSingleExtensionFromUi(capturedId),
             disabled: singleDisabled,
@@ -1292,7 +1292,7 @@ public sealed partial class Workbench
         return candidatePath.StartsWith(rootWithSep, cmp);
     }
 
-    private static string BuildUpdatesStatusLine(
+    private string BuildUpdatesStatusLine(
         int candidateCount,
         DateTimeOffset? lastCheckedUtc,
         bool isChecking,
@@ -1302,7 +1302,7 @@ public sealed partial class Workbench
             return progressText;
 
         if (isChecking)
-            return "正在检查扩展更新...";
+            return L("extupd.checking");
 
         string? timeText = lastCheckedUtc is { } checkedAt
             ? checkedAt.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)
@@ -1311,14 +1311,14 @@ public sealed partial class Workbench
         if (candidateCount > 0)
         {
             return timeText is not null
-                ? string.Create(CultureInfo.InvariantCulture, $"发现 {candidateCount} 个可更新扩展 · 上次检查 {timeText}")
-                : string.Create(CultureInfo.InvariantCulture, $"发现 {candidateCount} 个可更新扩展");
+                ? L("extupd.statusFoundWithTime", candidateCount, timeText)
+                : L("extupd.statusFound", candidateCount);
         }
 
         if (timeText is not null)
-            return $"所有已安装扩展均为最新 · 上次检查 {timeText}";
+            return L("extupd.statusUpToDateWithTime", timeText);
 
-        return "点击“检查更新”检查 Open VSX 与本地官方扩展库";
+        return L("extupd.statusClickToCheck");
     }
 
     private static Button CreateUpdatePanelButton(

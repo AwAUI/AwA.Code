@@ -8,7 +8,7 @@ using Text = AwAUI.UI.Text;
 namespace AwA.Code.Desktop;
 
 /// <summary>UI-thread state for one Code OSS handle. A tab can outlive its native surface.</summary>
-internal sealed class ExtensionWebview(ExtensionHostClient client, string handle, string title) : IDisposable
+internal sealed class ExtensionWebview(ExtensionHostClient client, string handle, string title, Func<string, string> localize) : IDisposable
 {
     private const int MaxQueuedBytes = 4 * 1024 * 1024;
     private readonly Queue<(long Sequence, string Packet)> pending = new();
@@ -120,8 +120,8 @@ internal sealed class ExtensionWebview(ExtensionHostClient client, string handle
             surface.NavigationStarting += e => e.Cancel = e.Uri != resources.Document;
             surface.NewWindowRequested += e => e.Handled = true;
             surface.PermissionRequested += e => e.Decision = WebPermissionDecision.Deny;
-            surface.InitializationFailed += _ => Fail(surface, "无法初始化扩展 WebView，请检查系统浏览器运行时。");
-            surface.NavigationCompleted += e => { if (!e.IsSuccess) Fail(surface, "无法加载扩展视图。"); };
+            surface.InitializationFailed += _ => Fail(surface, localize("webview.initFailed"));
+            surface.NavigationCompleted += e => { if (!e.IsSuccess) Fail(surface, localize("webview.loadFailed")); };
             surface.WebMessageReceived += e => { if (controller == surface) Receive(e.Message); };
             surface.Navigate(resources.Document);
         }

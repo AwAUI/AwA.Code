@@ -274,11 +274,11 @@ public sealed partial class Workbench
         {
             if (uiDispatcher.CheckAccess() || !uiDispatcher.IsAlive)
             {
-                ShowNotificationOnUi(NotificationSeverity.Info, $"外部链接：{trimmed}", source: "Markdown 预览");
+                ShowNotificationOnUi(NotificationSeverity.Info, L("mdPreview.externalLink", trimmed), source: L("mdPreview.source"));
             }
             else
             {
-                Post(() => ShowNotificationOnUi(NotificationSeverity.Info, $"外部链接：{trimmed}", source: "Markdown 预览"));
+                Post(() => ShowNotificationOnUi(NotificationSeverity.Info, L("mdPreview.externalLink", trimmed), source: L("mdPreview.source")));
             }
             return false;
         }
@@ -400,8 +400,8 @@ public sealed partial class Workbench
         {
             ShowNotificationOnUi(
                 NotificationSeverity.Info,
-                "已复制代码块到剪贴板",
-                source: "Markdown 预览");
+                L("mdPreview.codeCopied"),
+                source: L("mdPreview.source"));
         }
     }
 

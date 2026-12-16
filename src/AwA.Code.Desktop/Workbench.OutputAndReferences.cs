@@ -151,6 +151,18 @@ public sealed partial class Workbench
 
     public string ActiveOutputChannel => activeOutputChannel.Peek();
 
+    /// <summary>
+    /// Returns the localized display label for an Output channel. Built-in channel IDs stay stable
+    /// (they are used as lookup keys and <c>data-channel</c> values); only their visible names are localized.
+    /// </summary>
+    internal string GetOutputChannelDisplayName(string channel) => channel switch
+    {
+        LanguageServicesOutputChannel => L("output.channel.languageServices"),
+        ExtensionHostOutputChannel => L("output.channel.extensionHost"),
+        WorkbenchOutputChannel => L("output.channel.workbench"),
+        _ => channel,
+    };
+
     public IReadOnlyList<string> OutputChannels
     {
         get
@@ -1170,11 +1182,12 @@ public sealed partial class Workbench
                 var channel = channels[i];
                 bool isActive = string.Equals(activeChannel, channel, StringComparison.Ordinal);
                 var captured = channel;
+                var channelLabel = owner.GetOutputChannelDisplayName(channel);
                 var btn = Workbench.ActionButton(
-                    owner.L("output.switchChannel", channel),
+                    owner.L("output.switchChannel", channelLabel),
                     isActive ? "wb-output-channel-btn wb-output-channel-btn-active" : "wb-output-channel-btn",
                     () => owner.SelectOutputChannel(captured),
-                    new Text(channel));
+                    new Text(channelLabel));
                 btn.Key = "out-ch:" + channel;
                 btn.Attributes["data-slot"] = "output-channel-btn";
                 btn.Attributes["data-channel"] = channel;
@@ -1282,7 +1295,7 @@ public sealed partial class Workbench
                 var empty = new Div
                 {
                     Class = "wb-output-empty wb-problems-empty",
-                    Children = [new Text(owner.L("output.emptyChannel", activeChannel))],
+                    Children = [new Text(owner.L("output.emptyChannel", owner.GetOutputChannelDisplayName(activeChannel)))],
                 };
                 empty.Attributes["data-slot"] = "output-empty";
                 empty.Attributes["data-channel"] = activeChannel;

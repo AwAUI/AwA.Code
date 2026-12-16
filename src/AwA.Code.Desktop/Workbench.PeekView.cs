@@ -107,7 +107,7 @@ public sealed partial class Workbench
         sourceTab.View?.HideHover();
         sourceTab.View?.HideSuggest();
 
-        var effectiveKindLabel = string.IsNullOrWhiteSpace(kindLabel) ? "引用" : kindLabel.Trim();
+        var effectiveKindLabel = string.IsNullOrWhiteSpace(kindLabel) ? L("navigation.references") : kindLabel.Trim();
         var effectiveSymbolName = string.IsNullOrWhiteSpace(symbolName) ? effectiveKindLabel : symbolName.Trim();
         var workspaceRoot = WorkspaceFolderPath ?? string.Empty;
         var sourceFileKey = BuildPeekFileKey(sourceTab.Session.CanonicalUri, sourceTab.Document.Path);
@@ -334,7 +334,7 @@ public sealed partial class Workbench
         }
         else if (isMetadata)
         {
-            text = "// [from metadata] 正在加载元数据源代码...";
+            text = L("misc.loadingMetadataSource");
         }
 
         var fileName = Path.GetFileName(filePath);

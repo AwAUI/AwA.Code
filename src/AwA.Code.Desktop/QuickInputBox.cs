@@ -14,6 +14,7 @@ public sealed partial class Workbench
     internal sealed class InputBoxController
     {
         private readonly Workbench owner;
+        internal Workbench Owner => owner;
         private readonly Func<string, CancellationToken, Task<QuickInputValidationMessage?>>? validateInput;
         private readonly Func<int, CancellationToken, Task>? onTriggerButton;
         private readonly ExtensionQuickInputSessionHandle? imperativeHandle;
@@ -407,7 +408,7 @@ public sealed partial class Workbench
                     owner.WindowEpoch);
                 owner.Post(() => ApplyValidationResultOnUi(
                     seq,
-                    new QuickInputValidationMessage("输入校验失败。", QuickInputValidationSeverity.Error),
+                    new QuickInputValidationMessage(owner.L("quickInput.validationFailed"), QuickInputValidationSeverity.Error),
                     failed: true));
             }
         }
@@ -592,6 +593,7 @@ public sealed partial class Workbench
                 if (backBtn is not null)
                 {
                     headerChildren.Add(RenderQuickInputButton(
+                        controller.Owner,
                         backBtn,
                         slot: "inputbox-button",
                         disabled: !enabled,
@@ -622,6 +624,7 @@ public sealed partial class Workbench
                     if (ReferenceEquals(btn, backBtn))
                         continue;
                     actionButtons.Add(RenderQuickInputButton(
+                        controller.Owner,
                         btn,
                         slot: "inputbox-button",
                         disabled: !enabled,
@@ -650,7 +653,7 @@ public sealed partial class Workbench
             var inputAttrs = new AttributeDictionary
             {
                 ["data-slot"] = "inputbox-input",
-                ["aria-label"] = !string.IsNullOrWhiteSpace(title) ? title! : "输入",
+                ["aria-label"] = !string.IsNullOrWhiteSpace(title) ? title! : controller.Owner.L("quickInput.inputAria"),
             };
             if (password)
             {
@@ -712,7 +715,7 @@ public sealed partial class Workbench
             };
             panel.Attributes["data-slot"] = "inputbox";
             panel.Attributes["role"] = "dialog";
-            panel.Attributes["aria-label"] = !string.IsNullOrWhiteSpace(title) ? title! : "输入框";
+            panel.Attributes["aria-label"] = !string.IsNullOrWhiteSpace(title) ? title! : controller.Owner.L("quickInput.inputBoxAria");
             panel.Attributes["data-password"] = password ? "true" : "false";
             panel.Attributes["data-validating"] = isValidating ? "true" : "false";
             panel.Attributes["data-enabled"] = enabled ? "true" : "false";
@@ -736,6 +739,7 @@ public sealed partial class Workbench
     }
 
     internal static AwAUI.UI.Button RenderQuickInputButton(
+        Workbench owner,
         QuickInputButton button,
         string slot,
         bool disabled,
@@ -744,7 +748,7 @@ public sealed partial class Workbench
     {
         var label = !string.IsNullOrWhiteSpace(button.Tooltip)
             ? button.Tooltip!
-            : button.EffectiveIsBack ? "返回" : $"操作 {button.Handle}";
+            : button.EffectiveIsBack ? owner.L("quickInput.back") : owner.L("quickInput.buttonAction", button.Handle);
         var glyph = ResolveQuickInputButtonIcon(button);
 
         var btn = new AwAUI.UI.Button

@@ -157,7 +157,7 @@ function ensureMinimalDependencies() {
 		type: 'module',
 		dependencies: deps,
 		devDependencies: {
-			esbuild: '0.25.0',
+			esbuild: '0.28.2',
 		},
 	};
 	const pkgPath = join(runtimeDir, 'package.json');

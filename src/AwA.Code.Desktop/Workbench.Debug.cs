@@ -463,7 +463,7 @@ public sealed partial class Workbench
                         new LaunchJsonDiagnostic(
                             LaunchJsonDiagnosticCode.JsonSyntaxError,
                             LaunchJsonDiagnosticSeverity.Error,
-                            $"无法读取 .vscode/launch.json: {ex.Message}"),
+                            L("debug.launchJsonReadFailed", ex.Message)),
                     ];
                 }
             }
@@ -573,7 +573,7 @@ public sealed partial class Workbench
         // Fail-closed workspace trust gate: reject BEFORE any preLaunchTask or adapter resolution/launch.
         if (!IsWorkspaceTrusted)
         {
-            const string untrustedMessage = "当前工作区未受信任，已拒绝启动调试适配器与 preLaunchTask。";
+            var untrustedMessage = L("debug.untrustedBlocked");
             Diagnostics.RecordEvent(
                 DebugDiagnosticCategory,
                 "debug.untrusted_workspace_blocked",
@@ -602,7 +602,7 @@ public sealed partial class Workbench
         var resolvedConfig = config ?? await ResolveSelectedOrDefaultLaunchConfigAsync(ct).ConfigureAwait(false);
         if (resolvedConfig is null)
         {
-            const string noConfigMessage = "未找到可用的调试配置（请在 .vscode/launch.json 中配置，或打开 .cs/.py/.js 文件）。";
+            var noConfigMessage = L("debug.noConfigFound");
             RunDebugUiMutation(() =>
             {
                 debugFeedbackMessage.Value = noConfigMessage;
@@ -619,7 +619,7 @@ public sealed partial class Workbench
         {
             var effectiveError = !string.IsNullOrWhiteSpace(missingAdapterMessage)
                 ? missingAdapterMessage!
-                : $"未找到类型 '{resolvedConfig.Type}' 的调试适配器。";
+                : L("debug.adapterNotFound", resolvedConfig.Type);
             RunDebugUiMutation(() =>
             {
                 debugFeedbackMessage.Value = effectiveError;
@@ -653,7 +653,7 @@ public sealed partial class Workbench
             debugActiveConfigDisplayName.Value = resolvedConfig.Name;
             debugSessionState.Value = Core.Debug.DebugSessionState.Initializing;
             ClearPauseVisualStateOnUi();
-            AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Console, $"正在启动调试: {resolvedConfig.Name} ({resolvedConfig.Type})");
+            AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Console, L("debug.starting", resolvedConfig.Name, resolvedConfig.Type));
         }, ct).ConfigureAwait(false);
 
         DebugSession startedSession;
@@ -674,7 +674,7 @@ public sealed partial class Workbench
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            await ResetAfterFailedDebugStartAsync("调试启动已取消。", capturedWorkspaceId, capturedEpoch).ConfigureAwait(false);
+            await ResetAfterFailedDebugStartAsync(L("debug.startCancelled"), capturedWorkspaceId, capturedEpoch).ConfigureAwait(false);
             throw;
         }
         catch (DebugSecurityException ex)
@@ -692,7 +692,7 @@ public sealed partial class Workbench
         catch (Exception ex)
         {
             Diagnostics.RecordException(DebugDiagnosticCategory, "debug.start_exception", ex, WindowId.Value, capturedEpoch);
-            await ResetAfterFailedDebugStartAsync($"启动调试失败: {ex.Message}", capturedWorkspaceId, capturedEpoch).ConfigureAwait(false);
+            await ResetAfterFailedDebugStartAsync(L("debug.startFailed", ex.Message), capturedWorkspaceId, capturedEpoch).ConfigureAwait(false);
             return false;
         }
         finally
@@ -906,7 +906,7 @@ public sealed partial class Workbench
 
         if (!IsWorkspaceTrusted)
         {
-            const string untrustedMessage = "当前工作区未受信任，已拒绝启动组合调试配置。";
+            var untrustedMessage = L("debug.compoundUntrusted");
             RunDebugUiMutation(() =>
             {
                 debugFeedbackMessage.Value = untrustedMessage;
@@ -939,7 +939,7 @@ public sealed partial class Workbench
             debugActiveConfigDisplayName.Value = compound.Name;
             debugSessionState.Value = Core.Debug.DebugSessionState.Initializing;
             ClearPauseVisualStateOnUi();
-            AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Console, $"正在启动组合调试: {compound.Name} ({compound.Configurations.Count} 项)");
+            AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Console, L("debug.compoundStarting", compound.Name, compound.Configurations.Count.ToString(CultureInfo.InvariantCulture)));
         }, ct).ConfigureAwait(false);
 
         IReadOnlyList<DebugSession> started;
@@ -967,13 +967,13 @@ public sealed partial class Workbench
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            await ResetAfterFailedDebugStartAsync("组合调试启动已取消。", capturedWorkspaceId, capturedEpoch).ConfigureAwait(false);
+            await ResetAfterFailedDebugStartAsync(L("debug.compoundStartCancelled"), capturedWorkspaceId, capturedEpoch).ConfigureAwait(false);
             throw;
         }
         catch (Exception ex)
         {
             Diagnostics.RecordException(DebugDiagnosticCategory, "debug.compound_start_failed", ex, WindowId.Value, capturedEpoch);
-            await ResetAfterFailedDebugStartAsync($"启动组合调试失败: {ex.Message}", capturedWorkspaceId, capturedEpoch).ConfigureAwait(false);
+            await ResetAfterFailedDebugStartAsync(L("debug.compoundStartFailed", ex.Message), capturedWorkspaceId, capturedEpoch).ConfigureAwait(false);
             return false;
         }
         finally
@@ -1060,7 +1060,7 @@ public sealed partial class Workbench
             debugActiveConfigDisplayName.Value = configName;
             debugSessionState.Value = Core.Debug.DebugSessionState.Initializing;
             ClearPauseVisualStateOnUi();
-            AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Console, $"正在重启调试: {configName}");
+            AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Console, L("debug.restarting", configName));
         }, ct).ConfigureAwait(false);
 
         DebugSession restarted;
@@ -1075,7 +1075,7 @@ public sealed partial class Workbench
         catch (Exception ex)
         {
             Diagnostics.RecordException(DebugDiagnosticCategory, "debug.restart_failed", ex, WindowId.Value, capturedEpoch);
-            await ResetAfterFailedDebugStartAsync($"重启调试失败: {ex.Message}", capturedWorkspaceId, capturedEpoch).ConfigureAwait(false);
+            await ResetAfterFailedDebugStartAsync(L("debug.restartFailed", ex.Message), capturedWorkspaceId, capturedEpoch).ConfigureAwait(false);
             return false;
         }
         finally
@@ -1317,7 +1317,7 @@ public sealed partial class Workbench
         if (session is null || !IsDebugSessionActive)
         {
             await InvokeDebugOnUiAsync(() =>
-                AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Error, "当前没有活动调试会话，无法求值表达式。"), ct).ConfigureAwait(false);
+                AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Error, L("debug.evalNoSession")), ct).ConfigureAwait(false);
             return null;
         }
 
@@ -1330,7 +1330,7 @@ public sealed partial class Workbench
             if (evalResult.IsStale || evalResult.Value is null)
             {
                 await InvokeDebugOnUiAsync(() =>
-                    AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Error, "求值结果已过期（调试会话已恢复运行或已结束）。"), ct).ConfigureAwait(false);
+                    AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Error, L("debug.evalStale")), ct).ConfigureAwait(false);
                 return null;
             }
 
@@ -1429,7 +1429,7 @@ public sealed partial class Workbench
 
             var nextValues = new List<DebugWatchEntry>(debugWatchValues.Peek().Count + 1);
             nextValues.AddRange(debugWatchValues.Peek());
-            nextValues.Add(new DebugWatchEntry(trimmed, Value: null, ErrorMessage: IsDebugSessionActive ? null : "未运行", IsEvaluating: IsDebugSessionActive));
+            nextValues.Add(new DebugWatchEntry(trimmed, Value: null, ErrorMessage: IsDebugSessionActive ? null : L("debug.notRunning"), IsEvaluating: IsDebugSessionActive));
             debugWatchValues.Value = nextValues.ToArray();
         });
 
@@ -1815,7 +1815,7 @@ public sealed partial class Workbench
         catch (Exception ex)
         {
             Diagnostics.RecordException(DebugDiagnosticCategory, "debug.set_variable_failed", ex, WindowId.Value, WorkspaceEpoch);
-            RecordDebugRuntimeError($"修改变量 {name} 失败: {ex.Message}");
+            RecordDebugRuntimeError(L("debug.setVariableFailed", name, ex.Message));
             return null;
         }
     }
@@ -2457,8 +2457,8 @@ public sealed partial class Workbench
 
         if (!IsWorkspaceTrusted)
         {
-            const string untrustedReason = "启动调试适配器与 preLaunchTask 需要受信任的工作区。";
-            const string untrustedBanner = "当前工作区未受信任，已拒绝启动调试适配器与 preLaunchTask。";
+            var untrustedReason = L("debug.trustReason");
+            var untrustedBanner = L("debug.untrustedBlocked");
             OpenWorkspaceTrustPromptOnUi(
                 actionReason: untrustedReason,
                 onTrustedAction: TriggerStartDebuggingFromUi,
@@ -2496,13 +2496,13 @@ public sealed partial class Workbench
                 TasksJsonPath: null,
                 AddedConfigurationName: null,
                 CreatedNewLaunchJson: false,
-                ErrorMessage: "工作台窗口正在关闭，已取消创建调试配置。");
+                ErrorMessage: L("debug.scaffoldCancelledClosing"));
         }
 
         var workspaceRoot = ResolveDebugWorkspaceFolder();
         if (string.IsNullOrWhiteSpace(workspaceRoot) || !Directory.Exists(workspaceRoot))
         {
-            const string noWorkspaceMsg = "当前未打开工作区文件夹，无法创建 .vscode/launch.json。";
+            var noWorkspaceMsg = L("debug.noWorkspaceFolderForLaunch");
             RunDebugUiMutation(() => debugFeedbackMessage.Value = noWorkspaceMsg);
             return new DebugScaffoldResult(
                 Succeeded: false,
@@ -2654,7 +2654,7 @@ public sealed partial class Workbench
         var workspaceRoot = ResolveDebugWorkspaceFolder();
         if (string.IsNullOrWhiteSpace(workspaceRoot) || !Directory.Exists(workspaceRoot))
         {
-            debugFeedbackMessage.Value = "当前未打开工作区文件夹，无法创建 .vscode/launch.json。";
+            debugFeedbackMessage.Value = L("debug.noWorkspaceFolderForLaunch");
             return;
         }
 
@@ -2688,8 +2688,8 @@ public sealed partial class Workbench
 
             bool hasExisting = File.Exists(Path.Combine(workspaceRoot, ".vscode", "launch.json"));
             var qpOptions = new ExtensionQuickPickOptions(
-                Title: hasExisting ? "添加调试配置 (.vscode/launch.json)" : "创建调试配置 (.vscode/launch.json)",
-                PlaceHolder: "选择要生成的调试环境与配置模板",
+                Title: hasExisting ? L("debug.addConfigTitle") : L("debug.createConfigTitle"),
+                PlaceHolder: L("debug.selectTemplatePlaceholder"),
                 MatchOnDescription: true,
                 MatchOnDetail: true);
 
@@ -2715,7 +2715,7 @@ public sealed partial class Workbench
         catch (Exception ex)
         {
             Diagnostics.RecordException(DebugDiagnosticCategory, "debug.create_launch_config_quickpick_failed", ex, WindowId.Value, WorkspaceEpoch);
-            RunDebugUiMutation(() => debugFeedbackMessage.Value = $"创建调试配置失败: {ex.Message}");
+            RunDebugUiMutation(() => debugFeedbackMessage.Value = L("debug.createConfigFailed", ex.Message));
         }
     }
 
@@ -2753,8 +2753,8 @@ public sealed partial class Workbench
         RunDebugUiMutation(() =>
         {
             isInstallingNetCoreDbg.Value = true;
-            netCoreDbgInstallProgress.Value = "正在准备下载 Samsung netcoredbg…";
-            AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Console, "正在下载安装 Samsung netcoredbg 调试器…");
+            netCoreDbgInstallProgress.Value = L("debug.netcoredbgPreparing");
+            AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Console, L("debug.netcoredbgDownloading"));
         });
 
         Tasks.Run(
@@ -2800,7 +2800,7 @@ public sealed partial class Workbench
                         Succeeded: false,
                         ExecutablePath: null,
                         VersionTag: null,
-                        ErrorMessage: $"下载安装 netcoredbg 失败: {ex.Message}");
+                        ErrorMessage: L("debug.netcoredbgInstallFailedDetail", ex.Message));
                 }
 
                 Interlocked.Exchange(ref netCoreDbgInstallInFlight, 0);
@@ -2820,20 +2820,20 @@ public sealed partial class Workbench
                             var versionText = string.IsNullOrWhiteSpace(result.VersionTag)
                                 ? string.Empty
                                 : $" ({result.VersionTag})";
-                            var msg = $"已安装 C#/.NET 调试器 netcoredbg{versionText}：{result.ExecutablePath}";
+                            var msg = L("debug.netcoredbgInstalled", versionText, result.ExecutablePath);
                             debugFeedbackMessage.Value = null;
                             AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Console, msg);
-                            ShowNotificationOnUi(NotificationSeverity.Info, msg, source: "调试");
+                            ShowNotificationOnUi(NotificationSeverity.Info, msg, source: L("debug.notificationSource"));
 
                             if (autoStartDebugAfterInstall && WorkspaceEpoch == capturedEpoch)
                                 TriggerStartDebuggingFromUi();
                         }
                         else
                         {
-                            var errMsg = result.ErrorMessage ?? "下载安装 netcoredbg 失败。";
+                            var errMsg = result.ErrorMessage ?? L("debug.netcoredbgInstallFailed");
                             debugFeedbackMessage.Value = errMsg;
                             AppendDebugConsoleEntryLockedOnUi(DebugConsoleEntryKind.Error, errMsg);
-                            ShowNotificationOnUi(NotificationSeverity.Error, errMsg, source: "调试");
+                            ShowNotificationOnUi(NotificationSeverity.Error, errMsg, source: L("debug.notificationSource"));
                         }
                     },
                     DebugDiagnosticCategory,
@@ -3163,7 +3163,7 @@ public sealed partial class Workbench
                 return;
             AppendDebugConsoleEntryLockedOnUi(
                 DebugConsoleEntryKind.Console,
-                string.Create(CultureInfo.InvariantCulture, $"调试目标已退出，退出码: {exitedEvent.ExitCode}"));
+                L("debug.targetExited", exitedEvent.ExitCode.ToString(CultureInfo.InvariantCulture)));
             ClearPauseVisualStateOnUi();
         });
     }
@@ -3402,7 +3402,7 @@ public sealed partial class Workbench
                 }
                 else
                 {
-                    evaluated.Add(new DebugWatchEntry(expr, ErrorMessage: "不可用"));
+                    evaluated.Add(new DebugWatchEntry(expr, ErrorMessage: L("debug.unavailable")));
                 }
             }
             catch (OperationCanceledException)
@@ -3609,11 +3609,11 @@ public sealed partial class Workbench
             if (isCoreClr)
             {
                 errorMessage =
-                    "未找到 C#/.NET 调试器 netcoredbg。请安装 Samsung netcoredbg 到 PATH 或 ~/.awacode/tools/netcoredbg，或在 .vscode/launch.json 中设置 \"debuggerPath\" 指向 netcoredbg 可执行路径。";
+                    L("debug.netcoredbgNotFound");
             }
             else if (!string.IsNullOrWhiteSpace(resolution.ErrorMessage))
             {
-                errorMessage = $"未找到 Node.js 调试适配器: {resolution.ErrorMessage}";
+                errorMessage = L("debug.nodeAdapterNotFound", resolution.ErrorMessage);
             }
 
             return null;

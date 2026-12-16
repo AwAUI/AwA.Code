@@ -65,7 +65,7 @@ public sealed class Wave28DesktopFeaturesTests : IDisposable
             var peek = Assert.Single(host.FindAllBySlot("git-gutter-peek"));
             Assert.Equal("0", peek.GetAttribute("data-hunk-index"));
             Assert.Equal("2", peek.GetAttribute("data-hunk-count"));
-            Assert.Contains("变更 1 / 2", CollectText(Assert.Single(host.FindAllBySlot("git-gutter-peek-title"))));
+            Assert.Contains(shell.L("gutterPeek.title", 1, 2, string.Empty).TrimEnd(' ', '·'), CollectText(Assert.Single(host.FindAllBySlot("git-gutter-peek-title"))));
             Assert.Contains("App.cs", CollectText(Assert.Single(host.FindAllBySlot("git-gutter-peek-title"))));
 
             var diffLines = host.FindAllBySlot("git-gutter-peek-line");
@@ -76,7 +76,7 @@ public sealed class Wave28DesktopFeaturesTests : IDisposable
             host.Click(Assert.Single(host.FindAllBySlot("git-gutter-peek-next")));
             await ui.DrainUiAsync(host, shell);
             Assert.Equal(1, shell.GitGutterPeekActiveHunkIndex);
-            Assert.Contains("变更 2 / 2", CollectText(Assert.Single(host.FindAllBySlot("git-gutter-peek-title"))));
+            Assert.Contains(shell.L("gutterPeek.title", 2, 2, string.Empty).TrimEnd(' ', '·'), CollectText(Assert.Single(host.FindAllBySlot("git-gutter-peek-title"))));
 
             host.Click(Assert.Single(host.FindAllBySlot("git-gutter-peek-prev")));
             await ui.DrainUiAsync(host, shell);
@@ -597,7 +597,7 @@ public sealed class Wave28DesktopFeaturesTests : IDisposable
             var overlay = Assert.Single(host.FindAllBySlot("chord-guide-overlay"));
             var items = host.FindAllBySlot("chord-guide-item");
             Assert.NotEmpty(items);
-            Assert.Contains("等待组合键第二个按键:", CollectText(Assert.Single(host.FindAllBySlot("chord-guide-title"))));
+            Assert.Contains(shell.L("chord.waiting", string.Empty).TrimEnd(), CollectText(Assert.Single(host.FindAllBySlot("chord-guide-title"))));
 
             var continuations = shell.GetActiveChordContinuationsOnUi();
             Assert.Contains(continuations, c => c.CommandId == "workbench.action.openGlobalKeybindings");

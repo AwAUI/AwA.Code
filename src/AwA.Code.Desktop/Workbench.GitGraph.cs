@@ -204,21 +204,21 @@ public sealed partial class Workbench
             }
             else if (!CurrentGitEnabled)
             {
-                errorMessage = "Git 集成已在设置中禁用（git.enabled = false）。";
+                errorMessage = L("git.disabledNotification");
             }
             else
             {
                 var service = GetGitService();
                 if (!service.IsGitAvailable)
                 {
-                    errorMessage = "未检测到系统 Git 可执行文件。";
+                    errorMessage = L("git.noGitExecutable");
                 }
                 else
                 {
                     var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
                     if (string.IsNullOrWhiteSpace(repoRoot))
                     {
-                        errorMessage = "当前文件夹不是 Git 仓库。";
+                        errorMessage = L("git.notARepository");
                     }
                     else if (service is GitRepositoryService concreteGit)
                     {
@@ -274,7 +274,7 @@ public sealed partial class Workbench
                 ex,
                 WindowId.Value,
                 capturedEpoch);
-            errorMessage = $"加载 Git 提交历史图失败：{ex.Message}";
+            errorMessage = L("gitGraph.loadFailed", ex.Message);
         }
 
         await RunGitGraphUiAsync(() =>
@@ -490,7 +490,7 @@ public sealed partial class Workbench
         {
             await SetGitFeedbackOnUiAsync(
                 GitFeedbackSeverity.Error,
-                pathError ?? "无效的文件路径。",
+                pathError ?? L("git.diff.invalidPath"),
                 WorkspaceScope?.Id,
                 WorkspaceEpoch,
                 ct).ConfigureAwait(false);

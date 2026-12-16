@@ -177,7 +177,7 @@ public sealed partial class Workbench
 
                     var termOptions = new TerminalSessionOptions
                     {
-                        Title = string.IsNullOrWhiteSpace(evt.Name) ? "扩展终端" : evt.Name.Trim(),
+                        Title = string.IsNullOrWhiteSpace(evt.Name) ? L("ext.terminalDefaultTitle") : evt.Name.Trim(),
                         WorkingDirectory = workingDir,
                         ShellPath = string.IsNullOrWhiteSpace(evt.ShellPath) ? null : evt.ShellPath,
                         Args = evt.ShellArgs is { Count: > 0 } ? evt.ShellArgs : null,

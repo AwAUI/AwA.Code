@@ -416,7 +416,7 @@ public sealed partial class Workbench
             return new VsixOperationResult(
                 Succeeded: false,
                 FailureCode: VsixFailureCode.ExtensionNotFound,
-                FailureMessage: "扩展命名空间与名称不能为空。",
+                FailureMessage: L("openvsx.namespaceNameRequired"),
                 Extension: null,
                 Snapshot: extensions.Manager.GetSnapshot());
         }
@@ -426,7 +426,7 @@ public sealed partial class Workbench
         string extensionId = $"{trimmedNs}.{trimmedName}";
         string? downloadedVsixPath = null;
 
-        await SetInstallingStatusOnUiAsync(extensionId, "获取详情…", ct).ConfigureAwait(false);
+        await SetInstallingStatusOnUiAsync(extensionId, L("openvsx.statusFetchingDetails"), ct).ConfigureAwait(false);
 
         try
         {
@@ -443,8 +443,8 @@ public sealed partial class Workbench
             if (detail is null)
             {
                 var notFoundMsg = string.IsNullOrWhiteSpace(version)
-                    ? $"在 Open VSX 市场中未找到扩展“{extensionId}”。"
-                    : $"在 Open VSX 市场中未找到扩展“{extensionId}”版本 {version}。";
+                    ? L("openvsx.extensionNotFound", extensionId)
+                    : L("openvsx.extensionVersionNotFound", extensionId, version);
                 await ReportOpenVsxErrorOnUiAsync(notFoundMsg).ConfigureAwait(false);
                 return new VsixOperationResult(
                     Succeeded: false,
@@ -471,7 +471,7 @@ public sealed partial class Workbench
             var resolution = client.ResolveTargetPlatformDownload(detail, hostPlatform);
             if (!resolution.IsCompatible)
             {
-                var incompatMsg = resolution.RejectionReason ?? $"扩展“{detail.ExtensionId}”不兼容当前平台 {hostPlatform}。";
+                var incompatMsg = resolution.RejectionReason ?? L("openvsx.platformIncompatible", detail.ExtensionId, hostPlatform);
                 await ReportOpenVsxErrorOnUiAsync(incompatMsg).ConfigureAwait(false);
                 return new VsixOperationResult(
                     Succeeded: false,
@@ -515,13 +515,13 @@ public sealed partial class Workbench
                 }
             }
 
-            await SetInstallingStatusOnUiAsync(extensionId, "下载中…", ct).ConfigureAwait(false);
+            await SetInstallingStatusOnUiAsync(extensionId, L("openvsx.statusDownloading"), ct).ConfigureAwait(false);
 
             var cacheDirectory = Path.Combine(ProfileDirectory, OpenVsxCacheDirectoryName);
             var progress = new Progress<double>(fraction =>
             {
                 int pct = Math.Clamp((int)Math.Round(fraction * 100.0), 0, 100);
-                Post(() => UpdateInstallingStatusDirectOnUi(extensionId, $"下载中 {pct}%"));
+                Post(() => UpdateInstallingStatusDirectOnUi(extensionId, L("openvsx.statusDownloadingPercent", pct)));
             });
 
             var download = await client.DownloadVsixAsync(
@@ -533,7 +533,7 @@ public sealed partial class Workbench
 
             if (!download.Succeeded || string.IsNullOrWhiteSpace(download.LocalVsixPath))
             {
-                var downloadErr = download.ErrorMessage ?? $"下载扩展“{detail.ExtensionId}”失败。";
+                var downloadErr = download.ErrorMessage ?? L("openvsx.downloadFailed", detail.ExtensionId);
                 var failureCode = MapDownloadFailureCode(download);
                 await ReportOpenVsxErrorOnUiAsync(downloadErr).ConfigureAwait(false);
                 return new VsixOperationResult(
@@ -545,7 +545,7 @@ public sealed partial class Workbench
             }
 
             downloadedVsixPath = download.LocalVsixPath;
-            await SetInstallingStatusOnUiAsync(extensionId, "安装中…", ct).ConfigureAwait(false);
+            await SetInstallingStatusOnUiAsync(extensionId, L("openvsx.statusInstalling"), ct).ConfigureAwait(false);
 
             // Pass the download expectations into the manager. They are checked against the
             // exact isolated archive that is later extracted, not a separate preflight read.
@@ -593,7 +593,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            var errMsg = $"从 Open VSX 安装“{extensionId}”失败：{ex.Message}";
+            var errMsg = L("openvsx.installFailed", extensionId, ex.Message);
             await ReportOpenVsxErrorOnUiAsync(errMsg).ConfigureAwait(false);
             return new VsixOperationResult(
                 Succeeded: false,
@@ -707,7 +707,7 @@ public sealed partial class Workbench
             await ApplyOpenVsxUiUpdateAsync(() =>
             {
                 openVsxCheckingUpdates.Value = false;
-                openVsxError.Value = $"检查 Open VSX 更新失败：{ex.Message}";
+                openVsxError.Value = L("openvsx.checkUpdatesFailed", ex.Message);
             }, CancellationToken.None).ConfigureAwait(false);
             return [];
         }

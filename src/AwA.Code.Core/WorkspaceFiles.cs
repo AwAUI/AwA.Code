@@ -118,7 +118,8 @@ public static class WorkspaceFiles
         out int charsWritten)
     {
         charsWritten = 0;
-        var trimmedRoot = rootPath.TrimEnd(['/', '\\']);
+        // LastIndexOfAnyExcept avoids the per-call allocation the TrimEnd(['/', '\\']) collection-expression overload incurs.
+        var trimmedRoot = rootPath[..(rootPath.LastIndexOfAnyExcept('/', '\\') + 1)];
         if (trimmedRoot.IsEmpty)
             return false;
 

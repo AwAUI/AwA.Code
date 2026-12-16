@@ -161,7 +161,7 @@ public sealed class Wave15ShellWiringTests : IDisposable
 
             var overlayText = CollectText(Assert.Single(host.FindAllBySlot("quickpick-backdrop")));
             Assert.Contains(Path.GetFileName(expectedPathB), overlayText, StringComparison.Ordinal);
-            Assert.Contains("清除最近打开的列表", overlayText, StringComparison.Ordinal);
+            Assert.Contains(shell.L("recent.clear"), overlayText, StringComparison.Ordinal);
 
             // Dismiss picker cleanly with Escape.
             var qpInput = Assert.Single(host.FindAllBySlot("quickpick-input"));

@@ -174,12 +174,12 @@ public sealed partial class Workbench
             return result.Value;
 
         if (result.Status == CommandResultStatus.Cancelled)
-            throw new OperationCanceledException(result.Message ?? $"命令“{commandId}”已取消。");
+            throw new OperationCanceledException(result.Message ?? L("cmds.cancelled", commandId));
 
         if (result.Exception is not null)
             throw result.Exception;
 
-        throw new InvalidOperationException(result.Message ?? $"命令“{commandId}”执行失败（{result.Status}）。");
+        throw new InvalidOperationException(result.Message ?? L("cmds.failed", commandId, result.Status));
     }
 
     internal async Task<(bool Handled, bool LayoutChanged, bool ContentChanged, string? Reason)> ExecuteExtensionWorkbenchCommandViaPlatformAsync(
@@ -1276,7 +1276,7 @@ public sealed partial class Workbench
         var links = await fallbackProvider.ProvideDefinitionAsync(info.Tab.Session.Buffer, targetPos, cancellation).ConfigureAwait(false);
         if (links.Count > 0)
         {
-            return await NavigateOrPeekWorkspaceLinksFromCommandAsync(info.Tab, info.Uri, targetPos, "定义", links, cancellation)
+            return await NavigateOrPeekWorkspaceLinksFromCommandAsync(info.Tab, info.Uri, targetPos, L("navigation.definition"), links, cancellation)
                 .ConfigureAwait(false);
         }
 
@@ -1323,8 +1323,8 @@ public sealed partial class Workbench
             OpenPeekViewOnUi(
                 info.Tab,
                 info.Position,
-                "定义",
-                string.IsNullOrWhiteSpace(word) ? "定义" : word,
+                L("navigation.definition"),
+                string.IsNullOrWhiteSpace(word) ? L("navigation.definition") : word,
                 locations);
             return true;
         }, cancellation).ConfigureAwait(false);
@@ -1375,8 +1375,8 @@ public sealed partial class Workbench
             OpenPeekViewOnUi(
                 info.Tab,
                 info.Position,
-                "引用",
-                string.IsNullOrWhiteSpace(word) ? "引用" : word,
+                L("navigation.references"),
+                string.IsNullOrWhiteSpace(word) ? L("navigation.references") : word,
                 locations);
             return true;
         }, cancellation).ConfigureAwait(false);
@@ -1470,7 +1470,7 @@ public sealed partial class Workbench
         var links = await provider.ProvideTypeDefinitionAsync(info.Tab.Session.Buffer, targetPos, cancellation).ConfigureAwait(false);
         if (links.Count > 0)
         {
-            return await NavigateOrPeekWorkspaceLinksFromCommandAsync(info.Tab, info.Uri, targetPos, "类型定义", links, cancellation)
+            return await NavigateOrPeekWorkspaceLinksFromCommandAsync(info.Tab, info.Uri, targetPos, L("navigation.typeDefinition"), links, cancellation)
                 .ConfigureAwait(false);
         }
 
@@ -1507,7 +1507,7 @@ public sealed partial class Workbench
         var links = await provider.ProvideImplementationAsync(info.Tab.Session.Buffer, targetPos, cancellation).ConfigureAwait(false);
         if (links.Count > 0)
         {
-            return await NavigateOrPeekWorkspaceLinksFromCommandAsync(info.Tab, info.Uri, targetPos, "实现", links, cancellation)
+            return await NavigateOrPeekWorkspaceLinksFromCommandAsync(info.Tab, info.Uri, targetPos, L("navigation.implementation"), links, cancellation)
                 .ConfigureAwait(false);
         }
 
@@ -1544,7 +1544,7 @@ public sealed partial class Workbench
         var links = await provider.ProvideDeclarationAsync(info.Tab.Session.Buffer, targetPos, cancellation).ConfigureAwait(false);
         if (links.Count > 0)
         {
-            return await NavigateOrPeekWorkspaceLinksFromCommandAsync(info.Tab, info.Uri, targetPos, "声明", links, cancellation)
+            return await NavigateOrPeekWorkspaceLinksFromCommandAsync(info.Tab, info.Uri, targetPos, L("navigation.declaration"), links, cancellation)
                 .ConfigureAwait(false);
         }
 
@@ -1656,8 +1656,8 @@ public sealed partial class Workbench
 
         if (storage is not null)
         {
-            var picker = new FilePickerOptions { Title = "打开工作区文件 (.code-workspace)" };
-            var wsType = new FilePickerFileType("工作区文件 (*.code-workspace)");
+            var picker = new FilePickerOptions { Title = L("multiRoot.openWorkspaceFileTitle") };
+            var wsType = new FilePickerFileType(L("multiRoot.workspaceFileType"));
             wsType.Patterns.Add("*.code-workspace");
             picker.FileTypes.Add(wsType);
 
@@ -1670,8 +1670,8 @@ public sealed partial class Workbench
 
         var input = await ShowInputBoxAsync(
             new QuickInputBoxOptions(
-                Title: "打开工作区文件 (.code-workspace)",
-                Prompt: "输入 .code-workspace 文件路径",
+                Title: L("multiRoot.openWorkspaceFileTitle"),
+                Prompt: L("multiRoot.openWorkspaceFilePrompt"),
                 PlaceHolder: "/path/to/project.code-workspace"),
             cancellation: cancellation).ConfigureAwait(false);
         if (!input.Accepted || string.IsNullOrWhiteSpace(input.Value))

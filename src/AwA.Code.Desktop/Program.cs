@@ -126,6 +126,9 @@ public sealed class CodeApplication : Application
 
             if (OperatingSystem.IsWindows() && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AWAUI_WIN32_LOG")))
                 Environment.SetEnvironmentVariable("AWAUI_WIN32_LOG", logPath);
+            // AwAUI's Linux backends append backend choice, X11/XI2/visual/SHM state, renderer and a11y status here.
+            if (OperatingSystem.IsLinux() && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AWAUI_LINUX_LOG")))
+                Environment.SetEnvironmentVariable("AWAUI_LINUX_LOG", logPath);
 
             // Truncate oversized diagnostic logs on startup so disk usage stays bounded.
             if (File.Exists(logPath) && new FileInfo(logPath).Length > 256 * 1024)
@@ -219,7 +222,7 @@ public sealed class CodeApplication : Application
         {
             mainWorkbench.ShowNotificationOnUi(
                 cliResult.Success ? NotificationSeverity.Info : NotificationSeverity.Warning,
-                cliResult.Message, source: "Shell 命令");
+                cliResult.Message, source: mainWorkbench.L("misc.shellCommandSource"));
         }
 
         desktop.MainWindow = mainWindow;
@@ -242,7 +245,7 @@ public sealed class CodeApplication : Application
         // Match VS Code's sleek auto-fading overlay scrollbars on Windows instead of bright classic bars.
         host.Pipeline.ScrollbarStyle = ScrollbarStyle.Overlay;
 
-        if (OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
         {
             bool loggedFirstFrame = false;
             int slowFramesLogged = 0;

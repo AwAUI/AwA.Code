@@ -568,7 +568,7 @@ public sealed class Wave29TestingViewTests : IDisposable
             await ui.DrainUiAsync(host, shell);
 
             Assert.Equal(0, Volatile.Read(ref processExecutions));
-            Assert.Equal(Workbench.RestrictedModeTestingMessage, shell.TestingStatusMessage);
+            Assert.Equal(shell.L("testing.status.restricted"), shell.TestingStatusMessage);
             Assert.False(shell.IsTestingRunning);
 
             // Clicking the toolbar Run All button in Restricted Mode opens the Workspace Trust prompt!

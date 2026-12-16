@@ -39,7 +39,8 @@ public sealed partial class Workbench
             Provider = new WorkspaceReferenceCodeLensProvider(
                 owner.CaptureCodeLensContextOnUi,
                 owner.RequestLspCodeLensesForFileAsync,
-                owner.ResolveLspCodeLensForFileAsync);
+                owner.ResolveLspCodeLensForFileAsync,
+                owner.FormatReferenceCodeLensLabel);
             languageChangedHandler = OnBufferLanguageChanged;
             savedHandler = OnSessionSaved;
             session.Buffer.LanguageChanged += languageChangedHandler;

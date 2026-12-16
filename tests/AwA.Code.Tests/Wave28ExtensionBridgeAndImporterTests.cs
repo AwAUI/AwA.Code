@@ -390,7 +390,7 @@ public sealed class Wave28ExtensionBridgeAndImporterTests : IDisposable
         Assert.Equal("on", shell.ConfigurationSnapshot.Get<string>("editor.wordWrap", fallback: "off"));
         Assert.True(shell.UserKeybindingsSnapshot.HasUserOverrides);
         Assert.Contains(shell.UserKeybindingsSnapshot.Rules, r => r.CommandId == "workbench.action.showCommands");
-        Assert.Contains(shell.Notifications, n => n.Source == "VS Code 导入" && n.Severity == NotificationSeverity.Info);
+        Assert.Contains(shell.Notifications, n => n.Source == shell.L("vscodeImport.sourceVsCode") && n.Severity == NotificationSeverity.Info);
     }
 
     // ---- Part B + D: Real MIT Code OSS Node Extension Host E2E Test ----

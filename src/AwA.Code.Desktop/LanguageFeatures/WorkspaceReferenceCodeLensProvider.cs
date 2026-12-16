@@ -33,7 +33,7 @@ public sealed record ReferenceCodeLensEntry(
 
 /// <summary>
 /// Fast, reflection-free, cancellation-aware declaration &amp; reference analyzer for C#, TypeScript/JavaScript,
-/// and Python files. Emits VS Code Chinese reference CodeLens labels (<c>"{count} 个引用"</c>) and powers
+/// and Python files. Emits localized VS Code-style reference CodeLens labels and powers
 /// <c>awacode.codelens.showReferences</c> when no external LSP references provider is attached.
 /// </summary>
 internal sealed class WorkspaceReferenceCodeLensAnalyzer
@@ -133,8 +133,10 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
 
     public static string FormatReferenceLabel(int count) =>
         count > 99
-            ? "99+ 个引用"
-            : string.Create(CultureInfo.InvariantCulture, $"{Math.Max(0, count)} 个引用");
+            ? "99+ references"
+            : count == 1
+                ? "1 reference"
+                : string.Create(CultureInfo.InvariantCulture, $"{Math.Max(0, count)} references");
 
     /// <summary>
     /// Extracts declarations and counts references across the current document plus bounded same-language
@@ -146,7 +148,8 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         string languageId,
         string? workspaceRoot,
         IReadOnlyDictionary<string, string>? openDocumentsByRealPath,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<int, string>? referenceLabelFormatter = null)
     {
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrEmpty(documentText) || !IsSupportedLanguage(languageId))
@@ -211,12 +214,13 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
             }
         }
 
+        var formatLabel = referenceLabelFormatter ?? FormatReferenceLabel;
         var entries = new ReferenceCodeLensEntry[declarations.Count];
         for (int i = 0; i < declarations.Count; i++)
         {
             var decl = declarations[i];
             int refCount = counts.TryGetValue(decl.SymbolName, out var c) ? Math.Max(0, c) : 0;
-            entries[i] = new ReferenceCodeLensEntry(decl, refCount, FormatReferenceLabel(refCount));
+            entries[i] = new ReferenceCodeLensEntry(decl, refCount, formatLabel(refCount));
         }
         return entries;
     }
@@ -1945,7 +1949,7 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
 /// <summary>
 /// Live reflection-free <see cref="ICodeEditorCodeLensProvider"/> that scans C#, TypeScript/JavaScript,
 /// and Python declarations and computes document + bounded workspace reference counts off the UI thread,
-/// formatting VS Code Chinese reference labels (<c>"{count} 个引用"</c>) bound to
+/// formatting localized VS Code-style reference labels bound to
 /// <see cref="WorkspaceReferenceCodeLensAnalyzer.ShowReferencesCommandId"/>, and optionally merges
 /// live LSP <c>textDocument/codeLens</c> results without slowing down local fallback.
 /// </summary>
@@ -1957,16 +1961,19 @@ public sealed class WorkspaceReferenceCodeLensProvider : ICodeEditorCodeLensProv
     private readonly Func<(string? WorkspaceRoot, IReadOnlyDictionary<string, string>? OpenDocumentsByRealPath)> contextProvider;
     private readonly Func<string, CancellationToken, Task<IReadOnlyList<LspCodeLens>>>? lspCodeLensFetcher;
     private readonly Func<string, LspCodeLens, CancellationToken, Task<LspCodeLens?>>? lspCodeLensResolver;
+    private readonly Func<int, string>? referenceLabelFormatter;
 
     public WorkspaceReferenceCodeLensProvider(
         Func<(string? WorkspaceRoot, IReadOnlyDictionary<string, string>? OpenDocumentsByRealPath)> contextProvider,
         Func<string, CancellationToken, Task<IReadOnlyList<LspCodeLens>>>? lspCodeLensFetcher = null,
-        Func<string, LspCodeLens, CancellationToken, Task<LspCodeLens?>>? lspCodeLensResolver = null)
+        Func<string, LspCodeLens, CancellationToken, Task<LspCodeLens?>>? lspCodeLensResolver = null,
+        Func<int, string>? referenceLabelFormatter = null)
     {
         ArgumentNullException.ThrowIfNull(contextProvider);
         this.contextProvider = contextProvider;
         this.lspCodeLensFetcher = lspCodeLensFetcher;
         this.lspCodeLensResolver = lspCodeLensResolver;
+        this.referenceLabelFormatter = referenceLabelFormatter;
     }
 
     /// <summary>Raised when peer workspace files change and CodeLens counts should be refreshed.</summary>
@@ -2048,7 +2055,8 @@ public sealed class WorkspaceReferenceCodeLensProvider : ICodeEditorCodeLensProv
                 languageId,
                 workspaceRoot,
                 openDocs,
-                cancellationToken),
+                cancellationToken,
+                referenceLabelFormatter),
             cancellationToken);
 
         if (cancellationToken.IsCancellationRequested || entries.Count == 0)

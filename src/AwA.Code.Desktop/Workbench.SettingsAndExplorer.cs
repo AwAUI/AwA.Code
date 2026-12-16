@@ -1396,7 +1396,7 @@ public sealed partial class Workbench
         }
     }
 
-    private static bool EnsureJsonTemplateFileExists(string filePath, string templateContent, out string? errorMessage)
+    private bool EnsureJsonTemplateFileExists(string filePath, string templateContent, out string? errorMessage)
     {
         errorMessage = null;
         try
@@ -1425,7 +1425,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            errorMessage = $"无法创建配置文件“{Path.GetFileName(filePath)}”：{ex.Message}";
+            errorMessage = L("misc.configFileCreateFailed", Path.GetFileName(filePath), ex.Message);
             return false;
         }
     }
@@ -2541,7 +2541,7 @@ public sealed partial class Workbench
         return Path.Combine(targetDirectory, $"{stem} copy {Guid.NewGuid():N}{extension}");
     }
 
-    private static void CopyDirectorySafelyInsideWorkspace(
+    private void CopyDirectorySafelyInsideWorkspace(
         string sourceDir,
         string destDir,
         string workspaceRoot,
@@ -3740,22 +3740,22 @@ public sealed partial class Workbench
         return false;
     }
 
-    private static void EnsureDirectoryInsideWorkspace(string directoryPath, string workspaceRoot)
+    private void EnsureDirectoryInsideWorkspace(string directoryPath, string workspaceRoot)
     {
         var realRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(workspaceRoot);
         var realDir = LanguageServerConfigParser.NormalizePathWithRealTarget(directoryPath);
         if (!LanguageServerConfigParser.IsPathEqualOrUnderDirectory(realDir, realRoot))
-            throw new InvalidOperationException("目标目录超出当前工作区边界。");
+            throw new InvalidOperationException(L("misc.directoryOutsideWorkspace"));
     }
 
-    private static void EnsurePathStrictlyInsideWorkspace(string targetPath, string workspaceRoot)
+    private void EnsurePathStrictlyInsideWorkspace(string targetPath, string workspaceRoot)
     {
         var realRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(workspaceRoot);
         var realTarget = LanguageServerConfigParser.NormalizePathWithRealTarget(targetPath);
         if (string.Equals(realTarget, realRoot, SettingsPathComparison) ||
             !LanguageServerConfigParser.IsPathEqualOrUnderDirectory(realTarget, realRoot))
         {
-            throw new InvalidOperationException("目标路径超出当前工作区边界。");
+            throw new InvalidOperationException(L("misc.pathOutsideWorkspace"));
         }
     }
 

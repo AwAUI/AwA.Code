@@ -792,7 +792,7 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
                                 sel.EndColumn);
                         }
                         await ownerWorkbench.ShowReferencesInPanelAsync(
-                            string.IsNullOrWhiteSpace(title) ? "引用" : title,
+                            string.IsNullOrWhiteSpace(title) ? ownerWorkbench.L("panel.references") : title,
                             converted).ConfigureAwait(false);
                         return true;
                     }
@@ -932,23 +932,23 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         }
 
         var acceptCurrent = CreateConflictActionButton(
-            "接受当前",
+            owner.L("merge.acceptCurrent"),
             "merge-conflict-accept-current",
             () => owner.ResolveGitConflictOnUi(tab, activeIdx, GitConflictResolutionKind.AcceptCurrent));
         var acceptIncoming = CreateConflictActionButton(
-            "接受传入",
+            owner.L("merge.acceptIncoming"),
             "merge-conflict-accept-incoming",
             () => owner.ResolveGitConflictOnUi(tab, activeIdx, GitConflictResolutionKind.AcceptIncoming));
         var acceptBoth = CreateConflictActionButton(
-            "保留双方",
+            owner.L("merge.acceptBoth"),
             "merge-conflict-accept-both",
             () => owner.ResolveGitConflictOnUi(tab, activeIdx, GitConflictResolutionKind.AcceptBoth));
         var acceptAllCurrent = CreateConflictActionButton(
-            "全部接受当前",
+            owner.L("merge.acceptAllCurrent"),
             "merge-conflict-accept-all-current",
             () => owner.ResolveAllGitConflictsOnUi(tab, GitConflictResolutionKind.AcceptCurrent));
         var acceptAllIncoming = CreateConflictActionButton(
-            "全部接受传入",
+            owner.L("merge.acceptAllIncoming"),
             "merge-conflict-accept-all-incoming",
             () => owner.ResolveAllGitConflictsOnUi(tab, GitConflictResolutionKind.AcceptIncoming));
 
@@ -960,7 +960,7 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
             Children =
             [
                 Workbench.Glyph(ArcIcons.TriangleAlert, 13),
-                new Text(string.Create(CultureInfo.InvariantCulture, $"发现 {conflicts.Count} 处合并冲突"))
+                new Text(owner.L("merge.conflictCount", conflicts.Count))
                 {
                     Style = "font-weight:600;color:#ffd8a8;",
                 },
@@ -979,15 +979,15 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
     private static Node BuildExternalConflictBar(Workbench owner, EditorTab tab)
     {
         var reloadBtn = CreateConflictActionButton(
-            "从磁盘重新加载",
+            owner.L("editorPane.externalReload"),
             "external-conflict-reload",
             () => owner.ReloadExternalConflictOnUi(tab));
         var compareBtn = CreateConflictActionButton(
-            "对比差异",
+            owner.L("editorPane.externalCompare"),
             "external-conflict-compare",
             () => owner.CompareExternalConflictOnUi(tab));
         var keepBtn = CreateConflictActionButton(
-            "保留本地",
+            owner.L("editorPane.externalKeepLocal"),
             "external-conflict-dismiss",
             () => owner.DismissExternalConflictOnUi(tab));
 
@@ -998,7 +998,7 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
             Children =
             [
                 Workbench.Glyph(ArcIcons.TriangleAlert, 13),
-                new Text("磁盘上的文件已被外部修改，当前标签页包含未保存的更改")
+                new Text(owner.L("editorPane.externalModified"))
                 {
                     Class = "wb-truncate wb-conflict-banner-text",
                 },

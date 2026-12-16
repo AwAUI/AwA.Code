@@ -175,9 +175,9 @@ public sealed class Wave29ZenThemesAndMruTests : IDisposable
             Assert.Equal(9, pickerItems.Count);
             Assert.Equal("true", pickerItems[0].GetAttribute("data-active"));
             Assert.Contains("Default Dark Modern", CollectText(pickerItems[0]), StringComparison.Ordinal);
-            Assert.Contains("深色", CollectText(pickerItems[0]), StringComparison.Ordinal);
-            Assert.Contains("浅色", CollectText(pickerItems[7]), StringComparison.Ordinal);
-            Assert.Contains("高对比度", CollectText(pickerItems[8]), StringComparison.Ordinal);
+            Assert.Contains(shell.L("themes.currentSuffix", shell.L("themes.category.dark")), CollectText(pickerItems[0]), StringComparison.Ordinal);
+            Assert.Contains(shell.L("themes.category.light"), CollectText(pickerItems[7]), StringComparison.Ordinal);
+            Assert.Contains(shell.L("themes.category.highContrast"), CollectText(pickerItems[8]), StringComparison.Ordinal);
 
             // ArrowDown moves highlight and triggers live transient preview without persisting to disk.
             var input = Assert.Single(host.FindAllBySlot("quickpick-input"));
@@ -301,7 +301,7 @@ public sealed class Wave29ZenThemesAndMruTests : IDisposable
                 await ui.DrainUiAsync(badgeHost, shell);
 
                 var badge = Assert.Single(badgeHost.FindAllBySlot("zen-mode-exit-badge"));
-                Assert.Contains("退出禅模式 (Esc)", CollectText(badge), StringComparison.Ordinal);
+                Assert.Contains(shell.L("themes.exitZen"), CollectText(badge), StringComparison.Ordinal);
 
                 badgeHost.Click(badge);
                 await ui.DrainUiAsync(badgeHost, shell);
@@ -509,7 +509,7 @@ public sealed class Wave29ZenThemesAndMruTests : IDisposable
 
             Assert.False(emptyResult);
             Assert.Null(shell.ActiveGitDiff);
-            Assert.Contains(shell.Notifications, n => n.Message.Contains("剪贴板为空，无法进行差异对比。", StringComparison.Ordinal));
+            Assert.Contains(shell.Notifications, n => n.Message.Contains(shell.L("compare.clipboardEmpty"), StringComparison.Ordinal));
 
             // 3) Null clipboard -> also returns false gracefully.
             shell.ClipboardTextProviderOverrideForTesting = _ => Task.FromResult<string?>(null);
@@ -526,9 +526,9 @@ public sealed class Wave29ZenThemesAndMruTests : IDisposable
             Assert.True(opened);
             var diff = shell.ActiveGitDiff;
             Assert.NotNull(diff);
-            Assert.Equal("剪贴板", diff!.LeftLabel);
+            Assert.Equal(shell.L("compare.clipboard"), diff!.LeftLabel);
             Assert.Equal("Sample.cs", diff.RightLabel);
-            Assert.Equal("剪贴板 ↔ Sample.cs", diff.Title);
+            Assert.Equal(shell.L("compare.clipboardVs", "Sample.cs"), diff.Title);
             Assert.Equal(clipboardSnippet, diff.LeftText);
             Assert.Equal("int a = 1;\nint b = 200;\n", diff.RightText);
             Assert.Equal("csharp", diff.LanguageId);
@@ -536,7 +536,7 @@ public sealed class Wave29ZenThemesAndMruTests : IDisposable
 
             var diffView = Assert.Single(host.FindAllBySlot("git-diff-view"));
             var header = Assert.Single(host.FindAllBySlot("git-diff-header"));
-            Assert.Contains("剪贴板", CollectText(header), StringComparison.Ordinal);
+            Assert.Contains(shell.L("compare.clipboard"), CollectText(header), StringComparison.Ordinal);
             Assert.Contains("Sample.cs", CollectText(header), StringComparison.Ordinal);
             Assert.Equal("true", diffView.GetAttribute("data-diff-readonly"));
 

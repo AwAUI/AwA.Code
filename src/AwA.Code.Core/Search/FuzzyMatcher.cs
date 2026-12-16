@@ -446,7 +446,9 @@ public static class FuzzyMatcher
         }
         else if (isPath)
         {
-            var basename = target[basenameStart..].TrimEnd(['/', '\\']);
+            // LastIndexOfAnyExcept avoids the per-call allocation the TrimEnd(['/', '\\']) collection-expression overload incurs.
+            var basenameTail = target[basenameStart..];
+            var basename = basenameTail[..(basenameTail.LastIndexOfAnyExcept('/', '\\') + 1)];
             if (basename.Equals(pattern, StringComparison.OrdinalIgnoreCase))
             {
                 score += ExactBasenameBonus;

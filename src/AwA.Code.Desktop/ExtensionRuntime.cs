@@ -163,7 +163,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             catch (ExtensionHostDisconnectedException) { }
             catch (Exception ex)
             {
-                SetHostError($"同步配置变更失败：{ex.Message}");
+                SetHostError(owner.L("extrt.syncConfigFailed", ex.Message));
                 owner.NotifyExtensionRuntimeChanged();
             }
         });
@@ -346,7 +346,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         snapshot = manager.GetSnapshot();
         if (disposed)
         {
-            failureMessage = "扩展运行时已释放。";
+            failureMessage = owner.L("extrt.runtimeDisposed");
             return ExtensionCommandValidationStatus.Disposed;
         }
 
@@ -355,7 +355,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             var host = Volatile.Read(ref activeHost);
             if (host is null || host.Stopping || !host.Client.IsConnected || host.Generation != expectedBinding.Generation)
             {
-                failureMessage = $"动态命令“{commandId}”所属宿主代号已过期（#{expectedBinding.Generation}）。";
+                failureMessage = owner.L("extrt.dynamicCommandStaleGeneration", commandId, expectedBinding.Generation);
                 return ExtensionCommandValidationStatus.StaleGeneration;
             }
 
@@ -364,7 +364,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
                 present = host.DynamicCommands.Contains(commandId);
             if (!present)
             {
-                failureMessage = $"动态命令“{commandId}”已撤销。";
+                failureMessage = owner.L("extrt.dynamicCommandRevoked", commandId);
                 return ExtensionCommandValidationStatus.StaleGeneration;
             }
 
@@ -380,25 +380,25 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             var boundExt = snapshot.FindExtension(expectedBinding.OwnerId);
             if (boundExt is null)
             {
-                failureMessage = $"扩展“{expectedBinding.OwnerId}”已卸载，旧命令句柄已失效。";
+                failureMessage = owner.L("extrt.extensionUninstalled", expectedBinding.OwnerId);
                 return ExtensionCommandValidationStatus.StaleGeneration;
             }
 
             if (!boundExt.IsEnabled)
             {
-                failureMessage = $"命令“{commandId}”所属扩展“{boundExt.ExtensionId}”已禁用。";
+                failureMessage = owner.L("extrt.commandExtensionDisabled", commandId, boundExt.ExtensionId);
                 return ExtensionCommandValidationStatus.Disabled;
             }
 
             if (!trustStore.IsTrusted(boundExt))
             {
-                failureMessage = $"命令“{commandId}”所属扩展“{boundExt.ExtensionId}”的当前包摘要尚未信任。";
+                failureMessage = owner.L("extrt.commandExtensionUntrusted", commandId, boundExt.ExtensionId);
                 return ExtensionCommandValidationStatus.Untrusted;
             }
 
             if (!boundExt.IsAvailable)
             {
-                failureMessage = $"命令“{commandId}”所属扩展“{boundExt.ExtensionId}”当前不可用（{boundExt.Availability}）。";
+                failureMessage = owner.L("extrt.commandExtensionUnavailable", commandId, boundExt.ExtensionId, boundExt.Availability);
                 return ExtensionCommandValidationStatus.Unavailable;
             }
 
@@ -408,13 +408,13 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
                 (expectedBinding.EntryDirectory is not null &&
                  !string.Equals(Path.GetFullPath(boundExt.EntryDirectory), Path.GetFullPath(expectedBinding.EntryDirectory), StringComparison.Ordinal)))
             {
-                failureMessage = $"扩展“{boundExt.ExtensionId}”已升级或重新安装，旧命令句柄（代号 #{expectedBinding.Generation}）已过期。";
+                failureMessage = owner.L("extrt.extensionReinstalled", boundExt.ExtensionId, expectedBinding.Generation);
                 return ExtensionCommandValidationStatus.StaleGeneration;
             }
 
             if (contributed is null || !string.Equals(contributed.ExtensionId, boundExt.ExtensionId, StringComparison.OrdinalIgnoreCase))
             {
-                failureMessage = $"命令“{commandId}”已不再由扩展“{boundExt.ExtensionId}”提供。";
+                failureMessage = owner.L("extrt.commandNoLongerProvided", commandId, boundExt.ExtensionId);
                 return ExtensionCommandValidationStatus.StaleGeneration;
             }
 
@@ -447,19 +447,19 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         {
             if (!untrustedOwner.IsEnabled)
             {
-                failureMessage = $"命令“{commandId}”所属扩展“{untrustedOwner.ExtensionId}”尚未启用。";
+                failureMessage = owner.L("extrt.commandExtensionNotEnabled", commandId, untrustedOwner.ExtensionId);
                 return ExtensionCommandValidationStatus.Disabled;
             }
             if (!trustStore.IsTrusted(untrustedOwner))
             {
-                failureMessage = $"命令“{commandId}”所属扩展“{untrustedOwner.ExtensionId}”的当前包摘要尚未信任。";
+                failureMessage = owner.L("extrt.commandExtensionUntrusted", commandId, untrustedOwner.ExtensionId);
                 return ExtensionCommandValidationStatus.Untrusted;
             }
-            failureMessage = $"命令“{commandId}”所属扩展“{untrustedOwner.ExtensionId}”当前不可用（{untrustedOwner.Availability}）。";
+            failureMessage = owner.L("extrt.commandExtensionUnavailable", commandId, untrustedOwner.ExtensionId, untrustedOwner.Availability);
             return ExtensionCommandValidationStatus.Unavailable;
         }
 
-        failureMessage = $"未找到已信任的扩展命令“{commandId}”。";
+        failureMessage = owner.L("extrt.trustedCommandNotFound", commandId);
         return ExtensionCommandValidationStatus.NotFound;
     }
 
@@ -501,7 +501,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             return new VsixOperationResult(
                 Succeeded: false,
                 FailureCode: VsixFailureCode.ExtensionNotFound,
-                FailureMessage: $"未找到已安装扩展“{extensionId}”。",
+                FailureMessage: owner.L("extrt.installedExtensionNotFound", extensionId),
                 Extension: null,
                 Snapshot: snapshot);
         }
@@ -512,7 +512,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             return new VsixOperationResult(
                 Succeeded: false,
                 FailureCode: VsixFailureCode.VsixManifestMismatch,
-                FailureMessage: $"扩展“{ext.ExtensionId}”的包摘要已变更，已拒绝本次确认，请重新核对新版本摘要后再信任。",
+                FailureMessage: owner.L("extrt.packageDigestChanged", ext.ExtensionId),
                 Extension: ext,
                 Snapshot: snapshot);
         }
@@ -523,7 +523,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             return new VsixOperationResult(
                 Succeeded: false,
                 FailureCode: VsixFailureCode.VsixManifestMismatch,
-                FailureMessage: $"扩展“{ext.ExtensionId}”的可执行目录已变更，已拒绝本次确认，请重新核对新版本后再信任。",
+                FailureMessage: owner.L("extrt.entryDirectoryChanged", ext.ExtensionId),
                 Extension: ext,
                 Snapshot: snapshot);
         }
@@ -609,7 +609,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
         var validation = ValidateExtensionCommand(commandId, expectedBinding, out var snapshot, out var failureMessage);
         if (validation != ExtensionCommandValidationStatus.Valid)
-            throw new InvalidOperationException(failureMessage ?? $"扩展命令“{commandId}”不可执行（{validation}）。");
+            throw new InvalidOperationException(failureMessage ?? owner.L("extrt.commandNotExecutable", commandId, validation));
 
         var host = await EnsureHostStartedAsync(snapshot, cancellation).ConfigureAwait(false);
         await SyncWorkbenchStateAsync(host, cancellation).ConfigureAwait(false);
@@ -766,7 +766,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             catch (ExtensionHostDisconnectedException) { }
             catch (Exception ex)
             {
-                SetHostError($"同步文档变更失败：{ex.Message}");
+                SetHostError(owner.L("extrt.syncDocumentFailed", ex.Message));
                 owner.NotifyExtensionRuntimeChanged();
             }
             finally
@@ -803,7 +803,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
                 catch (ExtensionHostDisconnectedException) { }
                 catch (Exception ex)
                 {
-                    SetHostError($"同步文档保存事件失败：{ex.Message}");
+                    SetHostError(owner.L("extrt.syncDocumentSaveFailed", ex.Message));
                     owner.NotifyExtensionRuntimeChanged();
                 }
             });
@@ -921,8 +921,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             if (!string.Equals(host.LoadedSignature, desiredSignature, StringComparison.Ordinal))
             {
                 var notice = trustedNode.Count == 0
-                    ? "扩展已停用或卸载，扩展宿主已停止。"
-                    : "扩展配置已变更，旧宿主已停止（下次执行命令时按新配置启动）。";
+                    ? owner.L("extrt.hostStoppedNoExtensions")
+                    : owner.L("extrt.hostStoppedConfigChanged");
                 await StopHostLockedAsync(notice).ConfigureAwait(false);
             }
         }
@@ -986,12 +986,12 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
             bool chatProbe = options.ChatStageBExtensions.Count > 0 && owner.IsWorkspaceTrusted;
             if (trustedNode.Count == 0 && !chatProbe)
-                throw new InvalidOperationException("当前没有已信任且可激活的 Node 扩展。");
+                throw new InvalidOperationException(owner.L("extrt.noActivatableExtensions"));
 
             var (bundle, bundleReason) = ResolveHostBundle();
             if (bundle is null)
             {
-                var msg = bundleReason ?? "未找到可用的扩展宿主包（bridge.mjs / extHostProcess.mjs）。编辑器功能不受影响。";
+                var msg = bundleReason ?? owner.L("extrt.hostBundleNotFound");
                 SetHostError(msg);
                 owner.NotifyExtensionRuntimeChanged();
                 throw new FileNotFoundException(msg);
@@ -1168,7 +1168,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             ResetUiContributionsForGeneration(evt.Generation);
             ResetLanguageAndDiagnosticsForGeneration(evt.Generation);
             ResetTerminalTestingDebugForGeneration(evt.Generation);
-            SetHostError($"扩展宿主已断开（代号 #{evt.Generation}）：{evt.Reason}");
+            SetHostError(owner.L("extrt.hostDisconnectedGeneration", evt.Generation, evt.Reason));
             owner.NotifyExtensionRuntimeChanged();
         }
     }

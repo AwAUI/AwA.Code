@@ -436,15 +436,15 @@ public sealed partial class Workbench
         ShowNotificationOnUi(
             NotificationSeverity.Info,
             message: snapshot.FormatSummary(),
-            source: "AwA.Code 内存监控",
+            source: L("memory.source"),
             actions:
             [
                 new WorkbenchNotificationAction(
-                    Label: "立即释放内存缓存",
+                    Label: L("memory.trimNow"),
                     IsPrimary: true,
                     OnInvoke: () => TrimMemoryCachesFromDeveloperCommandOnUi()),
             ],
-            title: "开发者: 性能与内存占用");
+            title: L("memory.statusTitle"));
         return snapshot;
     }
 
@@ -456,15 +456,20 @@ public sealed partial class Workbench
         double wsBeforeMiB = report.WorkingSetBytesBefore / (1024.0 * 1024.0);
         double wsAfterMiB = report.WorkingSetBytesAfter / (1024.0 * 1024.0);
 
-        var summary = string.Create(
-            CultureInfo.InvariantCulture,
-            $"已释放内存缓存（执行 {report.SucceededTrimmerCount}/{report.ExecutedTrimmerCount} 项修剪器）：托管堆 {managedBeforeMiB:F1} MiB → {managedAfterMiB:F1} MiB，工作集 {wsBeforeMiB:F1} MiB → {wsAfterMiB:F1} MiB");
+        var summary = L(
+            "memory.trimSummary",
+            report.SucceededTrimmerCount.ToString(CultureInfo.InvariantCulture),
+            report.ExecutedTrimmerCount.ToString(CultureInfo.InvariantCulture),
+            managedBeforeMiB.ToString("F1", CultureInfo.InvariantCulture),
+            managedAfterMiB.ToString("F1", CultureInfo.InvariantCulture),
+            wsBeforeMiB.ToString("F1", CultureInfo.InvariantCulture),
+            wsAfterMiB.ToString("F1", CultureInfo.InvariantCulture));
 
         ShowNotificationOnUi(
             NotificationSeverity.Info,
             message: summary,
-            source: "AwA.Code 内存监控",
-            title: "开发者: 释放内存缓存");
+            source: L("memory.source"),
+            title: L("memory.trimTitle"));
         return report;
     }
 }

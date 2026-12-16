@@ -174,12 +174,12 @@ public sealed partial class Workbench
         CloseManageMenuOnUi();
         ShowNotificationOnUi(
             NotificationSeverity.Info,
-            $"当前配置文件目录：{ProfileDirectory}",
-            source: "配置文件",
+            L("manage.menu.profileDirectory", ProfileDirectory),
+            source: L("workbench.profiles"),
             actions:
             [
                 new WorkbenchNotificationAction(
-                    Label: "打开 settings.json",
+                    Label: L("settings.openJson"),
                     IsPrimary: true,
                     OnInvoke: () => OpenSettingsJsonInEditorOnUi(workspaceScope: false)),
             ]);
@@ -204,15 +204,15 @@ public sealed partial class Workbench
             Open(snippetsFile);
             ShowNotificationOnUi(
                 NotificationSeverity.Info,
-                $"已打开用户代码片段：{snippetsFile}",
-                source: "代码片段");
+                L("manage.menu.snippetsOpened", snippetsFile),
+                source: L("workbench.snippets"));
         }
         catch (Exception ex)
         {
             ShowNotificationOnUi(
                 NotificationSeverity.Error,
-                $"无法打开用户代码片段目录：{ex.Message}",
-                source: "代码片段");
+                L("manage.menu.snippetsOpenFailed", ex.Message),
+                source: L("workbench.snippets"));
         }
     }
 
@@ -311,8 +311,8 @@ public sealed partial class Workbench
                             ClearLiveAppearanceOverridesOnUi();
                             ShowNotificationOnUi(
                                 NotificationSeverity.Error,
-                                result.ErrorMessage ?? $"保存设置 {key} 失败。",
-                                source: "设置");
+                                result.ErrorMessage ?? L("manage.menu.saveSettingFailed", key),
+                                source: L("notifications.settingsSource"));
                             return;
                         }
 
@@ -322,7 +322,7 @@ public sealed partial class Workbench
                             ShowNotificationOnUi(
                                 NotificationSeverity.Info,
                                 successToastMessage!,
-                                source: "工作台");
+                                source: L("settings.category.workbench"));
                         }
                     },
                     DiagnosticCategories.Workspace,

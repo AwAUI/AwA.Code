@@ -117,8 +117,8 @@ public sealed partial class Workbench
         {
             ShowNotificationOnUi(
                 NotificationSeverity.Warning,
-                $"本地格式化失败：{formatResult.ErrorMessage}",
-                source: "格式化");
+                L("textTransform.formatFailed", formatResult.ErrorMessage),
+                source: L("textTransform.formatSource"));
             return false;
         }
 

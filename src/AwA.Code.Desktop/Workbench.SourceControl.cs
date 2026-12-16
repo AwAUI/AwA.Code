@@ -541,17 +541,17 @@ public sealed partial class Workbench
         bool hasUnsavedMemoryChanges = dirtyPaths.Count > 0;
 
         var fileName = Path.GetFileName(fullPath);
-        var leftLabel = indexBlob.Exists ? "索引" : "索引（未跟踪）";
+        var leftLabel = indexBlob.Exists ? L("scmOp.diffIndex") : L("scmOp.diffIndexUntracked");
         var rightLabel = !diskBlob.Exists
-            ? "工作树（已删除）"
+            ? L("scmOp.diffWorktreeDeleted")
             : hasUnsavedMemoryChanges
-                ? "工作树（编辑器尚未保存）"
-                : "工作树";
+                ? L("scmOp.diffWorktreeUnsaved")
+                : L("scmOp.diffWorktree");
 
         string? warningMessage = null;
         if (hasUnsavedMemoryChanges)
         {
-            warningMessage = $"“{fileName}”在编辑器中有尚未保存的更改；当前比较的是索引与磁盘文件，不会自动将未保存修改写入索引。";
+            warningMessage = L("scmOp.diffUnsavedWarning", fileName);
         }
         else if (!string.IsNullOrWhiteSpace(indexBlob.ErrorMessage))
         {
@@ -571,7 +571,7 @@ public sealed partial class Workbench
             RelativePath: normalizedRelative,
             FullPath: fullPath,
             LanguageId: EditorTab.LanguageFor(fullPath),
-            Title: $"{fileName} (索引 ↔ 工作树)",
+            Title: L("scmOp.diffTitleIndexWorktree", fileName),
             LeftLabel: leftLabel,
             RightLabel: rightLabel,
             LeftText: indexBlob.IsBinary ? string.Empty : indexBlob.Text,
@@ -629,8 +629,8 @@ public sealed partial class Workbench
         var fileName = Path.GetFileName(fullPath);
         var leftLabel = headBlob.Exists
             ? (!string.IsNullOrWhiteSpace(stagedEntry?.OriginalRelativePath) ? $"HEAD ({stagedEntry.OriginalRelativePath})" : "HEAD")
-            : "HEAD（空）";
-        var rightLabel = indexBlob.Exists ? "索引" : "索引（已删除）";
+            : L("scmOp.diffHeadEmpty");
+        var rightLabel = indexBlob.Exists ? L("scmOp.diffIndex") : L("scmOp.diffIndexDeleted");
 
         string? warningMessage = !string.IsNullOrWhiteSpace(headBlob.ErrorMessage)
             ? headBlob.ErrorMessage
@@ -644,7 +644,7 @@ public sealed partial class Workbench
             RelativePath: normalizedRelative,
             FullPath: fullPath,
             LanguageId: EditorTab.LanguageFor(fullPath),
-            Title: $"{fileName} (HEAD ↔ 索引)",
+            Title: L("scmOp.diffTitleHeadIndex", fileName),
             LeftLabel: leftLabel,
             RightLabel: rightLabel,
             LeftText: headBlob.IsBinary ? string.Empty : headBlob.Text,
@@ -742,7 +742,7 @@ public sealed partial class Workbench
         var conflictPaths = FindMatchingConflicts(currentSnap, normalizedPaths);
         if (conflictPaths.Count > 0)
         {
-            var conflictMsg = $"存在未解决的合并冲突，不能直接暂存或标记为已解决：{string.Join("、", conflictPaths)}";
+            var conflictMsg = L("scmOp.conflictsBlockStage", string.Join("、", conflictPaths));
             await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, conflictMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return new GitScmOperationResult(false, conflictMsg, currentSnap);
         }
@@ -770,7 +770,7 @@ public sealed partial class Workbench
 
             if (dirtyPaths.Count > 0)
             {
-                var warn = $"已暂存磁盘版本，但以下文件在编辑器中仍有尚未保存的更改（未自动保存或写入索引）：{string.Join("、", dirtyPaths)}";
+                var warn = L("scmOp.stagedDiskOnly", string.Join("、", dirtyPaths));
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, warn, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(
                     Succeeded: true,
@@ -847,7 +847,7 @@ public sealed partial class Workbench
 
             if (dirtyPaths.Count > 0)
             {
-                var warn = $"已暂存磁盘上的全部更改，但以下文件在编辑器中仍有尚未保存的更改（未自动保存）：{string.Join("、", dirtyPaths)}";
+                var warn = L("scmOp.stagedAllDiskOnly", string.Join("、", dirtyPaths));
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, warn, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(
                     Succeeded: true,
@@ -1023,7 +1023,7 @@ public sealed partial class Workbench
         var dirtyPaths = await FindDirtyOrSavingOpenPathsOnUiAsync(repoRoot, normalizedPaths, ct).ConfigureAwait(false);
         if (dirtyPaths.Count > 0)
         {
-            var dirtyMsg = $"以下文件在编辑器中存在尚未保存的更改，已拒绝丢弃以保护本地编辑：{string.Join("、", dirtyPaths)}";
+            var dirtyMsg = L("scmOp.discardProtectedDirty", string.Join("、", dirtyPaths));
             await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, dirtyMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return new GitScmOperationResult(
                 Succeeded: false,
@@ -1043,7 +1043,7 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                var err = result.ErrorMessage ?? "丢弃工作树更改失败。";
+                var err = result.ErrorMessage ?? L("scmOp.discardFailed");
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(false, err, updated);
             }
@@ -1054,9 +1054,9 @@ public sealed partial class Workbench
             await CloseStaleGitDiffIfMatchingOnUiAsync(GitDiffKind.WorkingTree, normalizedPaths, capturedWorkspaceId, capturedEpoch, ct)
                 .ConfigureAwait(false);
 
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, "已丢弃工作树更改并还原到索引版本。", capturedWorkspaceId, capturedEpoch, ct)
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, L("scmOp.discardDone"), capturedWorkspaceId, capturedEpoch, ct)
                 .ConfigureAwait(false);
-            return new GitScmOperationResult(true, "已丢弃工作树更改并还原到索引版本。", updated);
+            return new GitScmOperationResult(true, L("scmOp.discardDone"), updated);
         }
         finally
         {
@@ -1080,7 +1080,7 @@ public sealed partial class Workbench
 
         if (!confirmDelete)
         {
-            const string confirmMsg = "删除未跟踪文件不可撤销，请显式确认后再执行。";
+            var confirmMsg = L("scmOp.deleteNeedsConfirm");
             await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, confirmMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return new GitScmOperationResult(false, confirmMsg, gitStatus.Peek(), RequiresConfirmation: true);
         }
@@ -1106,7 +1106,7 @@ public sealed partial class Workbench
         var dirtyPaths = await FindDirtyOrSavingOpenPathsOnUiAsync(repoRoot, [normalizedRelative], ct).ConfigureAwait(false);
         if (dirtyPaths.Count > 0)
         {
-            var dirtyMsg = $"“{normalizedRelative}”在编辑器中存在尚未保存的更改，已拒绝删除以保护本地编辑。";
+            var dirtyMsg = L("scmOp.deleteProtectedDirty", normalizedRelative);
             await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, dirtyMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return new GitScmOperationResult(false, dirtyMsg, gitStatus.Peek(), HasUnsavedDirtyWarning: true, DirtyRelativePaths: dirtyPaths);
         }
@@ -1121,16 +1121,16 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                var err = result.ErrorMessage ?? "删除未跟踪文件失败。";
+                var err = result.ErrorMessage ?? L("scmOp.deleteFailed");
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(false, err, updated);
             }
 
             await CloseStaleGitDiffIfMatchingOnUiAsync(GitDiffKind.WorkingTree, [normalizedRelative], capturedWorkspaceId, capturedEpoch, ct)
                 .ConfigureAwait(false);
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, $"已删除未跟踪文件 {normalizedRelative}。", capturedWorkspaceId, capturedEpoch, ct)
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, L("scmOp.deleteDone", normalizedRelative), capturedWorkspaceId, capturedEpoch, ct)
                 .ConfigureAwait(false);
-            return new GitScmOperationResult(true, $"已删除未跟踪文件 {normalizedRelative}。", updated);
+            return new GitScmOperationResult(true, L("scmOp.deleteDone", normalizedRelative), updated);
         }
         finally
         {
@@ -1494,9 +1494,9 @@ public sealed partial class Workbench
                 token,
                 ct).ConfigureAwait(false);
 
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, $"已保存 {normalizedRelative}。", capturedWorkspaceId, capturedEpoch, ct)
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, L("scmOp.diffSaved", normalizedRelative), capturedWorkspaceId, capturedEpoch, ct)
                 .ConfigureAwait(false);
-            return new GitScmOperationResult(true, $"已保存 {normalizedRelative}。", updatedStatus);
+            return new GitScmOperationResult(true, L("scmOp.diffSaved", normalizedRelative), updatedStatus);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1504,7 +1504,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            var err = $"保存差异修改失败：{ex.Message}";
+            var err = L("scmOp.diffSaveFailed", ex.Message);
             await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return new GitScmOperationResult(false, err, gitStatus.Peek());
         }
@@ -1536,7 +1536,7 @@ public sealed partial class Workbench
                 return saveRes;
             currentDiff = gitDiff.Peek();
             if (currentDiff is null || currentDiff.Kind != GitDiffKind.WorkingTree || currentDiff.IsBinary)
-                return new GitScmOperationResult(false, "差异视图已关闭，无法暂存块。", saveRes.Snapshot);
+                return new GitScmOperationResult(false, L("scmOp.hunkDiffClosed"), saveRes.Snapshot);
         }
 
         var hunks = GitHunkPatchBuilder.ComputeHunks(currentDiff.LeftText, currentDiff.RightText);
@@ -1545,7 +1545,7 @@ public sealed partial class Workbench
 
         int targetIndex = hunkIndex ?? Math.Clamp(gitDiffCurrentHunkIndex.Peek(), 0, hunks.Count - 1);
         if ((uint)targetIndex >= (uint)hunks.Count)
-            return new GitScmOperationResult(false, $"无效的更改块索引：{targetIndex}。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.invalidHunk", targetIndex), gitStatus.Peek());
 
         var service = GetGitService();
         using var linked = CreateLinkedSourceControlTokenSource(ct);
@@ -1610,7 +1610,7 @@ public sealed partial class Workbench
 
         int targetIndex = hunkIndex ?? Math.Clamp(gitDiffCurrentHunkIndex.Peek(), 0, hunks.Count - 1);
         if ((uint)targetIndex >= (uint)hunks.Count)
-            return new GitScmOperationResult(false, $"无效的更改块索引：{targetIndex}。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.invalidHunk", targetIndex), gitStatus.Peek());
 
         var service = GetGitService();
         using var linked = CreateLinkedSourceControlTokenSource(ct);
@@ -1667,13 +1667,13 @@ public sealed partial class Workbench
         var capturedWorkspaceId = WorkspaceScope?.Id;
         var currentDiff = gitDiff.Peek();
         if (currentDiff is null || currentDiff.Kind != GitDiffKind.WorkingTree || currentDiff.IsBinary)
-            return new GitScmOperationResult(false, "当前没有可还原块的工作树差异视图。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.noWorktreeDiffForRevert"), gitStatus.Peek());
 
         var dirtyPaths = await FindDirtyOrSavingOpenPathsOnUiAsync(currentDiff.RepositoryRoot, [currentDiff.RelativePath], ct)
             .ConfigureAwait(false);
         if (currentDiff.HasUnsavedBufferWarning || dirtyPaths.Count > 0)
         {
-            var dirtyMsg = $"“{currentDiff.RelativePath}”在编辑器中存在尚未保存的更改，已拒绝还原块以保护本地编辑。";
+            var dirtyMsg = L("scmOp.revertProtectedDirty", currentDiff.RelativePath);
             await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, dirtyMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return new GitScmOperationResult(false, dirtyMsg, gitStatus.Peek(), HasUnsavedDirtyWarning: true, DirtyRelativePaths: dirtyPaths);
         }
@@ -1685,7 +1685,7 @@ public sealed partial class Workbench
                 return saveRes;
             currentDiff = gitDiff.Peek();
             if (currentDiff is null || currentDiff.Kind != GitDiffKind.WorkingTree || currentDiff.IsBinary)
-                return new GitScmOperationResult(false, "差异视图已关闭，无法还原块。", saveRes.Snapshot);
+                return new GitScmOperationResult(false, L("scmOp.hunkDiffClosedRevert"), saveRes.Snapshot);
         }
 
         var hunks = GitHunkPatchBuilder.ComputeHunks(currentDiff.LeftText, currentDiff.RightText);
@@ -1694,7 +1694,7 @@ public sealed partial class Workbench
 
         int targetIndex = hunkIndex ?? Math.Clamp(gitDiffCurrentHunkIndex.Peek(), 0, hunks.Count - 1);
         if ((uint)targetIndex >= (uint)hunks.Count)
-            return new GitScmOperationResult(false, $"无效的更改块索引：{targetIndex}。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.invalidHunk", targetIndex), gitStatus.Peek());
 
         var service = GetGitService();
         using var linked = CreateLinkedSourceControlTokenSource(ct);
@@ -1976,15 +1976,15 @@ public sealed partial class Workbench
             RelativePath: normalizedRelative,
             FullPath: fullPath,
             LanguageId: EditorTab.LanguageFor(fullPath),
-            Title: $"{fileName} (合并冲突 {conflictCode})",
-            LeftLabel: oursBlob.Exists ? "当前分支 (Ours / Stage 2)" : "基线 (Base / Stage 1)",
-            RightLabel: theirsBlob.Exists ? "传入版本 (Theirs / Stage 3)" : "工作树（冲突标记）",
+            Title: L("scmOp.mergeTitle", fileName, conflictCode),
+            LeftLabel: oursBlob.Exists ? L("scmOp.mergeOurs") : L("scmOp.mergeBase"),
+            RightLabel: theirsBlob.Exists ? L("scmOp.mergeTheirs") : L("scmOp.mergeWorktreeMarkers"),
             LeftText: leftText,
             RightText: rightText,
             IsReadOnly: true,
             IsBinary: isBinary,
             HasUnsavedBufferWarning: false,
-            WarningMessage: $"合并冲突 ({conflictCode})：当前为只读比较视图，未将冲突标记为已解决。",
+            WarningMessage: L("scmOp.mergeReadonlyNotice", conflictCode),
             Conflict: conflictInfo ?? new GitConflictInfo(conflictCode),
             BaseText: baseBlob.Exists && !baseBlob.IsBinary ? baseBlob.Text : null,
             OursText: oursBlob.Exists && !oursBlob.IsBinary ? oursBlob.Text : null,
@@ -2062,15 +2062,15 @@ public sealed partial class Workbench
                 return;
             }
 
-            var leftLabel = indexBlob.Exists ? "索引" : "索引（未跟踪）";
+            var leftLabel = indexBlob.Exists ? L("scmOp.diffIndex") : L("scmOp.diffIndexUntracked");
             var rightLabel = !diskBlob.Exists
-                ? "工作树（已删除）"
+                ? L("scmOp.diffWorktreeDeleted")
                 : hasUnsavedMemoryChanges
-                    ? "工作树（编辑器尚未保存）"
-                    : "工作树";
+                    ? L("scmOp.diffWorktreeUnsaved")
+                    : L("scmOp.diffWorktree");
 
             string? warningMessage = hasUnsavedMemoryChanges
-                ? $"“{fileName}”在编辑器中有尚未保存的更改；当前比较的是索引与磁盘文件，不会自动将未保存修改写入索引。"
+                ? L("scmOp.diffUnsavedWarning", fileName)
                 : !string.IsNullOrWhiteSpace(indexBlob.ErrorMessage)
                     ? indexBlob.ErrorMessage
                     : !string.IsNullOrWhiteSpace(diskBlob.ErrorMessage)
@@ -2086,7 +2086,7 @@ public sealed partial class Workbench
                 RelativePath: normalizedRelative,
                 FullPath: fullPath,
                 LanguageId: EditorTab.LanguageFor(fullPath),
-                Title: $"{fileName} (索引 ↔ 工作树)",
+                Title: L("scmOp.diffTitleIndexWorktree", fileName),
                 LeftLabel: leftLabel,
                 RightLabel: rightLabel,
                 LeftText: leftText,
@@ -2130,8 +2130,8 @@ public sealed partial class Workbench
 
             var leftLabel = headBlob.Exists
                 ? (!string.IsNullOrWhiteSpace(stagedEntry?.OriginalRelativePath) ? $"HEAD ({stagedEntry.OriginalRelativePath})" : "HEAD")
-                : "HEAD（空）";
-            var rightLabel = indexBlob.Exists ? "索引" : "索引（已删除）";
+                : L("scmOp.diffHeadEmpty");
+            var rightLabel = indexBlob.Exists ? L("scmOp.diffIndex") : L("scmOp.diffIndexDeleted");
             int nextHunkIdx = remainingHunks.Count > 0 ? Math.Clamp(preferredHunkIndex, 0, remainingHunks.Count - 1) : 0;
 
             var refreshed = new GitDiffSnapshot(
@@ -2140,7 +2140,7 @@ public sealed partial class Workbench
                 RelativePath: normalizedRelative,
                 FullPath: fullPath,
                 LanguageId: EditorTab.LanguageFor(fullPath),
-                Title: $"{fileName} (HEAD ↔ 索引)",
+                Title: L("scmOp.diffTitleHeadIndex", fileName),
                 LeftLabel: leftLabel,
                 RightLabel: rightLabel,
                 LeftText: leftText,
@@ -2722,7 +2722,7 @@ public sealed partial class Workbench
         return matches;
     }
 
-    private static bool TryNormalizeRelativePathList(
+    private bool TryNormalizeRelativePathList(
         string repoRoot,
         IReadOnlyList<string> rawPaths,
         out List<string> normalizedPaths,
@@ -2743,7 +2743,7 @@ public sealed partial class Workbench
         return normalizedPaths.Count > 0;
     }
 
-    internal static bool TryResolveRepoRelativePath(
+    internal bool TryResolveRepoRelativePath(
         string repoRoot,
         string? rawPath,
         out string normalizedRelativePath,
@@ -2755,19 +2755,19 @@ public sealed partial class Workbench
 
         if (string.IsNullOrWhiteSpace(repoRoot))
         {
-            errorMessage = "仓库根目录为空。";
+            errorMessage = L("scmOp.pathEmptyRoot");
             return false;
         }
 
         if (string.IsNullOrWhiteSpace(rawPath))
         {
-            errorMessage = "文件路径不能为空。";
+            errorMessage = L("scmOp.pathEmpty");
             return false;
         }
 
         if (rawPath.Contains('\0'))
         {
-            errorMessage = "文件路径包含非法空字符。";
+            errorMessage = L("scmOp.pathNullChar");
             return false;
         }
 
@@ -2781,7 +2781,7 @@ public sealed partial class Workbench
 
             if (!IsRealPathWithinOrEqual(keyCandidate, keyRoot) || string.Equals(keyCandidate, keyRoot, StringComparison.Ordinal))
             {
-                errorMessage = "目标文件不在当前 Git 仓库内。";
+                errorMessage = L("scmOp.pathOutsideRepo");
                 return false;
             }
 
@@ -2789,7 +2789,7 @@ public sealed partial class Workbench
         }
         else if (Path.IsPathRooted(workingPath))
         {
-            errorMessage = "不支持仓库外的绝对路径。";
+            errorMessage = L("scmOp.pathAbsoluteOutside");
             return false;
         }
 
@@ -2804,7 +2804,7 @@ public sealed partial class Workbench
                 continue;
             if (segment == "..")
             {
-                errorMessage = "不允许包含跨目录跳转路径 ('..')。";
+                errorMessage = L("scmOp.pathNoDotDot");
                 return false;
             }
             segments.Add(segment);
@@ -2812,13 +2812,13 @@ public sealed partial class Workbench
 
         if (segments.Count == 0)
         {
-            errorMessage = "文件路径不能指向仓库根目录本身。";
+            errorMessage = L("scmOp.pathRootItself");
             return false;
         }
 
         if (string.Equals(segments[0], ".git", StringComparison.OrdinalIgnoreCase))
         {
-            errorMessage = "不允许直接操作 .git 内部元数据目录。";
+            errorMessage = L("scmOp.pathNoGitDir");
             return false;
         }
 
@@ -2831,7 +2831,7 @@ public sealed partial class Workbench
         {
             normalizedRelativePath = string.Empty;
             fullPath = string.Empty;
-            errorMessage = "解析后的文件路径超出了 Git 仓库根目录。";
+            errorMessage = L("scmOp.pathEscapedRoot");
             return false;
         }
 
@@ -2857,7 +2857,7 @@ public sealed partial class Workbench
         return candidateKey.StartsWith(prefix, StringComparison.Ordinal);
     }
 
-    private static async Task<GitBlobSnapshot> ReadWorkingTreeFileForDiffAsync(string fullPath, CancellationToken ct)
+    private async Task<GitBlobSnapshot> ReadWorkingTreeFileForDiffAsync(string fullPath, CancellationToken ct)
     {
         if (!File.Exists(fullPath))
             return GitBlobSnapshot.Missing;
@@ -2878,7 +2878,7 @@ public sealed partial class Workbench
                     Exists: true,
                     Text: string.Empty,
                     IsBinary: true,
-                    ErrorMessage: $"工作树文件超过最大文本比较限制 ({MaxWorkingTreeDiffBytes} 字节)。");
+                    ErrorMessage: L("scmOp.diffTooLarge", MaxWorkingTreeDiffBytes));
             }
 
             if (stream.Length == 0)

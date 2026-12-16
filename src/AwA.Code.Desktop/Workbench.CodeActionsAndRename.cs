@@ -675,7 +675,7 @@ public sealed partial class Workbench
             bool readOnly = IsTabReadOnlyOnUi(tab);
             if (readOnly)
             {
-                error.Value = "当前文档为只读，无法重命名符号。";
+                error.Value = L("renameSym.readOnly");
                 return (tab, tab.Session.CanonicalUri, 1, 1, tab.Session.Buffer.Version, default(Point), (Element?)null, true);
             }
 
@@ -723,7 +723,7 @@ public sealed partial class Workbench
             if (prepared is null)
             {
                 renameInput.Value = null;
-                error.Value = "当前位置不支持符号重命名。";
+                error.Value = L("renameSym.notSupported");
                 return false;
             }
 
@@ -731,7 +731,7 @@ public sealed partial class Workbench
             {
                 renameInput.Value = null;
                 error.Value = string.IsNullOrWhiteSpace(prepared.RejectReason)
-                    ? "无法重命名此符号。"
+                    ? L("renameSym.cannotRename")
                     : prepared.RejectReason;
                 return false;
             }
@@ -786,7 +786,7 @@ public sealed partial class Workbench
             var candidate = session.Text.Peek().Trim();
             if (string.IsNullOrWhiteSpace(candidate))
             {
-                session.InlineError.Value = "新名称不能为空。";
+                session.InlineError.Value = L("explorer.renameEmpty");
                 return null;
             }
 
@@ -821,7 +821,7 @@ public sealed partial class Workbench
                     if (ReferenceEquals(renameInput.Peek(), item.Session))
                     {
                         item.Session.IsSubmitting.Value = false;
-                        item.Session.InlineError.Value = result.RejectReason ?? "重命名失败。";
+                        item.Session.InlineError.Value = result.RejectReason ?? L("renameSym.failed");
                     }
                     if (!string.IsNullOrWhiteSpace(result.RejectReason))
                         error.Value = result.RejectReason;
@@ -1512,26 +1512,26 @@ public sealed partial class Workbench
                 Ref = inputRef,
                 Size = ControlSize.Small,
                 Value = currentText,
-                Placeholder = "输入新符号名称，按 Enter 重命名",
+                Placeholder = owner.L("renameSym.placeholder"),
                 ValueChanged = text => owner.SetRenameInputText(text),
             };
 
             var commitBtn = ActionButton(
-                "确认重命名",
+                owner.L("explorer.confirmRename"),
                 "wb-ext-btn wb-ext-btn-primary",
                 () =>
                 {
                     if (!submitting)
                         _ = owner.CommitRenameInputAsync();
                 },
-                new Text(submitting ? "应用中…" : "重命名"));
+                new Text(submitting ? owner.L("renameSym.applying") : owner.L("explorer.rename")));
             commitBtn.Attributes["data-slot"] = "rename-commit-button";
 
             var cancelBtn = ActionButton(
-                "取消重命名",
+                owner.L("explorer.cancelRename"),
                 "wb-ext-btn",
                 () => owner.CancelRenameInput(restoreFocus: true),
-                new Text("取消"));
+                new Text(owner.L("explorer.cancel")));
             cancelBtn.Attributes["data-slot"] = "rename-cancel-button";
 
             var boxChildren = new NodeList

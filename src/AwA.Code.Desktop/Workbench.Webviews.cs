@@ -16,7 +16,7 @@ internal sealed partial class ExtensionRuntime
         if (!GetTrustedActivatableNodeExtensions(snapshot).Any(e =>
             StringComparer.OrdinalIgnoreCase.Equals(e.ExtensionId, descriptor.ExtensionId) &&
             e.Manifest.Views.Any(v => v.Kind == ExtensionViewKind.Webview && v.Id == descriptor.ViewId)))
-            throw new InvalidOperationException("扩展不可用或尚未受信任。");
+            throw new InvalidOperationException(owner.L("webview.extensionUnavailable"));
         var host = await EnsureHostStartedAsync(snapshot, ct).ConfigureAwait(false);
         await SyncWorkbenchStateAsync(host, ct).ConfigureAwait(false);
         await host.Client.SendWebviewActionAsync(handle, "resolve", writer =>
@@ -109,7 +109,7 @@ public sealed partial class Workbench
         {
             if (webviews.ContainsKey(handle)) return;
             var title = ExtensionWebview.String(change, "title") ?? ExtensionWebview.String(change, "viewType") ?? "Webview";
-            var created = new ExtensionWebview(client, handle, title);
+            var created = new ExtensionWebview(client, handle, title, key => L(key));
             if (!IsWorkspaceTrusted || (action == "view" && !sidebarRequests.ContainsKey(handle)))
             {
                 created.Dispose();
@@ -179,7 +179,7 @@ public sealed partial class Workbench
     internal sealed class SidebarWebview(Workbench owner, ResolvedExtensionViewDescriptor descriptor) : Component
     {
         private readonly State<ExtensionWebview?> currentView = new((ExtensionWebview?)null);
-        private readonly State<string> status = new("正在加载扩展视图…");
+        private readonly State<string> status = new(owner.L("webview.loading"));
         private readonly string handle = Guid.NewGuid().ToString("D");
         private readonly CancellationTokenSource lifetime = new();
         internal string ViewId { get; } = descriptor.ViewId;
@@ -196,7 +196,7 @@ public sealed partial class Workbench
         {
             try
             {
-                if (!owner.IsWorkspaceTrusted) throw new InvalidOperationException("请先信任工作区再加载扩展视图。");
+                if (!owner.IsWorkspaceTrusted) throw new InvalidOperationException(owner.L("webview.trustWorkspaceFirst"));
                 await owner.extensions.ResolveWebviewAsync(handle, descriptor, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -215,7 +215,7 @@ public sealed partial class Workbench
         internal void Detach()
         {
             currentView.Value = null;
-            status.Value = "扩展视图已关闭";
+            status.Value = owner.L("webview.closed");
         }
 
         protected override void OnUnmount()

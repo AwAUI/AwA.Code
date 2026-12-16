@@ -15,6 +15,16 @@ public sealed partial class Workbench
     public UiLocaleSnapshot DisplayLocale => Localizer.Locale;
     internal string L(string key) => Localizer.Get(key) ?? key;
     internal string L(string key, params ReadOnlySpan<object?> args) => Localizer.Format(key, args);
+
+    internal string FormatReferenceCodeLensLabel(int count)
+    {
+        if (count > 99)
+            return L("editor.codeLens.references99");
+        if (count == 1)
+            return L("editor.codeLens.reference");
+        return L("editor.codeLens.references", Math.Max(0, count));
+    }
+
     internal string DisplayLanguageStatus => pendingDisplayLocale.Value is { } pending
         ? L("locale.currentAndPending", LanguageName(DisplayLocale.EffectiveLanguage), LanguageName(pending))
         : L("locale.current", LanguageName(DisplayLocale.EffectiveLanguage));

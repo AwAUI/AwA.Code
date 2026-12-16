@@ -95,8 +95,6 @@ public sealed partial class Workbench
     private const long SelfSaveWatcherSuppressMs = 900;
     private const long SidebarSashDoubleClickMs = 350;
     private const long TabPromoteDoubleClickMs = 450;
-    private const string OversizeFilePreviewReason = "文件超过 32 MiB，暂不支持直接预览。";
-    private const string BinaryFilePreviewReason = "此文件为二进制文件，无法在文本编辑器中显示。";
 
     private static ReadOnlySpan<byte> Utf32BeBom => [0x00, 0x00, 0xFE, 0xFF];
     private static readonly SearchValues<byte> ProbeNulByteSearch = SearchValues.Create([(byte)0]);

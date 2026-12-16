@@ -31,7 +31,7 @@ public sealed partial class Workbench
     private readonly Lock recoverySync = new();
     private readonly List<EditorSession> untitledRecoverySessions = [];
     private readonly HashSet<EditorSession> untitledRecoverySessionSet = new(ReferenceEqualityComparer.Instance);
-    private readonly Documents untitledRecoveryDocuments = new(new UntitledRecoveryTextFiles());
+    private readonly Documents untitledRecoveryDocuments;
     private readonly List<RecoveredDraftItem> recoveredConflictDrafts = [];
     private readonly List<RecoveredDraftItem> recoveredUntitledDrafts = [];
     private readonly Dictionary<string, long> recoveryRevisionFloors = new(StringComparer.Ordinal);
@@ -1063,7 +1063,7 @@ public sealed partial class Workbench
         _ => null,
     };
 
-    private sealed class UntitledRecoveryTextFiles : ITextFiles
+    private sealed class UntitledRecoveryTextFiles(Workbench owner) : ITextFiles
     {
         private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -1072,7 +1072,7 @@ public sealed partial class Workbench
 
         public Task<TextFile> WriteAsync(string path, TextFile baseline, string text, CancellationToken cancellation = default) =>
             Task.FromException<TextFile>(new FileNotFoundException(
-                $"原文件“{Path.GetFileName(path)}”已不存在，请通过“另存为”保存恢复的未命名草稿。",
+                owner.L("recovery.originalFileMissing", Path.GetFileName(path)),
                 path));
     }
 }

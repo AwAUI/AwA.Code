@@ -471,7 +471,7 @@ public sealed partial class Workbench
         bool canForward = CanNavigateForward;
 
         var backBtn = ActionButton(
-            "后退",
+            L("layout.back"),
             canBack ? "wb-tool wb-nav-btn" : "wb-tool wb-nav-btn wb-nav-btn-disabled",
             () => { if (CanNavigateBack) NavigateBackOnUi(); },
             Glyph(ArcIcons.ArrowLeft, 14));
@@ -482,7 +482,7 @@ public sealed partial class Workbench
             backBtn.Attributes["aria-disabled"] = "true";
 
         var forwardBtn = ActionButton(
-            "前进",
+            L("layout.forward"),
             canForward ? "wb-tool wb-nav-btn" : "wb-tool wb-nav-btn wb-nav-btn-disabled",
             () => { if (CanNavigateForward) NavigateForwardOnUi(); },
             Glyph(ArcIcons.ArrowRight, 14));
@@ -494,13 +494,13 @@ public sealed partial class Workbench
 
         var activeWs = currentCodeWorkspace.Value;
         var commandCenterLabel = activeWs is { FilePath.Length: > 0 } && workspaceRoots.Value.Count > 1
-            ? Path.GetFileNameWithoutExtension(activeWs.FilePath) + " (工作区)"
+            ? Path.GetFileNameWithoutExtension(activeWs.FilePath) + L("layout.workspaceSuffix")
             : (FolderName is { Length: > 0 } workspaceTitle ? workspaceTitle : L("workbench.search"));
         var searchShortcutLabel = OperatingSystem.IsMacOS() ? "⌘P" : "Ctrl+P";
         var searchGlyph = Glyph(ArcIcons.Search, 13);
         searchGlyph.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;color:var(--wb-muted);";
         var quickOpenButton = ActionButton(
-            "搜索文件",
+            L("layout.searchFiles"),
             "wb-command",
             () => DispatchUiCommand("workbench.action.quickOpen", CommandOrigin.Toolbar),
             searchGlyph,
@@ -514,8 +514,8 @@ public sealed partial class Workbench
             Class = "wb-title-center",
             Children =
             [
-                new Tooltip { Key = "后退", Content = "后退", Side = Side.Bottom, Children = [backBtn] },
-                new Tooltip { Key = "前进", Content = "前进", Side = Side.Bottom, Children = [forwardBtn] },
+                new Tooltip { Key = "back", Content = L("layout.back"), Side = Side.Bottom, Children = [backBtn] },
+                new Tooltip { Key = "forward", Content = L("layout.forward"), Side = Side.Bottom, Children = [forwardBtn] },
                 quickOpenButton,
             ],
         };
@@ -533,7 +533,7 @@ public sealed partial class Workbench
             leftBrandChildren.Add(topMenuBar);
 
         var secondarySideBarBtn = ActionButton(
-            "切换辅助侧栏",
+            L("layout.toggleAuxiliaryBar"),
             IsSecondarySideBarVisible ? "wb-tool wb-tool-active" : "wb-tool",
             () => DispatchUiCommand("workbench.action.toggleAuxiliaryBar", CommandOrigin.Toolbar),
             Glyph(ArcIcons.PanelRight, 15));
@@ -546,16 +546,16 @@ public sealed partial class Workbench
             OnPointerDown = StopTitleBarDrag,
             Children =
             [
-                Tool("切换主侧栏", ArcIcons.PanelLeft, () => DispatchUiCommand("workbench.action.toggleSidebarVisibility", CommandOrigin.Toolbar)),
-                Tool("切换面板", PanelBottomIcon, () =>
+                Tool(L("layout.togglePrimarySideBar"), ArcIcons.PanelLeft, () => DispatchUiCommand("workbench.action.toggleSidebarVisibility", CommandOrigin.Toolbar)),
+                Tool(L("layout.togglePanel"), PanelBottomIcon, () =>
                 {
                     if (CommandService.Commands.TryGetDescriptor("workbench.action.togglePanel", out _))
                         DispatchUiCommand("workbench.action.togglePanel", CommandOrigin.Toolbar);
                     else
                         ToggleBottomPanel();
                 }),
-                new Tooltip { Key = "切换辅助侧栏", Content = "切换辅助侧栏", Side = Side.Bottom, Children = [secondarySideBarBtn] },
-                Tool("切换缩略图", ArcIcons.Columns2, () => DispatchUiCommand("editor.action.toggleMinimap", CommandOrigin.Toolbar)),
+                new Tooltip { Key = "auxbar", Content = L("layout.toggleAuxiliaryBar"), Side = Side.Bottom, Children = [secondarySideBarBtn] },
+                Tool(L("layout.toggleMinimap"), ArcIcons.Columns2, () => DispatchUiCommand("editor.action.toggleMinimap", CommandOrigin.Toolbar)),
                 Tool(L("palette.title"), ArcIcons.Command, () => DispatchUiCommand("workbench.action.showCommands", CommandOrigin.Toolbar)),
             ],
         };
@@ -671,11 +671,11 @@ public sealed partial class Workbench
             or Core.Debug.DebugSessionState.Stopped;
         int debugBadgeCount = DebugBreakpointCount;
 
-        var accountBtn = ActionButton("账户", "wb-activity wb-activity-utility", () => { }, Glyph(ArcIcons.User, 22));
+        var accountBtn = ActionButton(L("layout.account"), "wb-activity wb-activity-utility", () => { }, Glyph(ArcIcons.User, 22));
         accountBtn.Attributes["data-slot"] = "activity-account";
         var accountTooltip = new Tooltip
         {
-            Content = "账户（本地工作区）",
+            Content = L("layout.accountLocal"),
             Side = Side.Right,
             Children = [accountBtn],
         };
@@ -890,7 +890,7 @@ public sealed partial class Workbench
             };
             warnBadge.Attributes["data-slot"] = "tab-diagnostic-badge";
             warnBadge.Attributes["data-severity"] = "warning";
-            warnBadge.Attributes["title"] = $"{visual.WarningCount} 个警告";
+            warnBadge.Attributes["title"] = L("layout.tabWarnings", visual.WarningCount);
             tabLabelChildren.Add(warnBadge);
         }
 
@@ -922,7 +922,7 @@ public sealed partial class Workbench
         if (isPinned && !isDirty)
         {
             actionTrailingBtn = ActionButton(
-                "取消固定 " + title,
+                L("layout.unpinTab", title),
                 "wb-close wb-tab-pin-btn",
                 () => UnpinTabOnUi(tab),
                 Glyph(TabPinIcon, 13));
@@ -931,7 +931,7 @@ public sealed partial class Workbench
         else
         {
             actionTrailingBtn = ActionButton(
-                "关闭 " + title,
+                L("layout.closeTab", title),
                 "wb-close",
                 () => DispatchUiCommand("workbench.action.closeActiveEditor", CommandOrigin.Toolbar, CaptureTabTarget(tab)),
                 Glyph(isDirty ? ArcIcons.CircleDot : ArcIcons.X, 14));
@@ -974,28 +974,28 @@ public sealed partial class Workbench
                 {
                     if (!showMarkdownPreview)
                     {
-                        actions.Add(Tool("保存", ArcIcons.Download, () => DispatchUiCommand("workbench.action.files.save", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
-                        actions.Add(Tool("查找", ArcIcons.Search, () => DispatchUiCommand("actions.find", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+                        actions.Add(Tool(L("layout.save"), ArcIcons.Download, () => DispatchUiCommand("workbench.action.files.save", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+                        actions.Add(Tool(L("layout.find"), ArcIcons.Search, () => DispatchUiCommand("actions.find", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
                         if (!tab.Document.IsUntitled)
-                            actions.Add(Tool("与已保存版本比较", ArcIcons.GitCompareArrows, () => DispatchUiCommand("workbench.action.compareSaved", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+                            actions.Add(Tool(L("layout.compareWithSaved"), ArcIcons.GitCompareArrows, () => DispatchUiCommand("workbench.action.compareSaved", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
                     }
                     if (IsMarkdownPreviewSource(tab))
                     {
-                        actions.Add(MarkdownPreviewTool("打开侧边预览", "tabstrip-markdown-preview", ArcIcons.BookOpen,
+                        actions.Add(MarkdownPreviewTool(L("layout.openPreviewToSide"), "tabstrip-markdown-preview", ArcIcons.BookOpen,
                             () => DispatchUiCommand("markdown.showPreviewToSide", CommandOrigin.Toolbar, CaptureTabTarget(tab))));
                         actions.Add(showMarkdownPreview
                             ? MarkdownPreviewReturnTool(tab)
-                            : MarkdownPreviewTool("打开预览", "tabstrip-markdown-preview-in-place", ArcIcons.FileText,
+                            : MarkdownPreviewTool(L("layout.openPreview"), "tabstrip-markdown-preview-in-place", ArcIcons.FileText,
                                 () => DispatchUiCommand("markdown.showPreview", CommandOrigin.Toolbar, CaptureTabTarget(tab))));
                     }
                 }
                 if (groups.Value.Length < 8)
                 {
-                    actions.Add(Tool("向右拆分编辑器", ArcIcons.Columns2, () => DispatchUiCommand("workbench.action.splitEditorRight", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
-                    actions.Add(Tool("向下拆分编辑器", ArcIcons.Rows2, () => DispatchUiCommand("workbench.action.splitEditorDown", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+                    actions.Add(Tool(L("layout.splitRight"), ArcIcons.Columns2, () => DispatchUiCommand("workbench.action.splitEditorRight", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+                    actions.Add(Tool(L("layout.splitDown"), ArcIcons.Rows2, () => DispatchUiCommand("workbench.action.splitEditorDown", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
                 }
             }
-            else actions.Add(Tool("返回编辑器", ArcIcons.FileCode, () => DispatchUiCommand("workbench.action.returnToEditor", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+            else actions.Add(Tool(L("layout.returnToEditor"), ArcIcons.FileCode, () => DispatchUiCommand("workbench.action.returnToEditor", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
         }
 
         var allTabs = tabs.Value;
@@ -1024,7 +1024,7 @@ public sealed partial class Workbench
         return strip;
     }
 
-    private static Node MarkdownPreviewTool(string label, string slot, SvgDocument icon, Action onClick)
+    private Node MarkdownPreviewTool(string label, string slot, SvgDocument icon, Action onClick)
     {
         var button = ActionButton(label, "wb-tool", onClick, Glyph(icon, 14));
         button.Attributes["data-slot"] = slot;
@@ -1032,7 +1032,7 @@ public sealed partial class Workbench
     }
 
     private Node MarkdownPreviewReturnTool(EditorTab tab) =>
-        MarkdownPreviewTool("返回源文件", "markdown-preview-return-to-source", ArcIcons.FileCode,
+        MarkdownPreviewTool(L("layout.returnToSource"), "markdown-preview-return-to-source", ArcIcons.FileCode,
             () => ReturnFromMarkdownPreviewOnUi(tab));
 
     private Div BuildMarkdownPreviewHost(MarkdownPreviewSession session)
@@ -1171,7 +1171,7 @@ public sealed partial class Workbench
         _ = SettingsUiRevisionState.Value;
         _ = appearanceRevision.Value;
         var tab = group.Selected.Value;
-        var caption = comparison.Value is { } diff && diff.Tab == tab ? (diff.Conflict ? "磁盘 ↔ 当前" : "已保存 ↔ 当前") : "";
+        var caption = comparison.Value is { } diff && diff.Tab == tab ? (diff.Conflict ? L("layout.diffDiskCurrent") : L("layout.diffSavedCurrent")) : "";
         bool showBreadcrumbs = CurrentBreadcrumbsEnabled &&
             !(tab is not null && TryGetNonTextTabPayloadOnUi(tab, out var payload) &&
               payload.Value is ExtensionWebview { CustomResource: not null });
@@ -1301,7 +1301,7 @@ public sealed partial class Workbench
             if (comparison.Value == null)
             {
                 var cursorBtn = ActionButton(
-                    "转到行/列",
+                    L("layout.gotoLineColumn"),
                     "wb-status-item",
                     () => OpenQuickOpenOnUi(":"),
                     new CursorLabel(this, tab) { Key = tab });
@@ -1313,7 +1313,7 @@ public sealed partial class Workbench
             if (!string.IsNullOrEmpty(indentText))
             {
                 var indentBtn = ActionButton(
-                    "选择缩进",
+                    L("layout.selectIndentation"),
                     "wb-status-item",
                     OpenIndentationPickerOnUi,
                     new Text(indentText));
@@ -1325,7 +1325,7 @@ public sealed partial class Workbench
             if (!string.IsNullOrEmpty(encodingLabel))
             {
                 var encodingBtn = ActionButton(
-                    "选择编码",
+                    L("layout.selectEncoding"),
                     "wb-status-item",
                     OpenEncodingPickerOnUi,
                     new Text(encodingLabel));
@@ -1337,7 +1337,7 @@ public sealed partial class Workbench
             {
                 var eolLabel = GetEffectiveTabEolOnUi(tab) == "\r\n" ? "CRLF" : "LF";
                 var eolBtn = ActionButton(
-                    "选择行尾序列",
+                    L("layout.selectEol"),
                     "wb-status-item",
                     OpenEndOfLinePickerOnUi,
                     new Text(eolLabel));
@@ -1349,7 +1349,7 @@ public sealed partial class Workbench
             var langGlyph = new Text("{}") { Class = "wb-status-lang-glyph" };
             langGlyph.Attributes["data-slot"] = "status-language-glyph";
             var langBtn = ActionButton(
-                "选择语言模式",
+                L("layout.selectLanguageMode"),
                 "wb-status-item wb-status-lang",
                 OpenLanguageModePickerOnUi,
                 langGlyph,
@@ -1362,25 +1362,25 @@ public sealed partial class Workbench
         {
             if (!string.IsNullOrEmpty(pending.CursorText))
             {
-                var cursorBtn = ActionButton("转到行/列", "wb-status-item", () => OpenQuickOpenOnUi(":"), new Text(pending.CursorText));
+                var cursorBtn = ActionButton(L("layout.gotoLineColumn"), "wb-status-item", () => OpenQuickOpenOnUi(":"), new Text(pending.CursorText));
                 cursorBtn.Attributes["data-slot"] = "status-cursor";
                 statusChildren.Add(cursorBtn);
             }
             if (!string.IsNullOrEmpty(pending.IndentText))
             {
-                var indentBtn = ActionButton("选择缩进", "wb-status-item", OpenIndentationPickerOnUi, new Text(pending.IndentText));
+                var indentBtn = ActionButton(L("layout.selectIndentation"), "wb-status-item", OpenIndentationPickerOnUi, new Text(pending.IndentText));
                 indentBtn.Attributes["data-slot"] = "status-indent";
                 statusChildren.Add(indentBtn);
             }
             if (!string.IsNullOrEmpty(pending.EncodingLabel))
             {
-                var encodingBtn = ActionButton("选择编码", "wb-status-item", OpenEncodingPickerOnUi, new Text(pending.EncodingLabel));
+                var encodingBtn = ActionButton(L("layout.selectEncoding"), "wb-status-item", OpenEncodingPickerOnUi, new Text(pending.EncodingLabel));
                 encodingBtn.Attributes["data-slot"] = "status-encoding";
                 statusChildren.Add(encodingBtn);
             }
             if (!string.IsNullOrEmpty(pending.EolLabel))
             {
-                var eolBtn = ActionButton("选择行尾序列", "wb-status-item", OpenEndOfLinePickerOnUi, new Text(pending.EolLabel));
+                var eolBtn = ActionButton(L("layout.selectEol"), "wb-status-item", OpenEndOfLinePickerOnUi, new Text(pending.EolLabel));
                 eolBtn.Attributes["data-slot"] = "status-eol";
                 eolBtn.Attributes["data-eol"] = pending.EolLabel;
                 statusChildren.Add(eolBtn);
@@ -1390,7 +1390,7 @@ public sealed partial class Workbench
                 var langGlyph = new Text("{}") { Class = "wb-status-lang-glyph" };
                 langGlyph.Attributes["data-slot"] = "status-language-glyph";
                 var langBtn = ActionButton(
-                    "选择语言模式",
+                    L("layout.selectLanguageMode"),
                     "wb-status-item wb-status-lang",
                     OpenLanguageModePickerOnUi,
                     langGlyph,
@@ -1441,7 +1441,7 @@ public sealed partial class Workbench
             Glyph(ArcIcons.Settings, 14),
             new Text(L("settings.title")) { Class = "wb-truncate" });
         var settingsTabClose = ActionButton(
-            "关闭设置标签页",
+            L("layout.closeSettingsTab"),
             "wb-close",
             CloseSettingsEditorTabOnUi,
             Glyph(ArcIcons.X, 14));
@@ -1484,18 +1484,18 @@ public sealed partial class Workbench
 
     private Node CloseDialog(CloseRequest close)
     {
-        string name = close.Targets.Length == 1 ? $"“{close.Targets[0].Document.Name}”" : $"{close.Targets.Length} 个文件";
+        string name = close.Targets.Length == 1 ? $"“{close.Targets[0].Document.Name}”" : L("layout.filesCount", close.Targets.Length);
         return new Dialog
         {
             Open = true, OnOpenChange = open => { if (!open) prompt.Value = null; },
             Children = [new DialogContent { ShowCloseButton = false, Children =
             [
-                new DialogTitle { Children = [new Text($"要保存对{name}的更改吗？")] },
-                new DialogDescription { Children = [new Text("不保存将丢失这些更改。") ] },
+                new DialogTitle { Children = [new Text(L("layout.saveChangesTitle", name))] },
+                new DialogDescription { Children = [new Text(L("layout.unsavedWillLose"))] },
                 new DialogFooter { Children =
                 [
-                    ActionButton("保存更改", "wb-dialog-button wb-primary", () => Resolve(close, false), new Text("保存")),
-                    ActionButton("不保存", "wb-dialog-button", () => Resolve(close, true), new Text("不保存")),
+                    ActionButton(L("layout.saveChanges"), "wb-dialog-button wb-primary", () => Resolve(close, false), new Text(L("layout.save"))),
+                    ActionButton(L("layout.dontSave"), "wb-dialog-button", () => Resolve(close, true), new Text(L("layout.dontSave"))),
                     ActionButton(L("explorer.cancel"), "wb-dialog-button", () => prompt.Value = null, new Text(L("explorer.cancel"))),
                 ] },
             ] }],
@@ -1674,7 +1674,7 @@ public sealed partial class Workbench
         if (error.Value is { } message) children.Add(new Div { Class = "wb-error", Children =
         [
             Glyph(ArcIcons.CircleAlert), new Text(message) { Class = "wb-truncate" },
-            new Div { Class = "wb-fill" }, ActionButton("关闭消息", "wb-tool", () => error.Value = null, Glyph(ArcIcons.X)),
+            new Div { Class = "wb-fill" }, ActionButton(L("layout.closeMessage"), "wb-tool", () => error.Value = null, Glyph(ArcIcons.X)),
         ] });
         if (CurrentStatusBarVisible && !ShouldHideStatusBarForZenModeOnUi)
             children.Add(Status(current.Value));
@@ -1851,7 +1851,7 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
             segLabel.Attributes["data-slot"] = "breadcrumb-segment";
 
             var folderBtn = Workbench.ActionButton(
-                $"浏览 {segText}",
+                owner.L("layout.browseSegment", segText),
                 "wb-crumb-seg",
                 () => owner.OpenBreadcrumbFolderPickerOnUi(capturedFolderPath),
                 segLabel);
@@ -1875,7 +1875,7 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
         }
 
         var fileNode = Workbench.ActionButton(
-            $"转到 {fileName} 中的符号 (@)",
+            owner.L("layout.gotoSymbolInFile", fileName),
             "wb-crumb-file",
             () => owner.OpenQuickOpenOnUi("@"),
             [.. fileNodeChildren]);
@@ -1909,7 +1909,7 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
                 };
                 symBadge.Attributes["data-slot"] = "breadcrumb-symbol-glyph";
                 var symNode = Workbench.ActionButton(
-                    $"转到符号 {sym.Name} (@)",
+                    owner.L("layout.gotoSymbol", sym.Name),
                     "wb-crumb-symbol",
                     () => owner.OpenQuickOpenOnUi("@"),
                     symBadge,
@@ -1930,7 +1930,7 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
                 var mdGlyph = new Text("#") { Class = "wb-crumb-sym-badge", Style = "color:#519aba;" };
                 mdGlyph.Attributes["data-slot"] = "breadcrumb-symbol-glyph";
                 var mdNode = Workbench.ActionButton(
-                    $"转到标题 {heading} (@)",
+                    owner.L("layout.gotoHeading", heading),
                     "wb-crumb-symbol",
                     () => owner.OpenQuickOpenOnUi("@"),
                     mdGlyph,

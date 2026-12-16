@@ -465,7 +465,7 @@ public sealed partial class Workbench
 
         NotifyWindowMessageThreadSafe(
             NotificationSeverity.Info,
-            "当前运行环境不支持创建额外桌面窗口。");
+            L("multiWindow.unsupported"));
         return null;
     }
 
@@ -477,7 +477,7 @@ public sealed partial class Workbench
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(folderPath))
         {
-            NotifyWindowMessageThreadSafe(NotificationSeverity.Warning, "请提供有效的文件夹路径。");
+            NotifyWindowMessageThreadSafe(NotificationSeverity.Warning, L("multiWindow.folderPathRequired"));
             return Task.FromResult<Workbench?>(null);
         }
 
@@ -488,13 +488,13 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            NotifyWindowMessageThreadSafe(NotificationSeverity.Warning, $"无效的文件夹路径：{ex.Message}");
+            NotifyWindowMessageThreadSafe(NotificationSeverity.Warning, L("multiWindow.invalidFolderPath", ex.Message));
             return Task.FromResult<Workbench?>(null);
         }
 
         if (!Directory.Exists(fullPath))
         {
-            NotifyWindowMessageThreadSafe(NotificationSeverity.Warning, $"找不到文件夹：{fullPath}");
+            NotifyWindowMessageThreadSafe(NotificationSeverity.Warning, L("multiWindow.folderNotFound", fullPath));
             return Task.FromResult<Workbench?>(null);
         }
 
@@ -507,8 +507,8 @@ public sealed partial class Workbench
             return;
 
         if (uiDispatcher.CheckAccess())
-            ShowNotificationOnUi(severity, message, source: "窗口");
+            ShowNotificationOnUi(severity, message, source: L("multiWindow.source"));
         else if (uiDispatcher.IsAlive)
-            Post(() => ShowNotificationOnUi(severity, message, source: "窗口"));
+            Post(() => ShowNotificationOnUi(severity, message, source: L("multiWindow.source")));
     }
 }

@@ -49,7 +49,7 @@ internal sealed class StatusBarTaskIndicator(Workbench owner) : Component
             return hidden;
         }
 
-        var (labelText, tooltip, hasInProgress) = TasksView.FormatStatusBarSummary(activeRuns);
+        var (labelText, tooltip, hasInProgress) = TasksView.FormatStatusBarSummary(owner, activeRuns);
         var icon = hasInProgress ? ArcIcons.LoaderCircle : ArcIcons.Play;
 
         var button = Workbench.ActionButton(
@@ -75,6 +75,7 @@ internal sealed class StatusBarTaskIndicator(Workbench owner) : Component
 internal static class TasksView
 {
     internal static (string LabelText, string Tooltip, bool HasInProgress) FormatStatusBarSummary(
+        Workbench owner,
         IReadOnlyList<TaskRunSnapshot> activeRuns)
     {
         if (activeRuns.Count == 0)
@@ -93,65 +94,65 @@ internal static class TasksView
         if (activeRuns.Count == 1)
         {
             var run = activeRuns[0];
-            var stateText = FormatRunStateLabel(run.State);
+            var stateText = FormatRunStateLabel(owner, run.State);
             var labelText = run.State == TaskRunState.Ready
                 ? $"{run.Label} ({stateText})"
                 : run.Label;
-            var tooltip = $"活动任务: {run.Label} [{stateText}]（点击打开任务输出或终止菜单）";
+            var tooltip = owner.L("tasks.active", run.Label, stateText);
             return (labelText, tooltip, hasInProgress);
         }
 
         var countText = activeRuns.Count.ToString(CultureInfo.InvariantCulture);
-        var names = string.Join("、", activeRuns.Select(static r => r.Label));
-        var summaryText = $"{countText} 个任务运行中";
-        var multiTooltip = $"活动任务 ({countText}): {names}（点击打开任务输出或终止菜单）";
+        var names = string.Join(owner.L("taskRun.listSeparator"), activeRuns.Select(static r => r.Label));
+        var summaryText = owner.L("tasks.runningCount", countText);
+        var multiTooltip = owner.L("tasks.activeMultiple", countText, names);
         return (summaryText, multiTooltip, hasInProgress);
     }
 
-    internal static string FormatGroupBadge(TaskDefinition task) => task.Group switch
+    internal static string FormatGroupBadge(Workbench owner, TaskDefinition task) => task.Group switch
     {
-        TaskGroupKind.Build when task.IsDefaultGroup => "[默认生成]",
-        TaskGroupKind.Build => "[生成]",
-        TaskGroupKind.Test when task.IsDefaultGroup => "[默认测试]",
-        TaskGroupKind.Test => "[测试]",
+        TaskGroupKind.Build when task.IsDefaultGroup => owner.L("tasks.defaultBuild"),
+        TaskGroupKind.Build => owner.L("tasks.build"),
+        TaskGroupKind.Test when task.IsDefaultGroup => owner.L("tasks.defaultTest"),
+        TaskGroupKind.Test => owner.L("tasks.test"),
         _ => string.Empty,
     };
 
-    internal static string FormatRunStateLabel(TaskRunState state) => state switch
+    internal static string FormatRunStateLabel(Workbench owner, TaskRunState state) => state switch
     {
-        TaskRunState.Queued => "排队中",
-        TaskRunState.Starting => "启动中",
-        TaskRunState.Running => "运行中",
-        TaskRunState.Ready => "后台就绪",
-        TaskRunState.Succeeded => "已完成",
-        TaskRunState.Failed => "失败",
-        TaskRunState.Cancelled => "已取消",
+        TaskRunState.Queued => owner.L("tasks.stateQueued"),
+        TaskRunState.Starting => owner.L("tasks.stateStarting"),
+        TaskRunState.Running => owner.L("tasks.stateRunning"),
+        TaskRunState.Ready => owner.L("tasks.stateReady"),
+        TaskRunState.Succeeded => owner.L("tasks.stateSucceeded"),
+        TaskRunState.Failed => owner.L("tasks.stateFailed"),
+        TaskRunState.Cancelled => owner.L("tasks.stateCancelled"),
         _ => state.ToString(),
     };
 
-    internal static string FormatTaskDescription(TaskDefinition task, TaskRunSnapshot? activeRun)
+    internal static string FormatTaskDescription(Workbench owner, TaskDefinition task, TaskRunSnapshot? activeRun)
     {
         List<string> parts = [];
-        var groupBadge = FormatGroupBadge(task);
+        var groupBadge = FormatGroupBadge(owner, task);
         if (!string.IsNullOrEmpty(groupBadge))
             parts.Add(groupBadge);
 
         if (task.IsBackground)
-            parts.Add("[后台]");
+            parts.Add(owner.L("tasks.background"));
 
         if (activeRun is not null && !activeRun.IsTerminal)
-            parts.Add(FormatRunStateLabel(activeRun.State));
+            parts.Add(FormatRunStateLabel(owner, activeRun.State));
 
         return parts.Count == 0 ? string.Empty : string.Join(" ", parts);
     }
 
-    internal static string FormatTaskDetail(TaskDefinition task)
+    internal static string FormatTaskDetail(Workbench owner, TaskDefinition task)
     {
         if (!string.IsNullOrWhiteSpace(task.Detail))
             return task.Detail!;
 
         if (task.IsCompound)
-            return $"组合任务 · 依赖: {string.Join(", ", task.DependsOn)}";
+            return owner.L("tasks.compoundDependencies", string.Join(", ", task.DependsOn));
 
         var typeLabel = task.ExecutionType == TaskExecutionType.Shell ? "shell" : "process";
         var cmdSummary = task.Args.Count > 0
@@ -161,6 +162,7 @@ internal static class TasksView
     }
 
     internal static IReadOnlyList<ExtensionQuickPickItem> BuildRunTaskQuickPickItems(
+        Workbench owner,
         IReadOnlyList<TaskDefinition> tasks,
         IReadOnlyList<TaskRunSnapshot> activeRuns,
         IReadOnlyList<UnsupportedTaskEntry> unsupportedTasks,
@@ -180,7 +182,7 @@ internal static class TasksView
 
         if (tasks.Count > 0)
         {
-            items.Add(new ExtensionQuickPickItem(null, "工作区任务 (.vscode/tasks.json)", IsSeparator: true));
+            items.Add(new ExtensionQuickPickItem(null, owner.L("tasks.workspaceTasks"), IsSeparator: true));
             for (int i = 0; i < tasks.Count; i++)
             {
                 var task = tasks[i];
@@ -188,8 +190,8 @@ internal static class TasksView
                 int handle = nextHandle++;
                 actionsByHandle[handle] = new TaskQuickPickAction(TaskQuickPickActionKind.RunTask, TaskLabel: task.Label);
 
-                var desc = FormatTaskDescription(task, running);
-                var detail = FormatTaskDetail(task);
+                var desc = FormatTaskDescription(owner, task, running);
+                var detail = FormatTaskDetail(owner, task);
                 items.Add(new ExtensionQuickPickItem(
                     Handle: handle,
                     Label: task.Label,
@@ -202,40 +204,41 @@ internal static class TasksView
             int reloadHandle = nextHandle++;
             actionsByHandle[reloadHandle] = new TaskQuickPickAction(TaskQuickPickActionKind.ReloadTasks);
             var detail = unsupportedTasks.Count > 0
-                ? $"检测到 {unsupportedTasks.Count} 个不受支持的任务类型，请查看“任务”输出频道了解详情。"
-                : "请在工作区创建 .vscode/tasks.json（支持 process / shell 类型）。";
+                ? owner.L("tasks.unsupported", unsupportedTasks.Count.ToString(CultureInfo.InvariantCulture))
+                : owner.L("tasks.createConfig");
 
             items.Add(new ExtensionQuickPickItem(
                 Handle: reloadHandle,
-                Label: "未找到受支持的工作区任务",
-                Description: "点击重新加载",
+                Label: owner.L("tasks.noSupported"),
+                Description: owner.L("tasks.reload"),
                 Detail: detail,
                 AlwaysShow: true));
         }
 
         if (activeRuns.Count > 0)
         {
-            items.Add(new ExtensionQuickPickItem(null, "运行中的任务", IsSeparator: true));
+            items.Add(new ExtensionQuickPickItem(null, owner.L("tasks.runningTasks"), IsSeparator: true));
 
             int outputHandle = nextHandle++;
             actionsByHandle[outputHandle] = new TaskQuickPickAction(TaskQuickPickActionKind.RevealTaskOutput);
             items.Add(new ExtensionQuickPickItem(
                 Handle: outputHandle,
-                Label: "查看任务输出",
-                Description: $"输出频道: {Workbench.TasksOutputChannel}"));
+                Label: owner.L("tasks.viewOutput"),
+                Description: owner.L("tasks.outputChannel", owner.L("tasks.outputChannelName"))));
 
             int terminateAllHandle = nextHandle++;
             actionsByHandle[terminateAllHandle] = new TaskQuickPickAction(TaskQuickPickActionKind.TerminateAllRuns);
             items.Add(new ExtensionQuickPickItem(
                 Handle: terminateAllHandle,
-                Label: $"终止所有运行中的任务 ({activeRuns.Count})",
-                Description: "停止活动进程"));
+                Label: owner.L("tasks.terminateAllRunning", activeRuns.Count.ToString(CultureInfo.InvariantCulture)),
+                Description: owner.L("tasks.stopActive")));
         }
 
         return items;
     }
 
     internal static IReadOnlyList<ExtensionQuickPickItem> BuildActiveTaskMenuQuickPickItems(
+        Workbench owner,
         IReadOnlyList<TaskRunSnapshot> activeRuns,
         out Dictionary<int, TaskQuickPickAction> actionsByHandle)
     {
@@ -243,25 +246,25 @@ internal static class TasksView
         var items = new List<ExtensionQuickPickItem>();
         int nextHandle = 1;
 
-        items.Add(new ExtensionQuickPickItem(null, "任务操作", IsSeparator: true));
+        items.Add(new ExtensionQuickPickItem(null, owner.L("tasks.actions"), IsSeparator: true));
 
         int outputHandle = nextHandle++;
         actionsByHandle[outputHandle] = new TaskQuickPickAction(TaskQuickPickActionKind.RevealTaskOutput);
         items.Add(new ExtensionQuickPickItem(
             Handle: outputHandle,
-            Label: "查看任务输出",
-            Description: $"切换到输出频道“{Workbench.TasksOutputChannel}”"));
+            Label: owner.L("tasks.viewOutput"),
+            Description: owner.L("tasks.switchOutput", owner.L("tasks.outputChannelName"))));
 
         int problemsHandle = nextHandle++;
         actionsByHandle[problemsHandle] = new TaskQuickPickAction(TaskQuickPickActionKind.OpenProblemsPanel);
         items.Add(new ExtensionQuickPickItem(
             Handle: problemsHandle,
-            Label: "查看问题面板",
-            Description: "检查任务问题匹配结果"));
+            Label: owner.L("tasks.viewProblems"),
+            Description: owner.L("tasks.checkProblems")));
 
         if (activeRuns.Count > 0)
         {
-            items.Add(new ExtensionQuickPickItem(null, "终止活动任务", IsSeparator: true));
+            items.Add(new ExtensionQuickPickItem(null, owner.L("tasks.terminateActive"), IsSeparator: true));
             for (int i = 0; i < activeRuns.Count; i++)
             {
                 var run = activeRuns[i];
@@ -271,10 +274,10 @@ internal static class TasksView
                     TaskLabel: run.Label,
                     RunId: run.RunId);
                 var pidText = run.ProcessId is { } pid ? $"PID {pid}" : null;
-                var stateText = FormatRunStateLabel(run.State);
+                var stateText = FormatRunStateLabel(owner, run.State);
                 items.Add(new ExtensionQuickPickItem(
                     Handle: stopHandle,
-                    Label: $"终止任务: {run.Label}",
+                    Label: owner.L("tasks.terminateTask", run.Label),
                     Description: stateText,
                     Detail: pidText));
             }
@@ -285,8 +288,8 @@ internal static class TasksView
                 actionsByHandle[stopAllHandle] = new TaskQuickPickAction(TaskQuickPickActionKind.TerminateAllRuns);
                 items.Add(new ExtensionQuickPickItem(
                     Handle: stopAllHandle,
-                    Label: $"终止全部任务 ({activeRuns.Count})",
-                    Description: "清理全部运行中的子进程"));
+                    Label: owner.L("tasks.terminateAll", activeRuns.Count.ToString(CultureInfo.InvariantCulture)),
+                    Description: owner.L("tasks.cleanup")));
             }
         }
 
@@ -294,7 +297,7 @@ internal static class TasksView
         actionsByHandle[runAnotherHandle] = new TaskQuickPickAction(TaskQuickPickActionKind.OpenRunTaskPicker);
         items.Add(new ExtensionQuickPickItem(
             Handle: runAnotherHandle,
-            Label: "运行其他任务…",
+            Label: owner.L("tasks.runOther"),
             Description: ".vscode/tasks.json"));
 
         return items;
@@ -305,6 +308,7 @@ internal static class TasksView
     /// for embedding inside task lists or diagnostic menus.
     /// </summary>
     internal static Node BuildTaskStatusRow(
+        Workbench owner,
         TaskRunSnapshot run,
         Action? onRevealOutput = null,
         Action? onTerminate = null)
@@ -331,7 +335,7 @@ internal static class TasksView
         {
             new Div { Class = string.IsNullOrEmpty(stateClass) ? "wb-sev-icon" : $"wb-sev-icon {stateClass}", Children = [Workbench.Glyph(stateIcon, 13)] },
             new Text(run.Label) { Class = "wb-truncate" },
-            new Text(FormatRunStateLabel(run.State)) { Class = "wb-problem-source" },
+            new Text(FormatRunStateLabel(owner, run.State)) { Class = "wb-problem-source" },
         };
 
         if (run.ProblemCount > 0)
@@ -349,7 +353,7 @@ internal static class TasksView
         if (onRevealOutput is not null)
         {
             var outBtn = Workbench.ActionButton(
-                $"查看“{run.Label}”输出",
+                owner.L("tasks.viewOutputNamed", run.Label),
                 "wb-tool",
                 onRevealOutput,
                 Workbench.Glyph(ArcIcons.Terminal, 13));
@@ -360,7 +364,7 @@ internal static class TasksView
         if (onTerminate is not null && !run.IsTerminal)
         {
             var stopBtn = Workbench.ActionButton(
-                $"终止“{run.Label}”",
+                owner.L("tasks.terminateNamed", run.Label),
                 "wb-tool",
                 onTerminate,
                 Workbench.Glyph(ArcIcons.Square, 12));

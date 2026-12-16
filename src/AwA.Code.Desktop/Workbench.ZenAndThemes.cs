@@ -466,7 +466,7 @@ public sealed partial class Workbench
             {
                 items.Add(new QuickInputPickItem(
                     Handle: null,
-                    Label: theme.Category,
+                    Label: LocalizeColorThemeCategory(theme),
                     IsSeparator: true));
                 lastCategory = theme.Category;
             }
@@ -474,7 +474,7 @@ public sealed partial class Workbench
             items.Add(new QuickInputPickItem(
                 Handle: handle,
                 Label: theme.Id,
-                Description: isCurrent ? $"{theme.Category} · 当前" : theme.Category,
+                Description: isCurrent ? L("themes.currentSuffix", LocalizeColorThemeCategory(theme)) : LocalizeColorThemeCategory(theme),
                 Picked: isCurrent));
         }
 
@@ -799,6 +799,17 @@ public sealed partial class Workbench
     }
 
     /// <summary>
+    /// Returns the display-language label for a built-in theme's category, keyed by its base kind.
+    /// </summary>
+    private string LocalizeColorThemeCategory(BuiltInColorThemeDescriptor theme) => theme.BaseKind switch
+    {
+        "dark" => L("themes.category.dark"),
+        "light" => L("themes.category.light"),
+        "hc" => L("themes.category.highContrast"),
+        _ => theme.Category,
+    };
+
+    /// <summary>
     /// Renders the minimal floating top-right exit pill when Zen Mode is active, or <see langword="null"/> otherwise.
     /// </summary>
     internal Node? BuildZenModeExitBadgeOnUi()
@@ -806,12 +817,13 @@ public sealed partial class Workbench
         if (!zenModeActive.Value)
             return null;
 
+        var exitLabel = L("themes.exitZen");
         var badge = ActionButton(
-            "退出禅模式 (Esc)",
+            exitLabel,
             "wb-zen-exit-badge",
             ExitZenModeOnUi,
             Glyph(ArcIcons.Minimize2, 13),
-            new Text("退出禅模式 (Esc)"));
+            new Text(exitLabel));
         badge.Key = "zen-mode-exit-badge";
         badge.Style =
             "position:fixed;top:10px;right:14px;z-index:52;" +

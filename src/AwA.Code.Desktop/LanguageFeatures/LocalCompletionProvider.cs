@@ -167,7 +167,7 @@ internal sealed class SnippetCompletionProvider : ICodeEditorCompletionProvider
                 plainPreview ??= SnippetCatalogService.StripPlaceholdersForPlainPreview(expandedBody);
                 if (detail is null)
                 {
-                    var badge = Workbench.FormatSnippetSourceBadge(snippet.Source);
+                    var badge = owner.FormatSnippetSourceBadge(snippet.Source);
                     detail = string.IsNullOrWhiteSpace(snippet.Description)
                         ? $"{snippet.Name} ({badge})"
                         : $"{snippet.Name} · {snippet.Description} ({badge})";

@@ -17,8 +17,6 @@ namespace AwA.Code.Desktop;
 public sealed partial class Workbench
 {
     private const int MaxRecentNativeTestOutputLines = 200;
-    internal const string RestrictedModeTestingMessage = "工作区处于受限模式，信任工作区后即可运行测试。";
-    private const string NoFailedTestsMessage = "当前没有失败的测试。";
 
     private static readonly SystemTestProcessRunner DefaultTestProcessRunner = new();
 

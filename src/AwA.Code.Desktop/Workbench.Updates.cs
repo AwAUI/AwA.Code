@@ -62,11 +62,11 @@ public sealed partial class Workbench
         {
             ShowNotificationOnUi(
                 NotificationSeverity.Info,
-                $"已更新至 AwA Code v{updatedVersion}。",
-                source: "更新",
+                L("update.justUpdated", updatedVersion),
+                source: L("update.source.update"),
                 actions:
                 [
-                    new WorkbenchNotificationAction("查看发行说明", IsPrimary: true, OnInvoke: () => ShowReleaseNotesOnUi(null)),
+                    new WorkbenchNotificationAction(L("update.action.viewReleaseNotes"), IsPrimary: true, OnInvoke: () => ShowReleaseNotesOnUi(null)),
                 ]);
         }
 
@@ -126,22 +126,22 @@ public sealed partial class Workbench
             case UpdateState.UpToDate upToDate when upToDate.IsManual:
                 ShowNotificationOnUi(
                     NotificationSeverity.Info,
-                    $"当前已是最新版本 AwA.Code v{upToDate.CurrentVersion} (VS Code {AppVersionInfo.Current.VsCodeCompatBaseline} 兼容基准)",
-                    source: "更新检查",
+                    L("update.upToDate", upToDate.CurrentVersion, AppVersionInfo.Current.VsCodeCompatBaseline),
+                    source: L("update.source.check"),
                     actions:
                     [
-                        new WorkbenchNotificationAction("打开设置", IsPrimary: true, OnInvoke: OpenSettingsOnUi),
+                        new WorkbenchNotificationAction(L("update.action.openSettings"), IsPrimary: true, OnInvoke: OpenSettingsOnUi),
                     ]);
                 break;
 
             case UpdateState.Disabled disabled when disabled.IsManual:
                 ShowNotificationOnUi(
                     NotificationSeverity.Info,
-                    "自动更新已禁用（update.mode = none）。可在设置中重新启用。",
-                    source: "更新检查",
+                    L("update.disabledNotice"),
+                    source: L("update.source.check"),
                     actions:
                     [
-                        new WorkbenchNotificationAction("打开设置", IsPrimary: true, OnInvoke: OpenSettingsOnUi),
+                        new WorkbenchNotificationAction(L("update.action.openSettings"), IsPrimary: true, OnInvoke: OpenSettingsOnUi),
                     ]);
                 break;
 
@@ -156,14 +156,14 @@ public sealed partial class Workbench
                 if (avail.Release.Asset is not null)
                 {
                     actions.Add(new WorkbenchNotificationAction(
-                        "下载更新",
+                        L("update.action.download"),
                         IsPrimary: true,
                         OnInvoke: () => DownloadUpdateFromUi(avail.Release)));
                 }
                 else if (!string.IsNullOrWhiteSpace(avail.Release.HtmlUrl))
                 {
                     actions.Add(new WorkbenchNotificationAction(
-                        "打开发布页",
+                        L("update.action.openReleasePage"),
                         IsPrimary: true,
                         OnInvoke: () => OpenExternalUrlOnUi(avail.Release.HtmlUrl)));
                 }
@@ -171,25 +171,25 @@ public sealed partial class Workbench
                 if (!string.IsNullOrWhiteSpace(avail.Release.HtmlUrl) || !string.IsNullOrWhiteSpace(avail.Release.ReleaseNotes))
                 {
                     actions.Add(new WorkbenchNotificationAction(
-                        "发行说明",
+                        L("update.action.releaseNotes"),
                         IsPrimary: false,
                         OnInvoke: () => ShowReleaseNotesOnUi(avail.Release)));
                 }
 
                 actions.Add(new WorkbenchNotificationAction(
-                    "跳过此版本",
+                    L("update.action.skipVersion"),
                     IsPrimary: false,
                     OnInvoke: () => SkipUpdateVersionFromUi(verKey)));
 
-                var channelTag = avail.Release.IsPrerelease ? "（预览版）" : string.Empty;
+                var channelTag = avail.Release.IsPrerelease ? L("update.prereleaseTag") : string.Empty;
                 var msg = avail.Release.Asset is not null
-                    ? $"发现新版本 AwA Code v{avail.Release.Version}{channelTag}，可立即下载并安装更新。"
-                    : $"发现新版本 AwA Code v{avail.Release.Version}{channelTag}（当前平台 {AppVersionInfo.Current.RuntimeIdentifier} 请前往发布页下载）。";
+                    ? L("update.availableDownload", avail.Release.Version, channelTag)
+                    : L("update.availableManual", avail.Release.Version, channelTag, AppVersionInfo.Current.RuntimeIdentifier);
 
                 ShowNotificationOnUi(
                     NotificationSeverity.Info,
                     msg,
-                    source: "更新检查",
+                    source: L("update.source.check"),
                     actions: actions);
                 break;
             }
@@ -205,37 +205,37 @@ public sealed partial class Workbench
                 if (ready.CanSelfUpdateInPlace)
                 {
                     actions.Add(new WorkbenchNotificationAction(
-                        "立即重启更新",
+                        L("update.action.restartNow"),
                         IsPrimary: true,
                         OnInvoke: RestartToUpdateFromUi));
                     actions.Add(new WorkbenchNotificationAction(
-                        "稍后",
+                        L("update.action.later"),
                         IsPrimary: false,
                         OnInvoke: null));
                 }
                 else
                 {
                     actions.Add(new WorkbenchNotificationAction(
-                        "打开更新包目录",
+                        L("update.action.openUpdateDir"),
                         IsPrimary: true,
                         OnInvoke: () => RevealUpdateStagingDirectoryOnUi(ready.ArchivePath)));
                     if (!string.IsNullOrWhiteSpace(ready.Release.HtmlUrl))
                     {
                         actions.Add(new WorkbenchNotificationAction(
-                            "打开发布页",
+                            L("update.action.openReleasePage"),
                             IsPrimary: false,
                             OnInvoke: () => OpenExternalUrlOnUi(ready.Release.HtmlUrl)));
                     }
                 }
 
                 var msg = ready.CanSelfUpdateInPlace
-                    ? $"AwA Code v{ready.Release.Version} 已下载并完成 SHA-256 校验，重启即可完成更新。"
-                    : $"AwA Code v{ready.Release.Version} 已下载并校验完成（当前为开发环境或只读安装路径，请手动安装）。";
+                    ? L("update.readyInPlace", ready.Release.Version)
+                    : L("update.readyManual", ready.Release.Version);
 
                 ShowNotificationOnUi(
                     NotificationSeverity.Info,
                     msg,
-                    source: "自动更新",
+                    source: L("update.source.auto"),
                     actions: actions);
                 break;
             }
@@ -244,11 +244,11 @@ public sealed partial class Workbench
                 ShowNotificationOnUi(
                     NotificationSeverity.Warning,
                     err.Message,
-                    source: "更新检查",
+                    source: L("update.source.check"),
                     actions:
                     [
-                        new WorkbenchNotificationAction("重试", IsPrimary: true, OnInvoke: TriggerCheckForUpdatesFromUi),
-                        new WorkbenchNotificationAction("打开设置", IsPrimary: false, OnInvoke: OpenSettingsOnUi),
+                        new WorkbenchNotificationAction(L("update.action.retry"), IsPrimary: true, OnInvoke: TriggerCheckForUpdatesFromUi),
+                        new WorkbenchNotificationAction(L("update.action.openSettings"), IsPrimary: false, OnInvoke: OpenSettingsOnUi),
                     ]);
                 break;
 
@@ -302,16 +302,16 @@ public sealed partial class Workbench
                 OpenExternalUrlOnUi(avail.Release.HtmlUrl);
                 break;
             case UpdateState.Checking:
-                ShowNotificationOnUi(NotificationSeverity.Info, "正在检查更新，请稍候…", source: "更新检查");
+                ShowNotificationOnUi(NotificationSeverity.Info, L("update.checkingWait"), source: L("update.source.check"));
                 break;
             case UpdateState.Downloading d:
             {
                 var pctText = d.Percentage is { } pct ? $" ({pct}%)" : string.Empty;
-                ShowNotificationOnUi(NotificationSeverity.Info, $"正在下载 AwA Code v{d.Release.Version}{pctText}…", source: "自动更新");
+                ShowNotificationOnUi(NotificationSeverity.Info, L("update.downloadingVersion", d.Release.Version, pctText), source: L("update.source.auto"));
                 break;
             }
             case UpdateState.Verifying v:
-                ShowNotificationOnUi(NotificationSeverity.Info, $"正在校验 AwA Code v{v.Release.Version} 更新包…", source: "自动更新");
+                ShowNotificationOnUi(NotificationSeverity.Info, L("update.verifyingPackage", v.Release.Version), source: L("update.source.auto"));
                 break;
             case UpdateState.Applying:
                 break;
@@ -395,11 +395,11 @@ public sealed partial class Workbench
         {
             ShowNotificationOnUi(
                 NotificationSeverity.Info,
-                $"更新包已保存在 {ready.ArchivePath}，当前运行环境不支持原地覆盖，请手动替换安装。",
-                source: "自动更新",
+                L("update.savedToManualInstall", ready.ArchivePath),
+                source: L("update.source.auto"),
                 actions:
                 [
-                    new WorkbenchNotificationAction("打开更新包目录", IsPrimary: true, OnInvoke: () => RevealUpdateStagingDirectoryOnUi(ready.ArchivePath)),
+                    new WorkbenchNotificationAction(L("update.action.openUpdateDir"), IsPrimary: true, OnInvoke: () => RevealUpdateStagingDirectoryOnUi(ready.ArchivePath)),
                 ]);
             return;
         }
@@ -410,11 +410,11 @@ public sealed partial class Workbench
         {
             ShowNotificationOnUi(
                 NotificationSeverity.Warning,
-                $"当前有 {totalDirtyCount} 个未保存的文件。请先保存更改后再重启以完成更新。",
-                source: "自动更新",
+                L("update.dirtyFilesWarn", totalDirtyCount),
+                source: L("update.source.auto"),
                 actions:
                 [
-                    new WorkbenchNotificationAction("打开源代码管理", IsPrimary: true, OnInvoke: OpenSourceControlSidebarFromCommandOnUi),
+                    new WorkbenchNotificationAction(L("update.action.openScm"), IsPrimary: true, OnInvoke: OpenSourceControlSidebarFromCommandOnUi),
                 ]);
             return;
         }
@@ -439,8 +439,8 @@ public sealed partial class Workbench
                         {
                             ShowNotificationOnUi(
                                 NotificationSeverity.Warning,
-                                result.Message ?? "无法启动自动更新安装程序。",
-                                source: "自动更新");
+                                result.Message ?? L("update.cannotStartInstaller"),
+                                source: L("update.source.auto"));
                             return;
                         }
 
@@ -550,11 +550,11 @@ public sealed partial class Workbench
 
             ShowNotificationOnUi(
                 NotificationSeverity.Info,
-                $"AwA Code v{targetRelease.Version} 发行说明：{preview}",
-                source: "发行说明",
+                L("update.releaseNotesPreview", targetRelease.Version, preview),
+                source: L("update.source.releaseNotes"),
                 actions:
                 [
-                    new WorkbenchNotificationAction("在浏览器中查看", IsPrimary: true, OnInvoke: () => OpenExternalUrlOnUi(url)),
+                    new WorkbenchNotificationAction(L("update.action.viewInBrowser"), IsPrimary: true, OnInvoke: () => OpenExternalUrlOnUi(url)),
                 ]);
             return;
         }
@@ -650,8 +650,8 @@ public sealed partial class Workbench
         {
             ShowNotificationOnUi(
                 NotificationSeverity.Warning,
-                $"无法在浏览器中打开链接：{ex.Message}",
-                source: "更新");
+                L("update.cannotOpenLink", ex.Message),
+                source: L("update.source.update"));
         }
     }
 
@@ -660,30 +660,30 @@ public sealed partial class Workbench
         var state = appUpdateState.Value;
         (string label, string tooltip, SvgDocument icon, bool highlight) info = state switch
         {
-            UpdateState.Checking => ("正在检查更新…", "正在检查 AwA Code 新版本", ArcIcons.LoaderCircle, false),
+            UpdateState.Checking => (L("update.status.checking"), L("update.status.checkingTip"), ArcIcons.LoaderCircle, false),
             UpdateState.Available a => (
-                $"有新版本 v{a.Release.Version}",
-                $"点击下载 AwA Code v{a.Release.Version}",
+                L("update.status.available", a.Release.Version),
+                L("update.status.availableTip", a.Release.Version),
                 ArcIcons.Download,
                 true),
             UpdateState.Downloading d => (
-                d.Percentage is { } pct ? $"下载更新 {pct}%" : "正在下载更新…",
-                $"正在下载 AwA Code v{d.Release.Version}",
+                d.Percentage is { } pct ? L("update.status.downloadingPct", pct) : L("update.status.downloading"),
+                L("update.status.downloadingTip", d.Release.Version),
                 ArcIcons.Download,
                 false),
             UpdateState.Verifying v => (
-                "正在校验更新…",
-                $"正在校验 AwA Code v{v.Release.Version} SHA-256",
+                L("update.status.verifying"),
+                L("update.status.verifyingTip", v.Release.Version),
                 ArcIcons.ShieldCheck,
                 false),
             UpdateState.ReadyToInstall r => (
-                r.CanSelfUpdateInPlace ? $"重启以更新 v{r.Release.Version}" : $"更新已下载 v{r.Release.Version}",
-                r.CanSelfUpdateInPlace ? $"点击重启并更新到 AwA Code v{r.Release.Version}" : "点击打开已下载的更新包目录",
+                r.CanSelfUpdateInPlace ? L("update.status.restart", r.Release.Version) : L("update.status.downloaded", r.Release.Version),
+                r.CanSelfUpdateInPlace ? L("update.status.restartTip", r.Release.Version) : L("update.status.openDirTip"),
                 ArcIcons.RefreshCw,
                 true),
             UpdateState.Applying a => (
-                $"正在应用 v{a.Release.Version}…",
-                "正在应用更新并准备重启",
+                L("update.status.applying", a.Release.Version),
+                L("update.status.applyingTip"),
                 ArcIcons.RefreshCw,
                 true),
             UpdateState.Idle or UpdateState.Disabled or UpdateState.UpToDate or UpdateState.Error => default,

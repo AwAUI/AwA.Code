@@ -11,6 +11,7 @@ using AwA.Arc.Editor.Lsp;
 using AwA.Code.Core.Debug;
 using AwA.Code.Core.Editing;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Localization;
 using AwA.Code.Desktop.LanguageServices;
 
 namespace AwA.Code.Desktop.LanguageFeatures;
@@ -105,6 +106,7 @@ internal sealed class WorkspaceLanguageQueryHost
     public Func<string, DapEvaluateResult?>? LookupCachedDebugVariable { get; init; }
     public Func<Uri, string, int, int, CancellationToken, Task<WorkspaceHoverResult?>>? RequestExtensionHoverAsync { get; init; }
     public Func<Uri, string, int, int, CancellationToken, Task<IReadOnlyList<WorkspaceLocationLink>>>? RequestExtensionDefinitionAsync { get; init; }
+    public UiLocalizer? Localizer { get; init; }
     public int LspTimeoutMs { get; init; } = DefaultLspTimeoutMs;
 
     public static WorkspaceLanguageQueryHost FromWorkbench(Workbench owner)
@@ -126,6 +128,7 @@ internal sealed class WorkspaceLanguageQueryHost
             LookupCachedDebugVariable = owner.LookupCachedDebugVariable,
             RequestExtensionHoverAsync = owner.QueryExtensionHoverAndDecorationHoverAsync,
             RequestExtensionDefinitionAsync = owner.QueryExtensionDefinitionsAsync,
+            Localizer = owner.Localizer,
         };
     }
 
@@ -220,6 +223,12 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
     public WorkspaceSignatureHelpProvider SignatureHelpProvider { get; }
     public SnippetCompletionProvider SnippetProvider { get; }
 
+    private string DefinitionKindLabel => owner.L("navigation.definition");
+    private string TypeDefinitionKindLabel => owner.L("navigation.typeDefinition");
+    private string ImplementationKindLabel => owner.L("navigation.implementation");
+    private string DeclarationKindLabel => owner.L("navigation.declaration");
+    private string ReferencesKindLabel => owner.L("navigation.references");
+
     public bool IsDisposed => Volatile.Read(ref disposed) != 0;
 
     /// <summary>
@@ -266,7 +275,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         var targetPos = position ?? editor.GetPosition() ?? new TextPosition(1, 1);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCts.Token, ct);
         var links = await DefinitionProvider.ProvideDefinitionAsync(tab.Session.Buffer, targetPos, linked.Token).ConfigureAwait(false);
-        return await NavigateOrPeekLinksAsync(links, targetPos, "定义", linked.Token).ConfigureAwait(false);
+        return await NavigateOrPeekLinksAsync(links, targetPos, DefinitionKindLabel, linked.Token).ConfigureAwait(false);
     }
 
     public async Task<bool> GoToTypeDefinitionAsync(TextPosition? position = null, CancellationToken ct = default)
@@ -277,7 +286,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         var targetPos = position ?? editor.GetPosition() ?? new TextPosition(1, 1);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCts.Token, ct);
         var links = await TypeDefinitionProvider.ProvideTypeDefinitionAsync(tab.Session.Buffer, targetPos, linked.Token).ConfigureAwait(false);
-        return await NavigateOrPeekLinksAsync(links, targetPos, "类型定义", linked.Token).ConfigureAwait(false);
+        return await NavigateOrPeekLinksAsync(links, targetPos, TypeDefinitionKindLabel, linked.Token).ConfigureAwait(false);
     }
 
     public async Task<bool> GoToImplementationAsync(TextPosition? position = null, CancellationToken ct = default)
@@ -288,7 +297,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         var targetPos = position ?? editor.GetPosition() ?? new TextPosition(1, 1);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCts.Token, ct);
         var links = await ImplementationProvider.ProvideImplementationAsync(tab.Session.Buffer, targetPos, linked.Token).ConfigureAwait(false);
-        return await NavigateOrPeekLinksAsync(links, targetPos, "实现", linked.Token).ConfigureAwait(false);
+        return await NavigateOrPeekLinksAsync(links, targetPos, ImplementationKindLabel, linked.Token).ConfigureAwait(false);
     }
 
     public async Task<bool> GoToDeclarationAsync(TextPosition? position = null, CancellationToken ct = default)
@@ -299,7 +308,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         var targetPos = position ?? editor.GetPosition() ?? new TextPosition(1, 1);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCts.Token, ct);
         var links = await DeclarationProvider.ProvideDeclarationAsync(tab.Session.Buffer, targetPos, linked.Token).ConfigureAwait(false);
-        return await NavigateOrPeekLinksAsync(links, targetPos, "声明", linked.Token).ConfigureAwait(false);
+        return await NavigateOrPeekLinksAsync(links, targetPos, DeclarationKindLabel, linked.Token).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<LanguageClientLocation>> FindReferencesAndShowPanelAsync(
@@ -317,7 +326,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         if (!IsDisposed && !linked.IsCancellationRequested)
         {
             await owner.ShowReferencesInPanelAsync(
-                string.IsNullOrWhiteSpace(word) ? "引用" : word,
+                string.IsNullOrWhiteSpace(word) ? ReferencesKindLabel : word,
                 locations,
                 linked.Token).ConfigureAwait(false);
         }
@@ -359,7 +368,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         }
 
         await owner.ShowReferencesInPanelAsync(
-            string.IsNullOrWhiteSpace(title) ? "引用" : title,
+            string.IsNullOrWhiteSpace(title) ? ReferencesKindLabel : title,
             converted,
             lifetimeCts.Token).ConfigureAwait(false);
         return true;
@@ -542,7 +551,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
                 return null;
 
             var links = await owner.DefinitionProvider.ProvideDefinitionAsync(document, position, linked.Token).ConfigureAwait(false);
-            return await owner.HandleArcNavigationLinksAsync(position, "定义", links, linked.Token).ConfigureAwait(false);
+            return await owner.HandleArcNavigationLinksAsync(position, owner.DefinitionKindLabel, links, linked.Token).ConfigureAwait(false);
         }
     }
 
@@ -561,7 +570,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
                 return null;
 
             var links = await owner.TypeDefinitionProvider.ProvideTypeDefinitionAsync(document, position, linked.Token).ConfigureAwait(false);
-            return await owner.HandleArcNavigationLinksAsync(position, "类型定义", links, linked.Token).ConfigureAwait(false);
+            return await owner.HandleArcNavigationLinksAsync(position, owner.TypeDefinitionKindLabel, links, linked.Token).ConfigureAwait(false);
         }
     }
 
@@ -580,7 +589,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
                 return null;
 
             var links = await owner.ImplementationProvider.ProvideImplementationAsync(document, position, linked.Token).ConfigureAwait(false);
-            return await owner.HandleArcNavigationLinksAsync(position, "实现", links, linked.Token).ConfigureAwait(false);
+            return await owner.HandleArcNavigationLinksAsync(position, owner.ImplementationKindLabel, links, linked.Token).ConfigureAwait(false);
         }
     }
 
@@ -599,7 +608,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
                 return null;
 
             var links = await owner.DeclarationProvider.ProvideDeclarationAsync(document, position, linked.Token).ConfigureAwait(false);
-            return await owner.HandleArcNavigationLinksAsync(position, "声明", links, linked.Token).ConfigureAwait(false);
+            return await owner.HandleArcNavigationLinksAsync(position, owner.DeclarationKindLabel, links, linked.Token).ConfigureAwait(false);
         }
     }
 
@@ -623,7 +632,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
                 return null;
 
             // Open our VS Code 2-pane Peek View directly and return null so AwA.Arc 0.1.6's flat box never double-opens.
-            await owner.OpenPeekViewOnUiAsync(position, "引用", locs, linked.Token).ConfigureAwait(false);
+            await owner.OpenPeekViewOnUiAsync(position, owner.ReferencesKindLabel, locs, linked.Token).ConfigureAwait(false);
             return null;
         }
     }
@@ -899,7 +908,8 @@ internal sealed class WorkspaceHoverProvider : IWorkspaceHoverProvider
                 languageId,
                 workspaceRoot,
                 openDocs,
-                ct),
+                ct,
+                host.Localizer),
             ct).ConfigureAwait(false);
     }
 
@@ -927,14 +937,16 @@ internal sealed class WorkspaceHoverProvider : IWorkspaceHoverProvider
     private static bool IsNonEvaluableDebugKeyword(ReadOnlySpan<char> word) =>
         word.IsWhiteSpace() || NonEvaluableDebugKeywordsLookup.Contains(word);
 
-    private static string FormatDebugHoverMarkdown(
+    private string FormatDebugHoverMarkdown(
         string expression,
         DapEvaluateResult evalResult,
         IReadOnlyList<DapVariable> childVars)
     {
         const int maxPreviewItems = 8;
         var sb = new StringBuilder();
-        sb.Append("**调试求值**");
+        sb.Append("**")
+          .Append(host.Localizer?.Get("hover.debugEvaluation") ?? "Debug evaluation")
+          .Append("**");
         if (!string.IsNullOrWhiteSpace(evalResult.Type))
         {
             sb.Append(" · `")
@@ -964,14 +976,34 @@ internal sealed class WorkspaceHoverProvider : IWorkspaceHoverProvider
             int declaredTotal = (evalResult.NamedVariables ?? 0) + (evalResult.IndexedVariables ?? 0);
             int totalCount = Math.Max(childVars.Count, declaredTotal);
             if (totalCount > shown)
-            {
-                sb.Append("\n- … 共 ")
-                  .Append(totalCount.ToString(CultureInfo.InvariantCulture))
-                  .Append(" 项");
-            }
+                sb.Append("\n- ").Append(FormatHoverTotalItems(totalCount));
         }
 
         return sb.ToString();
+    }
+
+    private string FormatHoverTotalItems(int totalCount)
+    {
+        const string key = "hover.totalItems";
+        if (host.Localizer is { } localizer)
+        {
+            var localized = localizer.Format(key, totalCount);
+            if (!string.Equals(localized, key, StringComparison.Ordinal))
+                return localized;
+        }
+        return string.Create(CultureInfo.InvariantCulture, $"… {totalCount} items total");
+    }
+
+    private string FormatHoverDefinedIn(string fileDisplayName, int lineNumber)
+    {
+        const string key = "hover.definedIn";
+        if (host.Localizer is { } localizer)
+        {
+            var localized = localizer.Format(key, fileDisplayName, lineNumber);
+            if (!string.Equals(localized, key, StringComparison.Ordinal))
+                return localized;
+        }
+        return string.Create(CultureInfo.InvariantCulture, $"Defined in `{fileDisplayName}:{lineNumber}`");
     }
 
     private static string TruncateHoverValue(string? value, int maxLength)
@@ -1902,6 +1934,18 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         return new WordMatch(word, new TextRange(lineNumber, startCol, lineNumber, endCol));
     }
 
+    private static string FormatHoverDefinedIn(UiLocalizer? localizer, string fileDisplayName, int lineNumber)
+    {
+        const string key = "hover.definedIn";
+        if (localizer is not null)
+        {
+            var localized = localizer.Format(key, fileDisplayName, lineNumber);
+            if (!string.Equals(localized, key, StringComparison.Ordinal))
+                return localized;
+        }
+        return string.Create(CultureInfo.InvariantCulture, $"Defined in `{fileDisplayName}:{lineNumber}`");
+    }
+
     public static WorkspaceHoverResult? BuildLocalHover(
         string symbolName,
         TextRange wordRange,
@@ -1910,7 +1954,8 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         string languageId,
         string? workspaceRoot,
         IReadOnlyDictionary<string, (Uri CanonicalUri, string Text)>? openDocs,
-        CancellationToken ct)
+        CancellationToken ct,
+        UiLocalizer? localizer = null)
     {
         ct.ThrowIfCancellationRequested();
         var lang = NormalizeLanguage(languageId);
@@ -1939,11 +1984,9 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                 sb.Append("\n\n").Append(best.DocumentationMarkdown);
             }
 
-            sb.Append("\n\n*定义于 `")
-              .Append(best.FileDisplayName)
-              .Append(':')
-              .Append(best.LineNumber.ToString(CultureInfo.InvariantCulture))
-              .Append("`*");
+            sb.Append("\n\n*")
+              .Append(FormatHoverDefinedIn(localizer, best.FileDisplayName, best.LineNumber))
+              .Append('*');
 
             return new WorkspaceHoverResult(sb.ToString(), wordRange, IsFromLsp: false);
         }

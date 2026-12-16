@@ -439,7 +439,7 @@ public sealed class Wave29DesktopTransformsAndFormatTests : IDisposable
             Assert.Contains(
                 shell.NotificationsState.Peek(),
                 n => n.Severity == NotificationSeverity.Warning &&
-                     n.Message.StartsWith("本地格式化失败：", StringComparison.Ordinal));
+                     n.Message.StartsWith(shell.L("textTransform.formatFailed", string.Empty), StringComparison.Ordinal));
 
             // Malformed JSONC also returns false without mutating buffer and emits error message.
             shell.OpenRecentPathFromWelcomeOnUi(jsoncPath);

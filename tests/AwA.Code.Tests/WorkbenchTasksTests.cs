@@ -322,7 +322,7 @@ public sealed class WorkbenchTasksTests : IDisposable
 
             Assert.False(await shell.RunPreLaunchTaskAsync("Dangerous Build"));
             Assert.False(File.Exists(sentinelFile));
-            Assert.Contains(shell.GetOutputLines(Workbench.TasksOutputChannel), l => l.Contains("不受信任", StringComparison.Ordinal));
+            Assert.Contains(shell.GetOutputLines(Workbench.TasksOutputChannel), l => l.Contains(shell.L("taskRun.rejectedUntrusted", "Dangerous Build"), StringComparison.Ordinal));
 
             Assert.Empty(host.Diagnostics);
             host.Dispose();
@@ -398,12 +398,12 @@ public sealed class WorkbenchTasksTests : IDisposable
             shell.OpenRunTaskQuickPickOnUi();
             await ui.WaitUntilAsync(host, () => shell.IsQuickPickOpen && host.FindAllBySlot("quickpick-item").Count == 3);
 
-            Assert.Equal("运行任务", shell.ActiveQuickPickTitle);
+            Assert.Equal(shell.L("tasks.runTaskTitle"), shell.ActiveQuickPickTitle);
             var qpItems = host.FindAllBySlot("quickpick-item");
             var itemTexts = qpItems.Select(CollectText).ToArray();
-            Assert.Contains(itemTexts, t => t.Contains("Compile App", StringComparison.Ordinal) && t.Contains("[默认生成]", StringComparison.Ordinal));
-            Assert.Contains(itemTexts, t => t.Contains("Run Unit Tests", StringComparison.Ordinal) && t.Contains("[测试]", StringComparison.Ordinal));
-            Assert.Contains(itemTexts, t => t.Contains("Dev Watch Server", StringComparison.Ordinal) && t.Contains("[后台]", StringComparison.Ordinal));
+            Assert.Contains(itemTexts, t => t.Contains("Compile App", StringComparison.Ordinal) && t.Contains(shell.L("tasks.defaultBuild"), StringComparison.Ordinal));
+            Assert.Contains(itemTexts, t => t.Contains("Run Unit Tests", StringComparison.Ordinal) && t.Contains(shell.L("tasks.test"), StringComparison.Ordinal));
+            Assert.Contains(itemTexts, t => t.Contains("Dev Watch Server", StringComparison.Ordinal) && t.Contains(shell.L("tasks.background"), StringComparison.Ordinal));
 
             using (var bmp = host.RenderBitmap())
                 Assert.True(bmp.Width > 0 && bmp.Height > 0);
@@ -436,10 +436,10 @@ public sealed class WorkbenchTasksTests : IDisposable
 
             // Clicking the status bar task indicator opens the active-task output/terminate QuickPick menu.
             host.Click(activeSlot);
-            await ui.WaitUntilAsync(host, () => shell.IsQuickPickOpen && shell.ActiveQuickPickTitle == "活动任务");
+            await ui.WaitUntilAsync(host, () => shell.IsQuickPickOpen && shell.ActiveQuickPickTitle == shell.L("tasks.activeTitle"));
             var menuTexts = host.FindAllBySlot("quickpick-item").Select(CollectText).ToArray();
-            Assert.Contains(menuTexts, t => t.Contains("查看任务输出", StringComparison.Ordinal));
-            Assert.Contains(menuTexts, t => t.Contains("终止任务: Dev Watch Server", StringComparison.Ordinal));
+            Assert.Contains(menuTexts, t => t.Contains(shell.L("tasks.viewOutput"), StringComparison.Ordinal));
+            Assert.Contains(menuTexts, t => t.Contains(shell.L("tasks.terminateTask", "Dev Watch Server"), StringComparison.Ordinal));
 
             Assert.Empty(host.Diagnostics);
 

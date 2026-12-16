@@ -507,8 +507,8 @@ public sealed partial class Workbench
             ? selectedSource.DisplayName
             : VsCodeProfileImporter.InferSourceDisplayName(sourceDir);
         var notificationSource = selectedSource is { Kind: not EditorImportSourceKind.Custom and not EditorImportSourceKind.VsCode and not EditorImportSourceKind.VsCodeInsiders }
-            ? $"{selectedSource.DisplayName} 导入"
-            : "VS Code 导入";
+            ? ImportText("vscodeImport.sourceNamed", selectedSource.DisplayName)
+            : ImportText("vscodeImport.sourceVsCode");
 
         if (string.IsNullOrWhiteSpace(sourceDir))
         {
@@ -616,20 +616,24 @@ public sealed partial class Workbench
             importedFromPath: sourceDir);
 
         var snippetSegment = result.ImportedSnippetFilesCount > 0 || result.SkippedSnippetFilesCount > 0
-            ? $"，导入 {result.ImportedSnippetFilesCount} 个代码片段文件" +
-              (result.SkippedSnippetFilesCount > 0 ? $"（跳过 {result.SkippedSnippetFilesCount} 个已有文件）" : string.Empty)
+            ? ImportText("vscodeImport.snippetSegment", result.ImportedSnippetFilesCount) +
+              (result.SkippedSnippetFilesCount > 0 ? ImportText("vscodeImport.snippetSkipped", result.SkippedSnippetFilesCount) : string.Empty)
             : string.Empty;
 
-        var summary =
-            $"已导入 {result.ImportedSettingsCount} 项设置（跳过 {result.SkippedSettingsCount} 项），" +
-            $"导入 {result.ImportedKeybindingsCount} 条快捷键（跳过 {result.SkippedKeybindingsCount} 条重复项）{snippetSegment}。";
+        var summary = ImportText(
+            "vscodeImport.summary",
+            result.ImportedSettingsCount,
+            result.SkippedSettingsCount,
+            result.ImportedKeybindingsCount,
+            result.SkippedKeybindingsCount,
+            snippetSegment);
 
         ApplyVsCodeImportUiState(busy: false, status: summary, closeDialog: true);
         ShowNotificationOnUi(
             NotificationSeverity.Info,
             summary,
             source: notificationSource,
-            title: $"已从 {displayName} 导入配置");
+            title: ImportText("onboarding.summary.imported", displayName));
 
         FlushPendingPostOnboardingTrustEvaluation();
         return result;

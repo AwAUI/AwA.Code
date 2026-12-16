@@ -1177,7 +1177,7 @@ internal static class DebugPanel
         }
         else if (owner.IsWorkspaceTrusted)
         {
-            if (message.Contains("未找到可用的调试配置", StringComparison.Ordinal))
+            if (message.Contains(owner.L("debug.noConfigFound"), StringComparison.Ordinal))
             {
                 var createBtn = CreateActionButton(
                     owner.L("debug.oneClickLaunch"),

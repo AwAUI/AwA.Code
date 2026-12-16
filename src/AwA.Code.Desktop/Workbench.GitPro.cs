@@ -44,9 +44,9 @@ internal sealed class StatusBarGitBlameLabel(Workbench owner) : Component
             return hidden;
         }
 
-        var text = Workbench.FormatStatusBarBlameText(blame);
+        var text = owner.FormatStatusBarBlameText(blame);
         var tooltip = blame.IsUncommitted
-            ? $"第 {blame.LineNumber} 行 · 未提交的本地更改"
+            ? owner.L("git.blame.uncommittedLine", blame.LineNumber)
             : $"{blame.Author} ({blame.ShortHash}) · {blame.AuthorTime.ToLocalTime():yyyy-MM-dd HH:mm}\n{blame.Summary}";
 
         var capturedBlame = blame;
@@ -102,6 +102,7 @@ public sealed partial class Workbench
 
         public HashSet<EditorPane> AttachedPanes { get; } = new(ReferenceEqualityComparer.Instance);
         public MergeConflictCodeLensProvider Provider { get; }
+        public Workbench Owner => owner;
 
         public SessionConflictAttachment(Workbench owner, EditorSession session)
         {
@@ -305,7 +306,7 @@ public sealed partial class Workbench
                     Range: range,
                     Command: new CodeEditorCommand(
                         Id: ConflictAcceptCurrentCommandId,
-                        Title: "接受当前更改",
+                        Title: attachment.Owner.L("git.conflict.acceptCurrent"),
                         Arguments: [uriText, block.Index]),
                     Id: $"git-conflict-cur:{block.Index}:{line}"));
 
@@ -313,7 +314,7 @@ public sealed partial class Workbench
                     Range: range,
                     Command: new CodeEditorCommand(
                         Id: ConflictAcceptIncomingCommandId,
-                        Title: "接受传入更改",
+                        Title: attachment.Owner.L("git.conflict.acceptIncoming"),
                         Arguments: [uriText, block.Index]),
                     Id: $"git-conflict-inc:{block.Index}:{line}"));
 
@@ -321,7 +322,7 @@ public sealed partial class Workbench
                     Range: range,
                     Command: new CodeEditorCommand(
                         Id: ConflictAcceptBothCommandId,
-                        Title: "保留双方更改",
+                        Title: attachment.Owner.L("git.conflict.acceptBoth"),
                         Arguments: [uriText, block.Index]),
                     Id: $"git-conflict-both:{block.Index}:{line}"));
             }
@@ -954,10 +955,10 @@ public sealed partial class Workbench
         _ => CodeEditorGitChangeKind.Modified,
     };
 
-    internal static string FormatStatusBarBlameText(GitBlameLine blame)
+    internal string FormatStatusBarBlameText(GitBlameLine blame)
     {
         if (blame.IsUncommitted)
-            return "你，未提交的更改";
+            return L("git.blame.youUncommitted");
 
         var age = FormatRelativeGitAge(blame.AuthorTime);
         var summary = blame.Summary.Trim();
@@ -969,17 +970,17 @@ public sealed partial class Workbench
             : $"{blame.Author}, {age} · {summary}";
     }
 
-    internal static string FormatRelativeGitAge(DateTimeOffset timestamp)
+    internal string FormatRelativeGitAge(DateTimeOffset timestamp)
     {
         if (timestamp == default)
-            return "未知时间";
+            return L("git.time.unknown");
 
         var delta = DateTimeOffset.UtcNow - timestamp.ToUniversalTime();
-        if (delta.TotalMinutes < 1) return "刚刚";
-        if (delta.TotalHours < 1) return string.Create(CultureInfo.InvariantCulture, $"{(int)delta.TotalMinutes} 分钟前");
-        if (delta.TotalDays < 1) return string.Create(CultureInfo.InvariantCulture, $"{(int)delta.TotalHours} 小时前");
-        if (delta.TotalDays < 30) return string.Create(CultureInfo.InvariantCulture, $"{(int)delta.TotalDays} 天前");
-        if (delta.TotalDays < 365) return string.Create(CultureInfo.InvariantCulture, $"{(int)(delta.TotalDays / 30)} 个月前");
+        if (delta.TotalMinutes < 1) return L("git.time.justNow");
+        if (delta.TotalHours < 1) return L("git.time.minutesAgo", (int)delta.TotalMinutes);
+        if (delta.TotalDays < 1) return L("git.time.hoursAgo", (int)delta.TotalHours);
+        if (delta.TotalDays < 30) return L("git.time.daysAgo", (int)delta.TotalDays);
+        if (delta.TotalDays < 365) return L("git.time.monthsAgo", (int)(delta.TotalDays / 30));
         return timestamp.ToLocalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     }
 
@@ -1266,7 +1267,7 @@ public sealed partial class Workbench
     {
         if (!CurrentGitEnabled)
         {
-            ShowGitProNotificationOnUi(NotificationSeverity.Warning, "Git 集成已在设置中禁用（git.enabled = false）。");
+            ShowGitProNotificationOnUi(NotificationSeverity.Warning, L("git.disabledNotification"));
             return;
         }
 
@@ -1278,14 +1279,14 @@ public sealed partial class Workbench
         var service = GetGitService();
         if (!service.IsGitAvailable)
         {
-            ShowGitProNotificationOnUi(NotificationSeverity.Warning, "未检测到系统 Git 可执行文件。");
+            ShowGitProNotificationOnUi(NotificationSeverity.Warning, L("git.noGitExecutable"));
             return;
         }
 
         var repoRoot = await ResolveActiveRepositoryRootAsync(service, ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(repoRoot))
         {
-            ShowGitProNotificationOnUi(NotificationSeverity.Warning, "当前文件夹不是 Git 仓库。");
+            ShowGitProNotificationOnUi(NotificationSeverity.Warning, L("git.notARepository"));
             return;
         }
 
@@ -1297,8 +1298,8 @@ public sealed partial class Workbench
 
         items.Add(new ExtensionQuickPickItem(
             Handle: createBranchHandle,
-            Label: "+ 创建新分支...",
-            Description: "从当前 HEAD 创建并切换",
+            Label: L("git.branch.createNew"),
+            Description: L("git.branch.createNewDesc"),
             AlwaysShow: true));
 
         var localBranches = new List<GitBranchInfo>();
@@ -1313,7 +1314,7 @@ public sealed partial class Workbench
 
         if (localBranches.Count > 0)
         {
-            items.Add(new ExtensionQuickPickItem(null, "本地分支", IsSeparator: true));
+            items.Add(new ExtensionQuickPickItem(null, L("git.branch.localBranches"), IsSeparator: true));
             for (int i = 0; i < localBranches.Count; i++)
             {
                 var branch = localBranches[i];
@@ -1334,7 +1335,7 @@ public sealed partial class Workbench
 
         if (remoteBranches.Count > 0)
         {
-            items.Add(new ExtensionQuickPickItem(null, "远程分支", IsSeparator: true));
+            items.Add(new ExtensionQuickPickItem(null, L("git.branch.remoteBranches"), IsSeparator: true));
             for (int i = 0; i < remoteBranches.Count; i++)
             {
                 var branch = remoteBranches[i];
@@ -1344,15 +1345,15 @@ public sealed partial class Workbench
                 items.Add(new ExtensionQuickPickItem(
                     Handle: handle,
                     Label: branch.Name,
-                    Description: "远程跟踪分支（自动检出并跟踪）",
+                    Description: L("git.branch.remoteTrackingDesc"),
                     Detail: FormatBranchQuickPickDetail(branch)));
             }
         }
 
         var pick = await ShowQuickPickAsync(
             new ExtensionQuickPickOptions(
-                Title: "切换或创建 Git 分支",
-                PlaceHolder: "选择要切换的分支，或创建新分支",
+                Title: L("git.branch.switchTitle"),
+                PlaceHolder: L("git.branch.switchPlaceholder"),
                 MatchOnDescription: true,
                 MatchOnDetail: true),
             Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(items),
@@ -1365,15 +1366,15 @@ public sealed partial class Workbench
         {
             var input = await ShowInputBoxAsync(
                 new QuickInputBoxOptions(
-                    Title: "创建新分支",
-                    Prompt: "输入新的 Git 分支名称",
-                    PlaceHolder: "例如 feature/my-change"),
+                    Title: L("git.branch.createTitle"),
+                    Prompt: L("git.branch.createPrompt"),
+                    PlaceHolder: L("git.branch.createPlaceholder")),
                 validateInput: (candidate, _) =>
                 {
                     if (string.IsNullOrWhiteSpace(candidate))
-                        return Task.FromResult<QuickInputValidationMessage?>(new QuickInputValidationMessage("分支名称不能为空。", QuickInputValidationSeverity.Warning));
+                        return Task.FromResult<QuickInputValidationMessage?>(new QuickInputValidationMessage(L("git.branch.nameEmpty"), QuickInputValidationSeverity.Warning));
                     if (!IsValidGitBranchName(candidate, out var err))
-                        return Task.FromResult<QuickInputValidationMessage?>(new QuickInputValidationMessage(err ?? "分支名称无效。", QuickInputValidationSeverity.Error));
+                        return Task.FromResult<QuickInputValidationMessage?>(new QuickInputValidationMessage(err ?? L("git.branch.nameInvalid"), QuickInputValidationSeverity.Error));
                     return Task.FromResult<QuickInputValidationMessage?>(null);
                 },
                 cancellation: ct).ConfigureAwait(false);
@@ -1397,7 +1398,7 @@ public sealed partial class Workbench
     {
         if (!CurrentGitEnabled)
         {
-            ShowGitProNotificationOnUi(NotificationSeverity.Warning, "Git 集成已在设置中禁用（git.enabled = false）。");
+            ShowGitProNotificationOnUi(NotificationSeverity.Warning, L("git.disabledNotification"));
             return;
         }
 
@@ -1417,14 +1418,14 @@ public sealed partial class Workbench
         var service = GetGitService();
         if (!service.IsGitAvailable)
         {
-            ShowGitProNotificationOnUi(NotificationSeverity.Warning, "未检测到系统 Git 可执行文件。");
+            ShowGitProNotificationOnUi(NotificationSeverity.Warning, L("git.noGitExecutable"));
             return;
         }
 
         var repoRoot = await ResolveActiveRepositoryRootAsync(service, ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(repoRoot))
         {
-            ShowGitProNotificationOnUi(NotificationSeverity.Warning, "当前文件夹不是 Git 仓库。");
+            ShowGitProNotificationOnUi(NotificationSeverity.Warning, L("git.notARepository"));
             return;
         }
 
@@ -1437,19 +1438,19 @@ public sealed partial class Workbench
 
         items.Add(new ExtensionQuickPickItem(
             Handle: stashTrackedHandle,
-            Label: "+ 储藏当前更改 (Stash)...",
-            Description: "储藏已跟踪文件的修改",
+            Label: L("git.stash.pushTracked"),
+            Description: L("git.stash.pushTrackedDesc"),
             AlwaysShow: true));
 
         items.Add(new ExtensionQuickPickItem(
             Handle: stashAllHandle,
-            Label: "+ 储藏更改（含未跟踪文件）...",
+            Label: L("git.stash.pushIncludeUntracked"),
             Description: "git stash push -u",
             AlwaysShow: true));
 
         if (stashes.Count > 0)
         {
-            items.Add(new ExtensionQuickPickItem(null, $"已有储藏 ({stashes.Count})", IsSeparator: true));
+            items.Add(new ExtensionQuickPickItem(null, L("git.stash.existing", stashes.Count), IsSeparator: true));
             for (int i = 0; i < stashes.Count; i++)
             {
                 var entry = stashes[i];
@@ -1470,8 +1471,8 @@ public sealed partial class Workbench
 
         var pick = await ShowQuickPickAsync(
             new ExtensionQuickPickOptions(
-                Title: "Git 储藏 (Stash)",
-                PlaceHolder: "选择储藏操作或管理已有储藏条目",
+                Title: L("git.stash.title"),
+                PlaceHolder: L("git.stash.placeholder"),
                 MatchOnDescription: true,
                 MatchOnDetail: true),
             Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(items),
@@ -1496,14 +1497,14 @@ public sealed partial class Workbench
         {
             var actionItems = new ExtensionQuickPickItem[]
             {
-                new(Handle: 1, Label: "应用 (Apply)", Description: $"保留 {chosenStash.RefName} 并应用到工作区"),
-                new(Handle: 2, Label: "弹出 (Pop)", Description: $"应用 {chosenStash.RefName} 并从储藏列表中移除"),
-                new(Handle: 3, Label: "删除 (Drop)", Description: $"永久删除 {chosenStash.RefName}"),
+                new(Handle: 1, Label: L("git.stash.apply"), Description: L("git.stash.applyDesc", chosenStash.RefName)),
+                new(Handle: 2, Label: L("git.stash.pop"), Description: L("git.stash.popDesc", chosenStash.RefName)),
+                new(Handle: 3, Label: L("git.stash.drop"), Description: L("git.stash.dropDesc", chosenStash.RefName)),
             };
 
             var actionPick = await ShowQuickPickAsync(
                 new ExtensionQuickPickOptions(
-                    Title: $"管理 {chosenStash.RefName}",
+                    Title: L("git.stash.manageTitle", chosenStash.RefName),
                     PlaceHolder: chosenStash.Message,
                     MatchOnDescription: true),
                 Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(actionItems),
@@ -1531,9 +1532,9 @@ public sealed partial class Workbench
     {
         var input = await ShowInputBoxAsync(
             new QuickInputBoxOptions(
-                Title: includeUntracked ? "储藏更改（含未跟踪文件）" : "储藏当前更改",
-                Prompt: "输入可选的储藏说明（留空将使用默认说明）",
-                PlaceHolder: "可选储藏说明..."),
+                Title: includeUntracked ? L("git.stash.pushTitleIncludeUntracked") : L("git.stash.pushTitle"),
+                Prompt: L("git.stash.messagePrompt"),
+                PlaceHolder: L("git.stash.messagePlaceholder")),
             cancellation: ct).ConfigureAwait(false);
 
         if (!input.Accepted)
@@ -1696,7 +1697,7 @@ public sealed partial class Workbench
         var snapshotText = await store.ReadSnapshotTextAsync(entry, ct).ConfigureAwait(false);
         if (snapshotText is null)
         {
-            ShowGitProNotificationOnUi(NotificationSeverity.Warning, "该本地历史快照文件已不存在。");
+            ShowGitProNotificationOnUi(NotificationSeverity.Warning, L("git.history.snapshotMissing"));
             return null;
         }
 
@@ -1769,9 +1770,9 @@ public sealed partial class Workbench
         var stamp = entry.TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
         var sourceLabel = FormatLocalHistorySourceLabelForDiff(entry.Source);
         var shortId = entry.Id.Length > 6 ? entry.Id[^6..] : entry.Id;
-        var leftLabel = $"本地历史 ({sourceLabel} · {stamp} · #{shortId})";
-        var rightLabel = hasUnsavedMemory ? "当前工作副本（未保存）" : "当前工作副本";
-        var title = $"{fileName} (本地历史 ↔ 当前)";
+        var leftLabel = L("git.history.leftLabel", sourceLabel, stamp, shortId);
+        var rightLabel = hasUnsavedMemory ? L("git.history.rightUnsaved") : L("git.history.right");
+        var title = L("git.history.diffTitle", fileName);
 
         var diffSnapshot = new GitDiffSnapshot(
             Kind: GitDiffKind.Commit,
@@ -1793,20 +1794,20 @@ public sealed partial class Workbench
             .ConfigureAwait(false);
     }
 
-    private static string FormatLocalHistorySourceLabelForDiff(string? source)
+    private string FormatLocalHistorySourceLabelForDiff(string? source)
     {
         if (string.IsNullOrWhiteSpace(source))
-            return "已保存";
+            return L("git.history.source.saved");
 
         return source.Trim().ToLowerInvariant() switch
         {
-            "save" or "saved" => "已保存",
-            "rename" or "renamed" or "move" or "moved" => "重命名",
-            "restore" or "restored" or "revert" or "reverted" => "还原",
-            "delete" or "deleted" => "已删除",
-            "create" or "created" => "已创建",
-            "refactor" or "refactored" => "重构",
-            "format" or "formatted" => "格式化",
+            "save" or "saved" => L("git.history.source.saved"),
+            "rename" or "renamed" or "move" or "moved" => L("git.history.source.renamed"),
+            "restore" or "restored" or "revert" or "reverted" => L("git.history.source.restored"),
+            "delete" or "deleted" => L("git.history.source.deleted"),
+            "create" or "created" => L("git.history.source.created"),
+            "refactor" or "refactored" => L("git.history.source.refactored"),
+            "format" or "formatted" => L("git.history.source.formatted"),
             _ => source.Trim(),
         };
     }
@@ -1835,8 +1836,8 @@ public sealed partial class Workbench
 
     public Task<GitScmOperationResult> CheckoutGitBranchAsync(string branchName, CancellationToken ct = default) =>
         RunProGitWriteOperationAsync(
-            operationLabel: $"切换分支 '{branchName}'",
-            successMessage: $"已切换到分支 {branchName}。",
+            operationLabel: L("git.op.checkoutBranch", branchName),
+            successMessage: L("git.op.checkedOut", branchName),
             execute: (service, repoRoot, token) => service.CheckoutBranchAsync(repoRoot, branchName, token),
             reloadChangedCleanSessions: true,
             refreshRecentCommits: true,
@@ -1847,8 +1848,8 @@ public sealed partial class Workbench
         string? startPoint = null,
         CancellationToken ct = default) =>
         RunProGitWriteOperationAsync(
-            operationLabel: $"创建并切换分支 '{branchName}'",
-            successMessage: $"已创建并切换到分支 {branchName}。",
+            operationLabel: L("git.op.createBranch", branchName),
+            successMessage: L("git.op.createdBranch", branchName),
             execute: (service, repoRoot, token) => service.CreateAndCheckoutBranchAsync(repoRoot, branchName, startPoint, token),
             reloadChangedCleanSessions: true,
             refreshRecentCommits: true,
@@ -1859,8 +1860,8 @@ public sealed partial class Workbench
         bool force = false,
         CancellationToken ct = default) =>
         RunProGitWriteOperationAsync(
-            operationLabel: $"删除分支 '{branchName}'",
-            successMessage: $"已删除分支 {branchName}。",
+            operationLabel: L("git.op.deleteBranch", branchName),
+            successMessage: L("git.op.deletedBranch", branchName),
             execute: (service, repoRoot, token) => service.DeleteBranchAsync(repoRoot, branchName, force, token),
             reloadChangedCleanSessions: false,
             refreshRecentCommits: false,
@@ -1889,8 +1890,8 @@ public sealed partial class Workbench
         bool includeUntracked = false,
         CancellationToken ct = default) =>
         RunProGitWriteOperationAsync(
-            operationLabel: "储藏更改",
-            successMessage: includeUntracked ? "已储藏更改（含未跟踪文件）。" : "已储藏当前更改。",
+            operationLabel: L("git.op.stashPush"),
+            successMessage: includeUntracked ? L("git.op.stashPushedIncludeUntracked") : L("git.op.stashPushed"),
             execute: (service, repoRoot, token) => service.CreateStashAsync(repoRoot, message, includeUntracked, token),
             reloadChangedCleanSessions: true,
             refreshRecentCommits: false,
@@ -1898,8 +1899,8 @@ public sealed partial class Workbench
 
     public Task<GitScmOperationResult> ApplyGitStashAsync(string stashRef, CancellationToken ct = default) =>
         RunProGitWriteOperationAsync(
-            operationLabel: $"应用储藏 {stashRef}",
-            successMessage: $"已应用储藏 {stashRef}。",
+            operationLabel: L("git.op.stashApply", stashRef),
+            successMessage: L("git.op.stashApplied", stashRef),
             execute: (service, repoRoot, token) => service.ApplyStashAsync(repoRoot, stashRef, token),
             reloadChangedCleanSessions: true,
             refreshRecentCommits: false,
@@ -1907,8 +1908,8 @@ public sealed partial class Workbench
 
     public Task<GitScmOperationResult> PopGitStashAsync(string stashRef, CancellationToken ct = default) =>
         RunProGitWriteOperationAsync(
-            operationLabel: $"弹出储藏 {stashRef}",
-            successMessage: $"已弹出储藏 {stashRef}。",
+            operationLabel: L("git.op.stashPop", stashRef),
+            successMessage: L("git.op.stashPopped", stashRef),
             execute: (service, repoRoot, token) => service.PopStashAsync(repoRoot, stashRef, token),
             reloadChangedCleanSessions: true,
             refreshRecentCommits: false,
@@ -1916,8 +1917,8 @@ public sealed partial class Workbench
 
     public Task<GitScmOperationResult> DropGitStashAsync(string stashRef, CancellationToken ct = default) =>
         RunProGitWriteOperationAsync(
-            operationLabel: $"删除储藏 {stashRef}",
-            successMessage: $"已删除储藏 {stashRef}。",
+            operationLabel: L("git.op.stashDrop", stashRef),
+            successMessage: L("git.op.stashDropped", stashRef),
             execute: (service, repoRoot, token) => service.DropStashAsync(repoRoot, stashRef, token),
             reloadChangedCleanSessions: false,
             refreshRecentCommits: false,
@@ -1925,8 +1926,8 @@ public sealed partial class Workbench
 
     public Task<GitScmOperationResult> FetchGitAsync(bool prune = false, CancellationToken ct = default) =>
         RunProGitWriteOperationAsync(
-            operationLabel: "获取远程更新 (Fetch)",
-            successMessage: "已从远程获取最新引用。",
+            operationLabel: L("git.op.fetch"),
+            successMessage: L("git.op.fetched"),
             execute: (service, repoRoot, token) => service.FetchAsync(repoRoot, prune, token),
             reloadChangedCleanSessions: false,
             refreshRecentCommits: false,
@@ -1934,8 +1935,8 @@ public sealed partial class Workbench
 
     public Task<GitScmOperationResult> PullGitAsync(bool rebase = false, CancellationToken ct = default) =>
         RunProGitWriteOperationAsync(
-            operationLabel: "拉取远程更新 (Pull)",
-            successMessage: "已从远程拉取最新更改。",
+            operationLabel: L("git.op.pull"),
+            successMessage: L("git.op.pulled"),
             execute: (service, repoRoot, token) => service.PullAsync(repoRoot, rebase, token),
             reloadChangedCleanSessions: true,
             refreshRecentCommits: true,
@@ -1943,8 +1944,8 @@ public sealed partial class Workbench
 
     public Task<GitScmOperationResult> PushGitAsync(bool setUpstream = false, CancellationToken ct = default) =>
         RunProGitWriteOperationAsync(
-            operationLabel: "推送到远程 (Push)",
-            successMessage: "已推送更改到远程仓库。",
+            operationLabel: L("git.op.push"),
+            successMessage: L("git.op.pushed"),
             execute: (service, repoRoot, token) => service.PushAsync(repoRoot, setUpstream, token),
             reloadChangedCleanSessions: false,
             refreshRecentCommits: false,
@@ -1953,8 +1954,8 @@ public sealed partial class Workbench
     public async Task<GitScmOperationResult> AmendGitCommitAsync(string? message = null, CancellationToken ct = default)
     {
         var result = await RunProGitWriteOperationAsync(
-            operationLabel: "修改上次提交 (Amend)",
-            successMessage: "已修改上次提交。",
+            operationLabel: L("git.op.amend"),
+            successMessage: L("git.op.amended"),
             execute: (service, repoRoot, token) => service.AmendCommitAsync(repoRoot, message, token),
             reloadChangedCleanSessions: false,
             refreshRecentCommits: true,
@@ -1970,8 +1971,8 @@ public sealed partial class Workbench
 
     public Task<GitScmOperationResult> UndoLastGitCommitAsync(CancellationToken ct = default) =>
         RunProGitWriteOperationAsync(
-            operationLabel: "撤销上次提交",
-            successMessage: "已撤销上次提交，更改保留在暂存区。",
+            operationLabel: L("git.op.undoCommit"),
+            successMessage: L("git.op.undoneCommit"),
             execute: (service, repoRoot, token) => service.UndoLastCommitAsync(repoRoot, token),
             reloadChangedCleanSessions: false,
             refreshRecentCommits: true,
@@ -2088,7 +2089,7 @@ public sealed partial class Workbench
 
         if (!TryResolveRepoRelativePath(repoRoot, relativePath, out var normalizedRel, out _, out var pathError))
         {
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", WorkspaceScope?.Id, WorkspaceEpoch, ct)
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? L("git.diff.invalidPath"), WorkspaceScope?.Id, WorkspaceEpoch, ct)
                 .ConfigureAwait(false);
             return null;
         }
@@ -2127,8 +2128,8 @@ public sealed partial class Workbench
 
         var fullPath = CombineRepoPath(repoRoot, normalizedRelative);
         var fileName = Path.GetFileName(fullPath);
-        var leftLabel = parentBlob.Exists ? $"{shortHash}^" : $"{shortHash}^（无）";
-        var rightLabel = commitBlob.Exists ? shortHash : $"{shortHash}（已删除）";
+        var leftLabel = parentBlob.Exists ? $"{shortHash}^" : L("git.diff.parentNone", shortHash);
+        var rightLabel = commitBlob.Exists ? shortHash : L("git.diff.deleted", shortHash);
         var title = string.IsNullOrWhiteSpace(commitSubject)
             ? $"{fileName} ({shortHash})"
             : $"{fileName} ({shortHash} · {commitSubject})";
@@ -2167,7 +2168,7 @@ public sealed partial class Workbench
 
         if (!CurrentGitEnabled)
         {
-            const string disabledMsg = "Git 集成已在设置中禁用（git.enabled = false）。";
+            var disabledMsg = L("git.disabledNotification");
             ShowGitProNotificationOnUi(NotificationSeverity.Warning, disabledMsg);
             return new GitScmOperationResult(false, disabledMsg, gitStatus.Peek());
         }
@@ -2180,9 +2181,9 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(repoRoot))
         {
             var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
-            ShowGitProNotificationOnUi(NotificationSeverity.Warning, "当前文件夹不是 Git 仓库。");
-            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, L("git.notARepository"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            ShowGitProNotificationOnUi(NotificationSeverity.Warning, L("git.notARepository"));
+            return new GitScmOperationResult(false, L("git.notARepository"), notRepo);
         }
 
         await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
@@ -2196,7 +2197,7 @@ public sealed partial class Workbench
 
             if (!opResult.Succeeded)
             {
-                var err = opResult.ErrorMessage ?? $"{operationLabel}失败。";
+                var err = opResult.ErrorMessage ?? L("git.op.failed", operationLabel);
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 ShowGitProNotificationOnUi(NotificationSeverity.Error, err);
                 return new GitScmOperationResult(false, err, updated);
@@ -2304,17 +2305,17 @@ public sealed partial class Workbench
         ShowNotificationOnUi(severity, message, source: "Git");
     });
 
-    private static bool IsValidGitBranchName(string candidate, out string? errorMessage)
+    private bool IsValidGitBranchName(string candidate, out string? errorMessage)
     {
         var trimmed = candidate.Trim();
         if (trimmed.Length == 0)
         {
-            errorMessage = "分支名称不能为空。";
+            errorMessage = L("git.branch.nameEmpty");
             return false;
         }
         if (trimmed[0] == '-')
         {
-            errorMessage = "分支名称不能以 '-' 开头。";
+            errorMessage = L("git.branch.nameStartsWithDash");
             return false;
         }
         if (trimmed.StartsWith('/') || trimmed.EndsWith('/') || trimmed.EndsWith('.') ||
@@ -2324,7 +2325,7 @@ public sealed partial class Workbench
             trimmed.Contains("@{", StringComparison.Ordinal) ||
             trimmed == "@")
         {
-            errorMessage = $"无效的 Git 分支名称 '{trimmed}'。";
+            errorMessage = L("git.branch.nameInvalidNamed", trimmed);
             return false;
         }
         for (int i = 0; i < trimmed.Length; i++)
@@ -2332,7 +2333,7 @@ public sealed partial class Workbench
             char c = trimmed[i];
             if (c <= 0x20 || c == 0x7F || c is '~' or '^' or ':' or '?' or '*' or '[' or '\\')
             {
-                errorMessage = $"分支名称包含非法字符 '{trimmed}'。";
+                errorMessage = L("git.branch.nameIllegalChars", trimmed);
                 return false;
             }
         }
@@ -2340,11 +2341,11 @@ public sealed partial class Workbench
         return true;
     }
 
-    private static string? FormatBranchQuickPickDescription(GitBranchInfo branch)
+    private string? FormatBranchQuickPickDescription(GitBranchInfo branch)
     {
         var parts = new List<string>(3);
         if (branch.IsCurrent)
-            parts.Add("当前");
+            parts.Add(L("git.branch.current"));
         if (!string.IsNullOrWhiteSpace(branch.Upstream))
             parts.Add(branch.Upstream);
         if (branch.Ahead > 0 && branch.Behind > 0)

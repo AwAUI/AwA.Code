@@ -1,3 +1,4 @@
+using System.Globalization;
 using AwA.Code.Core;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.LanguageServices;
@@ -132,7 +133,7 @@ public sealed partial class Workbench
                 loadedDiagnostics.Add(new TaskParseDiagnostic(
                     TaskParseDiagnosticSeverity.Error,
                     TaskParseDiagnosticCode.SyntaxError,
-                    $"无法读取 .vscode/tasks.json: {ex.Message}"));
+                    L("taskRun.tasksJsonReadFailed", ex.Message)));
                 continue;
             }
 
@@ -160,7 +161,7 @@ public sealed partial class Workbench
             for (int i = 0; i < diagnosticsSnapshot.Count; i++)
             {
                 var d = diagnosticsSnapshot[i];
-                var prefix = d.Severity == TaskParseDiagnosticSeverity.Error ? "[错误]" : "[警告]";
+                var prefix = d.Severity == TaskParseDiagnosticSeverity.Error ? L("taskRun.errorTag") : L("taskRun.warningTag");
                 var taskTag = string.IsNullOrWhiteSpace(d.TaskLabel) ? string.Empty : $" ({d.TaskLabel})";
                 AppendOutputLine(TasksOutputChannel, $"tasks.json {prefix}{taskTag}: {d.Message}");
             }
@@ -180,14 +181,14 @@ public sealed partial class Workbench
     public async Task<TaskPlanExecutionResult> RunTaskByLabelAsync(string label, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(label))
-            return CreateFailedTaskPlanResult(TaskFailureKind.InvalidConfiguration, "任务名称不能为空。", targetLabel: null);
+            return CreateFailedTaskPlanResult(TaskFailureKind.InvalidConfiguration, L("taskRun.nameRequired"), targetLabel: null);
 
         var trimmedLabel = label.Trim();
         if (!IsWorkspaceTrusted)
             return RejectUntrustedTaskExecution(trimmedLabel);
 
         if (!WindowScope.IsActive || IsTeardownStarted)
-            return CreateFailedTaskPlanResult(TaskFailureKind.Cancelled, "工作台窗口正在关闭，已取消任务执行。", trimmedLabel);
+            return CreateFailedTaskPlanResult(TaskFailureKind.Cancelled, L("taskRun.cancelledClosing"), trimmedLabel);
 
         var catalog = await ReloadTasksAsync(ct).ConfigureAwait(false);
         var target = FindTaskByLabelOrId(catalog, trimmedLabel);
@@ -200,16 +201,16 @@ public sealed partial class Workbench
     public async Task<TaskPlanExecutionResult> RunDefaultBuildTaskAsync(CancellationToken ct = default)
     {
         if (!IsWorkspaceTrusted)
-            return RejectUntrustedTaskExecution("默认生成任务");
+            return RejectUntrustedTaskExecution(L("taskRun.defaultBuildTask"));
 
         if (!WindowScope.IsActive || IsTeardownStarted)
-            return CreateFailedTaskPlanResult(TaskFailureKind.Cancelled, "工作台窗口正在关闭，已取消任务执行。", "默认生成任务");
+            return CreateFailedTaskPlanResult(TaskFailureKind.Cancelled, L("taskRun.cancelledClosing"), L("taskRun.defaultBuildTask"));
 
         var catalog = await ReloadTasksAsync(ct).ConfigureAwait(false);
         var buildTask = SelectDefaultBuildTask(catalog, out var selectionError);
         if (buildTask is null)
         {
-            var message = selectionError ?? "未在 .vscode/tasks.json 中找到默认生成任务。";
+            var message = selectionError ?? L("taskRun.noDefaultBuildTask");
             AppendOutputLine(TasksOutputChannel, $"> {message}");
             return CreateFailedTaskPlanResult(TaskFailureKind.InvalidConfiguration, message, targetLabel: null);
         }
@@ -251,7 +252,7 @@ public sealed partial class Workbench
 
         await Task.WhenAll(cancelTasks).ConfigureAwait(false);
 
-        AppendOutputLine(TasksOutputChannel, $"> 已终止 {active.Count} 个运行中的任务。");
+        AppendOutputLine(TasksOutputChannel, "> " + L("taskRun.terminatedCount", active.Count.ToString(CultureInfo.InvariantCulture)));
         ScheduleTaskRunsUiSync();
     }
 
@@ -342,7 +343,7 @@ public sealed partial class Workbench
         if (!IsWorkspaceTrusted)
         {
             OpenWorkspaceTrustPromptOnUi(
-                actionReason: "运行工作区任务 (.vscode/tasks.json) 需要受信任的工作区。",
+                actionReason: L("taskRun.trustReason"),
                 onTrustedAction: OpenRunTaskQuickPickOnUi);
             return;
         }
@@ -363,7 +364,7 @@ public sealed partial class Workbench
         if (!IsWorkspaceTrusted)
         {
             OpenWorkspaceTrustPromptOnUi(
-                actionReason: "运行工作区任务 (.vscode/tasks.json) 需要受信任的工作区。",
+                actionReason: L("taskRun.trustReason"),
                 onTrustedAction: TriggerRunDefaultBuildTaskFromUi);
             return;
         }
@@ -449,7 +450,7 @@ public sealed partial class Workbench
 
         var varContext = await CaptureTaskVariableContextAsync(targetTask.WorkspaceRoot, ct).ConfigureAwait(false);
 
-        AppendOutputLine(TasksOutputChannel, $"> 正在执行任务: {targetTask.Label}");
+        AppendOutputLine(TasksOutputChannel, "> " + L("taskRun.executing", targetTask.Label));
         if (targetTask.RevealKind == TaskRevealKind.Always)
             RevealTaskOutputPanelIfAlive();
 
@@ -471,7 +472,7 @@ public sealed partial class Workbench
         }
         catch (ObjectDisposedException)
         {
-            result = CreateFailedTaskPlanResult(TaskFailureKind.Cancelled, "任务引擎已释放，已取消执行。", targetTask.Label);
+            result = CreateFailedTaskPlanResult(TaskFailureKind.Cancelled, L("taskRun.engineDisposed"), targetTask.Label);
         }
 
         LogTaskPlanCompletion(targetTask, result);
@@ -495,10 +496,10 @@ public sealed partial class Workbench
             var activeRuns = ActiveTaskRuns;
             var unsupported = UnsupportedWorkspaceTasks;
 
-            var items = TasksView.BuildRunTaskQuickPickItems(tasks, activeRuns, unsupported, out var actionsByHandle);
+            var items = TasksView.BuildRunTaskQuickPickItems(this, tasks, activeRuns, unsupported, out var actionsByHandle);
             var options = new ExtensionQuickPickOptions(
-                Title: "运行任务",
-                PlaceHolder: "选择要运行的任务（.vscode/tasks.json）",
+                Title: L("tasks.runTaskTitle"),
+                PlaceHolder: L("tasks.runTaskPlaceholder"),
                 MatchOnDescription: true,
                 MatchOnDetail: true);
 
@@ -519,7 +520,7 @@ public sealed partial class Workbench
         catch (Exception ex)
         {
             Diagnostics.RecordException(DiagnosticCategories.TaskRunner, "workbench.tasks.quickpick_failed", ex, WindowId.Value, WorkspaceEpoch);
-            Post(() => error.Value = $"运行任务选择失败: {ex.Message}");
+            Post(() => error.Value = L("tasks.selectFailed", ex.Message));
         }
     }
 
@@ -528,10 +529,10 @@ public sealed partial class Workbench
         try
         {
             var activeRuns = ActiveTaskRuns;
-            var items = TasksView.BuildActiveTaskMenuQuickPickItems(activeRuns, out var actionsByHandle);
+            var items = TasksView.BuildActiveTaskMenuQuickPickItems(this, activeRuns, out var actionsByHandle);
             var options = new ExtensionQuickPickOptions(
-                Title: "活动任务",
-                PlaceHolder: "选择查看输出、查看问题或终止运行中的任务",
+                Title: L("tasks.activeTitle"),
+                PlaceHolder: L("tasks.activePlaceholder"),
                 MatchOnDescription: true,
                 MatchOnDetail: true);
 
@@ -552,7 +553,7 @@ public sealed partial class Workbench
         catch (Exception ex)
         {
             Diagnostics.RecordException(DiagnosticCategories.TaskRunner, "workbench.tasks.status_menu_failed", ex, WindowId.Value, WorkspaceEpoch);
-            Post(() => error.Value = $"任务操作失败: {ex.Message}");
+            Post(() => error.Value = L("tasks.operationFailed", ex.Message));
         }
     }
 
@@ -584,7 +585,7 @@ public sealed partial class Workbench
                     runner = taskRunner;
                 if (runner is not null && await runner.CancelRunAsync(action.RunId!, ct).ConfigureAwait(false))
                 {
-                    AppendOutputLine(TasksOutputChannel, $"> 已终止任务: {action.TaskLabel ?? action.RunId}");
+                    AppendOutputLine(TasksOutputChannel, "> " + L("taskRun.terminated", action.TaskLabel ?? action.RunId));
                     ScheduleTaskRunsUiSync();
                 }
                 break;
@@ -602,7 +603,7 @@ public sealed partial class Workbench
 
     private TaskPlanExecutionResult RejectUntrustedTaskExecution(string targetLabel)
     {
-        var message = $"已拒绝执行任务“{targetLabel}”：当前工作区不受信任，未启动任何子进程。";
+        var message = L("taskRun.rejectedUntrusted", targetLabel);
         AppendOutputLine(TasksOutputChannel, $"> {message}");
 
         Diagnostics.RecordEvent(
@@ -636,12 +637,12 @@ public sealed partial class Workbench
 
         if (unsupportedMatch is not null)
         {
-            var reason = $"任务“{label}”不受支持：{unsupportedMatch.Reason}";
+            var reason = L("taskRun.unsupported", label, unsupportedMatch.Reason);
             AppendOutputLine(TasksOutputChannel, $"> {reason}");
             return CreateFailedTaskPlanResult(TaskFailureKind.UnsupportedTask, reason, label);
         }
 
-        var missingMsg = $"未在 .vscode/tasks.json 中找到任务“{label}”。";
+        var missingMsg = L("taskRun.notFound", label);
         AppendOutputLine(TasksOutputChannel, $"> {missingMsg}");
         return CreateFailedTaskPlanResult(TaskFailureKind.GraphError, missingMsg, label);
     }
@@ -667,24 +668,24 @@ public sealed partial class Workbench
         {
             if (result.RootRun?.State == TaskRunState.Ready)
             {
-                AppendOutputLine(TasksOutputChannel, $"> 后台任务“{targetTask.Label}”已就绪（继续在后台运行）。");
+                AppendOutputLine(TasksOutputChannel, "> " + L("taskRun.backgroundReady", targetTask.Label));
             }
             else
             {
                 var code = result.RootRun?.ExitCode ?? 0;
-                AppendOutputLine(TasksOutputChannel, $"> 任务“{targetTask.Label}”已完成（退出码 {code}）。");
+                AppendOutputLine(TasksOutputChannel, "> " + L("taskRun.completed", targetTask.Label, code.ToString(CultureInfo.InvariantCulture)));
             }
         }
         else if (result.FailureKind == TaskFailureKind.Cancelled)
         {
-            AppendOutputLine(TasksOutputChannel, $"> 任务“{targetTask.Label}”已取消。");
+            AppendOutputLine(TasksOutputChannel, "> " + L("taskRun.cancelled", targetTask.Label));
         }
         else
         {
             var reason = string.IsNullOrWhiteSpace(result.ErrorMessage)
                 ? result.FailureKind.ToString()
                 : result.ErrorMessage;
-            AppendOutputLine(TasksOutputChannel, $"> 任务“{targetTask.Label}”失败：{reason}");
+            AppendOutputLine(TasksOutputChannel, "> " + L("taskRun.failed", targetTask.Label, reason));
         }
     }
 
@@ -799,7 +800,7 @@ public sealed partial class Workbench
         return null;
     }
 
-    private static TaskDefinition? SelectDefaultBuildTask(IReadOnlyList<TaskDefinition> catalog, out string? errorMessage)
+    private TaskDefinition? SelectDefaultBuildTask(IReadOnlyList<TaskDefinition> catalog, out string? errorMessage)
     {
         errorMessage = null;
         TaskDefinition? singleBuild = null;
@@ -822,8 +823,8 @@ public sealed partial class Workbench
             return singleBuild;
 
         errorMessage = buildCount == 0
-            ? "未在 .vscode/tasks.json 中找到生成任务（group: \"build\"）。"
-            : $"检测到 {buildCount} 个生成任务，但均未设置 isDefault: true，请通过“运行任务”选择。";
+            ? L("taskRun.noBuildTask")
+            : L("taskRun.noDefaultAmongBuild", buildCount.ToString(CultureInfo.InvariantCulture));
         return null;
     }
 

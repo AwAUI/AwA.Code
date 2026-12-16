@@ -281,28 +281,28 @@ internal sealed class PeekViewOverlay(
         }
 
         var prevBtn = Workbench.ActionButton(
-            "上一项 (Shift+F4)",
+            owner.L("peek.previous"),
             "wb-tool",
             () => owner.StepPeekItemOnUi(-1),
             Workbench.Glyph(ArcIcons.ArrowUp, 13));
         prevBtn.Attributes["data-slot"] = "peek-prev";
 
         var nextBtn = Workbench.ActionButton(
-            "下一项 (F4)",
+            owner.L("peek.next"),
             "wb-tool",
             () => owner.StepPeekItemOnUi(+1),
             Workbench.Glyph(ArcIcons.ArrowDown, 13));
         nextBtn.Attributes["data-slot"] = "peek-next";
 
         var openPanelBtn = Workbench.ActionButton(
-            "在底部引用面板打开",
+            owner.L("peek.openInPanel"),
             "wb-tool",
             owner.OpenPeekResultsInBottomPanelOnUi,
             Workbench.Glyph(ArcIcons.ExternalLink, 13));
         openPanelBtn.Attributes["data-slot"] = "peek-open-panel";
 
         var closeBtn = Workbench.ActionButton(
-            "关闭速览 (Esc)",
+            owner.L("peek.close"),
             "wb-tool",
             () => owner.ClosePeekViewOnUi(restoreEditorFocus: true),
             Workbench.Glyph(ArcIcons.X, 13));
@@ -360,7 +360,7 @@ internal sealed class PeekViewOverlay(
             previewContent = new Div
             {
                 Class = "wb-peek-preview-empty",
-                Children = [new Text("无法加载预览内容。")],
+                Children = [new Text(owner.L("peek.previewUnavailable"))],
             };
         }
 
@@ -494,13 +494,13 @@ internal sealed class PeekViewOverlay(
         return root;
     }
 
-    private static NodeList BuildHighlightedLineNodes(PeekResultItem item)
+    private NodeList BuildHighlightedLineNodes(PeekResultItem item)
     {
         var nodes = new NodeList();
         var line = item.LineText;
         if (string.IsNullOrEmpty(line))
         {
-            nodes.Add(new Text(string.Create(CultureInfo.InvariantCulture, $"第 {item.StartLineNumber} 行")));
+            nodes.Add(new Text(owner.L("refs.line", item.StartLineNumber)));
             return nodes;
         }
 

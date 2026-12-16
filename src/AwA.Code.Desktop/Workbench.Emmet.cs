@@ -367,16 +367,16 @@ public sealed partial class Workbench
             {
                 Post(() => ShowNotificationOnUi(
                     NotificationSeverity.Info,
-                    "当前语言不支持 Emmet 缩写包装。",
+                    L("emmet.wrapUnsupported"),
                     source: "Emmet"));
                 return;
             }
 
             var input = await ShowInputBoxAsync(
                 new QuickInputBoxOptions(
-                    Title: "Emmet: 使用缩写包装",
-                    Prompt: "输入 Emmet 缩写以包装当前选区或当前行（支持 div.box>section、ul>li* 等）",
-                    PlaceHolder: "例如 div.box>section 或 ul>li*"),
+                    Title: L("emmet.wrapTitle"),
+                    Prompt: L("emmet.wrapPrompt"),
+                    PlaceHolder: L("emmet.wrapPlaceholder")),
                 validateInput: (candidate, _) =>
                 {
                     if (string.IsNullOrWhiteSpace(candidate))
@@ -389,7 +389,7 @@ public sealed partial class Workbench
                     if (!probe.Succeeded)
                     {
                         return Task.FromResult<QuickInputValidationMessage?>(
-                            new QuickInputValidationMessage("无效的 Emmet 缩写。", QuickInputValidationSeverity.Error));
+                            new QuickInputValidationMessage(L("emmet.invalidAbbreviation"), QuickInputValidationSeverity.Error));
                     }
 
                     return Task.FromResult<QuickInputValidationMessage?>(null);

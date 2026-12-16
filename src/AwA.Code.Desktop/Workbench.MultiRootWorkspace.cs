@@ -406,7 +406,7 @@ public sealed partial class Workbench
             {
                 var picked = (await storage.OpenFolderAsync(new FilePickerOptions
                 {
-                    Title = "将文件夹添加到工作区",
+                    Title = L("multiRoot.addFolderTitle"),
                 }).ConfigureAwait(false))?.Path;
 
                 if (!string.IsNullOrWhiteSpace(picked))
@@ -439,8 +439,8 @@ public sealed partial class Workbench
                         {
                             Post(() => ShowNotificationOnUi(
                                 NotificationSeverity.Info,
-                                $"已保存工作区文件：{Path.GetFileName(saved.FilePath)}",
-                                source: "工作区"));
+                                L("multiRoot.savedWorkspaceFile", Path.GetFileName(saved.FilePath)),
+                                source: L("workbench.workspace")));
                         }
                     }
                 },
@@ -459,7 +459,7 @@ public sealed partial class Workbench
             {
                 var dest = (await storage.SaveFileAsync(new FilePickerOptions
                 {
-                    Title = "将工作区另存为",
+                    Title = L("multiRoot.saveWorkspaceAsTitle"),
                     SuggestedFileName = suggestedName,
                     DefaultExtension = "code-workspace",
                 }).ConfigureAwait(false))?.Path;
@@ -471,8 +471,8 @@ public sealed partial class Workbench
                     {
                         Post(() => ShowNotificationOnUi(
                             NotificationSeverity.Info,
-                            $"已保存工作区文件：{Path.GetFileName(saved.FilePath)}",
-                            source: "工作区"));
+                            L("multiRoot.savedWorkspaceFile", Path.GetFileName(saved.FilePath)),
+                            source: L("workbench.workspace")));
                     }
                 }
             },
@@ -484,7 +484,7 @@ public sealed partial class Workbench
         var roots = workspaceRoots.Peek();
         if (roots.Count <= 1)
         {
-            ShowNotificationOnUi(NotificationSeverity.Info, "当前工作区仅包含一个文件夹，无法移除。", source: "工作区");
+            ShowNotificationOnUi(NotificationSeverity.Info, L("multiRoot.cannotRemoveOnlyFolder"), source: L("workbench.workspace"));
             return;
         }
 
@@ -494,8 +494,8 @@ public sealed partial class Workbench
         {
             ShowNotificationOnUi(
                 NotificationSeverity.Info,
-                $"已从工作区移除文件夹：{last.DisplayName}",
-                source: "工作区");
+                L("multiRoot.removedFolder", last.DisplayName),
+                source: L("workbench.workspace"));
         }
     }
 

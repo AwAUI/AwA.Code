@@ -459,7 +459,7 @@ internal sealed class WorkbenchCommandService :
                     origin,
                     "cmd-disposed",
                     CommandDiagnosticCode.WindowDisposed,
-                    "窗口已关闭，命令已忽略。");
+                    owner.L("cmdAuth.windowClosedIgnored"));
             }
         }
 
@@ -489,7 +489,7 @@ internal sealed class WorkbenchCommandService :
         {
             return ValueTask.FromResult(CommandAuthorizationDecision.Deny(
                 CommandDiagnosticCode.WindowDisposed,
-                "窗口已关闭，拒绝执行命令。"));
+                owner.L("cmdAuth.windowClosedRejected")));
         }
 
         if (request.Descriptor.Owner.Source is CommandSourceKind.Extension or CommandSourceKind.DynamicHost)
@@ -536,13 +536,13 @@ internal sealed class WorkbenchCommandService :
             {
                 return CommandAuthorizationDecision.Deny(
                     CommandDiagnosticCode.TargetReadOnly,
-                    "目标编辑器当前为只读状态，拒绝写入操作。");
+                    owner.L("cmdAuth.targetReadOnly"));
             }
             return CommandAuthorizationDecision.Allow;
         }
         catch (ObjectDisposedException)
         {
-            return CommandAuthorizationDecision.Deny(CommandDiagnosticCode.WindowDisposed, "窗口已关闭。");
+            return CommandAuthorizationDecision.Deny(CommandDiagnosticCode.WindowDisposed, owner.L("cmdAuth.windowClosed"));
         }
     }
 
@@ -555,7 +555,7 @@ internal sealed class WorkbenchCommandService :
             return CommandTargetValidationResult.Valid;
 
         if (!IsAlive)
-            return CommandTargetValidationResult.Stale(CommandDiagnosticCode.WindowDisposed, "窗口已关闭。");
+            return CommandTargetValidationResult.Stale(CommandDiagnosticCode.WindowDisposed, owner.L("cmdAuth.windowClosed"));
 
         try
         {
@@ -564,11 +564,11 @@ internal sealed class WorkbenchCommandService :
                 cancellationToken).ConfigureAwait(false);
             return valid
                 ? CommandTargetValidationResult.Valid
-                : CommandTargetValidationResult.Stale(CommandDiagnosticCode.TargetStale, "目标编辑器视图已关闭或已失效，拒绝重定向到其他标签页。");
+                : CommandTargetValidationResult.Stale(CommandDiagnosticCode.TargetStale, owner.L("cmdAuth.targetStale"));
         }
         catch (ObjectDisposedException)
         {
-            return CommandTargetValidationResult.Stale(CommandDiagnosticCode.WindowDisposed, "窗口已关闭。");
+            return CommandTargetValidationResult.Stale(CommandDiagnosticCode.WindowDisposed, owner.L("cmdAuth.windowClosed"));
         }
     }
 
@@ -649,7 +649,7 @@ internal sealed class WorkbenchCommandService :
                     origin,
                     $"cmd-ext-disabled-{Guid.NewGuid():N}",
                     CommandDiagnosticCode.CommandDisabled,
-                    $"扩展“{ext.ExtensionId}”已禁用或不可用，拒绝通过快捷键覆写或命令入口执行。",
+                    owner.L("cmdAuth.extensionDisabled", ext.ExtensionId),
                     Owner: extOwner);
             }
 
@@ -661,7 +661,7 @@ internal sealed class WorkbenchCommandService :
                     origin,
                     $"cmd-ext-untrusted-{Guid.NewGuid():N}",
                     CommandDiagnosticCode.ExtensionUntrusted,
-                    $"扩展“{ext.ExtensionId}”尚未受信任，拒绝执行命令。",
+                    owner.L("cmdAuth.extensionUntrusted", ext.ExtensionId),
                     Owner: extOwner);
             }
         }
@@ -672,7 +672,7 @@ internal sealed class WorkbenchCommandService :
     private CommandAuthorizationDecision PreviewCommandAuthorization(CommandDescriptor descriptor, EditorTab targetTab)
     {
         if (descriptor.RequiresWritePermission && owner.IsTabReadOnlyOnUi(targetTab))
-            return CommandAuthorizationDecision.Deny(CommandDiagnosticCode.TargetReadOnly, "只读");
+            return CommandAuthorizationDecision.Deny(CommandDiagnosticCode.TargetReadOnly, owner.L("scm.readOnly"));
 
         if (descriptor.Owner.Source is CommandSourceKind.Extension or CommandSourceKind.DynamicHost)
         {
@@ -931,6 +931,14 @@ internal sealed class WorkbenchCommandService :
         var builtinOwner = CommandOwner.Builtin("workbench", 1);
         const string noOverlay = "!inQuickInput && !inCommandPalette && !modalDialogOpen";
 
+        // Display locale is fixed for the process lifetime; resolve built-in titles once at registration
+        // so menus/palette honor the display language, falling back to the zh default when a key is missing.
+        string CmdTitle(string commandId, string zhFallback)
+        {
+            var localized = owner.Localizer.Get("command." + commandId);
+            return string.IsNullOrEmpty(localized) ? zhFallback : localized;
+        }
+
         void RegisterUi(
             string id,
             string title,
@@ -946,7 +954,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = id,
                 Owner = builtinOwner,
-                Title = title,
+                Title = CmdTitle(id, title),
                 Enablement = WhenExpression.ParseOptional(enablement),
                 RequiresWritePermission = requiresWrite,
                 Concurrency = concurrency,
@@ -1064,7 +1072,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.debug.start",
                 Owner = builtinOwner,
-                Title = "调试: 启动/继续调试",
+                Title = CmdTitle("workbench.action.debug.start", "调试: 启动/继续调试"),
             },
             async ctx =>
             {
@@ -1088,7 +1096,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.debug.stop",
                 Owner = builtinOwner,
-                Title = "调试: 停止",
+                Title = CmdTitle("workbench.action.debug.stop", "调试: 停止"),
             },
             async ctx =>
             {
@@ -1113,7 +1121,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.debug.restart",
                 Owner = builtinOwner,
-                Title = "调试: 重启",
+                Title = CmdTitle("workbench.action.debug.restart", "调试: 重启"),
             },
             async ctx =>
             {
@@ -1137,7 +1145,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.debug.pause",
                 Owner = builtinOwner,
-                Title = "调试: 暂停",
+                Title = CmdTitle("workbench.action.debug.pause", "调试: 暂停"),
             },
             async ctx =>
             {
@@ -1161,7 +1169,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.debug.stepOver",
                 Owner = builtinOwner,
-                Title = "调试: 单步跳过",
+                Title = CmdTitle("workbench.action.debug.stepOver", "调试: 单步跳过"),
             },
             async ctx =>
             {
@@ -1185,7 +1193,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.debug.stepInto",
                 Owner = builtinOwner,
-                Title = "调试: 单步调试",
+                Title = CmdTitle("workbench.action.debug.stepInto", "调试: 单步调试"),
             },
             async ctx =>
             {
@@ -1209,7 +1217,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.debug.stepOut",
                 Owner = builtinOwner,
-                Title = "调试: 单步跳出",
+                Title = CmdTitle("workbench.action.debug.stepOut", "调试: 单步跳出"),
             },
             async ctx =>
             {
@@ -1261,7 +1269,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.tasks.build",
                 Owner = builtinOwner,
-                Title = "任务: 运行生成任务",
+                Title = CmdTitle("workbench.action.tasks.build", "任务: 运行生成任务"),
             },
             async ctx =>
             {
@@ -1295,7 +1303,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.tasks.reRunTask",
                 Owner = builtinOwner,
-                Title = "任务: 重新运行上一个任务",
+                Title = CmdTitle("workbench.action.tasks.reRunTask", "任务: 重新运行上一个任务"),
             },
             async ctx =>
             {
@@ -1309,7 +1317,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.tasks.terminate",
                 Owner = builtinOwner,
-                Title = "任务: 终止运行中的任务",
+                Title = CmdTitle("workbench.action.tasks.terminate", "任务: 终止运行中的任务"),
             },
             async ctx =>
             {
@@ -1386,7 +1394,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.developer.showMemoryStatus",
                 Owner = builtinOwner,
-                Title = "开发者: 显示性能与内存占用",
+                Title = CmdTitle("workbench.action.developer.showMemoryStatus", "开发者: 显示性能与内存占用"),
             },
             async ctx =>
             {
@@ -1402,7 +1410,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.developer.trimMemory",
                 Owner = builtinOwner,
-                Title = "开发者: 释放内存缓存",
+                Title = CmdTitle("workbench.action.developer.trimMemory", "开发者: 释放内存缓存"),
             },
             async ctx =>
             {
@@ -1418,7 +1426,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.installCommandLine",
                 Owner = builtinOwner,
-                Title = "Shell 命令: 在 PATH 中安装 'awacode' 命令 (Install 'awacode' command in PATH)",
+                Title = CmdTitle("workbench.action.installCommandLine", "Shell 命令: 在 PATH 中安装 'awacode' 命令 (Install 'awacode' command in PATH)"),
             },
             async ctx =>
             {
@@ -1432,7 +1440,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.uninstallCommandLine",
                 Owner = builtinOwner,
-                Title = "Shell 命令: 从 PATH 中卸载 'awacode' 命令 (Uninstall 'awacode' command from PATH)",
+                Title = CmdTitle("workbench.action.uninstallCommandLine", "Shell 命令: 从 PATH 中卸载 'awacode' 命令 (Uninstall 'awacode' command from PATH)"),
             },
             async ctx =>
             {
@@ -1446,7 +1454,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "vscode.open",
                 Owner = builtinOwner,
-                Title = "打开资源 (vscode.open)",
+                Title = CmdTitle("vscode.open", "打开资源 (vscode.open)"),
             },
             async ctx =>
             {
@@ -1461,7 +1469,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = LanguageFeatures.WorkspaceReferenceCodeLensAnalyzer.ShowReferencesCommandId,
                 Owner = builtinOwner,
-                Title = "CodeLens: 显示引用",
+                Title = CmdTitle(LanguageFeatures.WorkspaceReferenceCodeLensAnalyzer.ShowReferencesCommandId, "CodeLens: 显示引用"),
             },
             async ctx =>
             {
@@ -1553,7 +1561,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.showHover",
                 Owner = builtinOwner,
-                Title = "编辑: 显示悬停",
+                Title = CmdTitle("editor.action.showHover", "编辑: 显示悬停"),
                 Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff"),
             },
             async ctx =>
@@ -1578,7 +1586,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.quickFix",
                 Owner = builtinOwner,
-                Title = "编辑: 快速修复...",
+                Title = CmdTitle("editor.action.quickFix", "编辑: 快速修复..."),
                 Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff && !editorReadonly"),
                 RequiresWritePermission = true,
             },
@@ -1604,7 +1612,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.refactor",
                 Owner = builtinOwner,
-                Title = "编辑: 重构...",
+                Title = CmdTitle("editor.action.refactor", "编辑: 重构..."),
                 Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff && !editorReadonly"),
                 RequiresWritePermission = true,
             },
@@ -1620,7 +1628,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.sourceAction",
                 Owner = builtinOwner,
-                Title = "编辑: 源代码操作...",
+                Title = CmdTitle("editor.action.sourceAction", "编辑: 源代码操作..."),
                 Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff && !editorReadonly"),
                 RequiresWritePermission = true,
             },
@@ -1636,7 +1644,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.rename",
                 Owner = builtinOwner,
-                Title = "编辑: 重命名符号",
+                Title = CmdTitle("editor.action.rename", "编辑: 重命名符号"),
                 Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff && !editorReadonly"),
                 RequiresWritePermission = true,
             },
@@ -1662,7 +1670,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.revealDefinition",
                 Owner = builtinOwner,
-                Title = "编辑: 转到定义",
+                Title = CmdTitle("editor.action.revealDefinition", "编辑: 转到定义"),
                 Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff"),
             },
             async ctx =>
@@ -1687,7 +1695,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.goToReferences",
                 Owner = builtinOwner,
-                Title = "编辑: 转到引用",
+                Title = CmdTitle("editor.action.goToReferences", "编辑: 转到引用"),
                 Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff"),
             },
             async ctx =>
@@ -1712,7 +1720,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.referenceSearch.trigger",
                 Owner = builtinOwner,
-                Title = "编辑: 速览引用",
+                Title = CmdTitle("editor.action.referenceSearch.trigger", "编辑: 速览引用"),
                 Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff"),
             },
             async ctx =>
@@ -1737,7 +1745,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.formatDocument",
                 Owner = builtinOwner,
-                Title = "编辑: 格式化文档",
+                Title = CmdTitle("editor.action.formatDocument", "编辑: 格式化文档"),
                 Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff && !editorReadonly"),
                 RequiresWritePermission = true,
             },
@@ -1806,7 +1814,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "git.refresh",
                 Owner = builtinOwner,
-                Title = "Git: 刷新",
+                Title = CmdTitle("git.refresh", "Git: 刷新"),
             },
             async ctx =>
             {
@@ -1820,7 +1828,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "git.stageAll",
                 Owner = builtinOwner,
-                Title = "Git: 暂存所有更改",
+                Title = CmdTitle("git.stageAll", "Git: 暂存所有更改"),
             },
             async ctx =>
             {
@@ -1834,7 +1842,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "git.unstageAll",
                 Owner = builtinOwner,
-                Title = "Git: 取消暂存所有更改",
+                Title = CmdTitle("git.unstageAll", "Git: 取消暂存所有更改"),
             },
             async ctx =>
             {
@@ -1848,7 +1856,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.marker.next",
                 Owner = builtinOwner,
-                Title = "编辑: 转到下一个问题",
+                Title = CmdTitle("editor.action.marker.next", "编辑: 转到下一个问题"),
             },
             async ctx =>
             {
@@ -1872,7 +1880,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.marker.prev",
                 Owner = builtinOwner,
-                Title = "编辑: 转到上一个问题",
+                Title = CmdTitle("editor.action.marker.prev", "编辑: 转到上一个问题"),
             },
             async ctx =>
             {
@@ -1896,7 +1904,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.restartLanguageServers",
                 Owner = builtinOwner,
-                Title = "语言服务器: 重启语言服务器",
+                Title = CmdTitle("workbench.action.restartLanguageServers", "语言服务器: 重启语言服务器"),
             },
             async ctx =>
             {
@@ -1911,7 +1919,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.trustWorkspace",
                 Owner = builtinOwner,
-                Title = "工作区: 信任当前工作区",
+                Title = CmdTitle("workbench.action.trustWorkspace", "工作区: 信任当前工作区"),
                 Enablement = WhenExpression.ParseOptional("!isWorkspaceTrusted"),
             },
             async ctx =>
@@ -2008,7 +2016,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.files.saveAs",
                 Owner = builtinOwner,
-                Title = "文件: 另存为...",
+                Title = CmdTitle("workbench.action.files.saveAs", "文件: 另存为..."),
                 Enablement = WhenExpression.ParseOptional("activeEditor"),
             },
             async ctx =>
@@ -2033,7 +2041,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.files.revert",
                 Owner = builtinOwner,
-                Title = "文件: 恢复文件",
+                Title = CmdTitle("workbench.action.files.revert", "文件: 恢复文件"),
                 Enablement = WhenExpression.ParseOptional("activeEditor"),
             },
             async ctx =>
@@ -2184,7 +2192,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.peekDefinition",
                 Owner = builtinOwner,
-                Title = "编辑: 速览定义",
+                Title = CmdTitle("editor.action.peekDefinition", "编辑: 速览定义"),
                 Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff"),
             },
             async ctx =>
@@ -2209,7 +2217,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.goToTypeDefinition",
                 Owner = builtinOwner,
-                Title = "编辑: 转到类型定义",
+                Title = CmdTitle("editor.action.goToTypeDefinition", "编辑: 转到类型定义"),
                 Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff"),
             },
             async ctx =>
@@ -2224,7 +2232,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.goToImplementation",
                 Owner = builtinOwner,
-                Title = "编辑: 转到实现",
+                Title = CmdTitle("editor.action.goToImplementation", "编辑: 转到实现"),
                 Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff"),
             },
             async ctx =>
@@ -2249,7 +2257,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "editor.action.revealDeclaration",
                 Owner = builtinOwner,
-                Title = "编辑: 转到声明",
+                Title = CmdTitle("editor.action.revealDeclaration", "编辑: 转到声明"),
                 Enablement = WhenExpression.ParseOptional("activeEditor && !activeEditorIsDiff"),
             },
             async ctx =>
@@ -2289,7 +2297,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "git.fetch",
                 Owner = builtinOwner,
-                Title = "Git: 获取 (Fetch)",
+                Title = CmdTitle("git.fetch", "Git: 获取 (Fetch)"),
             },
             async ctx =>
             {
@@ -2303,7 +2311,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "git.pull",
                 Owner = builtinOwner,
-                Title = "Git: 拉取 (Pull)",
+                Title = CmdTitle("git.pull", "Git: 拉取 (Pull)"),
             },
             async ctx =>
             {
@@ -2317,7 +2325,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "git.push",
                 Owner = builtinOwner,
-                Title = "Git: 推送 (Push)",
+                Title = CmdTitle("git.push", "Git: 推送 (Push)"),
             },
             async ctx =>
             {
@@ -2331,7 +2339,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "git.commitAmend",
                 Owner = builtinOwner,
-                Title = "Git: 修改上次提交 (Amend)",
+                Title = CmdTitle("git.commitAmend", "Git: 修改上次提交 (Amend)"),
             },
             async ctx =>
             {
@@ -2345,7 +2353,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "git.undoCommit",
                 Owner = builtinOwner,
-                Title = "Git: 撤销上次提交",
+                Title = CmdTitle("git.undoCommit", "Git: 撤销上次提交"),
             },
             async ctx =>
             {
@@ -2601,7 +2609,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.openWorkspaceFile",
                 Owner = builtinOwner,
-                Title = "文件: 打开工作区文件 (.code-workspace)...",
+                Title = CmdTitle("workbench.action.openWorkspaceFile", "文件: 打开工作区文件 (.code-workspace)..."),
             },
             async ctx =>
             {
@@ -2617,7 +2625,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "workbench.action.newWindow",
                 Owner = builtinOwner,
-                Title = "文件: 新建窗口",
+                Title = CmdTitle("workbench.action.newWindow", "文件: 新建窗口"),
             },
             async ctx =>
             {
@@ -2672,7 +2680,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "git.stageSelectedRanges",
                 Owner = builtinOwner,
-                Title = "Git: 暂存当前块",
+                Title = CmdTitle("git.stageSelectedRanges", "Git: 暂存当前块"),
             },
             async ctx =>
             {
@@ -2686,7 +2694,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "git.unstageSelectedRanges",
                 Owner = builtinOwner,
-                Title = "Git: 取消暂存当前块",
+                Title = CmdTitle("git.unstageSelectedRanges", "Git: 取消暂存当前块"),
             },
             async ctx =>
             {
@@ -2700,7 +2708,7 @@ internal sealed class WorkbenchCommandService :
             {
                 Id = "git.revertSelectedRanges",
                 Owner = builtinOwner,
-                Title = "Git: 还原当前块",
+                Title = CmdTitle("git.revertSelectedRanges", "Git: 还原当前块"),
             },
             async ctx =>
             {

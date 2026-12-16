@@ -1205,7 +1205,7 @@ public sealed partial class Workbench
         sash.Attributes["data-split-id"] = splitId;
         sash.Attributes["aria-orientation"] = vertical ? "horizontal" : "vertical";
         sash.Attributes["aria-valuenow"] = FormatPercentValue(effectiveShare);
-        sash.Attributes["aria-label"] = "调整编辑器组大小";
+        sash.Attributes["aria-label"] = L("misc.resizeEditorGroup");
         return sash;
     }
 

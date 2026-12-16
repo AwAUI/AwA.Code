@@ -156,8 +156,8 @@ public sealed partial class Workbench
             {
                 ShowNotificationOnUi(
                     NotificationSeverity.Info,
-                    "当前没有可比较的活动文件。",
-                    source: "差异对比");
+                    L("compare.noActiveFile"),
+                    source: L("compare.source"));
                 return (Tab: (EditorTab?)null, IsNonText: false);
             }
 
@@ -165,8 +165,8 @@ public sealed partial class Workbench
             {
                 ShowNotificationOnUi(
                     NotificationSeverity.Info,
-                    "当前活动标签页不是文本文件，无法与剪贴板比较。",
-                    source: "差异对比");
+                    L("compare.notTextFile"),
+                    source: L("compare.source"));
                 return (Tab: (EditorTab?)null, IsNonText: true);
             }
 
@@ -189,8 +189,8 @@ public sealed partial class Workbench
         {
             UpdateOnUiOrInline(() => ShowNotificationOnUi(
                 NotificationSeverity.Warning,
-                $"读取剪贴板失败：{ex.Message}",
-                source: "差异对比"));
+                L("compare.clipboardReadFailed", ex.Message),
+                source: L("compare.source")));
             return false;
         }
 
@@ -198,8 +198,8 @@ public sealed partial class Workbench
         {
             UpdateOnUiOrInline(() => ShowNotificationOnUi(
                 NotificationSeverity.Info,
-                "剪贴板为空，无法进行差异对比。",
-                source: "差异对比"));
+                L("compare.clipboardEmpty"),
+                source: L("compare.source")));
             return false;
         }
 
@@ -212,8 +212,8 @@ public sealed partial class Workbench
             {
                 ShowNotificationOnUi(
                     NotificationSeverity.Info,
-                    "活动文件已关闭，无法进行差异对比。",
-                    source: "差异对比");
+                    L("compare.fileClosed"),
+                    source: L("compare.source"));
                 return false;
             }
 
@@ -226,11 +226,11 @@ public sealed partial class Workbench
             var snapshot = new GitDiffSnapshot(
                 Kind: GitDiffKind.Commit,
                 RepositoryRoot: workspaceRoot,
-                RelativePath: $"剪贴板 ↔ {rightLabel}",
+                RelativePath: L("compare.clipboardVs", rightLabel),
                 FullPath: fullPath,
                 LanguageId: targetTab.Language,
-                Title: $"剪贴板 ↔ {fileName}",
-                LeftLabel: "剪贴板",
+                Title: L("compare.clipboardVs", fileName),
+                LeftLabel: L("compare.clipboard"),
                 RightLabel: rightLabel,
                 LeftText: clipboardText,
                 RightText: modifiedText,

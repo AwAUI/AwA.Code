@@ -120,21 +120,21 @@ public sealed partial class Workbench : IAsyncDisposable
 
         if (!File.Exists(fullPath))
         {
-            NotifyCodeWorkspaceWarning($"找不到工作区文件：{fullPath}");
+            NotifyCodeWorkspaceWarning(L("lifetime.workspaceFileNotFound", fullPath));
             return null;
         }
 
         var doc = await CodeWorkspaceFile.LoadFromFileAsync(fullPath, ct).ConfigureAwait(false);
         if (doc.Folders.Count == 0 && doc.Diagnostics.Count > 0)
         {
-            NotifyCodeWorkspaceWarning($"无法解析工作区文件：{doc.Diagnostics[0]}");
+            NotifyCodeWorkspaceWarning(L("lifetime.workspaceFileParseFailed", doc.Diagnostics[0]));
             return null;
         }
 
         var primaryFolder = ResolvePrimaryFolderFromCodeWorkspace(doc);
         if (string.IsNullOrWhiteSpace(primaryFolder))
         {
-            NotifyCodeWorkspaceWarning($"工作区文件中没有可用的本地文件夹：{doc.FilePath}");
+            NotifyCodeWorkspaceWarning(L("lifetime.workspaceFileNoFolders", doc.FilePath));
             return null;
         }
 
@@ -166,9 +166,9 @@ public sealed partial class Workbench : IAsyncDisposable
             return;
 
         if (uiDispatcher.CheckAccess())
-            ShowNotificationOnUi(NotificationSeverity.Warning, message, source: "工作区");
+            ShowNotificationOnUi(NotificationSeverity.Warning, message, source: L("workbench.workspace"));
         else if (uiDispatcher.IsAlive)
-            Post(() => ShowNotificationOnUi(NotificationSeverity.Warning, message, source: "工作区"));
+            Post(() => ShowNotificationOnUi(NotificationSeverity.Warning, message, source: L("workbench.workspace")));
     }
 
     private static string? ResolvePrimaryFolderFromCodeWorkspace(CodeWorkspaceDocument? doc)

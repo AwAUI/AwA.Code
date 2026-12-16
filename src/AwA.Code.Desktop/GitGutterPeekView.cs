@@ -207,9 +207,7 @@ internal sealed class GitGutterPeekView(Workbench owner, GitGutterPeekSession se
         var monoFont = string.Join(", ", CodeFontPreferences.DefaultFontFamilies);
         double topPx = ComputeTopOffsetPx(live);
 
-        var titleText = string.Create(
-            CultureInfo.InvariantCulture,
-            $"变更 {activeIndex + 1} / {total} · {live.FileName}");
+        var titleText = owner.L("gutterPeek.title", activeIndex + 1, total, live.FileName);
         var titleNode = new Text(titleText)
         {
             Class = "wb-truncate wb-git-gutter-peek-title",
@@ -224,7 +222,7 @@ internal sealed class GitGutterPeekView(Workbench owner, GitGutterPeekSession se
         };
 
         var prevBtn = BuildHeaderButton(
-            label: "上一处变更",
+            label: owner.L("gutterPeek.previous"),
             slot: "git-gutter-peek-prev",
             icon: ArcIcons.ArrowUp,
             disabled: total <= 1 || live.IsWorking,
@@ -233,7 +231,7 @@ internal sealed class GitGutterPeekView(Workbench owner, GitGutterPeekSession se
             onClick: () => owner.StepGitGutterPeekChangeOnUi(-1));
 
         var nextBtn = BuildHeaderButton(
-            label: "下一处变更",
+            label: owner.L("gutterPeek.next"),
             slot: "git-gutter-peek-next",
             icon: ArcIcons.ArrowDown,
             disabled: total <= 1 || live.IsWorking,
@@ -242,7 +240,7 @@ internal sealed class GitGutterPeekView(Workbench owner, GitGutterPeekSession se
             onClick: () => owner.StepGitGutterPeekChangeOnUi(+1));
 
         var stageBtn = BuildHeaderButton(
-            label: "暂存此块",
+            label: owner.L("gutterPeek.stage"),
             slot: "git-gutter-peek-stage",
             icon: ArcIcons.Plus,
             disabled: !live.CanStage || live.IsWorking,
@@ -251,7 +249,7 @@ internal sealed class GitGutterPeekView(Workbench owner, GitGutterPeekSession se
             onClick: owner.TriggerStageActiveGitGutterPeekHunkFromUi);
 
         var revertBtn = BuildHeaderButton(
-            label: "还原此块",
+            label: owner.L("gutterPeek.revert"),
             slot: "git-gutter-peek-revert",
             icon: ArcIcons.RotateCcw,
             disabled: live.SourceTab.IsReadOnly || live.IsWorking,
@@ -260,7 +258,7 @@ internal sealed class GitGutterPeekView(Workbench owner, GitGutterPeekSession se
             onClick: () => owner.RevertActiveGitGutterPeekHunkOnUi());
 
         var closeBtn = BuildHeaderButton(
-            label: "关闭",
+            label: owner.L("explorer.close"),
             slot: "git-gutter-peek-close",
             icon: ArcIcons.X,
             disabled: false,
@@ -798,18 +796,18 @@ public sealed partial class Workbench
 
         var session = activeGitGutterPeek.Peek();
         if (session is null || session.Hunks.Count == 0)
-            return new GitScmOperationResult(false, "当前没有打开的内联变更预览。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("gutterPeek.noSession"), gitStatus.Peek());
 
         if (!session.CanStage ||
             string.IsNullOrWhiteSpace(session.RepositoryRoot) ||
             string.IsNullOrWhiteSpace(session.RelativePath))
         {
-            return new GitScmOperationResult(false, "当前文件无法直接暂存此更改块。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("gutterPeek.cannotStage"), gitStatus.Peek());
         }
 
         var tab = session.SourceTab;
         if (tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed)
-            return new GitScmOperationResult(false, "源编辑器已关闭。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("gutterPeek.sourceClosed"), gitStatus.Peek());
 
         var capturedEpoch = WorkspaceEpoch;
         var capturedWorkspaceId = WorkspaceScope?.Id;
@@ -838,7 +836,7 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                var err = result.ErrorMessage ?? "暂存当前更改块失败。";
+                var err = result.ErrorMessage ?? L("gutterPeek.stageFailed");
                 await InvokeOnUiSoftAsync(() =>
                 {
                     if (activeGitGutterPeek.Peek()?.SessionId == session.SessionId)
@@ -890,7 +888,7 @@ public sealed partial class Workbench
                 }
             }, ct).ConfigureAwait(false);
 
-            return new GitScmOperationResult(true, "已暂存当前更改块。", updated);
+            return new GitScmOperationResult(true, L("gutterPeek.staged"), updated);
         }
         catch (OperationCanceledException)
         {

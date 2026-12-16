@@ -1,4 +1,3 @@
-using System.Globalization;
 using AwA.Arc;
 using AwA.Code.Core;
 using AwA.Code.Core.Commands;
@@ -314,8 +313,8 @@ public sealed partial class Workbench
                 {
                     ShowNotificationOnUi(
                         NotificationSeverity.Warning,
-                        $"文件夹不存在或已被移动：{entry.Path}",
-                        source: "最近打开");
+                        L("recent.folderMissing", entry.Path),
+                        source: L("quickOpen.recentlyOpened"));
                     return;
                 }
 
@@ -329,8 +328,8 @@ public sealed partial class Workbench
             {
                 ShowNotificationOnUi(
                     NotificationSeverity.Warning,
-                    $"文件不存在或已被移动：{entry.Path}",
-                    source: "最近打开");
+                    L("recent.fileMissing", entry.Path),
+                    source: L("quickOpen.recentlyOpened"));
                 return;
             }
 
@@ -382,7 +381,7 @@ public sealed partial class Workbench
                 {
                     items.Add(new ExtensionQuickPickItem(
                         Handle: -1,
-                        Label: "已固定",
+                        Label: L("recent.pinned"),
                         IsSeparator: true));
                     addedPinnedSep = true;
                 }
@@ -390,16 +389,16 @@ public sealed partial class Workbench
                 {
                     items.Add(new ExtensionQuickPickItem(
                         Handle: -2,
-                        Label: "最近打开",
+                        Label: L("quickOpen.recentlyOpened"),
                         IsSeparator: true));
                     addedRecentSep = true;
                 }
 
                 var kindLabel = entry.Kind switch
                 {
-                    RecentEntryKind.Folder => "文件夹",
-                    RecentEntryKind.WorkspaceFile => "工作区",
-                    _ => "文件",
+                    RecentEntryKind.Folder => L("browse.folder"),
+                    RecentEntryKind.WorkspaceFile => L("workbench.workspace"),
+                    _ => L("file.source"),
                 };
                 var labelPrefix = entry.IsPinned ? "★ " : string.Empty;
                 int handle = nextHandle++;
@@ -415,19 +414,19 @@ public sealed partial class Workbench
             {
                 items.Add(new ExtensionQuickPickItem(
                     Handle: -3,
-                    Label: "操作",
+                    Label: L("keybindings.actions"),
                     IsSeparator: true));
             }
 
             items.Add(new ExtensionQuickPickItem(
                 Handle: QuickPickClearRecentHandle,
-                Label: "清除最近打开的列表",
-                Description: "移除所有未固定的最近记录",
+                Label: L("recent.clear"),
+                Description: L("recent.clearDescription"),
                 AlwaysShow: true));
 
             var options = new ExtensionQuickPickOptions(
-                Title: "打开最近的文件和工作区",
-                PlaceHolder: "选择要打开的最近文件夹、工作区或文件",
+                Title: L("recent.title"),
+                PlaceHolder: L("recent.placeholder"),
                 MatchOnDescription: true,
                 MatchOnDetail: true);
 
@@ -458,7 +457,7 @@ public sealed partial class Workbench
                 ex,
                 WindowId.Value,
                 WorkspaceEpoch);
-            UpdateOnUiOrInline(() => error.Value = $"打开最近列表失败：{ex.Message}");
+            UpdateOnUiOrInline(() => error.Value = L("recent.openFailed", ex.Message));
         }
     }
 
@@ -628,14 +627,15 @@ public sealed partial class Workbench
             });
         }
 
+        var kbTabTitle = L("topMenu.file.keybindings");
         var kbTabLabel = ActionButton(
-            "键盘快捷方式",
+            kbTabTitle,
             "wb-tab-name",
             () => { },
             Glyph(ArcIcons.Keyboard, 14),
-            new Text("键盘快捷方式") { Class = "wb-truncate" });
+            new Text(kbTabTitle) { Class = "wb-truncate" });
         var kbTabClose = ActionButton(
-            "关闭键盘快捷方式标签页",
+            L("keybindings.closeTab"),
             "wb-close",
             CloseKeybindingsEditorTabOnUi,
             Glyph(ArcIcons.X, 14));
@@ -651,7 +651,7 @@ public sealed partial class Workbench
         tabItems.Add(kbTabNode);
 
         var openJsonBtn = ActionButton(
-            "打开键盘快捷方式 (JSON)",
+            L("keybindings.openJsonTab"),
             "wb-tool",
             OpenKeybindingsJsonFileOnUi,
             Glyph(ArcIcons.FileCode, 14));
@@ -729,7 +729,7 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                SetKeybindingsEditorStatusSafe(result.ErrorMessage ?? "保存键绑定失败。", isError: true);
+                SetKeybindingsEditorStatusSafe(result.ErrorMessage ?? L("keybindings.saveFailed"), isError: true);
                 return result;
             }
 
@@ -744,10 +744,8 @@ public sealed partial class Workbench
 
             var displayKey = result.NormalizedKey ?? keyChord.Trim();
             var statusMessage = conflicts.Count > 0
-                ? string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"已将 {commandId} 绑定为 {displayKey}（注意：另有 {conflicts.Count} 个命令使用此键绑定）")
-                : $"已将 {commandId} 绑定为 {displayKey}";
+                ? L("keybindings.boundWithConflicts", commandId, displayKey, conflicts.Count)
+                : L("keybindings.bound", commandId, displayKey);
 
             UpdateOnUiOrInline(() =>
             {
@@ -794,7 +792,7 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                SetKeybindingsEditorStatusSafe(result.ErrorMessage ?? "移除键绑定失败。", isError: true);
+                SetKeybindingsEditorStatusSafe(result.ErrorMessage ?? L("keybindings.removeFailed"), isError: true);
                 return result;
             }
 
@@ -807,7 +805,7 @@ public sealed partial class Workbench
                     keybindingsEditingCommandId.Value = null;
                     keybindingsCapturedChord.Value = string.Empty;
                 }
-                keybindingsEditorStatusMessage.Value = $"已移除 {commandId} 的键绑定";
+                keybindingsEditorStatusMessage.Value = L("keybindings.removedFor", commandId);
                 keybindingsEditorStatusIsError.Value = false;
                 keybindingsUiRevision.Value = keybindingsUiRevision.Peek() + 1;
             });
@@ -837,7 +835,7 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                SetKeybindingsEditorStatusSafe(result.ErrorMessage ?? "重置键绑定失败。", isError: true);
+                SetKeybindingsEditorStatusSafe(result.ErrorMessage ?? L("keybindings.resetFailed"), isError: true);
                 return result;
             }
 
@@ -850,7 +848,7 @@ public sealed partial class Workbench
                     keybindingsEditingCommandId.Value = null;
                     keybindingsCapturedChord.Value = string.Empty;
                 }
-                keybindingsEditorStatusMessage.Value = $"已将 {commandId} 重置为默认键绑定";
+                keybindingsEditorStatusMessage.Value = L("keybindings.resetDone", commandId);
                 keybindingsEditorStatusIsError.Value = false;
                 keybindingsUiRevision.Value = keybindingsUiRevision.Peek() + 1;
             });
@@ -975,7 +973,7 @@ public sealed partial class Workbench
         var chord = keybindingsCapturedChord.Peek().Trim();
         if (string.IsNullOrWhiteSpace(chord))
         {
-            SetKeybindingsEditorStatusSafe("请先按下或输入有效的键绑定组合（例如 primary+shift+y）。", isError: true);
+            SetKeybindingsEditorStatusSafe(L("keybindings.pressFirst"), isError: true);
             return;
         }
 

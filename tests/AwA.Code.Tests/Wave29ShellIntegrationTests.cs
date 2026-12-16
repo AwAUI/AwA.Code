@@ -369,7 +369,7 @@ public sealed class Wave29ShellIntegrationTests : IDisposable
             Assert.True(cmpRes.Succeeded, cmpRes.Message);
             WaitUntil(host, () => shell.ActiveGitDiff is not null);
             Assert.NotNull(shell.ActiveGitDiff);
-            Assert.Equal("剪贴板", shell.ActiveGitDiff!.LeftLabel);
+            Assert.Equal(shell.L("compare.clipboard"), shell.ActiveGitDiff!.LeftLabel);
             shell.CloseGitDiff();
             DrainUi(host);
 

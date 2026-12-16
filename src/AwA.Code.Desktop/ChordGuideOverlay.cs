@@ -121,11 +121,11 @@ internal sealed class ChordGuideOverlayComponent(Workbench owner) : Component
             Children = [Workbench.Glyph(ArcIcons.X, 12)],
         };
         closeBtn.Attributes["type"] = "button";
-        closeBtn.Attributes["title"] = "取消组合键 (Esc)";
-        closeBtn.Attributes["aria-label"] = "取消组合键";
+        closeBtn.Attributes["title"] = owner.L("chord.cancelTitle");
+        closeBtn.Attributes["aria-label"] = owner.L("chord.cancel");
         closeBtn.Attributes["data-slot"] = "chord-guide-close";
 
-        var headerTitle = new Text($"等待组合键第二个按键: {firstStrokeLabel}")
+        var headerTitle = new Text(owner.L("chord.waiting", firstStrokeLabel))
         {
             Class = "wb-truncate",
             Style = $"font-size:11px;font-weight:600;color:{palette.Text};",
@@ -202,8 +202,8 @@ internal sealed class ChordGuideOverlayComponent(Workbench owner) : Component
             Style = $"display:flex;flex-direction:row;align-items:center;justify-content:space-between;height:20px;padding:0 8px;border-top:1px solid {palette.Border};background:{palette.HeaderBg};font-size:10px;color:{palette.TextMuted};flex-shrink:0;",
             Children =
             [
-                new Text("点击条目立即执行"),
-                new Text("Esc 取消"),
+                new Text(owner.L("chord.clickToRun")),
+                new Text(owner.L("chord.escToCancel")),
             ],
         };
 

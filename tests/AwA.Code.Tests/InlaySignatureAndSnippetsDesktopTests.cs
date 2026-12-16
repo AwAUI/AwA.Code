@@ -238,7 +238,7 @@ public sealed class InlaySignatureAndSnippetsDesktopTests : IDisposable
                 s.IsSnippet);
             Assert.NotNull(userSnippetItem);
             Assert.Contains("WidgetService", userSnippetItem.InsertText ?? string.Empty, StringComparison.Ordinal);
-            Assert.Contains("用户", userSnippetItem.Detail ?? string.Empty, StringComparison.Ordinal);
+            Assert.Contains(shell.L("keybindings.sourceUser"), userSnippetItem.Detail ?? string.Empty, StringComparison.Ordinal);
 
             // Built-in C# snippets (e.g. `prop`, `cw`, `ctor`) must also be exposed as Snippet completion items.
             Assert.Contains(suggestions, s =>
@@ -278,7 +278,7 @@ public sealed class InlaySignatureAndSnippetsDesktopTests : IDisposable
             var quickPickItems = host.FindAllBySlot("quickpick-item");
             var myFactoryRow = quickPickItems.FirstOrDefault(el =>
                 CollectElementText(el).Contains("myfactory", StringComparison.Ordinal) &&
-                CollectElementText(el).Contains("用户", StringComparison.Ordinal));
+                CollectElementText(el).Contains(shell.L("keybindings.sourceUser"), StringComparison.Ordinal));
             Assert.NotNull(myFactoryRow);
 
             // Clicking the user snippet row closes QuickPick and inserts the expanded snippet into the editor.

@@ -444,7 +444,7 @@ public sealed class ProDebugUiAndMemoryTests : IDisposable
 
             var statusToast = shell.ActiveToastNotifications.FirstOrDefault(n =>
                 n.Message.Contains("Docs=", StringComparison.Ordinal) &&
-                n.Actions.Any(a => a.IsPrimary && a.Label == "立即释放内存缓存"));
+                n.Actions.Any(a => a.IsPrimary && a.Label == shell.L("memory.trimNow")));
             Assert.NotNull(statusToast);
             Assert.Equal(statusSnapshot.FormatSummary(), statusToast!.Message);
 

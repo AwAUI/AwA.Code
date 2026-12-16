@@ -748,6 +748,7 @@ public sealed partial class Workbench
                 if (backBtn is not null)
                 {
                     headerChildren.Add(RenderQuickInputButton(
+                        controller.Owner,
                         backBtn,
                         slot: "quickpick-button",
                         disabled: !enabled,
@@ -778,6 +779,7 @@ public sealed partial class Workbench
                     if (ReferenceEquals(btn, backBtn))
                         continue;
                     actionButtons.Add(RenderQuickInputButton(
+                        controller.Owner,
                         btn,
                         slot: "quickpick-button",
                         disabled: !enabled,
@@ -932,6 +934,7 @@ public sealed partial class Workbench
                         {
                             var itemBtn = itemButtons[b];
                             inlineBtns.Add(RenderQuickInputButton(
+                                controller.Owner,
                                 itemBtn,
                                 slot: "quickpick-item-button",
                                 disabled: !enabled,

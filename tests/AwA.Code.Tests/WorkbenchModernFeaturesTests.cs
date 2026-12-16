@@ -739,13 +739,13 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
                 CancellationToken.None);
 
             var loaderEntry = Assert.Single(csEntries, static e => e.Declaration.SymbolName == "IGalleryAssemblyLoader");
-            Assert.Equal("2 个引用", loaderEntry.Label);
+            Assert.Equal("2 references", loaderEntry.Label);
             var loadAsyncEntry = Assert.Single(csEntries, static e => e.Declaration.SymbolName == "LoadAsync");
-            Assert.Equal("1 个引用", loadAsyncEntry.Label);
+            Assert.Equal("1 reference", loadAsyncEntry.Label);
             var modulesEntry = Assert.Single(csEntries, static e => e.Declaration.SymbolName == "GalleryModules");
-            Assert.Equal("2 个引用", modulesEntry.Label);
+            Assert.Equal("2 references", modulesEntry.Label);
             var specialConstEntry = Assert.Single(csEntries, static e => e.Declaration.SymbolName == "SpecialAssembly");
-            Assert.Equal("2 个引用", specialConstEntry.Label);
+            Assert.Equal("2 references", specialConstEntry.Label);
 
             var tsEntries = WorkspaceReferenceCodeLensAnalyzer.AnalyzeDocument(
                 await File.ReadAllTextAsync(tsFile),
@@ -754,8 +754,8 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
                 wsDir,
                 openDocumentsByRealPath: null,
                 CancellationToken.None);
-            Assert.Equal("1 个引用", Assert.Single(tsEntries, static e => e.Declaration.SymbolName == "AuthToken").Label);
-            Assert.Equal("1 个引用", Assert.Single(tsEntries, static e => e.Declaration.SymbolName == "createToken").Label);
+            Assert.Equal("1 reference", Assert.Single(tsEntries, static e => e.Declaration.SymbolName == "AuthToken").Label);
+            Assert.Equal("1 reference", Assert.Single(tsEntries, static e => e.Declaration.SymbolName == "createToken").Label);
 
             var pyEntries = WorkspaceReferenceCodeLensAnalyzer.AnalyzeDocument(
                 await File.ReadAllTextAsync(pyFile),
@@ -764,8 +764,8 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
                 wsDir,
                 openDocumentsByRealPath: null,
                 CancellationToken.None);
-            Assert.Equal("1 个引用", Assert.Single(pyEntries, static e => e.Declaration.SymbolName == "JobRunner").Label);
-            Assert.Equal("1 个引用", Assert.Single(pyEntries, static e => e.Declaration.SymbolName == "start_job").Label);
+            Assert.Equal("1 reference", Assert.Single(pyEntries, static e => e.Declaration.SymbolName == "JobRunner").Label);
+            Assert.Equal("1 reference", Assert.Single(pyEntries, static e => e.Declaration.SymbolName == "start_job").Label);
 
             // 2. Live WorkspaceReferenceCodeLensProvider wired onto mounted CodeEditors (C#, TS, Python)
             //    honors editor.codeLens = false/true and routes click commands to the bottom References panel!

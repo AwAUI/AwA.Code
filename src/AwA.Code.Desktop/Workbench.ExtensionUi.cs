@@ -745,7 +745,7 @@ public sealed partial class Workbench
         if (views.Count > 0)
         {
             var capturedViews = views;
-            heading.Add(Tool("刷新视图", ArcIcons.RefreshCw, () =>
+            heading.Add(Tool(L("extui.refreshView"), ArcIcons.RefreshCw, () =>
             {
                 for (int i = 0; i < capturedViews.Count; i++)
                     TriggerRefreshExtensionTreeViewFromUi(capturedViews[i].ViewId);
@@ -755,7 +755,7 @@ public sealed partial class Workbench
         var bodyChildren = new NodeList();
         if (views.Count == 0)
         {
-            bodyChildren.Add(new Text("该扩展容器当前没有已注册的视图。") { Class = "wb-hint" });
+            bodyChildren.Add(new Text(L("extui.noRegisteredViews")) { Class = "wb-hint" });
         }
         else
         {
@@ -856,7 +856,7 @@ public sealed partial class Workbench
             var msg = ExtensionIconResolver.StripCodicons(prog.Message);
             var label = !string.IsNullOrWhiteSpace(title) && !string.IsNullOrWhiteSpace(msg)
                 ? $"{title}: {msg}"
-                : !string.IsNullOrWhiteSpace(title) ? title : !string.IsNullOrWhiteSpace(msg) ? msg : "正在运行扩展任务…";
+                : !string.IsNullOrWhiteSpace(title) ? title : !string.IsNullOrWhiteSpace(msg) ? msg : L("extui.runningTask");
 
             var capturedHandle = prog.Handle;
             var capturedCancellable = prog.Cancellable;
@@ -872,7 +872,7 @@ public sealed partial class Workbench
                 progChildren.Add(Glyph(ArcIcons.X, 11));
 
             var btn = ActionButton(
-                prog.Cancellable ? $"{label}（点击取消）" : label,
+                prog.Cancellable ? L("extui.clickToCancel", label) : label,
                 "wb-status-ext wb-status-ext-progress",
                 () =>
                 {
@@ -1219,7 +1219,7 @@ public sealed partial class Workbench
             return new VsixOperationResult(
                 Succeeded: false,
                 FailureCode: VsixFailureCode.ArchiveNotFound,
-                FailureMessage: $"官方扩展包不存在：{entry.VsixPath}",
+                FailureMessage: L("extui.officialPackageMissing", entry.VsixPath),
                 Extension: null,
                 Snapshot: extensionCatalog.Peek());
         }
@@ -1232,7 +1232,7 @@ public sealed partial class Workbench
                 return new VsixOperationResult(
                     Succeeded: false,
                     FailureCode: VsixFailureCode.InvalidArchive,
-                    FailureMessage: $"官方扩展 {entry.Id} SHA-256 校验失败。",
+                    FailureMessage: L("extui.officialHashMismatch", entry.Id),
                     Extension: null,
                     Snapshot: extensionCatalog.Peek());
             }
@@ -1260,8 +1260,8 @@ public sealed partial class Workbench
             {
                 ShowNotificationOnUi(
                     NotificationSeverity.Info,
-                    $"已安装并启用官方扩展 {entry.DisplayName} (v{entry.Version})。",
-                    source: "AwA 官方扩展");
+                    L("extui.officialInstalled", entry.DisplayName, entry.Version),
+                    source: L("extui.officialSource"));
             }
 
             return enabled;
@@ -1296,8 +1296,8 @@ public sealed partial class Workbench
                     {
                         ShowNotificationOnUi(
                             NotificationSeverity.Error,
-                            res.FailureMessage ?? $"安装官方扩展 {entry.DisplayName} 失败。",
-                            source: "AwA 官方扩展");
+                            res.FailureMessage ?? L("extui.officialInstallFailed", entry.DisplayName),
+                            source: L("extui.officialSource"));
                     }
                 }
                 catch (OperationCanceledException)
@@ -1305,7 +1305,7 @@ public sealed partial class Workbench
                 }
                 catch (Exception ex)
                 {
-                    ShowNotificationOnUi(NotificationSeverity.Error, ex.Message, source: "AwA 官方扩展");
+                    ShowNotificationOnUi(NotificationSeverity.Error, ex.Message, source: L("extui.officialSource"));
                 }
             },
             epoch: uiDispatcher.CurrentEpoch);
@@ -1358,16 +1358,16 @@ public sealed partial class Workbench
                         var capturedEntry = catalogEntry;
                         ShowNotificationOnUi(
                             severity: NotificationSeverity.Info,
-                            message: "检测到当前工作区包含 C#/.NET 项目，是否安装官方 AwA C# (Dev Kit) 扩展？",
-                            source: "AwA 官方扩展",
+                            message: L("extui.csharpRecommendation"),
+                            source: L("extui.officialSource"),
                             actions:
                             [
                                 new WorkbenchNotificationAction(
-                                    Label: "安装",
+                                    Label: L("extensions.install"),
                                     IsPrimary: true,
                                     OnInvoke: () => TriggerInstallOfficialExtensionFromUi(capturedEntry)),
                                 new WorkbenchNotificationAction(
-                                    Label: "暂不",
+                                    Label: L("extui.notNow"),
                                     IsPrimary: false,
                                     OnInvoke: () => MarkRecommendationDismissedInProfile(OfficialCSharpExtensionId)),
                             ]);

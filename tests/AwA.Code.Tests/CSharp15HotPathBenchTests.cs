@@ -99,12 +99,12 @@ public sealed class CSharp15HotPathBenchTests(ITestOutputHelper output) : IDispo
         // IWidgetEngine: 1 in Service.cs (`: IWidgetEngine`) + 1 in Consumer.cs (`IWidgetEngine engine`) = 2
         var ifaceEntry = Assert.Single(csEntries, static e => e.Declaration.SymbolName == "IWidgetEngine");
         Assert.Equal(2, ifaceEntry.ReferenceCount);
-        Assert.Equal("2 个引用", ifaceEntry.Label);
+        Assert.Equal("2 references", ifaceEntry.Label);
 
         // WidgetService: 1 in Consumer.cs param + 105 calls to WidgetService.HotSymbol() = 106 -> "99+ 个引用"
         var svcEntry = Assert.Single(csEntries, static e => e.Declaration.SymbolName == "WidgetService");
         Assert.Equal(106, svcEntry.ReferenceCount);
-        Assert.Equal("99+ 个引用", svcEntry.Label);
+        Assert.Equal("99+ references", svcEntry.Label);
 
         // ComputeTotal: declared twice (interface + class), excluded at both declaration sites;
         // referenced twice in Consumer.cs -> 2
@@ -113,13 +113,13 @@ public sealed class CSharp15HotPathBenchTests(ITestOutputHelper output) : IDispo
         Assert.All(computeEntries, static e =>
         {
             Assert.Equal(2, e.ReferenceCount);
-            Assert.Equal("2 个引用", e.Label);
+            Assert.Equal("2 references", e.Label);
         });
 
         // HotSymbol: 105 calls in Consumer.cs -> capped at "99+ 个引用"
         var hotEntry = Assert.Single(csEntries, static e => e.Declaration.SymbolName == "HotSymbol");
         Assert.Equal(105, hotEntry.ReferenceCount);
-        Assert.Equal("99+ 个引用", hotEntry.Label);
+        Assert.Equal("99+ references", hotEntry.Label);
 
         // FindReferenceLocations must also ignore comments, strings, raw strings, and ignored directories.
         var ifaceLocations = WorkspaceReferenceCodeLensAnalyzer.FindReferenceLocations(
@@ -134,9 +134,9 @@ public sealed class CSharp15HotPathBenchTests(ITestOutputHelper output) : IDispo
         Assert.Equal(3, ifaceLocations.Count);
 
         // Exact boundary checks on FormatReferenceLabel
-        Assert.Equal("0 个引用", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(0));
-        Assert.Equal("99 个引用", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(99));
-        Assert.Equal("99+ 个引用", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(100));
+        Assert.Equal("0 references", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(0));
+        Assert.Equal("99 references", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(99));
+        Assert.Equal("99+ references", WorkspaceReferenceCodeLensAnalyzer.FormatReferenceLabel(100));
 
         // B. TypeScript parity with comments and strings
         var tsPath = WriteFile("ts-ws/app.ts", """
@@ -160,8 +160,8 @@ public sealed class CSharp15HotPathBenchTests(ITestOutputHelper output) : IDispo
             openDocumentsByRealPath: null,
             CancellationToken.None);
 
-        Assert.Equal("1 个引用", Assert.Single(tsEntries, static e => e.Declaration.SymbolName == "AuthClient").Label);
-        Assert.Equal("1 个引用", Assert.Single(tsEntries, static e => e.Declaration.SymbolName == "buildClient").Label);
+        Assert.Equal("1 reference", Assert.Single(tsEntries, static e => e.Declaration.SymbolName == "AuthClient").Label);
+        Assert.Equal("1 reference", Assert.Single(tsEntries, static e => e.Declaration.SymbolName == "buildClient").Label);
 
         // C. Python parity with # comments and triple-quoted multi-line docstrings
         var pyPath = WriteFile("py-ws/pipeline.py", """"
@@ -198,10 +198,10 @@ public sealed class CSharp15HotPathBenchTests(ITestOutputHelper output) : IDispo
             CancellationToken.None);
 
         Assert.DoesNotContain(pyEntries, static e => e.Declaration.SymbolName == "fake_inside_docstring");
-        Assert.Equal("1 个引用", Assert.Single(pyEntries, static e => e.Declaration.SymbolName == "PipelineWorker").Label);
-        Assert.Equal("1 个引用", Assert.Single(pyEntries, static e => e.Declaration.SymbolName == "run_step").Label);
-        Assert.Equal("1 个引用", Assert.Single(pyEntries, static e => e.Declaration.SymbolName == "execute_job").Label);
-        Assert.Equal("1 个引用", Assert.Single(pyEntries, static e => e.Declaration.SymbolName == "async_runner").Label);
+        Assert.Equal("1 reference", Assert.Single(pyEntries, static e => e.Declaration.SymbolName == "PipelineWorker").Label);
+        Assert.Equal("1 reference", Assert.Single(pyEntries, static e => e.Declaration.SymbolName == "run_step").Label);
+        Assert.Equal("1 reference", Assert.Single(pyEntries, static e => e.Declaration.SymbolName == "execute_job").Label);
+        Assert.Equal("1 reference", Assert.Single(pyEntries, static e => e.Declaration.SymbolName == "async_runner").Label);
     }
 
     [Fact]
@@ -263,8 +263,8 @@ public sealed class CSharp15HotPathBenchTests(ITestOutputHelper output) : IDispo
 
         Assert.Equal(6, entries60.Count);
         Assert.Equal(6, entries120.Count);
-        Assert.Equal("99+ 个引用", Assert.Single(entries60, static e => e.Declaration.SymbolName == "OrderProcessor").Label);
-        Assert.Equal("99+ 个引用", Assert.Single(entries60, static e => e.Declaration.SymbolName == "IOrderProcessor").Label);
+        Assert.Equal("99+ references", Assert.Single(entries60, static e => e.Declaration.SymbolName == "OrderProcessor").Label);
+        Assert.Equal("99+ references", Assert.Single(entries60, static e => e.Declaration.SymbolName == "IOrderProcessor").Label);
         // Baseline was 6,060,944 bytes for 60 files; zero-copy span + AlternateLookup stays well under 32 KB!
         Assert.True(alloc60 < 32 * 1024, $"Expected CodeLens 60-file scan < 32 KB, actual: {alloc60:N0} bytes.");
         // Scanning 60 MORE files (~4,800 more lines) should add negligible bytes (only scannedPaths table sizing, zero token/line allocations)!

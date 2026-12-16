@@ -1,4 +1,3 @@
-using System.Globalization;
 using AwA.Code.Core;
 using AwA.Code.Core.Commands;
 using AwA.Code.Core.Foundation;
@@ -211,7 +210,7 @@ public sealed partial class Workbench
 
             if (IsHierarchyCyclePath(nodeKey) || GetHierarchyNodeDepth(nodeKey) >= MaxHierarchyExpandDepth)
             {
-                hierarchyStatusMessage.Value = $"检测到循环引用：{item.Name}，已停止继续展开。";
+                hierarchyStatusMessage.Value = L("hierarchy.cycleDetected", item.Name);
                 BumpHierarchyRevisionOnUi();
                 return (false, [], hierarchyKind.Peek(), hierarchyDirection.Peek(), string.Empty, null);
             }
@@ -269,7 +268,7 @@ public sealed partial class Workbench
             await CommitHierarchyUiMutationAsync(() =>
             {
                 hierarchyLoadingItemIds.Remove(item.Id);
-                hierarchyStatusMessage.Value = $"展开 {item.Name} 失败：{ex.Message}";
+                hierarchyStatusMessage.Value = L("hierarchy.expandFailed", item.Name, ex.Message);
                 BumpHierarchyRevisionOnUi();
             }, CancellationToken.None).ConfigureAwait(false);
             return [];
@@ -387,7 +386,7 @@ public sealed partial class Workbench
                 if (Volatile.Read(ref hierarchyQuerySequence) == seq)
                 {
                     hierarchyLoading.Value = false;
-                    hierarchyStatusMessage.Value = $"切换层次结构方向失败：{ex.Message}";
+                    hierarchyStatusMessage.Value = L("hierarchy.switchDirectionFailed", ex.Message);
                     BumpHierarchyRevisionOnUi();
                 }
             }, CancellationToken.None).ConfigureAwait(false);
@@ -671,7 +670,7 @@ public sealed partial class Workbench
                 hierarchyDirection.Value = direction;
                 hierarchyRoot.Value = null;
                 hierarchyLoading.Value = false;
-                hierarchyStatusMessage.Value = "请先打开一个代码文件并将光标放在函数或类型上。";
+                hierarchyStatusMessage.Value = L("hierarchy.noEditor");
                 hierarchyChildrenByItemId.Clear();
                 hierarchyExpandedKeys.Clear();
                 hierarchyLoadingItemIds.Clear();
@@ -691,8 +690,8 @@ public sealed partial class Workbench
             hierarchyDirection.Value = direction;
             hierarchyLoading.Value = true;
             hierarchyStatusMessage.Value = kind == HierarchyKind.CallHierarchy
-                ? "正在分析调用层次结构..."
-                : "正在分析类型层次结构...";
+                ? L("hierarchy.analyzingCalls")
+                : L("hierarchy.analyzingTypes");
             hierarchyChildrenByItemId.Clear();
             hierarchyExpandedKeys.Clear();
             hierarchyLoadingItemIds.Clear();
@@ -744,8 +743,8 @@ public sealed partial class Workbench
                     hierarchyLoading.Value = false;
                     hierarchySelectedNodeKey.Value = null;
                     hierarchyStatusMessage.Value = kind == HierarchyKind.CallHierarchy
-                        ? "未在当前光标位置识别到函数或方法声明。"
-                        : "未在当前光标位置识别到类型声明。";
+                        ? L("hierarchy.noFunctionAtCursor")
+                        : L("hierarchy.noTypeAtCursor");
                     BumpHierarchyRevisionOnUi();
                 }, CancellationToken.None).ConfigureAwait(false);
                 return null;
@@ -804,7 +803,7 @@ public sealed partial class Workbench
                 if (Volatile.Read(ref hierarchyQuerySequence) == seq)
                 {
                     hierarchyLoading.Value = false;
-                    hierarchyStatusMessage.Value = $"分析层次结构失败：{ex.Message}";
+                    hierarchyStatusMessage.Value = L("hierarchy.analyzeFailed", ex.Message);
                     BumpHierarchyRevisionOnUi();
                 }
             }, CancellationToken.None).ConfigureAwait(false);
@@ -882,26 +881,26 @@ public sealed partial class Workbench
         return string.Empty;
     }
 
-    private static string BuildLoadingMessage(HierarchyKind kind, HierarchyDirection direction, string symbolName) =>
+    private string BuildLoadingMessage(HierarchyKind kind, HierarchyDirection direction, string symbolName) =>
         (kind, direction) switch
         {
-            (HierarchyKind.CallHierarchy, HierarchyDirection.Incoming) => $"正在查找 {symbolName} 的传入调用...",
-            (HierarchyKind.CallHierarchy, HierarchyDirection.Outgoing) => $"正在查找 {symbolName} 的传出调用...",
-            (HierarchyKind.TypeHierarchy, HierarchyDirection.Supertypes) => $"正在查找 {symbolName} 的超类型...",
-            _ => $"正在查找 {symbolName} 的子类型...",
+            (HierarchyKind.CallHierarchy, HierarchyDirection.Incoming) => L("hierarchy.findingIncoming", symbolName),
+            (HierarchyKind.CallHierarchy, HierarchyDirection.Outgoing) => L("hierarchy.findingOutgoing", symbolName),
+            (HierarchyKind.TypeHierarchy, HierarchyDirection.Supertypes) => L("hierarchy.findingSupertypes", symbolName),
+            _ => L("hierarchy.findingSubtypes", symbolName),
         };
 
-    private static string BuildResultSummaryMessage(HierarchyKind kind, HierarchyDirection direction, string symbolName, int edgeCount) =>
+    private string BuildResultSummaryMessage(HierarchyKind kind, HierarchyDirection direction, string symbolName, int edgeCount) =>
         (kind, direction) switch
         {
             (HierarchyKind.CallHierarchy, HierarchyDirection.Incoming) =>
-                string.Create(CultureInfo.InvariantCulture, $"{symbolName} · {edgeCount} 个传入调用方"),
+                L("hierarchy.summaryIncoming", symbolName, edgeCount),
             (HierarchyKind.CallHierarchy, HierarchyDirection.Outgoing) =>
-                string.Create(CultureInfo.InvariantCulture, $"{symbolName} · {edgeCount} 个传出调用目标"),
+                L("hierarchy.summaryOutgoing", symbolName, edgeCount),
             (HierarchyKind.TypeHierarchy, HierarchyDirection.Supertypes) =>
-                string.Create(CultureInfo.InvariantCulture, $"{symbolName} · {edgeCount} 个超类型"),
+                L("hierarchy.summarySupertypes", symbolName, edgeCount),
             _ =>
-                string.Create(CultureInfo.InvariantCulture, $"{symbolName} · {edgeCount} 个子类型"),
+                L("hierarchy.summarySubtypes", symbolName, edgeCount),
         };
 
     private void BumpHierarchyRevisionOnUi() =>

@@ -119,12 +119,12 @@ public sealed partial class Workbench
         }
     }
 
-    internal static string FormatSnippetSourceBadge(SnippetSourceKind source) => source switch
+    internal string FormatSnippetSourceBadge(SnippetSourceKind source) => source switch
     {
-        SnippetSourceKind.User => "用户",
-        SnippetSourceKind.Workspace => "工作区",
-        SnippetSourceKind.Extension => "扩展",
-        _ => "内置",
+        SnippetSourceKind.User => L("keybindings.sourceUser"),
+        SnippetSourceKind.Workspace => L("settings.workspace"),
+        SnippetSourceKind.Extension => L("keybindings.sourceExtension"),
+        _ => L("snippets.sourceBuiltIn"),
     };
 
     internal static SnippetVariableContext BuildSnippetVariableContext(
@@ -164,7 +164,7 @@ public sealed partial class Workbench
             var snippets = GetSnippetsForLanguage(info.LanguageId);
             if (snippets.Count == 0)
             {
-                Post(() => ShowNotificationOnUi(NotificationSeverity.Info, "当前语言没有可用的代码片段。", source: "代码片段"));
+                Post(() => ShowNotificationOnUi(NotificationSeverity.Info, L("snippets.noneForLanguage"), source: L("workbench.snippets")));
                 return;
             }
 
@@ -193,8 +193,8 @@ public sealed partial class Workbench
             }
 
             var options = new ExtensionQuickPickOptions(
-                Title: "插入代码片段",
-                PlaceHolder: $"选择要插入到 {info.LanguageId} 的代码片段（按前缀或名称搜索）",
+                Title: L("snippets.insertTitle"),
+                PlaceHolder: L("snippets.insertPlaceholder", info.LanguageId),
                 MatchOnDescription: true,
                 MatchOnDetail: true);
 
