@@ -19,6 +19,19 @@ internal sealed record MarkdownPreviewSession(
     bool IsSplitSide,
     long Revision);
 
+/// <summary>How a Markdown Preview source-line sync surfaces the bound source editor.</summary>
+internal enum MarkdownSourceReveal
+{
+    /// <summary>Move the source cursor/scroll only; never switch tabs (e.g. in-preview anchor links).</summary>
+    SyncOnly,
+
+    /// <summary>Bring a hidden source tab to the front of its group but keep focus in the preview.</summary>
+    ShowSource,
+
+    /// <summary>Explicit "Go to Source": activate and focus the source editor.</summary>
+    GoToSource,
+}
+
 /// <summary>
 /// Reactive coordinator on <see cref="Workbench"/> for VS Code Official Live Markdown Preview:
 /// manages live buffer synchronization (coalesced onto the UI thread with leak-free unsubscribe),
@@ -170,8 +183,11 @@ public sealed partial class Workbench
 
     /// <summary>
     /// Reveals and centers 1-based <paramref name="lineNumber"/> inside the preview's bound source editor.
+    /// <paramref name="reveal"/> controls whether a hidden source tab is brought to the front first.
     /// </summary>
-    internal void SyncMarkdownPreviewSourceLineOnUi(int lineNumber)
+    internal void SyncMarkdownPreviewSourceLineOnUi(
+        int lineNumber,
+        MarkdownSourceReveal reveal = MarkdownSourceReveal.SyncOnly)
     {
         if (IsTeardownStarted || !WindowScope.IsActive)
             return;
@@ -187,13 +203,38 @@ public sealed partial class Workbench
         int clampedLine = Math.Clamp(lineNumber, 1, lineCount);
         LastMarkdownPreviewSyncedLine = clampedLine;
 
+        if (reveal != MarkdownSourceReveal.SyncOnly)
+            BringMarkdownPreviewSourceToFrontOnUi(session, focusEditor: reveal == MarkdownSourceReveal.GoToSource);
+
         var applied = sourceTab.ApplySelections(
             [ExtensionSelection.Collapsed(clampedLine, 1)],
             source: "markdown.preview");
         extensions.NotifyTabSelectionsChanged(sourceTab, applied, "markdown.preview");
 
-        if (sourceTab.View is { } editor)
-            editor.RevealLineInCenter(clampedLine);
+        sourceTab.RevealLineInCenter(clampedLine);
+        if (reveal == MarkdownSourceReveal.GoToSource)
+            sourceTab.View?.FocusEditor();
+    }
+
+    /// <summary>
+    /// Makes a side-by-side preview's source tab the visible tab of its editor group. An in-place
+    /// preview already occupies its source tab, so it is left untouched.
+    /// </summary>
+    private void BringMarkdownPreviewSourceToFrontOnUi(MarkdownPreviewSession session, bool focusEditor)
+    {
+        var sourceTab = session.SourceTab;
+        if (!session.IsSplitSide || !tabs.Peek().Contains(sourceTab))
+            return;
+
+        if (focusEditor)
+        {
+            if (!ReferenceEquals(current.Peek(), sourceTab))
+                Activate(sourceTab);
+        }
+        else if (!ReferenceEquals(sourceTab.Group.Selected.Peek(), sourceTab))
+        {
+            FocusOrSelectTab(sourceTab, sourceTab.Group, preserveFocus: true);
+        }
     }
 
     /// <summary>

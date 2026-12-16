@@ -331,7 +331,7 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
                     capturedSession,
                     capturedAst,
                     owner.MarkdownPreviewActiveAnchorSlugState.Peek());
-                owner.SyncMarkdownPreviewSourceLineOnUi(liveSyncLine);
+                owner.SyncMarkdownPreviewSourceLineOnUi(liveSyncLine, MarkdownSourceReveal.GoToSource);
             });
 
         var closeBtn = BuildToolbarButton(
@@ -476,7 +476,7 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
             Style = string.Create(
                 CultureInfo.InvariantCulture,
                 $"display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;flex-shrink:0;gap:0;min-width:0;max-width:100%;margin-top:{topMargin:0.#}px;cursor:pointer;{borderCss}{activeBgCss}"),
-            OnClick = _ => owner.SyncMarkdownPreviewSourceLineOnUi(capturedLine),
+            OnClick = _ => owner.SyncMarkdownPreviewSourceLineOnUi(capturedLine, MarkdownSourceReveal.ShowSource),
             Children = BuildInlineNodes(heading.Inlines, ctx),
         };
         node.Attributes["data-slot"] = "md-heading";

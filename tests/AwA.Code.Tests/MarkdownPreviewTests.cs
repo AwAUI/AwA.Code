@@ -671,6 +671,78 @@ public sealed class MarkdownPreviewTests : IDisposable
             await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
         });
 
+    // Regression for https://github.com/AwAUI/AwA.Code/issues/7
+    [Fact]
+    public Task MarkdownPreviewView_GoToSourceAndHeadingClick_ActivateHiddenSourceTab() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var profileDir = CreateDir("profile-goto-source");
+            var wsDir = CreateDir("ws-goto-source");
+            var otherPath = WriteFile(wsDir, "other.txt", "plain text\n");
+            var filler = string.Concat(Enumerable.Range(1, 6).Select(static i => $"Filler line {i}.\n\n"));
+            var readmePath = WriteFile(wsDir, "README.md", "# Home\n\nJump to [Details](#details).\n\n" + filler +"## Details\n\nTarget section body.\n");
+
+            using var host = new ArcTestHost(1360, 860);
+            var shell = CreateWorkbench(profileDir, wsDir, initialPath: readmePath);
+            host.Mount(new MarkdownPreviewHostHarness(shell));
+            await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null);
+            await ui.DrainUiAsync(host, shell);
+
+            Assert.True(shell.OpenMarkdownPreviewOnUi(toSide: true));
+            await ui.DrainUiAsync(host, shell);
+            var sourceTab = shell.MarkdownPreviewState.Peek()!.SourceTab;
+
+            bool IsActive(string path) =>
+                shell.ActiveDocument is { } doc && Documents.PathComparer.Equals(doc.Path, path);
+
+            // 1. Hide the source tab behind another file, then click the H2 heading in the preview:
+            //    the source tab comes back to the front at the heading's line.
+            shell.OpenDocumentWithLifecycleOnUi(otherPath);
+            await ui.WaitUntilAsync(host, () => IsActive(otherPath));
+            await ui.DrainUiAsync(host, shell);
+            Assert.True(shell.IsMarkdownPreviewOpenOnUi);
+
+            var details = host.FindAllBySlot("md-heading")
+                .Single(e => string.Equals(e.GetAttribute("data-slug"), "details", StringComparison.Ordinal));
+            int detailsLine = int.Parse(details.GetAttribute("data-source-line")!, System.Globalization.CultureInfo.InvariantCulture);
+            host.Click(details);
+            await ui.WaitUntilAsync(host, () => IsActive(readmePath));
+            await ui.DrainUiAsync(host, shell);
+            Assert.Same(sourceTab, shell.ActiveTabState.Peek());
+            Assert.Equal(detailsLine, sourceTab.Selections[0].PositionLineNumber);
+            Assert.NotNull(sourceTab.View);
+            Assert.Equal(detailsLine, sourceTab.View!.GetSelections()[0].PositionLineNumber);
+
+            // 2. Hide it again and use the header "Go to Source" button.
+            shell.OpenDocumentWithLifecycleOnUi(otherPath);
+            await ui.WaitUntilAsync(host, () => IsActive(otherPath));
+            await ui.DrainUiAsync(host, shell);
+
+            host.Click(Assert.Single(host.FindAllBySlot("markdown-preview-sync-source")));
+            await ui.WaitUntilAsync(host, () => IsActive(readmePath));
+            await ui.DrainUiAsync(host, shell);
+            int synced = Assert.IsType<int>(shell.LastMarkdownPreviewSyncedLine);
+            Assert.Same(sourceTab, shell.ActiveTabState.Peek());
+            Assert.Equal(synced, sourceTab.Selections[0].PositionLineNumber);
+            Assert.Equal(synced, shell.ActiveEditor!.GetSelections()[0].PositionLineNumber);
+
+            // 3. In-preview `#anchor` links still only sync the hidden source; they never steal the tab.
+            sourceTab.ApplySelections([ExtensionSelection.Collapsed(1, 1)]);
+            shell.OpenDocumentWithLifecycleOnUi(otherPath);
+            await ui.WaitUntilAsync(host, () => IsActive(otherPath));
+            await ui.DrainUiAsync(host, shell);
+
+            host.Click(host.FindAllBySlot("md-link")
+                .Single(e => string.Equals(e.GetAttribute("data-url"), "#details", StringComparison.Ordinal)));
+            await ui.WaitUntilAsync(host, () => sourceTab.Selections[0].PositionLineNumber == detailsLine);
+            await ui.DrainUiAsync(host, shell);
+            Assert.True(IsActive(otherPath));
+
+            Assert.Empty(host.Diagnostics);
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
     [Fact]
     public Task MarkdownPreviewView_ClosingPreviewUnsubscribesBufferListener_WithZeroLeaks() =>
         RunOnSingleUiThreadAsync(async ui =>
