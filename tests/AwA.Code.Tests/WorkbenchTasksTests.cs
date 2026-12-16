@@ -363,8 +363,8 @@ public sealed class WorkbenchTasksTests : IDisposable
                         {
                             "label": "Dev Watch Server",
                             "type": "shell",
-                            "options": { "shell": { "executable": {{System.Text.Json.JsonSerializer.Serialize(TestShell.Sh)}}, "args": ["-c"] } },
-                            "command": {{System.Text.Json.JsonSerializer.Serialize(TestShell.StartChild("BG_CHILD_PID", "echo SERVER_READY_OK; wait"))}},
+                            "options": { "shell": { "executable": {{System.Text.Json.JsonSerializer.Serialize(TestShell.ChildShell)}}, "args": ["{{TestShell.ChildFlag}}"] } },
+                            "command": {{System.Text.Json.JsonSerializer.Serialize(TestShell.StartChild("BG_CHILD_PID", "SERVER_READY_OK"))}},
                             "isBackground": true,
                             "problemMatcher": {
                                 "owner": "dev-server",

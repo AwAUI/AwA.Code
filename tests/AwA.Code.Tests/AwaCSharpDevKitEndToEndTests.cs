@@ -515,10 +515,13 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
                 Assert.Contains(recToast.Actions, a => a.Label == "暂不" && !a.IsPrimary);
 
                 // The recommendation is now a toast rather than an Extensions sidebar banner.
-                Assert.Equal(3, snapshot.Extensions.Count);
-                Assert.All(snapshot.Extensions, e => Assert.True(e.VsixExists));
-                Assert.NotNull(snapshot.FindById("awacode.typescript"));
-                Assert.NotNull(snapshot.FindById("awacode.python"));
+                var catalog = shell.OfficialExtensionCatalog;
+                Assert.Equal(catalogPath, catalog.CatalogPath);
+                Assert.Equal(3, catalog.Extensions.Count);
+                Assert.All(catalog.Extensions, e => Assert.True(e.VsixExists));
+                Assert.NotNull(catalog.FindById("awacode.csharp"));
+                Assert.NotNull(catalog.FindById("awacode.typescript"));
+                Assert.NotNull(catalog.FindById("awacode.python"));
 
                 // 3. Built-in `vscode.open` command opens workspace file with VS Code serialized Uri + 0-based selection!
                 using var openUriDoc = JsonDocument.Parse(

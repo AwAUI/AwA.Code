@@ -155,8 +155,8 @@ public sealed class PtyTerminalSessionTests : IDisposable
 
         await using var session = new UnixPtyTerminalSession(new TerminalSessionOptions
         {
-            ShellPath = "/bin/sh",
-            Args = ["-i"],
+            ShellPath = "/bin/bash",
+            Args = ["--noprofile", "--norc", "-i"],
             WorkingDirectory = tempDir,
         });
 
@@ -601,7 +601,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         await using var session = factory.Create(new TerminalSessionOptions
         {
             ShellPath = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
-            Args = ["/d", "/c", "echo AWA_CONPTY_OK & exit /b 19"],
+            Args = ["/d", "/q"],
             WorkingDirectory = tempDir,
         });
         Assert.True(session.IsPty);
@@ -609,7 +609,9 @@ public sealed class PtyTerminalSessionTests : IDisposable
         var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         session.Exited += code => exited.TrySetResult(code);
         await session.StartAsync();
+        await session.WriteAsync(TestShell.Print("AWA_CONPTY_", "OK"));
+        Assert.True(await capture.WaitForTextAsync("AWA_CONPTY_OK", TimeSpan.FromSeconds(10)), capture.Snapshot());
+        await session.WriteAsync("exit 19\r");
         Assert.Equal(19, await exited.Task.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Contains("AWA_CONPTY_OK", capture.Snapshot(), StringComparison.Ordinal);
     }
 }

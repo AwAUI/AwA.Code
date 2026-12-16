@@ -535,7 +535,7 @@ public sealed class StatusBarPickersAndExplorerOpenEditorsTests : IDisposable
 
     private static string WriteFile(string dir, string relPath, string content)
     {
-        var full = Path.Combine(dir, relPath);
+        var full = Path.GetFullPath(Path.Combine(dir, relPath));
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         File.WriteAllText(full, content, Utf8NoBom);
         return full;

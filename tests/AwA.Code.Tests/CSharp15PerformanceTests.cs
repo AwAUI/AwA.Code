@@ -68,11 +68,12 @@ public sealed class CSharp15PerformanceTests(ITestOutputHelper output)
         Assert.True(nullableNum is double nn && nn == 123.0);
         Assert.True(nullableStr is string ns && ns == "ok");
 
-        // Warm up JIT before measuring allocations.
-        _ = RunZeroBoxingUnionLoop(boolVal, numVal, strVal, unsetVal, iterations: 16);
+        // Warm up the full loop, including the tiered compilation threshold.
+        const int iterations = 10_000;
+        _ = RunZeroBoxingUnionLoop(boolVal, numVal, strVal, unsetVal, iterations);
 
         long before = GC.GetAllocatedBytesForCurrentThread();
-        int checksum = RunZeroBoxingUnionLoop(boolVal, numVal, strVal, unsetVal, iterations: 10_000);
+        int checksum = RunZeroBoxingUnionLoop(boolVal, numVal, strVal, unsetVal, iterations);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.True(checksum > 0);
@@ -80,7 +81,7 @@ public sealed class CSharp15PerformanceTests(ITestOutputHelper output)
         output.WriteLine($"[ContextValue Union] 10,000 zero-boxing pattern/switch iterations allocated: {allocated} bytes");
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private static int RunZeroBoxingUnionLoop(
         ContextValue boolVal,
         ContextValue numVal,

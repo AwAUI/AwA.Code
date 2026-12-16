@@ -307,6 +307,12 @@ public sealed class DocumentLeaseTests : IDisposable
         // Complete the abandoned read; Documents must clean up the unowned WorkingCopy automatically.
         files.AllowRead.TrySetResult();
         await files.LastReadTask!;
+        // The file read completes before the async load continuation removes its orphan.
+        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            while (documents.OpenCount != 0)
+                await Task.Delay(10, timeout.Token);
+        }
 
         // Next open must start a fresh read (ReadCount == 2) instead of returning the stale orphaned "v1".
         files.CurrentText = "v2";

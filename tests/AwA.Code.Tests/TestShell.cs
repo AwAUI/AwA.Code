@@ -12,15 +12,33 @@ internal sealed class UnixPtyFactAttribute : FactAttribute
 
 internal static class TestShell
 {
-    public static string Enter => OperatingSystem.IsWindows() ? "\r" : "\n";
+    public static string Interactive => OperatingSystem.IsWindows() ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : Sh;
+    public static string[] InteractiveArgs => OperatingSystem.IsWindows() ? ["/d", "/q"] : ["-i"];
+
+    // Split the marker so PTY input echo cannot satisfy the output assertion.
+    public static string Print(string prefix, string suffix, bool exit = false) => OperatingSystem.IsWindows()
+        ? $"echo {prefix}^{suffix}{(exit ? " & exit 7" : "")}\r"
+        : $"printf '{prefix}%s\\n' {suffix}{(exit ? "; exit 7" : "")}\n";
+
     public static string Sh => Tool("sh");
     public static string Echo => Tool("echo");
 
-    // MSYS PIDs differ from the native identifiers used by Process.GetProcessById.
-    public static string StartChild(string marker, string continuation)
+    // Keep a native parent/child pair on Windows. MSYS background jobs may be
+    // reparented, so their POSIX process group is not the Windows process tree.
+    public static string ChildShell => OperatingSystem.IsWindows() ? "node.exe" : Sh;
+    public static string ChildFlag => OperatingSystem.IsWindows() ? "-e" : "-c";
+
+    public static string StartChild(string marker, string? ready = null)
     {
-        var pid = OperatingSystem.IsWindows() ? "$(cat /proc/$child/winpid)" : "$child";
-        return $"sleep 60 & child=$!; echo {marker}={pid}; {continuation}";
+        if (OperatingSystem.IsWindows())
+        {
+            string signal = ready is null ? "" : $"console.log('{ready}');";
+            return "const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)']);"
+                + $"console.log('{marker}=' + child.pid);{signal}";
+        }
+
+        string notify = ready is null ? "" : $"echo {ready}; ";
+        return $"sleep 60 & echo {marker}=$!; {notify}wait";
     }
 
     private static string Tool(string name)

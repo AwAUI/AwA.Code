@@ -297,7 +297,19 @@ public sealed class WorkbenchTests : IDisposable
         shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
         Reactive.CurrentThreadDispatcher = previous;
         queue.Actions.Dispose();
-        directory.Delete(true);
+        // Windows can hold the working directory briefly after a child process exits.
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                directory.Delete(true);
+                break;
+            }
+            catch (IOException) when (OperatingSystem.IsWindows() && attempt < 20)
+            {
+                Thread.Sleep(50);
+            }
+        }
     }
 
     private sealed class TestDispatcher : IDispatcher

@@ -877,9 +877,9 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "Shared BG",
             ExecutionType = TaskExecutionType.Shell,
-            ShellExecutable = TestShell.Sh,
-            ShellArgs = ["-c"],
-            Command = TestShell.StartChild("CHILD_PID", "echo READY_NOW; wait"),
+            ShellExecutable = TestShell.ChildShell,
+            ShellArgs = [TestShell.ChildFlag],
+            Command = TestShell.StartChild("CHILD_PID", "READY_NOW"),
             IsBackground = true,
             BackgroundReadyPattern = "^READY_NOW$",
         };
@@ -952,9 +952,9 @@ public sealed class TaskRunnerTests : IDisposable
                 WorkspaceRoot = WorkspacePath,
                 Label = "Dispose BG 1",
                 ExecutionType = TaskExecutionType.Shell,
-                ShellExecutable = TestShell.Sh,
-                ShellArgs = ["-c"],
-                Command = TestShell.StartChild("DCHILD", "echo READY; wait"),
+                ShellExecutable = TestShell.ChildShell,
+                ShellArgs = [TestShell.ChildFlag],
+                Command = TestShell.StartChild("DCHILD", "READY"),
                 IsBackground = true,
                 BackgroundReadyPattern = "^READY$",
             };
@@ -964,9 +964,9 @@ public sealed class TaskRunnerTests : IDisposable
                 WorkspaceRoot = WorkspacePath,
                 Label = "Dispose BG 2",
                 ExecutionType = TaskExecutionType.Shell,
-                ShellExecutable = TestShell.Sh,
-                ShellArgs = ["-c"],
-                Command = TestShell.StartChild("DCHILD", "echo READY; wait"),
+                ShellExecutable = TestShell.ChildShell,
+                ShellArgs = [TestShell.ChildFlag],
+                Command = TestShell.StartChild("DCHILD", "READY"),
                 IsBackground = true,
                 BackgroundReadyPattern = "^READY$",
             };
@@ -1040,9 +1040,9 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "Long Running",
             ExecutionType = TaskExecutionType.Shell,
-            ShellExecutable = TestShell.Sh,
-            ShellArgs = ["-c"],
-            Command = TestShell.StartChild("CHILD", "wait"),
+            ShellExecutable = TestShell.ChildShell,
+            ShellArgs = [TestShell.ChildFlag],
+            Command = TestShell.StartChild("CHILD"),
         };
 
         var execTask = runner.RunTaskAsync(longTask, TrustedOptions(planId: "cancel-run-plan"));

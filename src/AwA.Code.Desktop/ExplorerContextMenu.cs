@@ -649,7 +649,8 @@ internal sealed class ExplorerAndTabContextMenuOverlay(
         }
         int actionCount = session.Items.Count - sepCount;
 
-        double menuWidth = 240;
+        // Reserve the full menu width, including longer labels and shortcuts.
+        const double menuWidth = 300;
         double estimatedHeight = Math.Min(460, Math.Max(48, actionCount * 25 + sepCount * 7 + 12));
         double left = Math.Clamp(session.Anchor.X, 6, Math.Max(6, viewWidth - menuWidth - 8));
         double top = Math.Clamp(session.Anchor.Y, 6, Math.Max(6, viewHeight - estimatedHeight - 8));

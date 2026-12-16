@@ -56,6 +56,7 @@ public sealed class WorkbenchSourceControlTests : IDisposable
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
             RedirectStandardError = true,
             RedirectStandardInput = true,
         };
@@ -95,6 +96,7 @@ public sealed class WorkbenchSourceControlTests : IDisposable
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
             RedirectStandardError = true,
             RedirectStandardInput = true,
         };

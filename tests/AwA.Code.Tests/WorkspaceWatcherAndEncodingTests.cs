@@ -95,23 +95,22 @@ public sealed class WorkspaceWatcherAndEncodingTests : IDisposable
             "/Users/dev/target/project/src/.awacode-abcdef012345.tmp",
         ];
 
-        // Warm up tiered JIT and static initializers past promotion threshold before measuring allocations.
-        for (int warm = 0; warm < 64; warm++)
+        // Exercise the same paths before sampling, outside the measured interval.
+        static int CountVisible(string[] paths)
         {
-            for (int i = 0; i < samples.Length; i++)
-                _ = WorkspaceFileWatcher.ShouldIgnorePath(root, samples[i], out _);
+            int count = 0;
+            for (int iter = 0; iter < 500; iter++)
+            {
+                foreach (string path in paths)
+                    if (!WorkspaceFileWatcher.ShouldIgnorePath(root, path, out _))
+                        count++;
+            }
+            return count;
         }
 
+        _ = CountVisible(samples);
         long before = GC.GetAllocatedBytesForCurrentThread();
-        int nonIgnored = 0;
-        for (int iter = 0; iter < 500; iter++)
-        {
-            for (int i = 0; i < samples.Length; i++)
-            {
-                if (!WorkspaceFileWatcher.ShouldIgnorePath(root, samples[i], out _))
-                    nonIgnored++;
-            }
-        }
+        int nonIgnored = CountVisible(samples);
         long after = GC.GetAllocatedBytesForCurrentThread();
 
         Assert.Equal(500 * 3, nonIgnored);
