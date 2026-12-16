@@ -30,14 +30,14 @@
                       AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
     <ProjectReference Include="$(AwAUIRoot)src/WebView/AwAUI.WebView.Desktop/AwAUI.WebView.Desktop.csproj"
                       AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
-    <PackageReference Include="AwAUI.Arc.Primitives" Version="0.1.6" />
-    <PackageReference Include="AwAUI.Arc.GradientMesh" Version="0.1.6" />
-    <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.1.6" />
-    <PackageReference Include="AwAUI.Arc.Editor" Version="0.1.6" />
-    <PackageReference Include="AwAUI.Arc.Editor.Controls" Version="0.1.6" />
-    <PackageReference Include="AwAUI.Arc.Editor.Lsp" Version="0.1.6" />
-    <PackageReference Include="AwAUI.Arc.Editor.Controls.Lsp" Version="0.1.6" />
-    <PackageReference Include="AwAUI.Arc.Terminal" Version="0.1.6" />
+    <PackageReference Include="AwAUI.Arc.Primitives" Version="0.1.10" />
+    <PackageReference Include="AwAUI.Arc.GradientMesh" Version="0.1.10" />
+    <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.1.10" />
+    <PackageReference Include="AwAUI.Arc.Editor" Version="0.1.10" />
+    <PackageReference Include="AwAUI.Arc.Editor.Controls" Version="0.1.10" />
+    <PackageReference Include="AwAUI.Arc.Editor.Lsp" Version="0.1.10" />
+    <PackageReference Include="AwAUI.Arc.Editor.Controls.Lsp" Version="0.1.10" />
+    <PackageReference Include="AwAUI.Arc.Terminal" Version="0.1.10" />
     <EmbeddedResource Include="Workbench.css" LogicalName="Workbench.css" />
     <EmbeddedResource Include="../../assets/app-icon-256.png" LogicalName="AwA.Code.app-icon.png" />
     <EmbeddedResource Include="../../assets/logo-128.png" LogicalName="AwA.Code.logo.png" />
