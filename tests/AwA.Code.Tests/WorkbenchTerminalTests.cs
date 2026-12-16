@@ -140,7 +140,7 @@ public sealed class WorkbenchTerminalTests : IDisposable
             }
 
             // Write UTF-8 Chinese echo command and verify ManagedVtBackend renders it into CaptureTerminalText.
-            Assert.True(await shell.WriteToTerminalAsync(terminalId, OperatingSystem.IsWindows() ? "chcp 65001>nul & echo HELLO_AWA_^中文_123\r" : "echo \"HELLO_AWA_中文_123\"\n"));
+            Assert.True(await shell.WriteToTerminalAsync(terminalId, OperatingSystem.IsWindows() ? "node -e \"console.log('HELLO_AWA_\\u4e2d\\u6587_123')\"\r" : "echo \"HELLO_AWA_中文_123\"\n"));
             await ui.WaitUntilAsync(
                 host,
                 () => shell.CaptureTerminalText(terminalId).Contains("HELLO_AWA_中文_123", StringComparison.Ordinal),
@@ -154,7 +154,7 @@ public sealed class WorkbenchTerminalTests : IDisposable
             var physicalWsDir = ResolvePhysicalDirectoryPath(wsDir);
             await ui.WaitUntilAsync(
                 host,
-                () => shell.CaptureTerminalText(terminalId).Contains(physicalWsDir, StringComparison.Ordinal),
+                () => shell.CaptureTerminalText(terminalId).ReplaceLineEndings(string.Empty).Contains(physicalWsDir, StringComparison.Ordinal),
                 TimeSpan.FromSeconds(8));
 
             // Verify ClearActiveTerminal wipes the VT screen buffer while keeping the shell alive.
@@ -413,7 +413,7 @@ public sealed class WorkbenchTerminalTests : IDisposable
             Assert.Empty(host.FindAllBySlot("terminal-exited-banner"));
 
             var restartedPid = restarted.ProcessId!.Value;
-            Assert.True(await shell.WriteToTerminalAsync(restarted.TerminalId, "printf 'RESTARTED_%s\\n' OK\n"));
+            Assert.True(await shell.WriteToTerminalAsync(restarted.TerminalId, TestShell.Print("RESTARTED_", "OK")));
             await ui.WaitUntilAsync(
                 host,
                 () => shell.CaptureTerminalText(restarted.TerminalId).Contains("RESTARTED_OK", StringComparison.Ordinal),

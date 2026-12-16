@@ -76,6 +76,7 @@ public sealed class WorkbenchSettingsAndExplorerTests : IDisposable
             // 3. Modify editor.tabSize via rendered NumberField stepper & editor.wordWrap via rendered Select dropdown!
             shell.SetSettingsSearchQuery("editor.tabSize");
             await ui.DrainUiAsync(host, shell);
+            host.AdvanceClock(300);
             var tabIncBtn = host.FindAllBySlot("arc-number-increment").Single();
             host.Click(tabIncBtn);
             await ui.WaitUntilAsync(host, () => shell.GetConfigurationValue<int>("editor.tabSize") == 5);
