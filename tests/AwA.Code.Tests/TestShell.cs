@@ -22,7 +22,7 @@ internal static class TestShell
 
     // Split the marker so PTY input echo cannot satisfy the output assertion.
     public static string Print(string prefix, string suffix, bool exit = false) => OperatingSystem.IsWindows()
-        ? $"echo {prefix}^{suffix}{(exit ? " & exit 7" : "")}\r"
+        ? $"echo.&echo {prefix}^{suffix}&echo.{(exit ? "&exit 7" : "")}\r"
         : $"printf '{prefix}%s\\n' {suffix}{(exit ? "; exit 7" : "")}\n";
 
     public static string Sh => Tool("sh");

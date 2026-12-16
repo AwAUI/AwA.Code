@@ -147,7 +147,7 @@ public sealed class WorkbenchTerminalTests : IDisposable
                 Assert.True(await shell.WriteToTerminalAsync(terminalId, "chcp 65001 && echo UTF8_^READY\r"));
                 await ui.WaitForOutputAsync(host, shell, terminalId, "UTF8_READY", 8);
             }
-            var echo = OperatingSystem.IsWindows() ? "echo %AWA_TEST_MESSAGE%\r" : "echo \"HELLO_AWA_中文_123\"\n";
+            var echo = OperatingSystem.IsWindows() ? "powershell.exe -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding=[Text.Encoding]::Unicode; [Console]::WriteLine($env:AWA_TEST_MESSAGE)\"\r" : "echo \"HELLO_AWA_中文_123\"\n";
             Assert.True(await shell.WriteToTerminalAsync(terminalId, echo));
             await ui.WaitForOutputAsync(host, shell, terminalId, "HELLO_AWA_中文_123", 8);
 
