@@ -21,4 +21,13 @@
     <RepositoryType>git</RepositoryType>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
+
+  <!--
+    .NET 11 Runtime Async: async methods are suspended and resumed by the runtime instead of
+    compiler-generated state machines (supported by JIT, ReadyToRun and Native AOT).
+    Opt a single project out with <UseRuntimeAsync>false</UseRuntimeAsync>.
+  -->
+  <PropertyGroup Condition="'$(UseRuntimeAsync)' != 'false'">
+    <Features>$(Features);runtime-async=on</Features>
+  </PropertyGroup>
 </Project>
