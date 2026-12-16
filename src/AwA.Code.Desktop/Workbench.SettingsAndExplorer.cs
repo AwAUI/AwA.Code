@@ -34,6 +34,18 @@ public enum SettingControlKind
     Json = 4,
 }
 
+/// <summary>
+/// Optional presentation hint layered on top of <see cref="SettingControlKind"/>. The value type and persistence stay
+/// those of the control kind; the hint only adds an affordance (for example a font list next to a string input).
+/// </summary>
+public enum SettingInputHint
+{
+    None = 0,
+
+    /// <summary>A comma-separated font family stack: free text plus a searchable list of installed fonts.</summary>
+    FontFamily = 1,
+}
+
 public sealed record SettingOptionDescriptor(
     string Value,
     string Label,
@@ -58,7 +70,8 @@ public sealed record SettingItemDescriptor(
     string? OwnerId = null,
     bool IsCommonlyUsed = false,
     string? Placeholder = null,
-    IReadOnlyList<string>? SecondaryCategoryIds = null);
+    IReadOnlyList<string>? SecondaryCategoryIds = null,
+    SettingInputHint InputHint = SettingInputHint.None);
 
 public sealed record SettingsWriteResult(
     bool Succeeded,
@@ -4078,8 +4091,18 @@ public sealed partial class Workbench
             CategoryId: $"extensions.{def.OwnerId}",
             EnglishTitle: title,
             CategoryPrefix: def.OwnerId,
-            OwnerId: def.OwnerId);
+            OwnerId: def.OwnerId,
+            InputHint: InferInputHint(def.Key, controlKind));
     }
+
+    /// <summary>
+    /// Contributed string settings whose key ends in <c>fontFamily</c> (for example <c>markdown.preview.fontFamily</c>
+    /// or <c>debug.console.fontFamily</c>) get the same font list as the built-in font settings.
+    /// </summary>
+    internal static SettingInputHint InferInputHint(string key, SettingControlKind controlKind) =>
+        controlKind == SettingControlKind.String && key.EndsWith("fontFamily", StringComparison.OrdinalIgnoreCase)
+            ? SettingInputHint.FontFamily
+            : SettingInputHint.None;
 
     private static SettingControlKind InferControlKind(
         SettingDefinition def,
@@ -4631,7 +4654,8 @@ public sealed partial class Workbench
             ControlKind: SettingControlKind.String,
             FallbackDefaultValue: AotJson.Element(""),
             CategoryId: "editor.font", EnglishTitle: "Font Family", CategoryPrefix: "Editor", IsCommonlyUsed: true,
-            Placeholder: "Menlo, Monaco, 'Courier New', monospace"),
+            Placeholder: "Menlo, Monaco, 'Courier New', monospace",
+            InputHint: SettingInputHint.FontFamily),
 
         new(
             Key: "editor.lineHeight",
@@ -5027,6 +5051,17 @@ public sealed partial class Workbench
             Minimum: 8, Maximum: 36, Step: 1, IsInteger: true,
             FallbackDefaultValue: AotJson.Element(13),
             CategoryId: "features.terminal", EnglishTitle: "Integrated: Font Size", CategoryPrefix: "Terminal"),
+
+        new(
+            Key: "terminal.integrated.fontFamily",
+            Title: "终端字体系列",
+            Description: "控制集成终端的字体系列，多个字体使用逗号分隔。留空时使用编辑器默认等宽字体。",
+            Category: "功能 › 终端",
+            ControlKind: SettingControlKind.String,
+            FallbackDefaultValue: AotJson.Element(""),
+            CategoryId: "features.terminal", EnglishTitle: "Integrated: Font Family", CategoryPrefix: "Terminal",
+            Placeholder: "'JetBrains Mono', Menlo, monospace",
+            InputHint: SettingInputHint.FontFamily),
 
         new(
             Key: "terminal.integrated.cursorStyle",

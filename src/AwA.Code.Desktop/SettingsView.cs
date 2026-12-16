@@ -957,6 +957,14 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             {
                 string defaultStr = ReadString(vm.DefaultValue, string.Empty);
                 string currentStr = ReadString(vm.EffectiveValue, defaultStr);
+                if (desc.InputHint == SettingInputHint.FontFamily)
+                {
+                    return new Div
+                    {
+                        Style = "width:420px;max-width:100%;",
+                        Children = [BuildFontFamilyInput(desc, currentStr, activeScope, controlDisabled, $"font-input:{activeScope}:{key}")],
+                    };
+                }
                 return new Div
                 {
                     Style = "width:380px;max-width:100%;",
@@ -1467,6 +1475,14 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             {
                 string defaultStr = ReadString(vm.DefaultValue, string.Empty);
                 string currentStr = ReadString(vm.EffectiveValue, defaultStr);
+                if (desc.InputHint == SettingInputHint.FontFamily)
+                {
+                    return new Div
+                    {
+                        Style = "flex:1;min-width:0;width:100%;",
+                        Children = [BuildFontFamilyInput(desc, currentStr, activeScope, controlDisabled, $"sidebar-font:{activeScope}:{key}")],
+                    };
+                }
                 return new Div
                 {
                     Style = "flex:1;min-width:0;width:100%;",
@@ -1505,6 +1521,17 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
     // =========================================================================
     // SHARED CONTROLS & BANNERS
     // =========================================================================
+
+    private SettingsFontFamilyInput BuildFontFamilyInput(
+        SettingItemDescriptor desc,
+        string currentStr,
+        SettingsScope activeScope,
+        bool controlDisabled,
+        string nodeKey) =>
+        new(owner, desc.Key, desc.Title, currentStr, desc.Placeholder, activeScope, controlDisabled)
+        {
+            Key = nodeKey,
+        };
 
     private Select BuildEnumSelectControl(SettingsItemViewModel vm, SettingsScope activeScope, bool controlDisabled)
     {
@@ -1934,6 +1961,15 @@ internal sealed class SettingsStringInput(
         ReferenceEquals(owner, s.owner) &&
         string.Equals(settingKey, s.settingKey, StringComparison.Ordinal) &&
         scope == s.scope;
+
+    // Constructor-supplied props are invisible to the default PropsEqual (always true), so compare them explicitly;
+    // otherwise the reconciler skips this subtree and the field keeps a stale value after a reset or external edit.
+    protected override bool PropsEqual(Component other) =>
+        other is SettingsStringInput s &&
+        string.Equals(committedValue, s.committedValue, StringComparison.Ordinal) &&
+        string.Equals(title, s.title, StringComparison.Ordinal) &&
+        string.Equals(placeholder, s.placeholder, StringComparison.Ordinal) &&
+        disabled == s.disabled;
 
     protected override void AdoptProps(Component other)
     {

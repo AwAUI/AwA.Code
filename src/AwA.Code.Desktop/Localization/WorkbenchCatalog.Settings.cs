@@ -90,6 +90,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("settings.description.window.restoreWindows", ("Controls which windows reopen after restarting.", "控制重新启动后重新打开窗口的方式。"));
         map.Add("settings.description.window.zoomLevel", ("Window zoom level, from -3 to 3.", "调整窗口的原始缩放级别（-3 至 3）。"));
         map.Add("settings.description.terminal.integrated.fontSize", ("Integrated terminal font size in pixels.", "控制集成终端的字体大小（像素）。"));
+        map.Add("settings.description.terminal.integrated.fontFamily", ("Integrated terminal font families, separated by commas. Leave empty to use the default monospace code font.", "控制集成终端的字体系列，多个字体使用逗号分隔。留空时使用默认等宽代码字体。"));
         map.Add("settings.description.terminal.integrated.cursorStyle", ("Controls the shape of the integrated terminal cursor.", "控制集成终端的光标样式。"));
         map.Add("settings.description.terminal.integrated.cursorBlinking", ("Controls whether the integrated terminal cursor blinks.", "控制集成终端光标是否闪烁。"));
         map.Add("settings.description.terminal.integrated.scrollback", ("Maximum number of lines kept in the terminal scrollback buffer.", "控制集成终端在其缓冲区中保留的最大行数。"));
