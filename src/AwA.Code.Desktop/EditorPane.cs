@@ -105,6 +105,7 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
     private IReadOnlyList<EditorSelection>? pendingSelections;
     private CodeEditorViewState? savedArcViewState;
     private int? pendingRevealLine;
+    private int? pendingExplicitRevealLine;
     private bool applyingProgrammaticSelections;
     private bool isFocused;
     private bool indentationDetectionEvaluated;
@@ -350,11 +351,37 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
             }
         }
 
-        if (!restoredArcState && pendingRevealLine is { } line && line > 1)
+        if (pendingExplicitRevealLine is { } explicitLine)
+        {
+            // An explicit navigation request made while unmounted wins over the restored scroll position.
+            pendingExplicitRevealLine = null;
+            pendingRevealLine = null;
+            editor.RevealLineInCenter(Math.Clamp(explicitLine, 1, Math.Max(1, Session.Buffer.LineCount)));
+        }
+        else if (!restoredArcState && pendingRevealLine is { } line && line > 1)
         {
             pendingRevealLine = null;
             editor.RevealLineInCenterIfOutsideViewport(Math.Clamp(line, 1, Math.Max(1, Session.Buffer.LineCount)));
         }
+    }
+
+    /// <summary>
+    /// Centers 1-based <paramref name="lineNumber"/> in the live editor, or defers the reveal until the
+    /// next <see cref="AttachView"/> when this tab's pane is currently unmounted.
+    /// </summary>
+    internal void RevealLineInCenter(int lineNumber)
+    {
+        if (Session.IsDisposed)
+            return;
+
+        if (View is { } editor)
+        {
+            pendingExplicitRevealLine = null;
+            editor.RevealLineInCenter(lineNumber);
+            return;
+        }
+
+        pendingExplicitRevealLine = lineNumber;
     }
 
     private void SyncSelectionsFromLiveEditor(CodeEditor editor)
