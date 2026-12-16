@@ -1,0 +1,1565 @@
+{
+  "os": "macOS 27.2.1, arm64, Apple M5",
+  "desktopCommit": "2f0adc5247e4e3630899f0bb0080f9ec5f077682",
+  "uiCommit": "f55664328f89284358560378fc9c0b763b7dd84c",
+  "archiveSha256": "f95c1c685ef7e7da4c02750257cd98f1356872a0d9db346f6465c06451dec31e",
+  "bridgeSha256": "ae6b85080b4639f27d01e3222038e9234d4971cd273d8528aa2cdb982a5a70ad",
+  "memoryPatch": "e5054af8b038b3d3a62ae0829d555700855dfdf69fb91819d937232a6d279787",
+  "scrollPatch": "94448da88cddc6bfc6c8b08e0aadc3edff01d69f4b8014befc10cdcc168215c2",
+  "rowCount": 2048,
+  "budgetMs": 8.333333333333334,
+  "measurement": "Native AOT. A block is one replay of six down and six up events. P95 of block peaks is not frame P95. All RSS, allocation and footprint figures are for the desktop PID.",
+  "diagnostic": {
+    "normal": {
+      "frameMs": {
+        "median": 1.8604,
+        "p95": 2.32,
+        "max": 4.3276
+      },
+      "buildMs": {
+        "median": 0.1748,
+        "p95": 0.2207,
+        "max": 0.2316
+      },
+      "styleMs": {
+        "median": 0.7298,
+        "p95": 0.878,
+        "max": 0.9778
+      },
+      "layoutMs": {
+        "median": 0.1572,
+        "p95": 0.1924,
+        "max": 2.6986
+      },
+      "paintMs": {
+        "median": 0.2935,
+        "p95": 0.3521,
+        "max": 0.4706
+      },
+      "rasterMs": {
+        "median": 0.4924,
+        "p95": 0.6327,
+        "max": 0.7935
+      },
+      "frames": 100,
+      "withLargeFallback": 3,
+      "slowest": {
+        "total": 4.3276,
+        "build": 0.1915,
+        "style": 0.8179,
+        "layout": 2.3996,
+        "paint": 0.3288,
+        "raster": 0.5809,
+        "shadowCommands": 1.0,
+        "analytic": 1.0,
+        "atlas": 0.0,
+        "largeRejected": 0.0,
+        "cpu": 0.0,
+        "largeFacePixels": 0.0
+      }
+    },
+    "noShadows": {
+      "frameMs": {
+        "median": 1.8558,
+        "p95": 2.4494,
+        "max": 6.8838
+      },
+      "buildMs": {
+        "median": 0.1759,
+        "p95": 0.2171,
+        "max": 0.308
+      },
+      "styleMs": {
+        "median": 0.7307,
+        "p95": 0.9095,
+        "max": 2.6837
+      },
+      "layoutMs": {
+        "median": 0.1562,
+        "p95": 0.1926,
+        "max": 4.9964
+      },
+      "paintMs": {
+        "median": 0.2973,
+        "p95": 0.3623,
+        "max": 2.2517
+      },
+      "rasterMs": {
+        "median": 0.4876,
+        "p95": 0.5831,
+        "max": 0.7708
+      },
+      "frames": 99,
+      "withLargeFallback": 0,
+      "slowest": {
+        "total": 6.8838,
+        "build": 0.194,
+        "style": 0.8131,
+        "layout": 4.9964,
+        "paint": 0.3312,
+        "raster": 0.5413,
+        "shadowCommands": 1.0,
+        "analytic": 0.0,
+        "atlas": 0.0,
+        "largeRejected": 0.0,
+        "cpu": 0.0,
+        "largeFacePixels": 0.0
+      }
+    },
+    "skipLargeFallback": {
+      "frameMs": {
+        "median": 1.8187,
+        "p95": 2.2786,
+        "max": 4.3102
+      },
+      "buildMs": {
+        "median": 0.172,
+        "p95": 0.2105,
+        "max": 0.2247
+      },
+      "styleMs": {
+        "median": 0.7186,
+        "p95": 0.9115,
+        "max": 3.0745
+      },
+      "layoutMs": {
+        "median": 0.1523,
+        "p95": 0.1834,
+        "max": 0.1969
+      },
+      "paintMs": {
+        "median": 0.2898,
+        "p95": 0.3582,
+        "max": 2.7205
+      },
+      "rasterMs": {
+        "median": 0.474,
+        "p95": 0.5922,
+        "max": 0.6104
+      },
+      "frames": 99,
+      "withLargeFallback": 3,
+      "slowest": {
+        "total": 4.3102,
+        "build": 0.1904,
+        "style": 3.0745,
+        "layout": 0.1635,
+        "paint": 0.3299,
+        "raster": 0.5448,
+        "shadowCommands": 1.0,
+        "analytic": 1.0,
+        "atlas": 0.0,
+        "largeRejected": 0.0,
+        "cpu": 0.0,
+        "largeFacePixels": 0.0
+      }
+    }
+  },
+  "runs": [
+    {
+      "id": "b1",
+      "catalogRetried": false,
+      "build": "guarded",
+      "binary": "0d4f417a9eb561a3f68e2089a6454dcff5b632cbc9c189e83129d14b4471aa52",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 2,
+      "blockPeakMs": {
+        "median": 6.4032,
+        "p95": 8.6253,
+        "max": 8.6253
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        1.91171,
+        1.54517,
+        2.91179,
+        2.35225,
+        6.19487,
+        6.986,
+        6.58096,
+        8.62529,
+        5.82071,
+        6.40325,
+        7.96529,
+        5.94813,
+        8.42625,
+        7.87154,
+        7.6045
+      ],
+      "creationPeakMs": [
+        2.4694,
+        7.2092,
+        5.405
+      ],
+      "elementCount": [
+        469,
+        469,
+        469
+      ],
+      "allocMiBPerCycle": 3.744,
+      "idleFootprintMiB": 120.6,
+      "closed30sFootprintMiB": 133.6,
+      "rssMiB": 194.58,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "c2",
+      "catalogRetried": false,
+      "build": "overlapOnly",
+      "binary": "7ed31c8c4ed57dd7a46d19f2e641e495295155f19f222164c8b2d511bd3fffef",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 0,
+      "blockPeakMs": {
+        "median": 1.6988,
+        "p95": 4.9395,
+        "max": 4.9395
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        1.63783,
+        1.63287,
+        1.53367,
+        3.57771,
+        4.93954,
+        3.31229,
+        1.38158,
+        2.35712,
+        1.32942,
+        1.39671,
+        1.46179,
+        3.13775,
+        2.04683,
+        3.04325,
+        1.69883
+      ],
+      "creationPeakMs": [
+        1.8973,
+        1.7633,
+        1.9811
+      ],
+      "elementCount": [
+        469,
+        469,
+        469
+      ],
+      "allocMiBPerCycle": 3.156,
+      "idleFootprintMiB": 119.2,
+      "closed30sFootprintMiB": 120.3,
+      "rssMiB": 177.27,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "b2",
+      "catalogRetried": false,
+      "build": "guarded",
+      "binary": "0d4f417a9eb561a3f68e2089a6454dcff5b632cbc9c189e83129d14b4471aa52",
+      "cycles": 16,
+      "frames": 251,
+      "dropped": 0,
+      "overBudgetBlocks": 5,
+      "blockPeakMs": {
+        "median": 2.7411,
+        "p95": 17.3254,
+        "max": 17.3254
+      },
+      "framesByBlock": [
+        26,
+        26,
+        26,
+        26,
+        26,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        13,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        17.32542,
+        17.16833,
+        17.01267,
+        17.23075,
+        16.97737,
+        3.25746,
+        2.39025,
+        5.54554,
+        2.13033,
+        2.01025,
+        1.70133,
+        2.11383,
+        2.08179,
+        1.43246,
+        2.74108
+      ],
+      "creationPeakMs": [
+        16.9239,
+        16.8575,
+        1.564
+      ],
+      "elementCount": [
+        468,
+        468,
+        468
+      ],
+      "allocMiBPerCycle": 3.388,
+      "idleFootprintMiB": 120.6,
+      "closed30sFootprintMiB": 125.3,
+      "rssMiB": 181.08,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "b3",
+      "catalogRetried": false,
+      "build": "guarded",
+      "binary": "0d4f417a9eb561a3f68e2089a6454dcff5b632cbc9c189e83129d14b4471aa52",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 0,
+      "blockPeakMs": {
+        "median": 2.855,
+        "p95": 6.3861,
+        "max": 6.3861
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        1.64954,
+        5.45542,
+        1.63262,
+        4.44829,
+        1.54133,
+        4.26079,
+        1.58312,
+        3.02971,
+        1.57325,
+        2.855,
+        3.46608,
+        1.70683,
+        3.39012,
+        2.55517,
+        6.38612
+      ],
+      "creationPeakMs": [
+        2.2935,
+        2.9115,
+        2.323
+      ],
+      "elementCount": [
+        469,
+        469,
+        469
+      ],
+      "allocMiBPerCycle": 3.963,
+      "idleFootprintMiB": 117.3,
+      "closed30sFootprintMiB": 125.3,
+      "rssMiB": 190.91,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "c3",
+      "catalogRetried": true,
+      "build": "overlapOnly",
+      "binary": "7ed31c8c4ed57dd7a46d19f2e641e495295155f19f222164c8b2d511bd3fffef",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 2,
+      "blockPeakMs": {
+        "median": 6.1696,
+        "p95": 181.029,
+        "max": 181.029
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        181.029,
+        12.21487,
+        4.86762,
+        5.70521,
+        4.95583,
+        7.40833,
+        7.02021,
+        6.78137,
+        5.63292,
+        6.16946,
+        6.16962,
+        8.21946,
+        4.724,
+        5.80867,
+        6.55292
+      ],
+      "creationPeakMs": [
+        26.0569,
+        5.1759,
+        7.5181
+      ],
+      "elementCount": [
+        469,
+        469,
+        469
+      ],
+      "allocMiBPerCycle": 2.934,
+      "idleFootprintMiB": 169.5,
+      "closed30sFootprintMiB": 128.5,
+      "rssMiB": 111.77,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "c1",
+      "catalogRetried": true,
+      "build": "overlapOnly",
+      "binary": "7ed31c8c4ed57dd7a46d19f2e641e495295155f19f222164c8b2d511bd3fffef",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 6,
+      "blockPeakMs": {
+        "median": 7.4731,
+        "p95": 313.2371,
+        "max": 313.2371
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        12.85421,
+        5.68696,
+        24.03792,
+        5.88383,
+        6.41538,
+        6.84283,
+        7.47312,
+        5.83158,
+        5.52296,
+        11.24917,
+        17.51558,
+        313.23708,
+        7.51933,
+        226.559,
+        5.17183
+      ],
+      "creationPeakMs": [
+        5.556,
+        5.1548,
+        9.0426
+      ],
+      "elementCount": [
+        469,
+        469,
+        469
+      ],
+      "allocMiBPerCycle": 2.744,
+      "idleFootprintMiB": 116.0,
+      "closed30sFootprintMiB": 128.8,
+      "rssMiB": 194.11,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "s1",
+      "catalogRetried": false,
+      "build": "slotReuse",
+      "binary": "645e2b441eae2be03720c309192673d8643c6059ffda2206e23d700093b24361",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 2,
+      "blockPeakMs": {
+        "median": 6.1617,
+        "p95": 11.2326,
+        "max": 11.2326
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        7.38896,
+        6.27542,
+        3.91429,
+        2.62379,
+        5.72296,
+        7.89138,
+        5.76808,
+        8.68029,
+        6.80796,
+        5.70958,
+        6.16167,
+        11.23262,
+        4.73046,
+        5.65383,
+        6.257
+      ],
+      "creationPeakMs": [
+        4.7934,
+        8.6529,
+        4.9983
+      ],
+      "elementCount": [
+        469,
+        469,
+        469
+      ],
+      "allocMiBPerCycle": 3.001,
+      "idleFootprintMiB": 116.1,
+      "closed30sFootprintMiB": 129.7,
+      "rssMiB": 195.58,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "s2",
+      "catalogRetried": false,
+      "build": "slotReuse",
+      "binary": "645e2b441eae2be03720c309192673d8643c6059ffda2206e23d700093b24361",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 4,
+      "blockPeakMs": {
+        "median": 6.3355,
+        "p95": 16.8781,
+        "max": 16.8781
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        4.94483,
+        16.87813,
+        5.67188,
+        11.16462,
+        6.17975,
+        4.56758,
+        5.72733,
+        6.02475,
+        6.48233,
+        6.3355,
+        9.2455,
+        10.78313,
+        5.18417,
+        6.93846,
+        6.62912
+      ],
+      "creationPeakMs": [
+        12.4865,
+        5.5315,
+        5.772
+      ],
+      "elementCount": [
+        469,
+        469,
+        469
+      ],
+      "allocMiBPerCycle": 2.939,
+      "idleFootprintMiB": 123.2,
+      "closed30sFootprintMiB": 133.8,
+      "rssMiB": 199.47,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "s3",
+      "catalogRetried": true,
+      "build": "slotReuse",
+      "binary": "645e2b441eae2be03720c309192673d8643c6059ffda2206e23d700093b24361",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 7,
+      "blockPeakMs": {
+        "median": 6.0319,
+        "p95": 75.1791,
+        "max": 75.1791
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        4.47037,
+        4.2825,
+        4.546,
+        4.02458,
+        3.66275,
+        4.78729,
+        33.73896,
+        75.17908,
+        5.85142,
+        19.10542,
+        28.09396,
+        14.03804,
+        10.92492,
+        25.59392,
+        6.03187
+      ],
+      "creationPeakMs": [
+        9.9414,
+        4.6962,
+        5.2622
+      ],
+      "elementCount": [
+        469,
+        469,
+        469
+      ],
+      "allocMiBPerCycle": 3.227,
+      "idleFootprintMiB": 121.0,
+      "closed30sFootprintMiB": 128.6,
+      "rssMiB": 173.48,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "w1",
+      "catalogRetried": true,
+      "build": "buffered",
+      "binary": "970d42c2a595b346f8cd67e3edab98275a6425b7580a308155ae4fc50768f8cb",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 12,
+      "blockPeakMs": {
+        "median": 9.7602,
+        "p95": 20.2252,
+        "max": 20.2252
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        8.40596,
+        20.22517,
+        13.29921,
+        19.26029,
+        7.04575,
+        15.79258,
+        9.65888,
+        9.54583,
+        11.39929,
+        13.07308,
+        9.76017,
+        9.54267,
+        14.16521,
+        8.14608,
+        7.70875
+      ],
+      "creationPeakMs": [
+        7.4344,
+        6.9532,
+        10.0465
+      ],
+      "elementCount": [
+        557,
+        557,
+        557
+      ],
+      "allocMiBPerCycle": 2.99,
+      "idleFootprintMiB": 115.3,
+      "closed30sFootprintMiB": 127.6,
+      "rssMiB": 183.27,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "w2",
+      "catalogRetried": true,
+      "build": "buffered",
+      "binary": "970d42c2a595b346f8cd67e3edab98275a6425b7580a308155ae4fc50768f8cb",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 6,
+      "blockPeakMs": {
+        "median": 7.9551,
+        "p95": 16.5581,
+        "max": 16.5581
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        9.29554,
+        6.86996,
+        7.85046,
+        8.85833,
+        7.3415,
+        6.77692,
+        9.29625,
+        7.31483,
+        8.92758,
+        8.36971,
+        8.16408,
+        16.55813,
+        7.72046,
+        7.95508,
+        7.73958
+      ],
+      "creationPeakMs": [
+        7.1347,
+        8.4606,
+        9.1824
+      ],
+      "elementCount": [
+        557,
+        557,
+        557
+      ],
+      "allocMiBPerCycle": 2.948,
+      "idleFootprintMiB": 121.5,
+      "closed30sFootprintMiB": 130.0,
+      "rssMiB": 180.97,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "w3",
+      "catalogRetried": true,
+      "build": "buffered",
+      "binary": "970d42c2a595b346f8cd67e3edab98275a6425b7580a308155ae4fc50768f8cb",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 9,
+      "blockPeakMs": {
+        "median": 8.6452,
+        "p95": 15.9565,
+        "max": 15.9565
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        6.33354,
+        15.9565,
+        7.36221,
+        7.11437,
+        9.66162,
+        7.96517,
+        10.112,
+        9.21662,
+        7.27762,
+        8.52546,
+        11.35375,
+        8.64525,
+        10.20675,
+        8.73937,
+        7.24633
+      ],
+      "creationPeakMs": [
+        10.3069,
+        7.8758,
+        12.8722
+      ],
+      "elementCount": [
+        557,
+        557,
+        557
+      ],
+      "allocMiBPerCycle": 2.985,
+      "idleFootprintMiB": 120.1,
+      "closed30sFootprintMiB": 141.1,
+      "rssMiB": 188.41,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "k1",
+      "catalogRetried": true,
+      "build": "stableOrder",
+      "binary": "dcc91207ff8a57169d1a67a5697a56c3dcde18f0ffae6cac0c413fdfa7e50f94",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 1,
+      "blockPeakMs": {
+        "median": 5.4912,
+        "p95": 9.651,
+        "max": 9.651
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        6.3945,
+        5.58512,
+        4.38158,
+        5.38879,
+        4.71896,
+        6.85308,
+        4.31483,
+        4.62492,
+        5.49117,
+        6.06271,
+        6.41613,
+        5.27262,
+        4.6675,
+        9.65104,
+        5.84912
+      ],
+      "creationPeakMs": [
+        6.3888,
+        5.0287,
+        4.072
+      ],
+      "elementCount": [
+        453,
+        453,
+        453
+      ],
+      "allocMiBPerCycle": 2.865,
+      "idleFootprintMiB": 116.3,
+      "closed30sFootprintMiB": 130.4,
+      "rssMiB": 191.23,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "k2",
+      "catalogRetried": true,
+      "build": "stableOrder",
+      "binary": "dcc91207ff8a57169d1a67a5697a56c3dcde18f0ffae6cac0c413fdfa7e50f94",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 0,
+      "blockPeakMs": {
+        "median": 4.8632,
+        "p95": 6.127,
+        "max": 6.127
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        3.51171,
+        4.13621,
+        5.99333,
+        4.61367,
+        5.55379,
+        6.12704,
+        4.35608,
+        5.92263,
+        4.50883,
+        5.55354,
+        4.86325,
+        4.88925,
+        4.27208,
+        6.01008,
+        3.59521
+      ],
+      "creationPeakMs": [
+        4.4787,
+        2.1652,
+        1.915
+      ],
+      "elementCount": [
+        453,
+        453,
+        453
+      ],
+      "allocMiBPerCycle": 3.949,
+      "idleFootprintMiB": 119.7,
+      "closed30sFootprintMiB": 136.4,
+      "rssMiB": 177.69,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "k3",
+      "catalogRetried": true,
+      "build": "stableOrder",
+      "binary": "dcc91207ff8a57169d1a67a5697a56c3dcde18f0ffae6cac0c413fdfa7e50f94",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 2,
+      "blockPeakMs": {
+        "median": 5.7358,
+        "p95": 14.3436,
+        "max": 14.3436
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        5.94229,
+        14.34362,
+        5.54892,
+        5.69983,
+        6.76492,
+        4.74217,
+        6.18358,
+        5.50537,
+        5.68442,
+        4.98212,
+        5.59025,
+        5.73583,
+        8.17467,
+        8.63817,
+        7.51775
+      ],
+      "creationPeakMs": [
+        6.4168,
+        6.8929,
+        4.7968
+      ],
+      "elementCount": [
+        453,
+        453,
+        453
+      ],
+      "allocMiBPerCycle": 3.31,
+      "idleFootprintMiB": 121.3,
+      "closed30sFootprintMiB": 128.8,
+      "rssMiB": 193.77,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "m1",
+      "catalogRetried": false,
+      "build": "metadata",
+      "binary": "615b15475e52a45e815ab49a72ac3d9c6931f582cda53aaccd8444e84f57593f",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 0,
+      "blockPeakMs": {
+        "median": 4.29,
+        "p95": 7.3441,
+        "max": 7.3441
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        4.11221,
+        4.42925,
+        4.20121,
+        4.09812,
+        4.30483,
+        4.17621,
+        3.11271,
+        4.28996,
+        3.63108,
+        7.34408,
+        4.09892,
+        4.51396,
+        4.87658,
+        4.68092,
+        6.998
+      ],
+      "creationPeakMs": [
+        10.006,
+        4.9457,
+        4.148
+      ],
+      "elementCount": [
+        453,
+        453,
+        453
+      ],
+      "allocMiBPerCycle": 3.024,
+      "idleFootprintMiB": 169.6,
+      "closed30sFootprintMiB": 125.0,
+      "rssMiB": 190.38,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "m2",
+      "catalogRetried": true,
+      "build": "metadata",
+      "binary": "615b15475e52a45e815ab49a72ac3d9c6931f582cda53aaccd8444e84f57593f",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 1,
+      "blockPeakMs": {
+        "median": 4.9051,
+        "p95": 13.1782,
+        "max": 13.1782
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        2.57496,
+        4.40329,
+        4.90512,
+        4.64162,
+        4.74083,
+        5.11071,
+        4.89062,
+        4.70787,
+        6.17929,
+        5.44717,
+        5.30063,
+        5.89083,
+        13.17821,
+        4.41008,
+        5.69746
+      ],
+      "creationPeakMs": [
+        2.8658,
+        7.6431,
+        6.0934
+      ],
+      "elementCount": [
+        453,
+        453,
+        453
+      ],
+      "allocMiBPerCycle": 3.773,
+      "idleFootprintMiB": 120.0,
+      "closed30sFootprintMiB": 132.1,
+      "rssMiB": 127.2,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    },
+    {
+      "id": "m3",
+      "catalogRetried": true,
+      "build": "metadata",
+      "binary": "615b15475e52a45e815ab49a72ac3d9c6931f582cda53aaccd8444e84f57593f",
+      "cycles": 16,
+      "frames": 180,
+      "dropped": 0,
+      "overBudgetBlocks": 0,
+      "blockPeakMs": {
+        "median": 4.4936,
+        "p95": 7.9385,
+        "max": 7.9385
+      },
+      "framesByBlock": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12,
+        12
+      ],
+      "peakMsByBlock": [
+        4.56392,
+        4.93337,
+        4.49362,
+        4.74162,
+        4.80121,
+        4.61525,
+        4.35267,
+        4.43321,
+        4.0825,
+        4.24604,
+        7.85417,
+        3.94312,
+        4.168,
+        4.17908,
+        7.93854
+      ],
+      "creationPeakMs": [
+        6.3389,
+        6.1435,
+        6.7632
+      ],
+      "elementCount": [
+        453,
+        453,
+        453
+      ],
+      "allocMiBPerCycle": 3.142,
+      "idleFootprintMiB": 125.2,
+      "closed30sFootprintMiB": 132.3,
+      "rssMiB": 187.92,
+      "remainingWebKitCandidates": 0,
+      "tailReopen": true
+    }
+  ],
+  "diagnosticBinary": "7da3c6d77517649bdecfefb7e62b93eaf49a6c3c17aecff67f77cf311a265c0c",
+  "order": [
+    "b1",
+    "c2",
+    "b2",
+    "b3",
+    "c3",
+    "c1",
+    "s1",
+    "s2",
+    "s3",
+    "w1",
+    "w2",
+    "w3",
+    "k1",
+    "k2",
+    "k3",
+    "m1",
+    "m2",
+    "m3"
+  ],
+  "guarded": {
+    "runs": 3,
+    "frames": 611,
+    "blockPeaksMs": {
+      "median": 3.3901,
+      "p95": 17.1683,
+      "max": 17.3254
+    },
+    "overBudgetBlocks": 7,
+    "totalBlocks": 45,
+    "drops": 0,
+    "historicalMetricMs": {
+      "median": 3.4661,
+      "p95": 17.3254,
+      "max": 17.3254
+    },
+    "medianAllocMiBPerCycle": 3.744,
+    "medianClosedFootprintMiB": 125.3,
+    "medianClosedRssMiB": 190.91,
+    "twelveFrameBlocks": {
+      "count": 39,
+      "overBudget": 2,
+      "peakMs": {
+        "median": 3.0297,
+        "p95": 8.4262,
+        "max": 8.6253
+      }
+    }
+  },
+  "excludedAttempts": {
+    "catalog timeout": 6,
+    "vmmap failed": 1,
+    "replay failure": 3,
+    "concurrent successful attempts": 4
+  },
+  "firstCandidateHash": "9727ead365f1b20aee35bba9428312dbba293b13bea53daddfb8f0c0ec7ed227",
+  "slotReuse": {
+    "runs": 3,
+    "frames": 540,
+    "blockPeaksMs": {
+      "median": 6.1798,
+      "p95": 28.094,
+      "max": 75.1791
+    },
+    "overBudgetBlocks": 13,
+    "totalBlocks": 45,
+    "drops": 0,
+    "historicalMetricMs": {
+      "median": 6.1617,
+      "p95": 28.094,
+      "max": 28.094
+    },
+    "medianAllocMiBPerCycle": 3.001,
+    "medianClosedFootprintMiB": 129.7,
+    "medianClosedRssMiB": 195.58,
+    "twelveFrameBlocks": {
+      "count": 45,
+      "overBudget": 13,
+      "peakMs": {
+        "median": 6.1798,
+        "p95": 28.094,
+        "max": 75.1791
+      }
+    }
+  },
+  "overlapOnly": {
+    "runs": 3,
+    "frames": 540,
+    "blockPeaksMs": {
+      "median": 5.7052,
+      "p95": 181.029,
+      "max": 313.2371
+    },
+    "overBudgetBlocks": 8,
+    "totalBlocks": 45,
+    "drops": 0,
+    "historicalMetricMs": {
+      "median": 6.8428,
+      "p95": 181.029,
+      "max": 181.029
+    },
+    "medianAllocMiBPerCycle": 2.934,
+    "medianClosedFootprintMiB": 128.5,
+    "medianClosedRssMiB": 177.27,
+    "twelveFrameBlocks": {
+      "count": 45,
+      "overBudget": 8,
+      "peakMs": {
+        "median": 5.7052,
+        "p95": 181.029,
+        "max": 313.2371
+      }
+    }
+  },
+  "metalCheck": {
+    "desktopSha256": "ee82e86f362a3d5ce96438dd4d336cb13b70861e9dcd549dd1d96ec4f7b278bf",
+    "frames": 180,
+    "overBudget": 0,
+    "worst": {
+      "frameMs": 7.0067,
+      "buildMs": 0.2345,
+      "styleMs": 1.9854,
+      "layoutMs": 0.57,
+      "paintMs": 1.5887,
+      "rasterMs": 2.6042,
+      "largeFallbacks": 0.0,
+      "nextDrawableMs": 0.0875
+    },
+    "longestWaitMs": 0.088,
+    "largeShadowFrames": 0,
+    "peakByPhase": {
+      "frameMs": 7.0067,
+      "buildMs": 4.0074,
+      "styleMs": 2.3214,
+      "layoutMs": 0.57,
+      "paintMs": 1.5887,
+      "rasterMs": 2.6206,
+      "largeFallbacks": 0.0,
+      "nextDrawableMs": 0.088
+    }
+  },
+  "buffered": {
+    "runs": 3,
+    "frames": 540,
+    "blockPeaksMs": {
+      "median": 8.7394,
+      "p95": 16.5581,
+      "max": 20.2252
+    },
+    "overBudgetBlocks": 27,
+    "totalBlocks": 45,
+    "drops": 0,
+    "historicalMetricMs": {
+      "median": 8.406,
+      "p95": 15.7926,
+      "max": 15.7926
+    },
+    "medianAllocMiBPerCycle": 2.985,
+    "medianClosedFootprintMiB": 130.0,
+    "medianClosedRssMiB": 183.27,
+    "twelveFrameBlocks": {
+      "count": 45,
+      "overBudget": 27,
+      "peakMs": {
+        "median": 8.7394,
+        "p95": 16.5581,
+        "max": 20.2252
+      }
+    }
+  },
+  "slotReusePatchHash": "db7991794f5525755d78e6f52d9c0480fb0947f447c24bd4ecea9ae28a4b95f7",
+  "diagnosticNotes": "Shadow controls used the guarded binary with counters. The separate nextDrawable diagnostic used the rotating slot-reuse variant. Neither was in the timed series.",
+  "bufferedSerialRunsVerified": true,
+  "stableOrder": {
+    "runs": 3,
+    "frames": 540,
+    "blockPeaksMs": {
+      "median": 5.5538,
+      "p95": 8.6382,
+      "max": 14.3436
+    },
+    "overBudgetBlocks": 3,
+    "totalBlocks": 45,
+    "drops": 0,
+    "historicalMetricMs": {
+      "median": 5.9423,
+      "p95": 6.8531,
+      "max": 6.8531
+    },
+    "medianAllocMiBPerCycle": 3.31,
+    "medianClosedFootprintMiB": 130.4,
+    "medianClosedRssMiB": 191.23,
+    "twelveFrameBlocks": {
+      "count": 45,
+      "overBudget": 3,
+      "peakMs": {
+        "median": 5.5538,
+        "p95": 8.6382,
+        "max": 14.3436
+      }
+    }
+  },
+  "bufferedPatchHash": "fc55a16e40cffd4f60c34f95b43ee3c121b25fc560ee966e5dd2d01c6225d6c7",
+  "metadata": {
+    "runs": 3,
+    "frames": 540,
+    "blockPeaksMs": {
+      "median": 4.5639,
+      "p95": 7.8542,
+      "max": 13.1782
+    },
+    "overBudgetBlocks": 1,
+    "totalBlocks": 45,
+    "drops": 0,
+    "historicalMetricMs": {
+      "median": 4.5639,
+      "p95": 7.8542,
+      "max": 7.8542
+    },
+    "medianAllocMiBPerCycle": 3.142,
+    "medianClosedFootprintMiB": 132.1,
+    "medianClosedRssMiB": 187.92,
+    "twelveFrameBlocks": {
+      "count": 45,
+      "overBudget": 1,
+      "peakMs": {
+        "median": 4.5639,
+        "p95": 7.8542,
+        "max": 13.1782
+      }
+    }
+  },
+  "stableOrderPatchHash": "4e4895e0f301f16cee7fe15babde285a4e6d588e76540d7bbdae1d42bcd9335c",
+  "scrollUiPatch": "3e39d49f1b77d539f7ee73c7c7266666f825bd27a6c50483dacc3181144c9ff4"
+}

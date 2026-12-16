@@ -1842,7 +1842,7 @@ internal static partial class VsixPackageInspector
                 Main: resolvedRelMain is null ? null : $"./{resolvedRelMain}",
                 Browser: resolvedRelBrowser is null ? null : $"./{resolvedRelBrowser}",
                 EntryPointKind: entryPointKind,
-                ActivationEvents: activationEvents,
+                ActivationEvents: IncludeImplicitLanguageActivationEvents(root, activationEvents),
                 ExtensionKinds: extensionKinds,
                 ExtensionDependencies: dependencies,
                 ExtensionPack: extensionPack,
@@ -2026,6 +2026,33 @@ internal static partial class VsixPackageInspector
         }
         value = raw.Trim();
         return true;
+    }
+
+    private static IReadOnlyList<string> IncludeImplicitLanguageActivationEvents(
+        JsonElement manifest, IReadOnlyList<string> explicitEvents)
+    {
+        if (!manifest.TryGetProperty("contributes", out var contributes) || contributes.ValueKind != JsonValueKind.Object ||
+            !contributes.TryGetProperty("languages", out var languages) || languages.ValueKind != JsonValueKind.Array)
+            return explicitEvents;
+
+        List<string>? result = null;
+        foreach (var language in languages.EnumerateArray())
+        {
+            if (language.ValueKind != JsonValueKind.Object ||
+                !language.TryGetProperty("configuration", out var configuration) || configuration.ValueKind != JsonValueKind.String ||
+                string.IsNullOrEmpty(configuration.GetString()) ||
+                !language.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String ||
+                id.GetString() is not { Length: > 0 } languageId)
+                continue;
+
+            var activationEvent = $"onLanguage:{languageId}";
+            if (!(result ?? explicitEvents).Contains(activationEvent, StringComparer.Ordinal))
+            {
+                result ??= [.. explicitEvents];
+                result.Add(activationEvent);
+            }
+        }
+        return result ?? explicitEvents;
     }
 
     private static bool TryReadOptionalStringArray(JsonElement obj, string property, out IReadOnlyList<string> values, out string? error)

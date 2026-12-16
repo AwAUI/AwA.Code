@@ -201,7 +201,7 @@ internal sealed class OutlineView(Workbench owner, bool enableDrag = true) : Com
             bool isCollapsed = hasChildren && collapsedKeys.Contains(symbolKey);
             bool isSelected = string.Equals(selectedKey, symbolKey, StringComparison.Ordinal);
 
-            var (badge, color, groupTitle, _) = DocumentSymbolDisplay.DescribeKind(symbol.Kind);
+            var (badge, color, groupTitle, _) = DocumentSymbolDisplay.DescribeKind(symbol.Kind, owner.L);
             int targetLine = symbol.SelectionStartLineNumber > 0 ? symbol.SelectionStartLineNumber : Math.Max(1, symbol.StartLineNumber);
             int targetCol = symbol.SelectionStartColumn > 0 ? symbol.SelectionStartColumn : Math.Max(1, symbol.StartColumn);
 

@@ -42,6 +42,7 @@ public sealed partial class Workbench
                 SyncExtensionConfigurationSchemas(snapshot);
                 commandService?.SyncContributions();
                 ScheduleContributedViewActivationOnUi(snapshot);
+                NotifyActiveLanguageForExtensionHostOnUi();
                 if (folder.Peek() is { Length: > 0 } loadedRoot)
                     ScheduleWorkspaceCSharpRecommendationCheckOnUi(loadedRoot);
             });
@@ -67,6 +68,7 @@ public sealed partial class Workbench
             extensionHostStatus.Value = extensions.GetStatusSnapshot();
             SyncExtensionConfigurationSchemas(snapshot);
             commandService?.SyncContributions();
+            NotifyActiveLanguageForExtensionHostOnUi();
             return true;
         }, cancellation).ConfigureAwait(false);
         return snapshot;
@@ -179,6 +181,12 @@ public sealed partial class Workbench
         }
     }
 
+    private void NotifyActiveLanguageForExtensionHostOnUi()
+    {
+        if (current.Peek() is { Session.IsDisposed: false } tab)
+            extensions.NotifyLanguageEncountered(tab.Language);
+    }
+
     private void ApplyEnableResultOnUi(VsixOperationResult result)
     {
         extensionCatalog.Value = extensions.ProjectDisplayCatalog(result.Snapshot);
@@ -186,7 +194,10 @@ public sealed partial class Workbench
         SyncExtensionConfigurationSchemas(result.Snapshot);
         commandService?.SyncContributions();
         if (result.Succeeded)
+        {
             ScheduleContributedViewActivationOnUi(result.Snapshot);
+            NotifyActiveLanguageForExtensionHostOnUi();
+        }
         if (result.Succeeded && result.Extension is { } ext)
         {
             if (ext.IsLanguagePack)

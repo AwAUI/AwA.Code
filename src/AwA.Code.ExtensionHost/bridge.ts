@@ -9,6 +9,7 @@ import { DiagnosticTextTail, RecentDiagnostics } from './diagnostic-buffers.js';
 declare const __AWA_CHAT_STAGE_B__: boolean;
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
+import { opendir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as readline from 'node:readline';
@@ -18,6 +19,7 @@ import { watch, statSync, type FSWatcher } from 'node:fs';
 import { TabInputKind, TabModelOperationKind, type IEditorTabDto, type IEditorTabGroupDto } from '@code-oss/vs/workbench/api/common/extHost.protocol.js';
 import { VSBuffer } from '@code-oss/vs/base/common/buffer.js';
 import { CancellationToken } from '@code-oss/vs/base/common/cancellation.js';
+import { parse as parseGlob } from '@code-oss/vs/base/common/glob.js';
 import type { IMarkdownString } from '@code-oss/vs/base/common/htmlContent.js';
 import { removeDangerousEnvVariables, sanitizeProcessEnvironment } from '@code-oss/vs/base/common/processes.js';
 import { URI, type UriComponents } from '@code-oss/vs/base/common/uri.js';
@@ -34,10 +36,12 @@ import type {
 import type { ISerializedModelContentChangedEvent } from '@code-oss/vs/editor/common/textModelEvents.js';
 import type { IAccessibilityInformation } from '@code-oss/vs/platform/accessibility/common/accessibility.js';
 import type { IConfigurationChange, IConfigurationModel, IOverrides } from '@code-oss/vs/platform/configuration/common/configuration.js';
+import { getDefaultValue } from '@code-oss/vs/platform/configuration/common/configurationRegistry.js';
 import { ExtensionIdentifier, type IExtensionDescription, TargetPlatform } from '@code-oss/vs/platform/extensions/common/extensions.js';
 import { type ILoggerOptions, LogLevel } from '@code-oss/vs/platform/log/common/log.js';
 import type { IMarkerData } from '@code-oss/vs/platform/markers/common/markers.js';
 import type { IPickOptions } from '@code-oss/vs/platform/quickinput/common/quickInput.js';
+import type { IFileQueryBuilderOptions } from '@code-oss/vs/workbench/services/search/common/queryBuilder.js';
 import { WorkbenchMode } from '@code-oss/vs/platform/workspace/common/workspace.js';
 import {
 	ExtHostContext,
@@ -639,6 +643,53 @@ function writeWireMessage(msg: OutboundResponse | OutboundCallback | OutboundEve
 	process.stdout.write(JSON.stringify(msg) + '\n');
 }
 
+// Local workspace file discovery for language clients that register file watchers.
+async function searchWorkspaceFiles(
+	workspaceFolders: readonly URI[],
+	folder: URI | undefined,
+	options: IFileQueryBuilderOptions<UriComponents>,
+	token: CancellationToken,
+): Promise<URI[]> {
+	const roots = (folder ? [folder] : workspaceFolders).filter(uri => uri.scheme === 'file');
+	const compile = (patterns: string | string[] | undefined) =>
+		(Array.isArray(patterns) ? patterns : patterns ? [patterns] : []).map(pattern =>
+			parseGlob(pattern, { ignoreCase: options.ignoreGlobCase }));
+	const include = compile(options.includePattern ?? options.filePattern);
+	const exclude = (options.excludePattern ?? []).map(({ uri, pattern }) => ({
+		base: uri ? URI.revive(uri).fsPath : undefined,
+		patterns: compile(pattern),
+	}));
+	const results: URI[] = [];
+	const limit = Math.min(options.maxResults ?? 10000, 10000);
+	let remainingEntries = 50000;
+	for (const root of roots) {
+		const directories = [root.fsPath];
+		while (directories.length && !token.isCancellationRequested && results.length < limit && remainingEntries > 0) {
+			const dir = await opendir(directories.pop()!).catch(() => undefined);
+			if (!dir) continue;
+			try {
+				for await (const entry of dir) {
+					if (token.isCancellationRequested || --remainingEntries < 0 || results.length >= limit) break;
+					const path = join(entry.parentPath, entry.name);
+					const rel = relative(root.fsPath, path).split(sep).join('/');
+					if (exclude.some(({ base, patterns }) => {
+						const name = base ? relative(base, path) : rel;
+						return !isAbsolute(name) && name !== '..' && !name.startsWith(`..${sep}`)
+							&& patterns.some(match => match(name.split(sep).join('/'), entry.name));
+					})) continue;
+					// Do not descend into symlinks or repository metadata.
+					if (entry.isDirectory() && entry.name !== '.git'
+						&& (entry.name !== 'node_modules' || options.disregardExcludeSettings)) directories.push(path);
+					if (entry.isFile() && (!include.length || include.some(match => match(rel, entry.name)))) {
+						results.push(URI.file(path));
+					}
+				}
+			} catch { /* The directory may have changed during enumeration. */ }
+		}
+	}
+	return token.isCancellationRequested ? [] : results;
+}
+
 function emptyConfigModel(): IConfigurationModel {
 	return { contents: {}, keys: [], overrides: [] };
 }
@@ -955,10 +1006,11 @@ function buildDefaultConfiguration(extensions: ReadonlyArray<IExtensionDescripti
 					if (!isProtectedConfigKey(propKey)) {
 						scopes.set(propKey, parseExtensionConfigScope(schemaObj.scope));
 					}
-					if (!Object.prototype.hasOwnProperty.call(schemaObj, 'default')) {
-						continue;
-					}
-					addAccumulatorValue(propertyDefaults, propKey, schemaObj.default);
+					const type = Array.isArray(schemaObj.type) ? schemaObj.type[0] : schemaObj.type;
+					const defaultValue = schemaObj.default === undefined
+						? getDefaultValue(typeof type === 'string' ? type : undefined)
+						: schemaObj.default;
+					addAccumulatorValue(propertyDefaults, propKey, defaultValue);
 				}
 			}
 		}
@@ -1726,6 +1778,14 @@ function loadExtensionDescription(
 	const identifier = new ExtensionIdentifier(id);
 
 	const activationEvents: string[] = Array.isArray(raw.activationEvents) ? [...raw.activationEvents] : [];
+	if (Array.isArray(raw.contributes?.languages)) {
+		for (const language of raw.contributes.languages) {
+			if (typeof language?.id === 'string' && language.id && typeof language.configuration === 'string' && language.configuration) {
+				const event = `onLanguage:${language.id}`;
+				if (!activationEvents.includes(event)) activationEvents.push(event);
+			}
+		}
+	}
 	if (raw.contributes?.commands) {
 		const commands = Array.isArray(raw.contributes.commands)
 			? raw.contributes.commands
@@ -2037,6 +2097,8 @@ class CodeOssHostSession {
 
 	private readonly registeredCommands = new Set<string>();
 	private readonly activatedExtensions = new Map<string, { activationCount: number; lastReason: unknown }>();
+	private workspaceFolderUris: readonly URI[] = [];
+	private readonly pendingLanguageActivationEvents = new Set<string>();
 	private readonly activationErrors = new RecentDiagnostics<{ extensionId: string; error: unknown }>(128);
 	private readonly runtimeErrors = new RecentDiagnostics<{ extensionId: string; error: unknown }>(128);
 	private readonly unexpectedErrors = new RecentDiagnostics(128);
@@ -3001,7 +3063,7 @@ class CodeOssHostSession {
 			},
 		}) as never);
 
-		// --- MainThreadWorkspace (safe startup queries only) ---
+		// --- MainThreadWorkspace ---
 		rpc.set(MainContext.MainThreadWorkspace, this.createPartialActor('MainThreadWorkspace', {
 			$resolveProxy: async () => {
 				this.recordCall('MainThreadWorkspace', '$resolveProxy');
@@ -3018,6 +3080,10 @@ class CodeOssHostSession {
 			$loadCertificates: async () => {
 				this.recordCall('MainThreadWorkspace', '$loadCertificates');
 				return [];
+			},
+			$startFileSearch: (folder: UriComponents | null, options: IFileQueryBuilderOptions<UriComponents>, token: CancellationToken) => {
+				this.recordCall('MainThreadWorkspace', '$startFileSearch');
+				return searchWorkspaceFiles(this.workspaceFolderUris, URI.revive(folder ?? undefined), options, token);
 			},
 			$checkExists: async () => {
 				this.recordCall('MainThreadWorkspace', '$checkExists');
@@ -4997,6 +5063,17 @@ class CodeOssHostSession {
 		const loadedProduction = prodPaths.map(p => loadExtensionDescription(p, false, patchesFor(p)));
 		const loadedDevelopment = devPaths.map(p => loadExtensionDescription(p, true, patchesFor(p)));
 		const loadedExtensions = [...loadedProduction, ...loadedDevelopment];
+		const volar = loadedExtensions.find(e => ExtensionIdentifier.toKey(e.description.identifier) === 'vue.volar');
+		const typescriptId = 'vscode.typescript-language-features';
+		const bundledTypeScript = join(dirname(extHostScript), 'extensions', 'typescript-language-features');
+		if (volar && !params.chatStageBProbe
+			&& existsSync(join(volar.description.extensionLocation.fsPath, 'node_modules', 'vue-typescript-plugin-pack', 'index.js'))
+			&& !loadedExtensions.some(e => ExtensionIdentifier.toKey(e.description.identifier) === typescriptId)
+			&& existsSync(join(bundledTypeScript, 'package.json'))) {
+			const builtin = loadExtensionDescription(bundledTypeScript, false);
+			builtin.description = { ...builtin.description, isBuiltin: true };
+			loadedExtensions.push(builtin);
+		}
 		if (params.chatStageBProbe) {
 			if (!__AWA_CHAT_STAGE_B__ || prodPaths.length || !loadedDevelopment.length || loadedDevelopment.some(e => !stageBDevelopmentExtension(e.description))) {
 				throw new Error('Chat stage B requires a separate bundle and explicitly scoped development extensions');
@@ -5034,6 +5111,9 @@ class CodeOssHostSession {
 			registerLocalizationBundle(item.description, locale, this.localizationBundles);
 			if (item.implicitActivationEvents.length > 0) {
 				activationEventsMap[key] = item.implicitActivationEvents;
+				for (const event of item.implicitActivationEvents) {
+					if (event === 'onLanguage' || event.startsWith('onLanguage:')) this.pendingLanguageActivationEvents.add(event);
+				}
 			}
 		}
 
@@ -5053,6 +5133,7 @@ class CodeOssHostSession {
 			const folderUri = URI.file(resolve(params.workspaceFolder));
 			resolvedFolders.push({ uri: folderUri, name: 'workspace', index: 0 });
 		}
+		this.workspaceFolderUris = resolvedFolders.map(f => f.uri);
 		const hasWorkspace = resolvedFolders.length > 0;
 		const developmentLocationUris =
 			loadedDevelopment.length > 0
@@ -5322,6 +5403,20 @@ class CodeOssHostSession {
 		};
 	}
 
+	private activateDocumentLanguages(rpc: RPCProtocol, documents: readonly IModelAddedData[]): void {
+		if (!documents.length || !this.pendingLanguageActivationEvents.size) return;
+		const service = rpc.getProxy(ExtHostContext.ExtHostExtensionService);
+		const activate = (event: string) => {
+			if (!this.pendingLanguageActivationEvents.delete(event)) return;
+			// Do not block the document sync request: activation can call back into the workbench.
+			void service.$activateByEvent(event, ActivationKind.Normal).catch(error => {
+				if (!this.disconnected) this.unexpectedErrors.push(`Language activation '${event}': ${String(error)}`);
+			});
+		};
+		for (const doc of documents) activate(`onLanguage:${doc.languageId}`);
+		activate('onLanguage');
+	}
+
 	async syncDocumentOpen(params: SyncDocumentOpenParams): Promise<Record<string, unknown>> {
 		const rpc = this.ensureConnectedRpc();
 		const uri = URI.parse(params.uri);
@@ -5351,6 +5446,7 @@ class CodeOssHostSession {
 			versionId: params.versionId,
 			isDirty: Boolean(params.isDirty),
 		});
+		this.activateDocumentLanguages(rpc, [model]);
 		return { uri: key, versionId: params.versionId };
 	}
 
@@ -5560,6 +5656,7 @@ class CodeOssHostSession {
 			this.syncedEditors.set(k, v);
 		}
 		this.activeEditorId = nextActive;
+		if (delta.addedDocuments) this.activateDocumentLanguages(rpc, delta.addedDocuments);
 
 		return {
 			documentCount: this.syncedDocuments.size,

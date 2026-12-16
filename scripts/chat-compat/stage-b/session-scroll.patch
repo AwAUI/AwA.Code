@@ -1,0 +1,52 @@
+--- a/src/AwA.Code.Desktop/Workbench.ChatStageB.cs
++++ b/src/AwA.Code.Desktop/Workbench.ChatStageB.cs
+@@ -142,17 +142,24 @@
+         var activeResource = current.Value is { } tab && TryGetNonTextTabPayloadOnUi(tab, out var payload)
+             ? (payload.Value as ExtensionWebview)?.CustomResource : null;
+         NodeList list = new(end - first + (windowed ? 2 : 0));
+-        if (windowed && first > 0) list.Add(Spacer("sessions-before", first));
++        if (windowed) list.Add(Spacer("sessions-before", first));
+         for (int i = first; i < end; i++)
+         {
+             var item = items[i];
+             var row = SessionRow("Open session: " + item.Label, item.Label, item.Uri == activeResource,
+                 () => RunChatStageBOnUi("open", uri: item.Uri));
+-            row.Key = item.Uri;
+-            if (windowed) row.Style = SessionWindowRowStyle;
++            // The two spacers keep the child shape stable. Patch existing rows in
++            // place instead of reordering keyed siblings on every wheel event.
++            if (windowed)
++            {
++                row.IntKey = i - first;
++                row.Attributes["data-slot"] = "probe-session-row";
++                row.Style = SessionWindowRowStyle;
++            }
++            else row.Key = item.Uri;
+             list.Add(row);
+         }
+-        if (windowed && end < items.Length) list.Add(Spacer("sessions-after", items.Length - end));
++        if (windowed) list.Add(Spacer("sessions-after", items.Length - end));
+         return list;
+
+         static Div Spacer(string key, int count) => new()
+@@ -168,7 +175,7 @@
+ #if AWACODE_CHAT_STAGE_B_PROBE
+     private sealed class ProbeSessionViewport(Workbench owner) : Component
+     {
+-        private const int OverscanRows = 8;
++        private const int OverscanRows = 4;
+         private const int ScrollStride = 4;
+         private readonly Workbench workbench = owner;
+         // Changing spacers must not be interpreted as content moving under an anchor.
+@@ -207,8 +214,9 @@
+         {
+             var items = workbench.chatProbeItems.Value;
+             var (block, visible) = window.Value;
+-            int first = Math.Min(Math.Max(0, block - OverscanRows), Math.Max(0, items.Length - visible));
+-            int end = Math.Min(items.Length, first + visible + 2 * OverscanRows + ScrollStride);
++            int length = Math.Min(items.Length, visible + 2 * OverscanRows + ScrollStride);
++            int first = Math.Clamp(block - OverscanRows, 0, items.Length - length);
++            int end = first + length;
+             return new Div
+             {
+                 Class = "wb-tree",

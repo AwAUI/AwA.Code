@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Opening a document can now start the extension host and activate trusted language extensions. Vue (Official) v3.4.2 starts from `.vue` files in trusted workspaces and provides template completions, TypeScript member completions, and go to definition.
+
 ## [v0.1.4] - 2026-12-16
 
 ### Changed

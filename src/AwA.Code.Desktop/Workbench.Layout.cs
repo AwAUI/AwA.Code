@@ -1894,7 +1894,7 @@ internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string capt
             for (int i = 0; i < chain.Count; i++)
             {
                 var sym = chain[i];
-                var (badge, color, _, _) = DocumentSymbolDisplay.DescribeKind(sym.Kind);
+                var (badge, color, _, _) = DocumentSymbolDisplay.DescribeKind(sym.Kind, owner.L);
                 var symGlyph = FormatBreadcrumbSymbolGlyph(sym.Kind, badge);
                 items.Add(BuildSeparator());
                 var symBadge = new Text(symGlyph)

@@ -1,0 +1,10 @@
+{
+  "name": "typescript-language-features",
+  "publisher": "vscode",
+  "displayName": "TypeScript host for Vue (AwA Code)",
+  "version": "1.0.0",
+  "engines": { "vscode": "^1.88.0" },
+  "main": "./dist/extension.js",
+  "extensionDependencies": ["Vue.volar"],
+  "activationEvents": ["onLanguage", "onCommand:typescript.tsserverRequest", "onCommand:typescript.restartTsServer"]
+}
