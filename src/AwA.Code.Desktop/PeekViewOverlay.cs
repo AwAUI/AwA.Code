@@ -326,10 +326,8 @@ internal sealed class PeekViewOverlay(
         // 3. Left read-only syntax-highlighted CodeEditor preview pane
         var previewDoc = owner.GetOrLoadPeekPreviewDocumentOnUi(selected.Uri, selected.FilePath, selected.IsMetadata);
         var sourceSettings = session.SourceTab.Settings.Peek();
-        var zoomScale = owner.EffectiveZoomScaleOnUi;
-        var effectiveFontSize = Math.Abs(zoomScale - 1.0) < 0.0005
-            ? sourceSettings.FontSize
-            : Math.Clamp(Math.Round(sourceSettings.FontSize * zoomScale, 2), 6, 100);
+        // window.zoomLevel scales the whole window through UIHost.ContentScale; do not scale the font again here.
+        var effectiveFontSize = sourceSettings.FontSize;
         var effectiveFontFamily = sourceSettings.FontFamily ?? CodeFontPreferences.DefaultFontFamilies;
 
         Node previewContent;

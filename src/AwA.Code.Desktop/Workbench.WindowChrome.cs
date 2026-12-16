@@ -182,6 +182,18 @@ public sealed partial class Workbench
         }
     }
 
+    /// <summary>
+    /// Applies <c>window.zoomLevel</c> to the whole window, matching VS Code/Electron page zoom: the host lays the
+    /// workbench out in a viewport divided by <paramref name="zoomScale"/> and rasterizes it at the DPI scale times
+    /// <paramref name="zoomScale"/>, so every px value (sidebar, tabs, menus, status bar, Markdown preview, overlays
+    /// and portals) scales together with crisp text and correctly mapped pointer input.
+    /// </summary>
+    private void SyncHostContentScaleOnUi(double zoomScale)
+    {
+        if ((Root?.Host ?? ActiveHostWindow?.Host) is { } host)
+            host.ContentScale = zoomScale;
+    }
+
     private void SyncHostWindowTitleOnUi()
     {
         var w = ActiveHostWindow;
