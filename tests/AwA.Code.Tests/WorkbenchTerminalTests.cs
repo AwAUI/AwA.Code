@@ -142,6 +142,11 @@ public sealed class WorkbenchTerminalTests : IDisposable
 
             // Write UTF-8 Chinese echo command and verify ManagedVtBackend renders it into CaptureTerminalText.
             await PrepareViewportAsync(shell, terminalId);
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.True(await shell.WriteToTerminalAsync(terminalId, "chcp 65001 && echo UTF8_^READY\r"));
+                await ui.WaitForOutputAsync(host, shell, terminalId, "UTF8_READY", 8);
+            }
             var echo = OperatingSystem.IsWindows() ? "echo %AWA_TEST_MESSAGE%\r" : "echo \"HELLO_AWA_中文_123\"\n";
             Assert.True(await shell.WriteToTerminalAsync(terminalId, echo));
             await ui.WaitForOutputAsync(host, shell, terminalId, "HELLO_AWA_中文_123", 8);
@@ -186,6 +191,7 @@ public sealed class WorkbenchTerminalTests : IDisposable
             await ui.DrainUiAsync(host, shell);
 
             shell.OpenTerminalPanel();
+            shell.ToggleBottomPanelMaximized();
             await ui.DrainUiAsync(host, shell);
 
             var terminalId = await shell.CreateTerminalSessionAsync(new TerminalSessionOptions
@@ -199,7 +205,6 @@ public sealed class WorkbenchTerminalTests : IDisposable
             var originalPid = initialSummary.ProcessId!.Value;
             Assert.True(IsOsProcessPresent(originalPid));
 
-            await PrepareViewportAsync(shell, terminalId);
             Assert.True(await shell.WriteToTerminalAsync(terminalId, TestShell.Print("BEFORE_HIDE_", "OK")));
             await ui.WaitForOutputAsync(host, shell, terminalId, "BEFORE_HIDE_OK", 6);
 
@@ -237,10 +242,15 @@ public sealed class WorkbenchTerminalTests : IDisposable
             Assert.Equal(TerminalSessionState.Running, reopened.State);
             Assert.True(IsOsProcessPresent(originalPid));
 
-            var text = shell.CaptureTerminalText(terminalId);
-            Assert.Contains("BEFORE_HIDE_OK", text, StringComparison.Ordinal);
-            Assert.Contains("WHILE_PROBLEMS_KEPT", text, StringComparison.Ordinal);
-            Assert.Contains("WHILE_HIDDEN_SURVIVED", text, StringComparison.Ordinal);
+            // A resize can move output into scrollback. Search the re-opened backend,
+            // not just the rows that happen to be visible in the new viewport.
+            var active = shell.GetActiveTerminalInstance()!;
+            foreach (var marker in new[] { "BEFORE_HIDE_OK", "WHILE_PROBLEMS_KEPT", "WHILE_HIDDEN_SURVIVED" })
+            {
+                Assert.True(active.ApplySearchOnUi(marker).TotalMatches > 0,
+                    $"Missing {marker} after reopening: {shell.CaptureTerminalText(terminalId)}");
+            }
+            active.ClearSearchOnUi();
 
             Assert.Empty(host.Diagnostics);
             Assert.True(await shell.RequestCloseAsync(force: true));
@@ -444,18 +454,24 @@ public sealed class WorkbenchTerminalTests : IDisposable
             Assert.True(IsOsProcessPresent(pid1));
             Assert.True(IsOsProcessPresent(pid2));
 
-            // Spawn a long-running foreground child inside term1 to verify entire process-group reaping.
-            Assert.True(await shell.WriteToTerminalAsync(
-                term1,
-                OperatingSystem.IsWindows()
-                    ? "node -e \"console.log('CHILD_FG_'+'PID='+process.pid);setTimeout(()=>{},60000)\"\r"
-                    : "/bin/sh -c 'printf \"CHILD_FG_%s=%d\\n\" \"PID\" \"$$\"; exec sleep 60'\n"));
-            await ui.WaitUntilAsync(
-                host,
-                () => shell.CaptureTerminalText(term1).Contains("CHILD_FG_PID=", StringComparison.Ordinal),
-                TimeSpan.FromSeconds(6));
-
-            var childPid = ParseIntMarker(shell.CaptureTerminalText(term1), "CHILD_FG_PID=");
+            // Verify the foreground child independently of screen redraws.
+            int childPid;
+            if (OperatingSystem.IsWindows())
+            {
+                var cwd = shell.TerminalSessions.Single(s => s.TerminalId == term1).WorkingDirectory;
+                var pidFile = Path.Combine(cwd, "child.pid");
+                Assert.True(await shell.WriteToTerminalAsync(term1,
+                    "node -e \"require('fs').writeFileSync('child.pid',String(process.pid));setTimeout(()=>{},60000)\"\r"));
+                await ui.WaitUntilAsync(host, () => File.Exists(pidFile) && new FileInfo(pidFile).Length > 0);
+                childPid = int.Parse(File.ReadAllText(pidFile), System.Globalization.CultureInfo.InvariantCulture);
+            }
+            else
+            {
+                Assert.True(await shell.WriteToTerminalAsync(term1,
+                    "/bin/sh -c 'printf \"CHILD_FG_%s=%d\\n\" \"PID\" \"$$\"; exec sleep 60'\n"));
+                await ui.WaitForOutputAsync(host, shell, term1, "CHILD_FG_PID=", 6);
+                childPid = ParseIntMarker(shell.CaptureTerminalText(term1), "CHILD_FG_PID=");
+            }
             Assert.True(childPid > 0 && childPid != pid1, $"Unexpected child PID {childPid}.\n{shell.CaptureTerminalText(term1)}");
             await Task.Delay(150);
             Assert.True(IsOsProcessPresent(childPid));

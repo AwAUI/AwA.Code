@@ -1089,7 +1089,8 @@ public sealed class DapDebugEngineTests : IDisposable
             Adapter = CreateSafeMockAdapterDescriptor(),
             IsWorkspaceTrusted = true,
             ExceptionBreakpointFilters = ["uncaught"],
-            RequestTimeout = TimeSpan.FromMilliseconds(250),
+            // Allow the adapter to initialize on slower runners; evaluate still delays 5s.
+            RequestTimeout = TimeSpan.FromSeconds(2),
             RunPostDebugTaskAsync = (_, _) =>
             {
                 Interlocked.Increment(ref postDebugCount);
