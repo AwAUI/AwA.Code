@@ -40,8 +40,8 @@ internal sealed class DebugConsoleHeaderActions(Workbench owner) : Component
             Children = [Workbench.Glyph(ArcIcons.Eraser, 14)],
         };
         clearBtn.Attributes["type"] = "button";
-        clearBtn.Attributes["title"] = hasEntries ? "清空调试控制台" : "清空调试控制台（暂无输出）";
-        clearBtn.Attributes["aria-label"] = "清空调试控制台";
+        clearBtn.Attributes["title"] = hasEntries ? owner.L("debugConsole.clear") : owner.L("debugConsole.clearEmpty");
+        clearBtn.Attributes["aria-label"] = owner.L("debugConsole.clear");
         clearBtn.Attributes["data-slot"] = "debug-console-action-clear";
         if (!hasEntries)
         {
@@ -57,7 +57,7 @@ internal sealed class DebugConsoleHeaderActions(Workbench owner) : Component
                 new Tooltip
                 {
                     Key = "debug-console-clear",
-                    Content = "清空调试控制台",
+                    Content = owner.L("debugConsole.clear"),
                     Side = Side.Top,
                     Children = [clearBtn],
                 },
@@ -98,7 +98,7 @@ internal sealed class DebugConsolePanel(Workbench owner) : Component
                 Children =
                 [
                     Workbench.Glyph(ArcIcons.Terminal, 14),
-                    new Text("调试控制台就绪。启动调试后可在此查看输出或输入表达式按 Enter 求值。"),
+                    new Text(owner.L("debugConsole.ready")),
                 ],
             };
             empty.Attributes["data-slot"] = "debug-console-empty";
@@ -123,15 +123,15 @@ internal sealed class DebugConsolePanel(Workbench owner) : Component
         var inputAttrs = new AttributeDictionary
         {
             ["data-slot"] = "debug-console-input",
-            ["aria-label"] = "调试控制台表达式求值输入框",
+            ["aria-label"] = owner.L("debugConsole.inputAria"),
         };
         var evalInput = new AwA.Arc.Input
         {
             Size = ControlSize.Small,
             Value = inputValue,
             Placeholder = state == DebugSessionState.Stopped
-                ? "输入表达式并按 Enter 求值（Tab 补全）…"
-                : "输入表达式并按 Enter 求值（暂停时在当前栈帧求值，Tab 补全）",
+                ? owner.L("debugConsole.evalPlaceholder")
+                : owner.L("debugConsole.evalPausedPlaceholder"),
             ValueChanged = owner.SetDebugConsoleInputTextOnUi,
             OnSubmit = _ => owner.TriggerSubmitConsoleInputFromUi(),
             Rest = inputAttrs,
@@ -161,8 +161,8 @@ internal sealed class DebugConsolePanel(Workbench owner) : Component
             Children = [Workbench.Glyph(ArcIcons.Sparkles, 13)],
         };
         completeBtn.Attributes["type"] = "button";
-        completeBtn.Attributes["title"] = "补全表达式 (Tab)";
-        completeBtn.Attributes["aria-label"] = "补全表达式";
+        completeBtn.Attributes["title"] = owner.L("debugConsole.complete");
+        completeBtn.Attributes["aria-label"] = owner.L("debugConsole.completeAria");
         completeBtn.Attributes["data-slot"] = "debug-console-complete-btn";
         if (string.IsNullOrWhiteSpace(inputValue))
         {
@@ -178,8 +178,8 @@ internal sealed class DebugConsolePanel(Workbench owner) : Component
             Children = [Workbench.Glyph(ArcIcons.CornerDownLeft, 13)],
         };
         evalBtn.Attributes["type"] = "button";
-        evalBtn.Attributes["title"] = "执行表达式求值";
-        evalBtn.Attributes["aria-label"] = "执行表达式求值";
+        evalBtn.Attributes["title"] = owner.L("debugConsole.evaluate");
+        evalBtn.Attributes["aria-label"] = owner.L("debugConsole.evaluateAria");
         evalBtn.Attributes["data-slot"] = "debug-console-eval-btn";
         if (string.IsNullOrWhiteSpace(inputValue))
         {

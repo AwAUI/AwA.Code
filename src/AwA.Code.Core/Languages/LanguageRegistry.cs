@@ -52,6 +52,7 @@ public static class LanguageRegistry
         new("json", "JSON", [".json", ".bowerrc", ".jshintrc", ".jscsrc", ".eslintrc", ".babelrc", ".webmanifest"], ["package.json", "composer.json"], ["json"]),
         new("jsonc", "JSON with Comments", [".jsonc", ".code-workspace"], ["tsconfig.json", "jsconfig.json", "settings.json", "keybindings.json", "launch.json", "tasks.json", "extensions.json", "devcontainer.json"], ["jsonc", "json with comments"]),
         new("html", "HTML", [".html", ".htm", ".shtml", ".xhtml", ".mdoc", ".jsp", ".asp", ".aspx", ".jshtm"], [], ["html", "htm", "xhtml"], AllowHyphenInIdentifiers: true),
+        new("vue", "Vue", [".vue"], [], ["vue"], AllowHyphenInIdentifiers: true),
         new("css", "CSS", [".css"], [], ["css"], AllowHyphenInIdentifiers: true),
         new("scss", "SCSS", [".scss", ".sass", ".less"], [], ["scss", "less"], AllowHyphenInIdentifiers: true),
         new("markdown", "Markdown", [".md", ".markdown", ".mdown", ".mkdn", ".mkd", ".mdwn", ".mdtxt", ".mdtext", ".mdx"], [], ["md", "markdown"]),

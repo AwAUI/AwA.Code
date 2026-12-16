@@ -1,0 +1,14 @@
+--- a/src/AwAUI.UI/Elements/Element.cs
++++ b/src/AwAUI.UI/Elements/Element.cs
+@@ -1661,7 +1661,10 @@
+     void AttributeChanged(string name, string? oldValue)
+     {
+         if (_rare is not null && string.Equals(name, "part", StringComparison.OrdinalIgnoreCase)) _rare.Parts = null;
+-        MarkDirty(ElementDirtyFlags.Style, name);
++        // Probe only: the fixed Workbench CSS does not select these attributes.
++        // Preserve the normal accessibility/inspection notifications below.
++        if (name is not ("aria-label" or "title") || GetAttribute("data-slot") != "probe-session-row")
++            MarkDirty(ElementDirtyFlags.Style, name);
+         _root?.NotifyAttributeChanged(this, name, oldValue);
+     }
+

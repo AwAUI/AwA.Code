@@ -435,11 +435,11 @@ public sealed partial class Workbench
         {
             snapshot = GitRepositorySnapshot.NotARepository(
                 isGitAvailable: false,
-                "Git 集成已在设置中禁用（git.enabled = false）。");
+                L("scmOp.gitDisabled"));
         }
         else if (!service.IsGitAvailable)
         {
-            snapshot = GitRepositorySnapshot.GitUnavailable("未检测到系统 Git 可执行文件。");
+            snapshot = GitRepositorySnapshot.GitUnavailable(L("scmOp.gitMissing"));
         }
         else
         {
@@ -520,13 +520,13 @@ public sealed partial class Workbench
         var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(repoRoot))
         {
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库，无法打开工作树比较。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, L("scmOp.notRepoDiff"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return null;
         }
 
         if (!TryResolveRepoRelativePath(repoRoot, relativePath, out var normalizedRelative, out var fullPath, out var pathError))
         {
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? L("scmOp.invalidPath"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return null;
         }
 
@@ -607,13 +607,13 @@ public sealed partial class Workbench
         var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(repoRoot))
         {
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库，无法打开已暂存比较。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, L("scmOp.notRepoStagedDiff"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return null;
         }
 
         if (!TryResolveRepoRelativePath(repoRoot, relativePath, out var normalizedRelative, out var fullPath, out var pathError))
         {
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? L("scmOp.invalidPath"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return null;
         }
 
@@ -683,7 +683,7 @@ public sealed partial class Workbench
 
         if (!TryResolveRepoRelativePath(repoRoot, relativePath, out var normalizedRelative, out var fullPath, out var pathError))
         {
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? L("scmOp.invalidPath"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return null;
         }
 
@@ -718,7 +718,7 @@ public sealed partial class Workbench
         var capturedWorkspaceId = WorkspaceScope?.Id;
 
         if (relativePaths.Count == 0)
-            return new GitScmOperationResult(false, "未指定要暂存的文件。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.noFiles"), gitStatus.Peek());
 
         using var linked = CreateLinkedSourceControlTokenSource(ct);
         var token = linked.Token;
@@ -727,14 +727,14 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(repoRoot))
         {
             var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
-            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, L("scmOp.notRepo"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, L("scmOp.notRepo"), notRepo);
         }
 
         if (!TryNormalizeRelativePathList(repoRoot, relativePaths, out var normalizedPaths, out var pathError))
         {
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
-            return new GitScmOperationResult(false, pathError ?? "无效的文件路径。", gitStatus.Peek());
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? L("scmOp.invalidPath"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, pathError ?? L("scmOp.invalidPath"), gitStatus.Peek());
         }
 
         // Refuse to mark unresolved merge conflicts as resolved via staging.
@@ -758,7 +758,7 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                var err = result.ErrorMessage ?? "暂存文件失败。";
+                var err = result.ErrorMessage ?? L("scmOp.stageFailed");
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(
                     Succeeded: false,
@@ -809,8 +809,8 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(repoRoot))
         {
             var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
-            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, L("scmOp.notRepo"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, L("scmOp.notRepo"), notRepo);
         }
 
         // Check real current status so unresolved merge conflicts are never silently marked resolved by `git add -A`.
@@ -819,7 +819,7 @@ public sealed partial class Workbench
         {
             var seq = Interlocked.Increment(ref gitStatusRequestSequence);
             await TryApplyGitStatusSnapshotOnUiAsync(beforeStatus, capturedWorkspaceId, capturedEpoch, seq, ct).ConfigureAwait(false);
-            const string conflictMsg = "存在未解决的合并冲突，未执行全部暂存（不会将冲突标记为已解决）。";
+            var conflictMsg = L("scmOp.conflictsBlockStageAll");
             await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, conflictMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return new GitScmOperationResult(false, conflictMsg, beforeStatus);
         }
@@ -835,7 +835,7 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                var err = result.ErrorMessage ?? "全部暂存失败。";
+                var err = result.ErrorMessage ?? L("scmOp.stageAllFailed");
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(
                     Succeeded: false,
@@ -881,7 +881,7 @@ public sealed partial class Workbench
         var capturedWorkspaceId = WorkspaceScope?.Id;
 
         if (relativePaths.Count == 0)
-            return new GitScmOperationResult(false, "未指定要取消暂存的文件。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.noFilesUnstage"), gitStatus.Peek());
 
         using var linked = CreateLinkedSourceControlTokenSource(ct);
         var token = linked.Token;
@@ -890,14 +890,14 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(repoRoot))
         {
             var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
-            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, L("scmOp.notRepo"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, L("scmOp.notRepo"), notRepo);
         }
 
         if (!TryNormalizeRelativePathList(repoRoot, relativePaths, out var normalizedPaths, out var pathError))
         {
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
-            return new GitScmOperationResult(false, pathError ?? "无效的文件路径。", gitStatus.Peek());
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? L("scmOp.invalidPath"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, pathError ?? L("scmOp.invalidPath"), gitStatus.Peek());
         }
 
         await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
@@ -910,7 +910,7 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                var err = result.ErrorMessage ?? "取消暂存失败。";
+                var err = result.ErrorMessage ?? L("scmOp.unstageFailed");
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(false, err, updated);
             }
@@ -942,8 +942,8 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(repoRoot))
         {
             var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
-            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, L("scmOp.notRepo"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, L("scmOp.notRepo"), notRepo);
         }
 
         await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
@@ -956,7 +956,7 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                var err = result.ErrorMessage ?? "全部取消暂存失败。";
+                var err = result.ErrorMessage ?? L("scmOp.unstageAllFailed");
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(false, err, updated);
             }
@@ -989,11 +989,11 @@ public sealed partial class Workbench
         var capturedWorkspaceId = WorkspaceScope?.Id;
 
         if (relativePaths.Count == 0)
-            return new GitScmOperationResult(false, "未指定要丢弃更改的文件。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.noFilesDiscard"), gitStatus.Peek());
 
         if (!confirmDiscard)
         {
-            const string confirmMsg = "丢弃工作树更改将覆盖磁盘文件且不可撤销，请显式确认后再执行。";
+            var confirmMsg = L("scmOp.discardConfirm");
             await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, confirmMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return new GitScmOperationResult(
                 Succeeded: false,
@@ -1010,14 +1010,14 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(repoRoot))
         {
             var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
-            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, L("scmOp.notRepo"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, L("scmOp.notRepo"), notRepo);
         }
 
         if (!TryNormalizeRelativePathList(repoRoot, relativePaths, out var normalizedPaths, out var pathError))
         {
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
-            return new GitScmOperationResult(false, pathError ?? "无效的文件路径。", gitStatus.Peek());
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? L("scmOp.invalidPath"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, pathError ?? L("scmOp.invalidPath"), gitStatus.Peek());
         }
 
         var dirtyPaths = await FindDirtyOrSavingOpenPathsOnUiAsync(repoRoot, normalizedPaths, ct).ConfigureAwait(false);
@@ -1093,14 +1093,14 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(repoRoot))
         {
             var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
-            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, L("scmOp.notRepo"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, L("scmOp.notRepo"), notRepo);
         }
 
         if (!TryResolveRepoRelativePath(repoRoot, relativePath, out var normalizedRelative, out _, out var pathError))
         {
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? "无效的文件路径。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
-            return new GitScmOperationResult(false, pathError ?? "无效的文件路径。", gitStatus.Peek());
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? L("scmOp.invalidPath"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, pathError ?? L("scmOp.invalidPath"), gitStatus.Peek());
         }
 
         var dirtyPaths = await FindDirtyOrSavingOpenPathsOnUiAsync(repoRoot, [normalizedRelative], ct).ConfigureAwait(false);
@@ -1151,7 +1151,7 @@ public sealed partial class Workbench
 
         if (string.IsNullOrWhiteSpace(message))
         {
-            const string emptyMsg = "提交信息不能为空。";
+            var emptyMsg = L("scmOp.commitEmpty");
             await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, emptyMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return new GitScmOperationResult(false, emptyMsg, gitStatus.Peek());
         }
@@ -1164,8 +1164,8 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(repoRoot))
         {
             var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, "当前文件夹不是 Git 仓库。", capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
-            return new GitScmOperationResult(false, "当前文件夹不是 Git 仓库。", notRepo);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, L("scmOp.notRepo"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, L("scmOp.notRepo"), notRepo);
         }
 
         await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
@@ -1177,21 +1177,21 @@ public sealed partial class Workbench
 
             if (!before.IsGitAvailable || !before.IsRepository)
             {
-                var notRepoMsg = before.ErrorMessage ?? "当前文件夹不是 Git 仓库。";
+                var notRepoMsg = before.ErrorMessage ?? L("scmOp.notRepo");
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, notRepoMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(false, notRepoMsg, before);
             }
 
             if (before.HasConflicts)
             {
-                const string conflictMsg = "存在未解决的合并冲突，无法提交。";
+                var conflictMsg = L("scmOp.commitConflicts");
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, conflictMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(false, conflictMsg, before);
             }
 
             if (before.StagedChanges.Count == 0)
             {
-                const string noStagedMsg = "没有已暂存的更改可提交。请先暂存需要提交的文件。";
+                var noStagedMsg = L("scmOp.commitNoStaged");
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, noStagedMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(false, noStagedMsg, before);
             }
@@ -1203,7 +1203,7 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                var err = result.ErrorMessage ?? "提交失败。";
+                var err = result.ErrorMessage ?? L("scmOp.commitFailed");
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(false, err, updated);
             }
@@ -1216,12 +1216,12 @@ public sealed partial class Workbench
                 gitCommitMessage.Value = "";
                 if (gitDiff.Peek()?.Kind == GitDiffKind.Staged)
                     gitDiff.Value = null;
-                gitFeedback.Value = new GitFeedbackBanner(GitFeedbackSeverity.Info, "已提交暂存的更改。");
+                gitFeedback.Value = new GitFeedbackBanner(GitFeedbackSeverity.Info, L("scmOp.commitSucceeded"));
             }, ct).ConfigureAwait(false);
 
             // Re-query commit history from Git so the sidebar history reflects the real new commit.
             _ = await LoadRecentGitCommitsAsync(DefaultRecentCommitLimit, ct).ConfigureAwait(false);
-            return new GitScmOperationResult(true, "已提交暂存的更改。", updated);
+            return new GitScmOperationResult(true, L("scmOp.commitSucceeded"), updated);
         }
         finally
         {
@@ -1374,7 +1374,7 @@ public sealed partial class Workbench
         {
             gitStatus.Value = GitRepositorySnapshot.NotARepository(
                 isGitAvailable: false,
-                "Git 集成已在设置中禁用（git.enabled = false）。");
+                L("scmOp.gitDisabled"));
             ClearAllEditorsGitGutterAndBlameOnUi();
         }
         else
@@ -1392,7 +1392,7 @@ public sealed partial class Workbench
         {
             gitStatus.Value = GitRepositorySnapshot.NotARepository(
                 isGitAvailable: false,
-                "Git 集成已在设置中禁用（git.enabled = false）。");
+                L("scmOp.gitDisabled"));
             return;
         }
 
@@ -1443,14 +1443,14 @@ public sealed partial class Workbench
         var capturedWorkspaceId = WorkspaceScope?.Id;
         var currentDiff = gitDiff.Peek();
         if (currentDiff is null)
-            return new GitScmOperationResult(false, "当前没有打开的 Git 差异视图。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.noDiffOpen"), gitStatus.Peek());
 
         if (currentDiff.Kind != GitDiffKind.WorkingTree || currentDiff.IsReadOnly || currentDiff.IsBinary)
-            return new GitScmOperationResult(false, "当前差异视图为只读，无法保存修改。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.diffReadOnly"), gitStatus.Peek());
 
         if (!TryResolveRepoRelativePath(currentDiff.RepositoryRoot, currentDiff.RelativePath, out var normalizedRelative, out var fullPath, out var pathError))
         {
-            var err = pathError ?? "无效的文件路径。";
+            var err = pathError ?? L("scmOp.invalidPath");
             await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
             return new GitScmOperationResult(false, err, gitStatus.Peek());
         }
@@ -1526,7 +1526,7 @@ public sealed partial class Workbench
         var capturedWorkspaceId = WorkspaceScope?.Id;
         var currentDiff = gitDiff.Peek();
         if (currentDiff is null || currentDiff.Kind != GitDiffKind.WorkingTree || currentDiff.IsBinary)
-            return new GitScmOperationResult(false, "当前没有可暂存块的工作树差异视图。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.noWorkingDiffHunk"), gitStatus.Peek());
 
         // If the user edited the right-hand pane in the editable diff editor, flush the draft to disk first so the patch matches disk.
         if (!currentDiff.IsReadOnly && gitDiffDirty.Peek())
@@ -1541,7 +1541,7 @@ public sealed partial class Workbench
 
         var hunks = GitHunkPatchBuilder.ComputeHunks(currentDiff.LeftText, currentDiff.RightText);
         if (hunks.Count == 0)
-            return new GitScmOperationResult(false, "当前差异视图中没有可暂存的更改块。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.noWorkingHunk"), gitStatus.Peek());
 
         int targetIndex = hunkIndex ?? Math.Clamp(gitDiffCurrentHunkIndex.Peek(), 0, hunks.Count - 1);
         if ((uint)targetIndex >= (uint)hunks.Count)
@@ -1562,7 +1562,7 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                var err = result.ErrorMessage ?? "暂存当前更改块失败。";
+                var err = result.ErrorMessage ?? L("scmOp.stageHunkFailed");
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(false, err, updated);
             }
@@ -1580,9 +1580,9 @@ public sealed partial class Workbench
                 token,
                 ct).ConfigureAwait(false);
 
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, "已暂存当前更改块。", capturedWorkspaceId, capturedEpoch, ct)
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, L("scmOp.stageHunkDone"), capturedWorkspaceId, capturedEpoch, ct)
                 .ConfigureAwait(false);
-            return new GitScmOperationResult(true, "已暂存当前更改块。", updated);
+            return new GitScmOperationResult(true, L("scmOp.stageHunkDone"), updated);
         }
         finally
         {
@@ -1602,11 +1602,11 @@ public sealed partial class Workbench
         var capturedWorkspaceId = WorkspaceScope?.Id;
         var currentDiff = gitDiff.Peek();
         if (currentDiff is null || currentDiff.Kind != GitDiffKind.Staged || currentDiff.IsBinary)
-            return new GitScmOperationResult(false, "当前没有可取消暂存块的已暂存差异视图。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.noStagedDiffHunk"), gitStatus.Peek());
 
         var hunks = GitHunkPatchBuilder.ComputeHunks(currentDiff.LeftText, currentDiff.RightText);
         if (hunks.Count == 0)
-            return new GitScmOperationResult(false, "当前已暂存差异视图中没有可取消暂存的更改块。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.noStagedHunk"), gitStatus.Peek());
 
         int targetIndex = hunkIndex ?? Math.Clamp(gitDiffCurrentHunkIndex.Peek(), 0, hunks.Count - 1);
         if ((uint)targetIndex >= (uint)hunks.Count)
@@ -1627,7 +1627,7 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                var err = result.ErrorMessage ?? "取消暂存当前更改块失败。";
+                var err = result.ErrorMessage ?? L("scmOp.unstageHunkFailed");
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(false, err, updated);
             }
@@ -1645,9 +1645,9 @@ public sealed partial class Workbench
                 token,
                 ct).ConfigureAwait(false);
 
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, "已取消暂存当前更改块。", capturedWorkspaceId, capturedEpoch, ct)
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, L("scmOp.unstageHunkDone"), capturedWorkspaceId, capturedEpoch, ct)
                 .ConfigureAwait(false);
-            return new GitScmOperationResult(true, "已取消暂存当前更改块。", updated);
+            return new GitScmOperationResult(true, L("scmOp.unstageHunkDone"), updated);
         }
         finally
         {
@@ -1690,7 +1690,7 @@ public sealed partial class Workbench
 
         var hunks = GitHunkPatchBuilder.ComputeHunks(currentDiff.LeftText, currentDiff.RightText);
         if (hunks.Count == 0)
-            return new GitScmOperationResult(false, "当前差异视图中没有可还原的更改块。", gitStatus.Peek());
+            return new GitScmOperationResult(false, L("scmOp.noRevertHunk"), gitStatus.Peek());
 
         int targetIndex = hunkIndex ?? Math.Clamp(gitDiffCurrentHunkIndex.Peek(), 0, hunks.Count - 1);
         if ((uint)targetIndex >= (uint)hunks.Count)
@@ -1711,7 +1711,7 @@ public sealed partial class Workbench
 
             if (!result.Succeeded)
             {
-                var err = result.ErrorMessage ?? "还原当前更改块失败。";
+                var err = result.ErrorMessage ?? L("scmOp.revertHunkFailed");
                 await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
                 return new GitScmOperationResult(false, err, updated);
             }
@@ -1736,9 +1736,9 @@ public sealed partial class Workbench
                 token,
                 ct).ConfigureAwait(false);
 
-            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, "已还原当前更改块。", capturedWorkspaceId, capturedEpoch, ct)
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, L("scmOp.revertHunkDone"), capturedWorkspaceId, capturedEpoch, ct)
                 .ConfigureAwait(false);
-            return new GitScmOperationResult(true, "已还原当前更改块。", updated);
+            return new GitScmOperationResult(true, L("scmOp.revertHunkDone"), updated);
         }
         finally
         {

@@ -25,6 +25,15 @@ internal sealed class RealExtensionHostFactAttribute : FactAttribute
     }
 }
 
+internal sealed class VolarRealExtensionHostFactAttribute : FactAttribute
+{
+    public VolarRealExtensionHostFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AWACODE_VOLAR_EXTENSION_DIR")))
+            Skip = "Set AWACODE_VOLAR_EXTENSION_DIR to the extracted Vue (Official) v3.4.2 extension directory.";
+    }
+}
+
 [Trait("Category", "RealExtensionHost")]
 [Collection("Test collection for AwA.Code.Tests.WorkbenchTests")]
 public sealed class WorkbenchRealHostTests : IDisposable
@@ -54,6 +63,159 @@ public sealed class WorkbenchRealHostTests : IDisposable
             "Real Extension Host test was invoked, but no built Code OSS Extension Host bundle was found. " +
             "Build it with: node src/AwA.Code.ExtensionHost/build.mjs");
         throw new InvalidOperationException();
+    }
+
+    [VolarRealExtensionHostFact]
+    public void OpeningVueStartsVolarAndProvidesCompletionsAndDefinitions()
+    {
+        string extension = Environment.GetEnvironmentVariable("AWACODE_VOLAR_EXTENSION_DIR")!;
+        string vsix = Path.Combine(PackagesDir, "vue.volar-3.4.2.vsix");
+        using (var archive = ZipFile.Open(vsix, ZipArchiveMode.Create))
+        {
+            foreach (string file in Directory.EnumerateFiles(extension, "*", SearchOption.AllDirectories))
+            {
+                string entry = Path.GetRelativePath(extension, file).Replace('\\', '/');
+                archive.CreateEntryFromFile(file, $"extension/{entry}");
+            }
+        }
+
+        string filePath = Path.Combine(WorkspaceDir, "Probe.vue");
+        string helperPath = Path.Combine(WorkspaceDir, "helper.ts");
+        File.WriteAllText(helperPath, "export const model = { customProperty: 42 }\n");
+        File.WriteAllText(Path.Combine(WorkspaceDir, "tsconfig.json"), """
+            {"include":["**/*.ts","**/*.vue"],"compilerOptions":{"strict":true}}
+            """);
+        File.WriteAllText(filePath, """
+            <script setup lang="ts">
+            import { model } from "./helper"
+            const value = model.customProperty
+            </script>
+            <template>
+              <di
+            </template>
+            """);
+        var uri = new Uri(filePath);
+
+        using var host = new ArcTestHost(1360, 814);
+        var shell = new Workbench(new WorkbenchOptions
+        {
+            InitialPath = WorkspaceDir,
+            ProfileDirectory = ProfileDir,
+            ExtensionHostDirectory = RequireRealHost().Directory,
+            IsWorkspaceTrusted = true,
+        });
+        host.Mount(shell);
+        try
+        {
+            DrainUi(host, shell);
+            var installed = RunAndPump(host, () => shell.InstallVsixAsync(vsix));
+            Assert.True(installed.Succeeded, installed.FailureMessage);
+            Assert.Equal("3.4.2", installed.Extension!.Version);
+            var enabled = RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(installed.Extension.ExtensionId));
+            Assert.True(enabled.Succeeded, enabled.FailureMessage);
+            Assert.False(shell.IsExtensionHostRunning);
+            Assert.DoesNotContain(shell.ExtensionOutputChannels.Values, channel => channel.Label == "Vue Language Server");
+
+            var tab = RunAndPump(host, () => shell.OpenFileWithLifecycleAsync(uri, null, false, null, false, default));
+            Assert.Equal("vue", tab!.Language);
+            RunAndPump(host, async () => { await shell.FlushExtensionHostSyncAsync(); return true; });
+
+            // No extension command is executed: a template completion proves the real Volar LSP initialized.
+            var templateItems = RunAndPump(host, async () =>
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var pos = new AwA.Arc.Editor.TextPosition(6, 6);
+                var replace = new AwA.Arc.Editor.TextRange(6, 4, 6, 6);
+                while (true)
+                {
+                    var items = await shell.QueryExtensionCompletionsAsync(uri, "vue", pos, replace, null, timeout.Token);
+                    if (items.Any(item => item.Label == "transition"))
+                        return items;
+                    await Task.Delay(50, timeout.Token);
+                }
+            });
+            Assert.Contains(templateItems, item => item.Label == "transition");
+            Assert.Contains(shell.ExtensionOutputChannels.Values, channel => channel.Label == "Vue Language Server");
+
+            var scriptItems = RunAndPump(host, () => shell.QueryExtensionCompletionsAsync(uri, "vue",
+                new AwA.Arc.Editor.TextPosition(3, 21), new AwA.Arc.Editor.TextRange(3, 21, 3, 21), "."));
+            Assert.Contains(scriptItems, item => item.Label == "customProperty");
+            var links = RunAndPump(host, () => shell.QueryExtensionDefinitionsAsync(uri, "vue", 3, 27));
+            Assert.Contains(links, link => link.TargetUri.LocalPath == helperPath && link.TargetRange.StartLineNumber == 1);
+
+            // Volar may show its welcome webview on first use; return focus to the source file.
+            Assert.Same(tab, RunAndPump(host, () => shell.OpenFileWithLifecycleAsync(uri, null, false, null, false, default)));
+            tab.ApplySelections([ExtensionSelection.Collapsed(3, 27)], source: "test");
+            Assert.True(RunAndPump(host, () => shell.RevealDefinitionOnTargetTabFromCommandAsync(null, default)));
+            Assert.Equal(helperPath, shell.GetCurrentActiveTabForLspOnUi()!.Session.CanonicalUri.LocalPath);
+        }
+        finally
+        {
+            RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+        }
+    }
+
+    [RealExtensionHostFact]
+    public void DocumentOpenDispatchesGenericExplicitAndInferredLanguageActivation()
+    {
+        using var host = new ArcTestHost(1280, 760);
+        var shell = new Workbench(new WorkbenchOptions
+        {
+            InitialPath = WorkspaceDir,
+            ProfileDirectory = ProfileDir,
+            ExtensionHostDirectory = RequireRealHost().Directory,
+        });
+        host.Mount(shell);
+        try
+        {
+            DrainUi(host, shell);
+            foreach (var (name, activation) in new (string Name, string Activation)[]
+            {
+                ("generic", "\"activationEvents\": [\"onLanguage\"]"),
+                ("explicit", "\"activationEvents\": [\"onLanguage:markdown\"]"),
+                ("inferred", "\"contributes\": {\"languages\": [{\"id\": \"markdown\", \"configuration\": \"./language.json\"}]}"),
+            })
+            {
+                string vsix = Path.Combine(PackagesDir, $"{name}.vsix");
+                using (var zip = ZipFile.Open(vsix, ZipArchiveMode.Create))
+                {
+                    WriteEntry(zip, "extension/package.json", $$"""
+                        {"name":"{{name}}","publisher":"language-test","version":"1.0.0",
+                         "engines":{"vscode":"^1.88.0"},"main":"./extension.cjs",{{activation}}}
+                        """);
+                    WriteEntry(zip, "extension/language.json", "{}");
+                    WriteEntry(zip, "extension/extension.cjs", $$"""
+                        const vscode = require('vscode');
+                        exports.activate = context => {
+                          const doc = vscode.workspace.textDocuments.find(doc => doc.languageId === 'markdown');
+                          if (doc) context.subscriptions.push(vscode.window.createOutputChannel('activation:{{name}}'));
+                        };
+                        """);
+                }
+                var installed = RunAndPump(host, () => shell.InstallVsixAsync(vsix));
+                Assert.True(installed.Succeeded, installed.FailureMessage);
+                var enabled = RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(installed.Extension!.ExtensionId));
+                Assert.True(enabled.Succeeded, enabled.FailureMessage);
+            }
+            Assert.Empty(shell.ExtensionOutputChannels);
+
+            string filePath = Path.Combine(WorkspaceDir, "test.md");
+            File.WriteAllText(filePath, "# Language activation");
+            Assert.NotNull(RunAndPump(host, () => shell.OpenFileWithLifecycleAsync(new Uri(filePath), null, false, null, false, default)));
+            RunAndPump(host, async () =>
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                while (shell.ExtensionOutputChannels.Values.Count(channel => channel.Label.StartsWith("activation:", StringComparison.Ordinal)) < 3)
+                    await Task.Delay(20, timeout.Token);
+                return true;
+            });
+            Assert.All(new[] { "generic", "explicit", "inferred" }, name =>
+                Assert.Single(shell.ExtensionOutputChannels.Values, channel => channel.Label == $"activation:{name}"));
+        }
+        finally
+        {
+            RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+        }
     }
 
     [RealExtensionHostFact]

@@ -109,6 +109,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
     private string? lastHostError;
     private string? lastHostNotice;
     private long trustRevision;
+    private int languageHostStarting;
     private bool disposed;
 
     public IExtensionQuickInputUiAdapter? QuickInputUiAdapter { get; set; }
@@ -629,6 +630,59 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         }
     }
 
+    public void NotifyLanguageEncountered(string languageId)
+    {
+        if (disposed || options.DisableExtensionHost || owner.IsTeardownStarted || IsHostRunning || Volatile.Read(ref languageHostStarting) != 0)
+            return;
+
+        var snapshot = manager.GetSnapshot();
+        if (!HasLanguageActivationCandidate(snapshot, languageId) ||
+            Interlocked.CompareExchange(ref languageHostStarting, 1, 0) != 0)
+            return;
+
+        _ = StartLanguageHostAsync(snapshot, languageId, owner.WorkspaceEpoch);
+    }
+
+    private bool HasLanguageActivationCandidate(ExtensionCatalogSnapshot snapshot, string languageId)
+    {
+        foreach (var ext in snapshot.ActivatableNodeExtensions)
+        {
+            if (!ext.IsEnabled || !IsTrusted(ext) ||
+                (!owner.IsWorkspaceTrusted && ext.Manifest.Views.Any(v => v.Kind == ExtensionViewKind.Webview)))
+                continue;
+
+            foreach (var activationEvent in ext.Manifest.ActivationEvents)
+            {
+                const string prefix = "onLanguage:";
+                if (activationEvent == "onLanguage" ||
+                    (activationEvent.StartsWith(prefix, StringComparison.Ordinal) &&
+                        activationEvent.AsSpan(prefix.Length).SequenceEqual(languageId)))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private async Task StartLanguageHostAsync(ExtensionCatalogSnapshot snapshot, string languageId, long workspaceEpoch)
+    {
+        try
+        {
+            var host = await EnsureHostStartedAsync(snapshot, default, (workspaceEpoch, languageId)).ConfigureAwait(false);
+            await SyncWorkbenchStateAsync(host, default).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) when (disposed) { }
+        catch (Exception ex)
+        {
+            SetHostError(owner.L("extensionHost.startFailed", ex.Message));
+            owner.NotifyExtensionRuntimeChanged();
+        }
+        finally
+        {
+            Volatile.Write(ref languageHostStarting, 0);
+        }
+    }
+
     public void NotifyWorkbenchLayoutChanged()
     {
         var host = Volatile.Read(ref activeHost);
@@ -885,7 +939,10 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         return (await EnsureHostStartedAsync(manager.GetSnapshot(), cancellation).ConfigureAwait(false)).Client;
     }
 
-    private async Task<HostSession> EnsureHostStartedAsync(ExtensionCatalogSnapshot snapshot, CancellationToken cancellation)
+    private async Task<HostSession> EnsureHostStartedAsync(
+        ExtensionCatalogSnapshot snapshot,
+        CancellationToken cancellation,
+        (long WorkspaceEpoch, string LanguageId)? languageStart = null)
     {
         var trustedNode = GetTrustedActivatableNodeExtensions(snapshot);
         var desiredSignature = ComputeSignature(trustedNode);
@@ -904,8 +961,14 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         try
         {
             var workspace = owner.ConfigurationSnapshot;
-            if (workspace.WorkspaceEpoch != owner.WorkspaceEpoch)
-                throw new OperationCanceledException("Workspace is changing.");
+            if (disposed || owner.IsTeardownStarted || workspace.WorkspaceEpoch != owner.WorkspaceEpoch)
+                throw new OperationCanceledException("Workbench is closing or changing workspaces.");
+            if (languageStart is { } request)
+            {
+                snapshot = manager.GetSnapshot();
+                if (workspace.WorkspaceEpoch != request.WorkspaceEpoch || !HasLanguageActivationCandidate(snapshot, request.LanguageId))
+                    throw new OperationCanceledException("Language activation request became stale.");
+            }
             trustedNode = GetTrustedActivatableNodeExtensions(snapshot);
             desiredSignature = ComputeSignature(trustedNode);
             current = activeHost;

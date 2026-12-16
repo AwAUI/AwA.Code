@@ -40,8 +40,8 @@ internal sealed class StatusBarGitBranchButton(Workbench owner) : Component
         }
 
         var tooltip = string.IsNullOrWhiteSpace(status.UpstreamBranch)
-            ? $"当前分支: {branchText}（点击切换或创建分支）"
-            : $"当前分支: {branchText} · 上游: {status.UpstreamBranch}（点击切换或创建分支）";
+            ? owner.L("scm.branchCurrent", branchText)
+            : owner.L("scm.branchUpstream", branchText, status.UpstreamBranch);
 
         var syncGlyph = Workbench.Glyph(ArcIcons.RefreshCw, 11);
         syncGlyph.Style = "width:11px;height:11px;flex-shrink:0;pointer-events:none;";
@@ -97,7 +97,7 @@ internal static class SourceControlView
 
         // Heading bar toolbar actions: Refresh, Stage All, Unstage All.
         heading.Add(ScmTool(
-            "刷新 Git 状态",
+            owner.L("scm.refreshStatus"),
             ArcIcons.RefreshCw,
             owner.TriggerRefreshGitStatus,
             "scm-action-refresh",
@@ -106,7 +106,7 @@ internal static class SourceControlView
         if (gitEnabled && status.IsGitAvailable && status.IsRepository)
         {
             heading.Add(ScmTool(
-                "查看 Git 提交历史图 (Git Graph)",
+                owner.L("scm.openGraph"),
                 ArcIcons.GitBranch,
                 owner.OpenGitGraphOnUi,
                 "scm-open-git-graph",
@@ -115,8 +115,8 @@ internal static class SourceControlView
             int workingTotal = status.WorkingTreeChanges.Count + status.UntrackedFiles.Count;
             bool stageAllDisabled = isBusy || status.HasConflicts || workingTotal == 0;
             var stageAllLabel = status.HasConflicts
-                ? "全部暂存（存在未解决的合并冲突时禁用）"
-                : workingTotal == 0 ? "全部暂存（当前没有工作树更改）" : "全部暂存";
+                ? owner.L("scm.stageAllConflicts")
+                : workingTotal == 0 ? owner.L("scm.stageAllNoChanges") : owner.L("scm.stageAllShort");
             heading.Add(ScmTool(
                 stageAllLabel,
                 ArcIcons.Plus,
@@ -126,8 +126,8 @@ internal static class SourceControlView
 
             bool unstageAllDisabled = isBusy || status.StagedChanges.Count == 0;
             var unstageAllLabel = status.StagedChanges.Count == 0
-                ? "全部取消暂存（当前没有已暂存更改）"
-                : "全部取消暂存";
+                ? owner.L("scm.unstageAllNoChanges")
+                : owner.L("scm.unstageAllShort");
             heading.Add(ScmTool(
                 unstageAllLabel,
                 ArcIcons.Minus,
@@ -143,25 +143,25 @@ internal static class SourceControlView
         {
             body.Add(BuildInfoNotice(
                 slot: "scm-git-disabled",
-                title: "Git 集成已禁用",
-                detail: "已在设置中关闭 git.enabled，重新启用后即可恢复源代码管理。"));
+                title: owner.L("scm.gitDisabledTitle"),
+                detail: owner.L("scm.gitDisabledDetail")));
         }
         else if (!status.IsGitAvailable)
         {
             body.Add(BuildInfoNotice(
                 slot: "scm-git-unavailable",
-                title: "未检测到 Git 可执行文件",
+                title: owner.L("scm.gitMissingTitle"),
                 detail: string.IsNullOrWhiteSpace(status.ErrorMessage)
-                    ? "源代码管理已禁用，文件的打开、编辑与保存不受影响。"
+                    ? owner.L("scm.gitMissingDetail")
                     : status.ErrorMessage));
         }
         else if (!status.IsRepository)
         {
             body.Add(BuildInfoNotice(
                 slot: "scm-not-repository",
-                title: "当前文件夹不是 Git 仓库",
+                title: owner.L("scm.notRepoTitle"),
                 detail: string.IsNullOrWhiteSpace(status.ErrorMessage)
-                    ? "仍可在下方查看未保存的更改，文件的打开、编辑与保存不受影响。"
+                    ? owner.L("scm.notRepoDetail")
                     : status.ErrorMessage));
         }
         else
@@ -227,7 +227,7 @@ internal static class SourceControlView
             var readonlyBadge = new Div
             {
                 Class = "wb-ext-badge wb-ext-badge-muted",
-                Children = [new Text("只读")],
+                Children = [new Text(owner.L("scm.readOnly"))],
             };
             readonlyBadge.Attributes["data-slot"] = "git-diff-readonly-badge";
             headerChildren.Add(readonlyBadge);
@@ -237,7 +237,7 @@ internal static class SourceControlView
             var editableBadge = new Div
             {
                 Class = isDiffDirty ? "wb-ext-badge wb-ext-badge-warn" : "wb-ext-badge wb-ext-badge-ok",
-                Children = [new Text(isDiffDirty ? "已修改" : "可编辑")],
+                Children = [new Text(isDiffDirty ? owner.L("scm.modified") : owner.L("scm.editable"))],
             };
             editableBadge.Attributes["data-slot"] = "git-diff-editable-badge";
             editableBadge.Attributes["data-dirty"] = isDiffDirty ? "true" : "false";
@@ -263,7 +263,7 @@ internal static class SourceControlView
                 ignoreTrimWhitespace,
                 onNavigateHunk: owner.NavigateGitDiffHunkOnUi);
 
-            var hideUnchangedLabel = hideUnchangedRegions ? "展开未更改区域" : "折叠未更改区域";
+            var hideUnchangedLabel = hideUnchangedRegions ? owner.L("scm.expandUnchanged") : owner.L("scm.collapseUnchanged");
             var hideUnchangedBtn = CreateDiffToolbarIconButton(
                 label: hideUnchangedLabel,
                 icon: hideUnchangedRegions ? ArcIcons.ChevronsUpDown : ArcIcons.ChevronsDownUp,
@@ -286,23 +286,23 @@ internal static class SourceControlView
                 if (patchHunks.Count > 0)
                 {
                     var stageHunkBtn = CreateActionButton(
-                        label: "暂存当前更改块",
+                        label: owner.L("scm.stageHunk"),
                         cls: "wb-ext-btn",
                         onClick: owner.TriggerStageActiveGitDiffHunk,
                         disabled: isBusy,
                         Workbench.Glyph(ArcIcons.Plus, 13),
-                        new Text("暂存当前块"));
+                        new Text(owner.L("scm.stageHunkShort")));
                     stageHunkBtn.Attributes["data-slot"] = "git-diff-stage-hunk";
                     headerChildren.Add(stageHunkBtn);
 
                     bool revertDisabled = isBusy || diff.HasUnsavedBufferWarning;
                     var revertHunkBtn = CreateActionButton(
-                        label: diff.HasUnsavedBufferWarning ? "编辑器中有未保存更改，已禁用还原块" : "还原当前更改块",
+                        label: diff.HasUnsavedBufferWarning ? owner.L("scm.revertHunkUnsaved") : owner.L("scm.revertHunk"),
                         cls: "wb-ext-btn",
                         onClick: owner.TriggerRevertActiveGitDiffHunk,
                         disabled: revertDisabled,
                         Workbench.Glyph(ArcIcons.Undo2, 13),
-                        new Text("还原当前块"));
+                        new Text(owner.L("scm.revertHunkShort")));
                     revertHunkBtn.Attributes["data-slot"] = "git-diff-revert-hunk";
                     headerChildren.Add(revertHunkBtn);
                 }
@@ -310,12 +310,12 @@ internal static class SourceControlView
                 if (!diff.IsReadOnly && isDiffDirty)
                 {
                     var saveDiffBtn = CreateActionButton(
-                        label: "保存差异编辑器中的修改到磁盘",
+                        label: owner.L("scm.saveDiff"),
                         cls: "wb-ext-btn wb-ext-btn-primary",
                         onClick: owner.TriggerSaveActiveGitDiff,
                         disabled: isBusy,
                         Workbench.Glyph(ArcIcons.Download, 13),
-                        new Text("保存修改"));
+                        new Text(owner.L("scm.saveChanges")));
                     saveDiffBtn.Attributes["data-slot"] = "git-diff-save";
                     headerChildren.Add(saveDiffBtn);
                 }
@@ -323,12 +323,12 @@ internal static class SourceControlView
             else if (diff.Kind == GitDiffKind.Staged && patchHunks.Count > 0)
             {
                 var unstageHunkBtn = CreateActionButton(
-                    label: "取消暂存当前更改块",
+                    label: owner.L("scm.unstageHunk"),
                     cls: "wb-ext-btn",
                     onClick: owner.TriggerUnstageActiveGitDiffHunk,
                     disabled: isBusy,
                     Workbench.Glyph(ArcIcons.Minus, 13),
-                    new Text("取消暂存当前块"));
+                    new Text(owner.L("scm.unstageHunkShort")));
                 unstageHunkBtn.Attributes["data-slot"] = "git-diff-unstage-hunk";
                 headerChildren.Add(unstageHunkBtn);
             }
@@ -338,21 +338,21 @@ internal static class SourceControlView
         {
             var capturedFullPath = diff.FullPath;
             var openBtn = Workbench.ActionButton(
-                "打开工作树文件",
+                owner.L("scm.openFile"),
                 "wb-ext-btn",
                 () => owner.OpenFileFromGitDiff(capturedFullPath),
                 Workbench.Glyph(ArcIcons.FileCode, 13),
-                new Text("打开文件"));
+                new Text(owner.L("scm.openFileShort")));
             openBtn.Attributes["data-slot"] = "git-diff-open-file";
             headerChildren.Add(openBtn);
         }
 
         var closeBtn = Workbench.ActionButton(
-            "关闭比较",
+            owner.L("scm.closeCompare"),
             "wb-ext-btn",
             owner.CloseGitDiff,
             Workbench.Glyph(ArcIcons.X, 13),
-            new Text("关闭比较"));
+            new Text(owner.L("scm.closeCompareShort")));
         closeBtn.Attributes["data-slot"] = "git-diff-close";
         headerChildren.Add(closeBtn);
 
@@ -368,7 +368,7 @@ internal static class SourceControlView
 
         if (diff.HasUnsavedBufferWarning || !string.IsNullOrWhiteSpace(diff.WarningMessage))
         {
-            var bannerText = diff.WarningMessage ?? "该文件在编辑器中有尚未保存的更改；当前展示为磁盘与 Git 快照比较。";
+            var bannerText = diff.WarningMessage ?? owner.L("scm.unsavedDiffWarning");
             var bannerStyle = diff.IsConflict
                 ? "display:flex;flex-direction:row;align-items:center;gap:6px;padding:6px 10px;flex-shrink:0;background:#3e1f1e;border-bottom:1px solid #7a3432;color:#ffb8b3;font-size:12px;"
                 : "display:flex;flex-direction:row;align-items:center;gap:6px;padding:6px 10px;flex-shrink:0;background:#362917;border-bottom:1px solid #705122;color:#f2c97d;font-size:12px;";
@@ -395,7 +395,7 @@ internal static class SourceControlView
             {
                 Class = "wb-scm-diff-binary",
                 Style = "display:flex;flex:1;align-items:center;justify-content:center;padding:16px;color:#9d9d9d;font-size:12px;",
-                Children = [new Text("二进制文件或超出大小限制的文件无法以文本差异视图显示。")],
+                Children = [new Text(owner.L("scm.binaryDiffUnavailable"))],
             };
             binaryNotice.Attributes["data-slot"] = "git-diff-binary";
             viewChildren.Add(binaryNotice);
@@ -499,8 +499,8 @@ internal static class SourceControlView
         var navigateHunk = onNavigateHunk ?? owner.NavigateDiffHunkOnUi;
 
         var counterText = hasChanges
-            ? string.Create(CultureInfo.InvariantCulture, $"更改 {activeIndex + 1} / {hunks.Count}")
-            : "无差异";
+            ? owner.L("scm.changeProgress", activeIndex + 1, hunks.Count)
+            : owner.L("scm.noDiff");
         var counterPill = new Div
         {
             Style = "display:flex;align-items:center;height:20px;padding:0 7px;border-radius:3px;background:#252526;border:1px solid #3c3c3c;color:#cccccc;font-size:11px;flex-shrink:0;",
@@ -514,7 +514,7 @@ internal static class SourceControlView
         var capturedSignature = diffSignature;
         var capturedHunks = hunks;
         var prevBtn = CreateDiffToolbarIconButton(
-            label: "上一处更改 (⇧F7)",
+            label: owner.L("scm.previousChange"),
             icon: ArcIcons.ArrowUp,
             slot: "diff-prev-change",
             onClick: () => navigateHunk(capturedSignature, -1, capturedHunks),
@@ -523,13 +523,13 @@ internal static class SourceControlView
         headerChildren.Add(new Tooltip
         {
             Key = "diff-prev-change",
-            Content = "上一处更改 (⇧F7)",
+            Content = owner.L("scm.previousChange"),
             Side = Side.Bottom,
             Children = [prevBtn],
         });
 
         var nextBtn = CreateDiffToolbarIconButton(
-            label: "下一处更改 (F7)",
+            label: owner.L("scm.nextChange"),
             icon: ArcIcons.ArrowDown,
             slot: "diff-next-change",
             onClick: () => navigateHunk(capturedSignature, +1, capturedHunks),
@@ -538,12 +538,12 @@ internal static class SourceControlView
         headerChildren.Add(new Tooltip
         {
             Key = "diff-next-change",
-            Content = "下一处更改 (F7)",
+            Content = owner.L("scm.nextChange"),
             Side = Side.Bottom,
             Children = [nextBtn],
         });
 
-        var inlineLabel = renderSideBySide ? "切换为内联视图" : "切换为并排视图";
+        var inlineLabel = renderSideBySide ? owner.L("scm.inlineView") : owner.L("scm.sideBySideView");
         var inlineBtn = CreateDiffToolbarIconButton(
             label: inlineLabel,
             icon: renderSideBySide ? ArcIcons.Rows2 : ArcIcons.Columns2,
@@ -561,7 +561,7 @@ internal static class SourceControlView
             Children = [inlineBtn],
         });
 
-        var wsLabel = ignoreTrimWhitespace ? "忽略首尾空白（已开启）" : "忽略首尾空白（已关闭）";
+        var wsLabel = ignoreTrimWhitespace ? owner.L("scm.ignoreWhitespaceOn") : owner.L("scm.ignoreWhitespaceOff");
         var wsBtn = CreateDiffToolbarIconButton(
             label: wsLabel,
             icon: ArcIcons.Pilcrow,
@@ -924,11 +924,11 @@ internal static class SourceControlView
         // Inline feedback / warning / error bar.
         if (feedback is not null)
         {
-            body.Add(BuildFeedbackBanner(feedback, owner.ClearGitFeedback));
+            body.Add(BuildFeedbackBanner(owner, feedback, owner.ClearGitFeedback));
         }
         else if (!string.IsNullOrWhiteSpace(status.ErrorMessage))
         {
-            body.Add(BuildFeedbackBanner(new GitFeedbackBanner(GitFeedbackSeverity.Error, status.ErrorMessage), null));
+            body.Add(BuildFeedbackBanner(owner, new GitFeedbackBanner(GitFeedbackSeverity.Error, status.ErrorMessage), null));
         }
 
         // Inline explicit two-step confirmation bar for discarding working tree changes / deleting untracked files.
@@ -942,7 +942,7 @@ internal static class SourceControlView
         {
             body.Add(BuildGroupHeader(
                 slot: "scm-section-conflicts",
-                title: "合并更改",
+                title: owner.L("scm.mergeChanges"),
                 count: status.MergeConflicts.Count,
                 expanded: conflictsExpanded,
                 badgeClass: "wb-ext-badge wb-ext-badge-err",
@@ -960,7 +960,7 @@ internal static class SourceControlView
         if (status.StagedChanges.Count > 0)
         {
             var groupUnstageBtn = ScmMiniButton(
-                "全部取消暂存",
+                owner.L("scm.unstageAllShort"),
                 ArcIcons.Minus,
                 owner.TriggerUnstageAllGitChanges,
                 "scm-group-unstage-all",
@@ -1081,7 +1081,7 @@ internal static class SourceControlView
     {
         body.Add(BuildGroupHeader(
             slot: "scm-section-unsaved",
-            title: "未保存的更改",
+            title: owner.L("scm.unsavedChanges"),
             count: unsavedTabs.Length,
             expanded: expanded,
             badgeClass: unsavedTabs.Length > 0 ? "wb-ext-badge wb-ext-badge-warn" : "wb-ext-badge wb-ext-badge-muted",
@@ -1091,7 +1091,7 @@ internal static class SourceControlView
         var unsavedRows = new NodeList(Math.Max(1, unsavedTabs.Length));
         if (unsavedTabs.Length == 0)
         {
-            unsavedRows.Add(new Text("没有未保存的更改") { Class = "wb-hint" });
+            unsavedRows.Add(new Text(owner.L("scm.noUnsavedChanges")) { Class = "wb-hint" });
         }
         else
         {
@@ -1122,7 +1122,7 @@ internal static class SourceControlView
             labelChildren.Add(new Text(dirPath) { Class = "wb-truncate", Style = "font-size:11px;color:#9d9d9d;" });
 
         var mainBtn = Workbench.ActionButton(
-            $"查看合并冲突 ({conflictCode}): {change.RelativePath}",
+            owner.L("scm.viewConflict", conflictCode, change.RelativePath),
             "wb-scm-row-main",
             () => owner.TriggerOpenGitConflictDiff(capturedPath),
             [.. labelChildren]);
@@ -1130,7 +1130,7 @@ internal static class SourceControlView
 
         var capturedFullPath = change.FullPath;
         var openFileBtn = ScmMiniButton(
-            $"在编辑器中打开冲突文件 {fileName}",
+            owner.L("scm.openConflict", fileName),
             ArcIcons.FileCode,
             () => owner.OpenFileFromGitDiff(capturedFullPath),
             "scm-conflict-open-file");
@@ -1141,7 +1141,7 @@ internal static class SourceControlView
             Class = "wb-ext-badge wb-ext-badge-err",
             Children = [new Text(conflictCode)],
         };
-        badge.Attributes["title"] = $"未解决的合并冲突（阶段码 {conflictCode}，仅只读展示）";
+        badge.Attributes["title"] = owner.L("scm.unresolvedConflict", conflictCode);
         badge.Attributes["data-slot"] = "scm-conflict-code";
 
         var row = new Div
@@ -1175,14 +1175,14 @@ internal static class SourceControlView
             labelChildren.Add(new Text(secondary) { Class = "wb-truncate", Style = "font-size:11px;color:#9d9d9d;" });
 
         var mainBtn = Workbench.ActionButton(
-            $"查看已暂存更改 (HEAD ↔ 索引): {change.RelativePath}",
+            owner.L("scm.viewStaged", change.RelativePath),
             "wb-scm-row-main",
             () => owner.TriggerOpenGitStagedDiff(capturedPath),
             [.. labelChildren]);
         mainBtn.Style = "flex:1;min-width:0;height:22px;padding:0 4px 0 18px;gap:5px;";
 
         var unstageBtn = ScmMiniButton(
-            $"取消暂存 {fileName}",
+            owner.L("scm.unstageFile", fileName),
             ArcIcons.Minus,
             () => owner.TriggerUnstageGitFile(capturedPath),
             "scm-unstage-file",
@@ -1221,8 +1221,8 @@ internal static class SourceControlView
             labelChildren.Add(new Text(dirPath) { Class = "wb-truncate", Style = "font-size:11px;color:#9d9d9d;" });
 
         var tooltip = isDirtyInMemory
-            ? $"查看工作树更改 (索引 ↔ 工作树，编辑器中有尚未保存的更改): {change.RelativePath}"
-            : $"查看工作树更改 (索引 ↔ 工作树): {change.RelativePath}";
+            ? owner.L("scm.viewWorkingDirty", change.RelativePath)
+            : owner.L("scm.viewWorking", change.RelativePath);
 
         var mainBtn = Workbench.ActionButton(
             tooltip,
@@ -1238,15 +1238,15 @@ internal static class SourceControlView
             var dirtyBadge = new Div
             {
                 Class = "wb-ext-badge wb-ext-badge-warn",
-                Children = [new Text("未保存")],
+                Children = [new Text(owner.L("scm.unsaved"))],
             };
-            dirtyBadge.Attributes["title"] = "编辑器中有尚未保存的更改，暂存仅使用磁盘版本";
+            dirtyBadge.Attributes["title"] = owner.L("scm.unsavedStageHint");
             dirtyBadge.Attributes["data-slot"] = "scm-item-dirty-badge";
             rowChildren.Add(dirtyBadge);
         }
 
         var discardBtn = ScmMiniButton(
-            isUntracked ? $"删除未跟踪文件 {fileName}（需确认）" : $"丢弃工作树更改 {fileName}（需确认）",
+            isUntracked ? owner.L("scm.deleteUntracked", fileName) : owner.L("scm.discardWorking", fileName),
             isUntracked ? ArcIcons.Trash2 : ArcIcons.Undo2,
             () => owner.ArmGitDiscardConfirmation(capturedChange),
             "scm-discard-file",
@@ -1255,7 +1255,7 @@ internal static class SourceControlView
         rowChildren.Add(discardBtn);
 
         var stageBtn = ScmMiniButton(
-            $"暂存 {fileName}",
+            owner.L("scm.stageFile", fileName),
             ArcIcons.Plus,
             () => owner.TriggerStageGitFile(capturedPath),
             "scm-stage-file",
@@ -1314,7 +1314,7 @@ internal static class SourceControlView
             Children = [topLine, bottomLine],
         };
         row.Attributes["type"] = "button";
-        row.Attributes["title"] = $"{commit.Oid}\n{commit.Subject}\n{commit.AuthorName} <{commit.AuthorEmail}> ({timeText})（点击查看差异）";
+        row.Attributes["title"] = owner.L("scm.commitRowTooltip", commit.Oid, commit.Subject, commit.AuthorName, commit.AuthorEmail, timeText);
         row.Attributes["data-slot"] = "scm-commit-item";
         row.Attributes["data-oid"] = commit.Oid;
         row.Attributes["data-short-oid"] = commit.ShortOid;
@@ -1391,7 +1391,7 @@ internal static class SourceControlView
         return box;
     }
 
-    private static Node BuildFeedbackBanner(GitFeedbackBanner feedback, Action? onDismiss)
+    private static Node BuildFeedbackBanner(Workbench owner, GitFeedbackBanner feedback, Action? onDismiss)
     {
         var (style, icon) = feedback.Severity switch
         {
@@ -1413,7 +1413,7 @@ internal static class SourceControlView
         };
         if (onDismiss is not null)
         {
-            var close = ScmMiniButton("关闭提示", ArcIcons.X, onDismiss, "scm-feedback-dismiss");
+            var close = ScmMiniButton(owner.L("scm.closeNotice"), ArcIcons.X, onDismiss, "scm-feedback-dismiss");
             children.Add(close);
         }
 
@@ -1431,8 +1431,8 @@ internal static class SourceControlView
     private static Node BuildDiscardConfirmationBar(Workbench owner, GitPendingDiscardTarget target, bool isBusy)
     {
         var promptText = target.IsUntracked
-            ? $"确认永久删除未跟踪文件 “{target.RelativePath}”？此操作不可撤销。"
-            : $"确认丢弃 “{target.RelativePath}” 的工作树更改并还原到索引版本？此操作不可撤销。";
+            ? owner.L("scm.confirmDeleteUntracked", target.RelativePath)
+            : owner.L("scm.confirmDiscardWorking", target.RelativePath);
 
         var children = new NodeList
         {
@@ -1441,26 +1441,26 @@ internal static class SourceControlView
 
         if (target.HasDirtyBuffer)
         {
-            children.Add(new Text("检测到该文件在编辑器中有尚未保存的更改；系统将拒绝丢弃以保护本地编辑。")
+            children.Add(new Text(owner.L("scm.discardBlockedDirty"))
             {
                 Style = "font-size:11px;color:#f2c97d;line-height:1.35;",
             });
         }
 
         var acceptBtn = CreateActionButton(
-            label: target.IsUntracked ? "确认删除未跟踪文件" : "确认丢弃工作树更改",
+            label: target.IsUntracked ? owner.L("scm.confirmDelete") : owner.L("scm.confirmDiscard"),
             cls: "wb-ext-btn wb-ext-btn-danger",
             onClick: owner.ConfirmPendingGitDiscard,
             disabled: isBusy,
-            new Text(target.IsUntracked ? "确认删除" : "确认丢弃"));
+            new Text(target.IsUntracked ? owner.L("scm.deleteShort") : owner.L("scm.discardShort")));
         acceptBtn.Attributes["data-slot"] = "scm-discard-confirm-accept";
 
         var cancelBtn = CreateActionButton(
-            label: "取消",
+            label: owner.L("scm.cancel"),
             cls: "wb-ext-btn",
             onClick: owner.CancelGitDiscardConfirmation,
             disabled: isBusy,
-            new Text("取消"));
+            new Text(owner.L("scm.cancel")));
         cancelBtn.Attributes["data-slot"] = "scm-discard-confirm-cancel";
 
         children.Add(new Div

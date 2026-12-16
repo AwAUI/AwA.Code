@@ -59,6 +59,36 @@ public sealed class WorkbenchTerminalTests : IDisposable
         });
 
     [Fact]
+    public Task TerminalPanel_UsesEnglishChromeInEnglishMode() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (wsDir, filePath) = CreateWorkspaceFixture("terminal-english");
+            using var host = new ArcTestHost(1360, 814);
+            var shell = new Workbench(new WorkbenchOptions
+            {
+                InitialPath = filePath,
+                DisplayLocaleOverride = "en",
+            });
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+            shell.OpenTerminalPanel();
+            await ui.DrainUiAsync(host, shell);
+
+            Assert.True(shell.IsBottomPanelOpen);
+            Assert.Equal("terminal", shell.ActiveBottomPanelTab);
+            var emptyText = CollectText(Assert.Single(host.FindAllBySlot("terminal-empty")));
+            Assert.Contains("New Terminal", emptyText, StringComparison.Ordinal);
+            Assert.Contains("No terminal sessions have been created.", emptyText, StringComparison.Ordinal);
+            Assert.DoesNotContain("新建终端", emptyText, StringComparison.Ordinal);
+            Assert.DoesNotContain("尚未创建终端会话", emptyText, StringComparison.Ordinal);
+            Assert.Equal("New Terminal", Assert.Single(host.FindAllBySlot("terminal-action-new")).GetAttribute("aria-label"));
+            Assert.Empty(shell.TerminalSessions);
+
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
+    [Fact]
     public Task RealKernelPty_EchoUtf8Chinese_CapturedFromManagedVtBackend_AndClearActiveTerminalWorks() =>
         RunOnSingleUiThreadAsync(async ui =>
         {

@@ -287,7 +287,7 @@ internal sealed class QuickOpenOverlay(Workbench owner, Workbench.QuickOpenSessi
         return btn;
     }
 
-    private static Node BuildEntryIcon(QuickOpenEntry entry) => entry.Kind switch
+    private Node BuildEntryIcon(QuickOpenEntry entry) => entry.Kind switch
     {
         QuickOpenEntryKind.File => Workbench.FileIcon(entry.Label),
         QuickOpenEntryKind.GoToLine => Workbench.Glyph(ArcIcons.CornerDownRight, 14),
@@ -296,9 +296,9 @@ internal sealed class QuickOpenOverlay(Workbench owner, Workbench.QuickOpenSessi
         _ => Workbench.Glyph(ArcIcons.File, 14),
     };
 
-    private static Node BuildSymbolKindBadge(int kind)
+    private Node BuildSymbolKindBadge(int kind)
     {
-        var (badge, color, _, _) = DocumentSymbolDisplay.DescribeKind(kind);
+        var (badge, color, _, _) = DocumentSymbolDisplay.DescribeKind(kind, owner.L);
         var node = new Div
         {
             Class = "wb-symbol-badge",

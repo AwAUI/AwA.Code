@@ -229,10 +229,10 @@ internal sealed class SearchPanel(Workbench owner) : Component
         if (!string.IsNullOrWhiteSpace(truncatedWarning))
         {
             var confirmPartialBtn = Workbench.ActionButton(
-                "仅替换当前已显示的匹配",
+                owner.L("search.replaceDisplayedOnlyShort"),
                 "wb-ext-btn",
                 () => owner.TriggerReplaceAllFromUi(allowTruncated: true),
-                new Text("仅替换已显示匹配"));
+                new Text(owner.L("search.replaceDisplayed")));
             confirmPartialBtn.Attributes["data-slot"] = "search-replace-partial-confirm";
 
             var warnBanner = new Div
@@ -267,7 +267,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
                 [
                     new Text(notice!) { Class = "wb-truncate" },
                     Workbench.ActionButton(
-                        "关闭提示",
+                        owner.L("search.closeNotice"),
                         "wb-close",
                         () => owner.WorkspaceSearchNoticeState.Value = null,
                         Workbench.Glyph(ArcIcons.X, 12)),
@@ -328,7 +328,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
             Style = WorkbenchMotion.ChevronStyle(replaceExpanded, 13, motionLevel),
         };
         var toggleReplaceBtn = Workbench.ActionButton(
-            replaceExpanded ? "收起替换" : "展开替换",
+            replaceExpanded ? owner.L("search.collapseReplace") : owner.L("search.expandReplace"),
             "wb-tool wb-search-toggle-replace",
             owner.ToggleWorkspaceSearchReplaceExpandedOnUi,
             toggleChevron);
@@ -344,13 +344,13 @@ internal sealed class SearchPanel(Workbench owner) : Component
             [
                 BuildFlagToggle(
                     slot: "search-toggle-case",
-                    label: "区分大小写",
+                    label: owner.L("search.matchCase"),
                     text: "Aa",
                     active: matchCase,
                     onClick: () => owner.SetWorkspaceSearchOptions(matchCase: !owner.WorkspaceSearchMatchCase)),
                 BuildFlagToggle(
                     slot: "search-toggle-whole-word",
-                    label: "全字匹配",
+                    label: owner.L("search.wholeWord"),
                     text: "ab",
                     active: wholeWord,
                     onClick: () => owner.SetWorkspaceSearchOptions(wholeWord: !owner.WorkspaceSearchWholeWord)),
@@ -402,7 +402,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
         {
             var preserveCaseBtn = BuildFlagToggle(
                 slot: "search-toggle-preserve-case",
-                label: "保留大小写",
+                label: owner.L("search.preserveCase"),
                 text: "AB",
                 active: preserveCase,
                 onClick: owner.ToggleWorkspaceSearchPreserveCaseOnUi);
@@ -410,7 +410,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
             var replaceInputAttrs = new AttributeDictionary
             {
                 ["data-slot"] = "search-replace-input",
-                ["aria-label"] = "替换为",
+                ["aria-label"] = owner.L("search.replaceWithAria"),
             };
             var replaceInput = new AwA.Arc.Input
             {
@@ -418,7 +418,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
                 Size = ControlSize.Small,
                 Class = "wb-search-input",
                 Value = replaceText,
-                Placeholder = "替换",
+                Placeholder = owner.L("search.replacePlaceholder"),
                 Trailing = preserveCaseBtn,
                 ValueChanged = owner.SetWorkspaceReplaceText,
                 OnSubmit = _ =>
@@ -433,7 +433,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
             bool hasActiveMatches = latestResult is { HasError: false } &&
                 CountRemainingMatches(latestResult.Files, excludedMatchIds) > 0;
             var replaceAllBtn = Workbench.ActionButton(
-                "全部替换",
+                owner.L("search.replaceAll"),
                 "wb-tool wb-search-replace-all",
                 () =>
                 {
@@ -491,7 +491,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
         openEditorsToggleBtn.Attributes["aria-pressed"] = onlyOpenEditors ? "true" : "false";
 
         var detailsToggleBtn = Workbench.ActionButton(
-            detailsExpanded ? "隐藏包含/排除文件过滤" : "切换包含/排除文件过滤",
+            detailsExpanded ? owner.L("search.hideIncludeExclude") : owner.L("search.toggleIncludeExclude"),
             detailsExpanded ? "wb-tool wb-problems-toggle-active" : "wb-tool",
             owner.ToggleWorkspaceSearchDetailsExpandedOnUi,
             Workbench.Glyph(ArcIcons.Ellipsis, 14));
@@ -514,12 +514,12 @@ internal sealed class SearchPanel(Workbench owner) : Component
             var includeAttrs = new AttributeDictionary
             {
                 ["data-slot"] = "search-include-input",
-                ["aria-label"] = "要包含的文件",
+                ["aria-label"] = owner.L("search.includeFilesAria"),
             };
             var excludeAttrs = new AttributeDictionary
             {
                 ["data-slot"] = "search-exclude-input",
-                ["aria-label"] = "要排除的文件",
+                ["aria-label"] = owner.L("search.excludeFilesAria"),
             };
 
             formChildren.Add(new Div
@@ -528,22 +528,22 @@ internal sealed class SearchPanel(Workbench owner) : Component
                 Style = "display:flex;flex-direction:column;gap:4px;padding-left:21px;",
                 Children =
                 [
-                    new Text("要包含的文件") { Style = "font-size:11px;color:#9d9d9d;" },
+                    new Text(owner.L("search.includeFilesAria")) { Style = "font-size:11px;color:#9d9d9d;" },
                     new AwA.Arc.Input
                     {
                         Size = ControlSize.Small,
                         Value = includeGlob,
-                        Placeholder = "例如 *.ts, src/**/include",
+                        Placeholder = owner.L("search.includePlaceholder"),
                         ValueChanged = text => owner.SetWorkspaceSearchOptions(includeGlob: text),
                         OnSubmit = _ => owner.TriggerWorkspaceSearchFromUi(immediate: true),
                         Rest = includeAttrs,
                     },
-                    new Text("要排除的文件") { Style = "font-size:11px;color:#9d9d9d;" },
+                    new Text(owner.L("search.excludeFilesAria")) { Style = "font-size:11px;color:#9d9d9d;" },
                     new AwA.Arc.Input
                     {
                         Size = ControlSize.Small,
                         Value = excludeGlob,
-                        Placeholder = "例如 *.min.js, dist/",
+                        Placeholder = owner.L("search.excludePlaceholder"),
                         ValueChanged = text => owner.SetWorkspaceSearchOptions(excludeGlob: text),
                         OnSubmit = _ => owner.TriggerWorkspaceSearchFromUi(immediate: true),
                         Rest = excludeAttrs,
@@ -624,10 +624,10 @@ internal sealed class SearchPanel(Workbench owner) : Component
             }
 
             summaryText = remainingMatches > 0
-                ? $"{remainingMatches} 个结果，位于 {visibleFiles} 个文件中"
-                : "未找到结果";
+                ? owner.L("search.resultsFiles", remainingMatches, visibleFiles)
+                : owner.L("search.noResults");
             if (excludedMatchIds.Count > 0)
-                summaryText += $"（已排除 {excludedMatchIds.Count} 处）";
+                summaryText += owner.L("search.excludedCount", excludedMatchIds.Count);
         }
 
         var rowChildren = new NodeList
@@ -638,10 +638,10 @@ internal sealed class SearchPanel(Workbench owner) : Component
         if (excludedMatchIds.Count > 0)
         {
             var restoreBtn = Workbench.ActionButton(
-                "恢复全部已排除命中",
+                owner.L("search.restoreAllExcluded"),
                 "wb-ext-btn",
                 owner.ClearExcludedWorkspaceSearchMatches,
-                new Text("恢复排除"));
+                new Text(owner.L("search.restoreAllExcluded")));
             restoreBtn.Style = "height:18px;padding:0 5px;font-size:10px;";
             restoreBtn.Attributes["data-slot"] = "search-restore-excluded";
             rowChildren.Add(restoreBtn);
@@ -848,8 +848,8 @@ internal sealed class SearchPanel(Workbench owner) : Component
                 Children = [Workbench.Glyph(ArcIcons.ReplaceAll, 12)],
             };
             fileReplaceBtn.Attributes["type"] = "button";
-            fileReplaceBtn.Attributes["title"] = "替换此文件中全部";
-            fileReplaceBtn.Attributes["aria-label"] = "替换此文件中全部";
+            fileReplaceBtn.Attributes["title"] = owner.L("search.replaceFileAll");
+            fileReplaceBtn.Attributes["aria-label"] = owner.L("search.replaceFileAll");
             fileReplaceBtn.Attributes["data-slot"] = "search-file-replace";
             fileReplaceBtn.Attributes["data-path"] = file.RelativePath;
             groupChildren.Add(fileReplaceBtn);
@@ -868,8 +868,8 @@ internal sealed class SearchPanel(Workbench owner) : Component
             Children = [Workbench.Glyph(ArcIcons.X, 11)],
         };
         fileDismissBtn.Attributes["type"] = "button";
-        fileDismissBtn.Attributes["title"] = "从结果中排除此文件";
-        fileDismissBtn.Attributes["aria-label"] = "从结果中排除此文件";
+        fileDismissBtn.Attributes["title"] = owner.L("search.excludeFile");
+        fileDismissBtn.Attributes["aria-label"] = owner.L("search.excludeFile");
         fileDismissBtn.Attributes["data-slot"] = "search-file-dismiss";
         fileDismissBtn.Attributes["data-path"] = file.RelativePath;
         groupChildren.Add(fileDismissBtn);
@@ -977,8 +977,8 @@ internal sealed class SearchPanel(Workbench owner) : Component
                 Children = [Workbench.Glyph(ArcIcons.Replace, 12)],
             };
             replaceBtn.Attributes["type"] = "button";
-            replaceBtn.Attributes["title"] = "替换此匹配";
-            replaceBtn.Attributes["aria-label"] = "替换此匹配";
+            replaceBtn.Attributes["title"] = owner.L("search.replaceMatch");
+            replaceBtn.Attributes["aria-label"] = owner.L("search.replaceMatch");
             replaceBtn.Attributes["data-slot"] = "search-match-replace";
             replaceBtn.Attributes["data-match-id"] = match.MatchId;
             rowChildren.Add(replaceBtn);
@@ -996,8 +996,8 @@ internal sealed class SearchPanel(Workbench owner) : Component
             Children = [Workbench.Glyph(ArcIcons.X, 11)],
         };
         dismissBtn.Attributes["type"] = "button";
-        dismissBtn.Attributes["title"] = "从结果中排除此匹配";
-        dismissBtn.Attributes["aria-label"] = "排除匹配";
+        dismissBtn.Attributes["title"] = owner.L("search.excludeMatch");
+        dismissBtn.Attributes["aria-label"] = owner.L("search.excludeMatchShort");
         dismissBtn.Attributes["data-slot"] = "search-match-dismiss";
         dismissBtn.Attributes["data-match-id"] = match.MatchId;
         rowChildren.Add(dismissBtn);

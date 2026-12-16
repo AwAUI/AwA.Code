@@ -13,8 +13,9 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFileCallback);
 const [rootArg, desktopArg, outArg, rowsText = '2048', cyclesText = '8', ...flags] = process.argv.slice(2);
-assert.ok(rootArg && desktopArg && outArg && flags.every(flag => ['--verify-windowed', '--desktop-memory'].includes(flag)),
-  'Usage: node benchmark.mjs <prepared-root> <probe desktop> <new-report.json> [rows] [cycles] [--verify-windowed] [--desktop-memory]');
+assert.ok(rootArg && desktopArg && outArg && flags.every(flag => ['--verify-windowed', '--desktop-memory', '--scroll-series'].includes(flag)),
+  'Usage: node benchmark.mjs <prepared-root> <probe desktop> <new-report.json> [rows] [cycles] [--verify-windowed] [--desktop-memory] [--scroll-series]');
+const scrollSeries = flags.includes('--scroll-series');
 const verify = flags.includes('--verify-windowed');
 const profileMemory = flags.includes('--desktop-memory');
 const root = resolve(rootArg);
@@ -64,6 +65,17 @@ try {
   const test = '[aria-label="Provider: Test sessions"]';
   const newSession = '[aria-label="New session"]';
   const codexClose = '[aria-label="关闭 Codex"]';
+  // Keep the cold catalog startup outside the timed sequence.
+  if (scrollSeries) {
+    await delay(4500);
+    // A cold host may not have supplied the catalog on the first request.
+    // Retry discovery through this window's normal toolbar before timing.
+    const refresh = '[aria-label="Refresh sessions"]';
+    if (!await present(test) && await present(refresh)) {
+      await replay([{ op: 'click', target: refresh }]);
+      report.catalogRetried = true;
+    }
+  }
   await until(() => present(test), 45_000, 'probe catalog');
   // Let the normal five-second post-startup trim run before measuring the idle floor.
   if (profileMemory) await delay(6500);
@@ -95,9 +107,15 @@ try {
     const elapsed = performance.now() - before;
     const rss = await sample('large-list', i);
     // Use fixed deltas in both directions. Event replay captures native frame totals, not RPC wall time.
-    const scroll = await replay(Array.from({ length: 12 }, (_, j) => ({ op: 'scroll', target: tree, deltaY: j < 6 ? -360 : 360 })));
+    const steps = Array.from({ length: 12 }, (_, j) => ({ op: 'scroll', target: tree, deltaY: j < 6 ? -360 : 360 }));
+    const scroll = await replay(steps);
+    const scrollRuns = scrollSeries ? [scroll] : undefined;
+    if (scrollRuns) {
+      for (let pass = 1; pass < 5; pass++) scrollRuns.push(await replay(steps));
+      assert.ok(scrollRuns.every(run => run.frames > 0), 'Missing scroll frame samples');
+    }
     const metrics = (await cli(['metrics', '--session', session])).metrics;
-    report.list.push({ iteration: i, actionWallMs: elapsed, creation, scroll, treeWorkingSetRssKiB: rss.desktopTreeRssKiB, memory: metrics?.memory });
+    report.list.push({ iteration: i, actionWallMs: elapsed, creation, scroll, scrollRuns, treeWorkingSetRssKiB: rss.desktopTreeRssKiB, memory: metrics?.memory });
   }
   if (verify) {
     const label = `Benchmark 3 session ${String(rows).padStart(4, '0')}`;

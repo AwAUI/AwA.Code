@@ -20,7 +20,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const PROTOCOL_VERSION = 2;
@@ -140,10 +140,10 @@ function verifySourceHashes() {
 
 function ensureMinimalDependencies() {
 	const upstreamPkg = JSON.parse(readFileSync(join(vscodeDir, 'package.json'), 'utf8'));
-	const requiredRuntime = ['minimist', 'vscode-regexpp', '@vscode/proxy-agent'];
+	const requiredRuntime = ['minimist', 'vscode-regexpp', '@vscode/proxy-agent', 'typescript'];
 	const deps = {};
 	for (const name of requiredRuntime) {
-		const version = upstreamPkg.dependencies?.[name];
+		const version = name === 'typescript' ? '6.0.3' : upstreamPkg.dependencies?.[name];
 		if (!version) {
 			throw new Error(`Expected dependency '${name}' in upstream package.json`);
 		}
@@ -211,7 +211,7 @@ function createCodeOssResolverPlugin(srcRoot, externalPackages) {
 function copyStandaloneRuntimeNodeModules(sourceNodeModules, destNodeModules) {
 	rmSync(destNodeModules, { recursive: true, force: true });
 	mkdirSync(destNodeModules, { recursive: true });
-	const excludedTopLevel = new Set(['esbuild', '@esbuild', '.bin', '.package-lock.json']);
+	const excludedTopLevel = new Set(['esbuild', '@esbuild', 'typescript', '.bin', '.package-lock.json']);
 	for (const entry of readdirSync(sourceNodeModules, { withFileTypes: true })) {
 		if (excludedTopLevel.has(entry.name)) {
 			continue;
@@ -355,6 +355,20 @@ async function bundle() {
 		define: { __AWA_CHAT_STAGE_B__: String(cli.chatStageB) },
 		plugins: [createCodeOssResolverPlugin(srcRoot, externals)],
 	});
+
+	// Use the SDK location that Volar resolves from vscode.env.appRoot.
+	const extensionsDir = join(distDir, 'extensions');
+	const sdk = join(extensionsDir, 'node_modules', 'typescript');
+	mkdirSync(dirname(sdk), { recursive: true });
+	rmSync(sdk, { recursive: true, force: true });
+	cpSync(join(runtimeDir, 'node_modules', 'typescript'), sdk, { recursive: true });
+	const typescriptExtensionSource = join(here, 'typescript-language-features');
+	const typescriptExtension = join(extensionsDir, 'typescript-language-features');
+	// Volar decorates this conventional Code OSS entry before TypeScript activates.
+	mkdirSync(join(typescriptExtension, 'dist'), { recursive: true });
+	copyFileSync(join(typescriptExtensionSource, 'package.json'), join(typescriptExtension, 'package.json'));
+	copyFileSync(join(typescriptExtensionSource, 'extension.cjs'), join(typescriptExtension, 'dist', 'extension.js'));
+	copyFileSync(join(typescriptExtensionSource, 'tsserver-lifetime.cjs'), join(typescriptExtension, 'dist', 'tsserver-lifetime.cjs'));
 
 	const licenseOut = join(distDir, 'CODE_OSS_LICENSE.txt');
 	copyFileSync(join(vscodeDir, 'LICENSE.txt'), licenseOut);
