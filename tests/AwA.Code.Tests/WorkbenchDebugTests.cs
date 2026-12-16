@@ -41,7 +41,7 @@ public sealed class WorkbenchDebugTests : IDisposable
         string initialPath,
         bool isWorkspaceTrusted = true,
         string initialSidebarView = "files",
-        string? displayLocale = null) =>
+        string? displayLocale = "zh-CN") =>
         new(new WorkbenchOptions
         {
             InitialPath = initialPath,

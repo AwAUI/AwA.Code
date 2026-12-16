@@ -27,7 +27,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         }
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_RealKernelTty_Utf8Chinese_WorkingDirectory_AndDefaultEnv()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -97,7 +97,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
             (e.ErrorKind?.Contains("你好AwA终端", StringComparison.Ordinal) ?? false));
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_Resize_AppliesRealTiocswinsz_AndIgnoresNonPositiveHiddenPanelDimensions()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -147,7 +147,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         Assert.True(await capture.WaitForTextAsync("CLAMPED=2 500", TimeSpan.FromSeconds(5)), capture.Snapshot());
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_CtrlC_InterruptsForegroundProcess_AndKeepsShellAlive()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -191,7 +191,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         Assert.Equal(TerminalSessionState.Running, session.State);
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_Exit42_ReportsExactExitCode_DrainsFinalOutput_AndTransitionsToExited()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -227,7 +227,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         Assert.True(outputSawFinalMarkerBeforeExit, $"Final output was not drained before Exited fired.\n{capture.Snapshot()}");
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_DisposeAsync_TerminatesAndReapsProcessGroupWithZeroResidue()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -275,7 +275,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
             $"Foreground child PID {fgChildPid} leaked after DisposeAsync.");
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_KillAsync_TerminatesAndReapsProcess_TransitionsToExited_AndIsIdempotent()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -311,7 +311,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         Assert.True(await WaitUntilProcessGoneAsync(pid, TimeSpan.FromSeconds(5)), $"PID {pid} still present after KillAsync.");
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_DefaultPlatformShell_AndNonInteractiveCommandArgs_WorkEndToEnd()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -341,7 +341,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         Assert.Contains("AUTO_SHELL_TTY=OK", capture.Snapshot(), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_SerializedWriteQueue_HandlesConcurrentWritesWithoutCorruption()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -377,7 +377,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         var factory = new TerminalSessionFactory();
         await using var session = factory.CreatePipeFallback(new TerminalSessionOptions
         {
-            ShellPath = "/bin/sh",
+            ShellPath = TestShell.Sh,
             Args = ["-c", "test -t 0 && echo IS_TTY_YES || echo IS_TTY_NO; echo \"管道UTF8测试\"; exit 19"],
             WorkingDirectory = tempDir,
         });
@@ -413,11 +413,11 @@ public sealed class PtyTerminalSessionTests : IDisposable
         Assert.Equal(TerminalSessionOptions.MinRows, TerminalSessionOptions.ClampRows(0));
         Assert.Equal(TerminalSessionOptions.MaxRows, TerminalSessionOptions.ClampRows(9999));
 
-        if (TerminalSessionFactory.IsNativePtySupported)
+        if (!OperatingSystem.IsWindows() && TerminalSessionFactory.IsNativePtySupported)
         {
             var clampedSession = new UnixPtyTerminalSession(new TerminalSessionOptions
             {
-                ShellPath = "/bin/sh",
+                ShellPath = TestShell.Sh,
                 WorkingDirectory = tempDir,
                 InitialColumns = 0,
                 InitialRows = -3,
@@ -440,7 +440,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         Assert.Throws<ArgumentException>(() => TerminalShellResolver.ValidateShellPath("/bin/sh\0"));
         Assert.Throws<FileNotFoundException>(() => TerminalShellResolver.ValidateShellPath(Path.Combine(tempDir, "no-such-shell")));
 
-        if (TerminalSessionFactory.IsNativePtySupported)
+        if (!OperatingSystem.IsWindows() && TerminalSessionFactory.IsNativePtySupported)
         {
             var nonExecFile = Path.Combine(tempDir, "not-executable.txt");
             File.WriteAllText(nonExecFile, "hello");
@@ -592,5 +592,24 @@ public sealed class PtyTerminalSessionTests : IDisposable
         }
 
         return !IsOsProcessPresent(pid);
+    }
+    [Fact]
+    public async Task WindowsConPty_NativeSessionReturnsOutputAndExitCode()
+    {
+        if (!OperatingSystem.IsWindows() || !TerminalSessionFactory.IsNativePtySupported) return;
+        var factory = new TerminalSessionFactory();
+        await using var session = factory.Create(new TerminalSessionOptions
+        {
+            ShellPath = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            Args = ["/d", "/c", "echo AWA_CONPTY_OK & exit /b 19"],
+            WorkingDirectory = tempDir,
+        });
+        Assert.True(session.IsPty);
+        var capture = new OutputCapture(session);
+        var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Exited += code => exited.TrySetResult(code);
+        await session.StartAsync();
+        Assert.Equal(19, await exited.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Contains("AWA_CONPTY_OK", capture.Snapshot(), StringComparison.Ordinal);
     }
 }

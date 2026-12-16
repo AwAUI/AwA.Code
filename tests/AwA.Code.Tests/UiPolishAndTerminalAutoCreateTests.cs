@@ -213,6 +213,7 @@ public sealed class UiPolishAndTerminalAutoCreateTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = wsDir,
                 ProfileDirectory = profileDir,
                 InitialSidebarView = "extensions",
@@ -295,6 +296,7 @@ public sealed class UiPolishAndTerminalAutoCreateTests : IDisposable
     private static Workbench CreateWorkbench(string profileDir, string wsDir, string initialPath) =>
         new(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = initialPath,
             ProfileDirectory = profileDir,
             DisableExtensionHost = true,

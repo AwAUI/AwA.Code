@@ -86,7 +86,7 @@ public sealed class VsCodeLatestUiPolishTests : IDisposable
             Assert.DoesNotContain("wb-selected", filesItemAfter.Classes);
 
             // Verify embedded Workbench.css carries exact VS Code 1.150 Activity Bar pill & cutout ring rules (no left stripe on .wb-activity/.wb-selected).
-            var css = ReadEmbeddedWorkbenchCss();
+            var css = ReadEmbeddedWorkbenchCss().ReplaceLineEndings("\n");
             Assert.Contains("border-radius: 8px;", css, StringComparison.Ordinal);
             Assert.Contains("background: rgba(255, 255, 255, 0.09);", css, StringComparison.Ordinal);
             Assert.Contains("border: 1.5px solid var(--wb-activity);", css, StringComparison.Ordinal);
@@ -211,7 +211,7 @@ public sealed class VsCodeLatestUiPolishTests : IDisposable
             Assert.Equal(2, FindAllBySlotInside(serviceFileRow, "explorer-indent-guide").Count);
 
             // Verify CSS tokens for rounded pill selection + Light Modern Git folder colors + dimmed opacity.
-            var css = ReadEmbeddedWorkbenchCss();
+            var css = ReadEmbeddedWorkbenchCss().ReplaceLineEndings("\n");
             Assert.Contains(".wb-explorer-dimmed { opacity: 0.56; }", css, StringComparison.Ordinal);
             Assert.Contains(".wb-theme-light-modern .wb-git-modified { color: #895503; }", css, StringComparison.Ordinal);
             Assert.Contains(".wb-theme-light-modern .wb-git-untracked { color: #388a34; }", css, StringComparison.Ordinal);
@@ -335,6 +335,7 @@ public sealed class VsCodeLatestUiPolishTests : IDisposable
 
             // 1. Dark Modern: raised active editor tab & active panel tab have bright legible text on dark #1f1f1f surface,
             //    and ZERO top blue (#0078d4) accent line on active editor tab!
+            host.AdvanceClock(300);
             var activeEditorTabDark = host.FindAllBySlot("editor-tab").Single(e => e.Classes.Contains("wb-active"));
             var activePanelTabDark = host.FindAllBySlot("panel-tab").Single(e => e.Classes.Contains("wb-panel-tab-active"));
             Assert.Equal("true", activeEditorTabDark.GetAttribute("data-active"));
@@ -398,7 +399,7 @@ public sealed class VsCodeLatestUiPolishTests : IDisposable
             }
 
             // Verify critical CSS contracts remain intact (Hover !important fix, bottom debug overlay, Peek view, raised tab geometry).
-            var css = ReadEmbeddedWorkbenchCss();
+            var css = ReadEmbeddedWorkbenchCss().ReplaceLineEndings("\n");
             Assert.Contains("[data-slot=\"code-editor-hover\"]", css, StringComparison.Ordinal);
             Assert.Contains("height: auto !important;", css, StringComparison.Ordinal);
             Assert.Contains(".wb-debug-inline-values-overlay", css, StringComparison.Ordinal);

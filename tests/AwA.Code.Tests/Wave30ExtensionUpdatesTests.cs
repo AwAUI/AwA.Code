@@ -377,7 +377,7 @@ public sealed class Wave30ExtensionUpdatesTests : IDisposable
             Assert.Equal("0.1.0", tamperedCand.InstalledVersion);
             Assert.Equal("0.2.0", tamperedCand.AvailableVersion);
             Assert.Equal(ExtensionUpdateSource.LocalOfficialCatalog, tamperedCand.Source);
-            Assert.Equal(v02Path, tamperedCand.LocalVsixPath);
+            Assert.Equal(Path.GetFullPath(v02Path), tamperedCand.LocalVsixPath);
             Assert.Equal(tamperedSha, tamperedCand.ExpectedSha256);
 
             var harnessRoot = Assert.Single(host.FindAllBySlot("test-ext-updates-harness-slot"));

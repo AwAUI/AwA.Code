@@ -58,7 +58,7 @@ public sealed class ProblemsPanelTests : IDisposable
         {
             var (_, alphaPath, _, _) = CreateWorkspaceFixture("defaults");
             using var host = new ArcTestHost(1360, 814);
-            var shell = new Workbench(alphaPath);
+            var shell = new Workbench(WorkbenchOptions.ForBareWorkbench(alphaPath, null) with { DisplayLocaleOverride = "zh-CN" });
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
@@ -104,7 +104,7 @@ public sealed class ProblemsPanelTests : IDisposable
         {
             var (_, alphaPath, betaPath, subPath) = CreateWorkspaceFixture("groups");
             using var host = new ArcTestHost(1360, 814);
-            var shell = new Workbench(alphaPath);
+            var shell = new Workbench(WorkbenchOptions.ForBareWorkbench(alphaPath, null) with { DisplayLocaleOverride = "zh-CN" });
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
@@ -187,7 +187,7 @@ public sealed class ProblemsPanelTests : IDisposable
         {
             var (_, alphaPath, betaPath, subPath) = CreateWorkspaceFixture("filter");
             using var host = new ArcTestHost(1360, 814);
-            var shell = new Workbench(alphaPath);
+            var shell = new Workbench(WorkbenchOptions.ForBareWorkbench(alphaPath, null) with { DisplayLocaleOverride = "zh-CN" });
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
@@ -280,7 +280,7 @@ public sealed class ProblemsPanelTests : IDisposable
         {
             var (_, alphaPath, betaPath, subPath) = CreateWorkspaceFixture("navigate");
             using var host = new ArcTestHost(1360, 814);
-            var shell = new Workbench(alphaPath);
+            var shell = new Workbench(WorkbenchOptions.ForBareWorkbench(alphaPath, null) with { DisplayLocaleOverride = "zh-CN" });
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
@@ -342,7 +342,7 @@ public sealed class ProblemsPanelTests : IDisposable
         {
             var (_, alphaPath, betaPath, _) = CreateWorkspaceFixture("f8cycle");
             using var host = new ArcTestHost(1360, 814);
-            var shell = new Workbench(alphaPath);
+            var shell = new Workbench(WorkbenchOptions.ForBareWorkbench(alphaPath, null) with { DisplayLocaleOverride = "zh-CN" });
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
@@ -416,7 +416,7 @@ public sealed class ProblemsPanelTests : IDisposable
             var (wsTwoDir, _, _, _) = CreateWorkspaceFixture("ws-two");
 
             using var host = new ArcTestHost(1360, 814);
-            var shell = new Workbench(alphaPath);
+            var shell = new Workbench(WorkbenchOptions.ForBareWorkbench(alphaPath, null) with { DisplayLocaleOverride = "zh-CN" });
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
@@ -480,7 +480,7 @@ public sealed class ProblemsPanelTests : IDisposable
         {
             var (_, alphaPath, _, _) = CreateWorkspaceFixture("preserve-doc");
             using var host = new ArcTestHost(1360, 814);
-            var shell = new Workbench(alphaPath);
+            var shell = new Workbench(WorkbenchOptions.ForBareWorkbench(alphaPath, null) with { DisplayLocaleOverride = "zh-CN" });
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
@@ -577,7 +577,7 @@ public sealed class ProblemsPanelTests : IDisposable
         {
             var (_, alphaPath, betaPath, _) = CreateWorkspaceFixture("layout-keys");
             using var host = new ArcTestHost(1360, 814);
-            var shell = new Workbench(alphaPath);
+            var shell = new Workbench(WorkbenchOptions.ForBareWorkbench(alphaPath, null) with { DisplayLocaleOverride = "zh-CN" });
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
@@ -597,6 +597,7 @@ public sealed class ProblemsPanelTests : IDisposable
             Assert.True(shell.IsBottomPanelOpen);
 
             // Verify VS Code layout geometry: sidebar spans full height alongside editor + bottom panel.
+            host.AdvanceClock(300);
             var sidebar = host.FindAll(e => e.Classes.Contains("wb-sidebar")).Single();
             var editorGroup = host.FindAllBySlot("editor-group").Single();
             var panel = host.FindAllBySlot("bottom-panel").Single();

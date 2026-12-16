@@ -129,6 +129,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = filePath,
                 ProfileDirectory = profileDir,
                 DisableExtensionHost = true,
@@ -305,6 +306,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = mainPath,
                 ProfileDirectory = profileDir,
                 IsWorkspaceTrusted = true,
@@ -424,6 +426,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = defPath,
                 ProfileDirectory = profileDir,
                 IsWorkspaceTrusted = true,
@@ -512,6 +515,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = appPath,
                 ProfileDirectory = profileDir,
                 DisableExtensionHost = true,
@@ -645,6 +649,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = appPath,
                 ProfileDirectory = profileDir,
                 IsWorkspaceTrusted = true,
@@ -765,6 +770,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = scriptPath,
                 ProfileDirectory = profileDir,
                 IsWorkspaceTrusted = true,
@@ -1058,6 +1064,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = repoDir,
                 ProfileDirectory = profileDir,
                 IsWorkspaceTrusted = true,
@@ -1196,6 +1203,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
                 using var host = new ArcTestHost(1360, 840);
                 var shell = new Workbench(new WorkbenchOptions
                 {
+                    DisplayLocaleOverride = "zh-CN",
                     InitialPath = appPath,
                     ProfileDirectory = profileDir,
                     IsWorkspaceTrusted = true,

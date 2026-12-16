@@ -954,6 +954,7 @@ public sealed class Wave30HierarchyTests : IDisposable
         var profileDir = CreateTempDirectory("awacode-wave30-profile-").FullName;
         return new Workbench(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = initialPath,
             InitialSidebarView = "files",
             DisableExtensionHost = true,

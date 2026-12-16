@@ -606,7 +606,7 @@ public sealed class DapDebugEngineTests : IDisposable
             new DebugSessionStartOptions
             {
                 Configuration = new LaunchConfiguration("Launch", "python", "launch"),
-                Adapter = new DapAdapterDescriptor("python", "/bin/sh", ["-c", "echo pwn"]),
+                Adapter = new DapAdapterDescriptor("python", OperatingSystem.IsWindows() ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : "/bin/sh", ["-c", "echo pwn"]),
                 IsWorkspaceTrusted = true,
                 WorkspaceRoot = workspaceDir,
             }));
@@ -1115,6 +1115,10 @@ public sealed class DapDebugEngineTests : IDisposable
         await mock.SendEventAsync("output", new JsonObject { ["category"] = "stdout", ["output"] = "final-log\n" });
         await mock.SendEventAsync("exited", new JsonObject { ["exitCode"] = 7 });
         await mock.SendEventAsync("terminated", new JsonObject { ["restart"] = false });
+
+        // Sending an event only writes to the transport. Observe both events before
+        // explicitly stopping the reader, which may otherwise cancel its pending read.
+        await session.WaitForCompletionAsync().WaitAsync(TimeSpan.FromSeconds(10));
 
         // Concurrent/repeated StopSessionAsync calls remain strictly idempotent and run postDebugTask exactly once.
         await Task.WhenAll(
@@ -2075,16 +2079,19 @@ public sealed class DapDebugEngineTests : IDisposable
         }
 
         // Verify python/debugpy & pwa-node/node resolution paths remain intact.
+        var nodeDir = Path.Combine(tempRoot.FullName, "node-bin");
+        var nodePath = Path.Combine(nodeDir, OperatingSystem.IsWindows() ? "node.exe" : "node");
+        var serverPath = Path.Combine(nodeDir, "dapDebugServer.js");
         var resNode = DebugSessionManager.TryResolveAdapter(
             new LaunchConfiguration("Node App", "pwa-node", "launch", Program: Path.Combine(workspaceDir, "index.js"),
-                RawArguments: new JsonObject { ["debuggerPath"] = "/opt/js-debug/dapDebugServer.js" }),
+                RawArguments: new JsonObject { ["debuggerPath"] = serverPath }),
             workspaceDir,
-            fileExistsProbe: p => p is "/usr/local/bin/node" or "/opt/js-debug/dapDebugServer.js",
-            environmentVariableLookup: _ => null);
+            fileExistsProbe: p => p == nodePath || p == serverPath,
+            environmentVariableLookup: key => key == "PATH" ? nodeDir : null);
         Assert.True(resNode.Succeeded);
         Assert.Equal("pwa-node", resNode.Adapter!.AdapterType);
-        Assert.Equal("/usr/local/bin/node", resNode.Adapter.Command);
-        Assert.Equal(["/opt/js-debug/dapDebugServer.js"], resNode.Adapter.Args);
+        Assert.Equal(nodePath, resNode.Adapter.Command);
+        Assert.Equal([serverPath], resNode.Adapter.Args);
 
         if (TryLocateRealDebugpy(out _, out _))
         {

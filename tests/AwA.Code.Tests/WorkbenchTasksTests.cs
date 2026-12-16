@@ -41,7 +41,7 @@ public sealed class WorkbenchTasksTests : IDisposable
     {
         var full = Path.Combine(workspaceDir, relativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        File.WriteAllText(full, content, Encoding.UTF8);
+        File.WriteAllText(full, content.ReplaceLineEndings("\n"), new UTF8Encoding(false));
         return full;
     }
 
@@ -93,7 +93,8 @@ public sealed class WorkbenchTasksTests : IDisposable
                         {
                             "label": "Build Workspace",
                             "type": "shell",
-                            "command": "/bin/sh \"{{emitScript.Replace("\\", "\\\\")}}\"",
+                            "options": { "shell": { "executable": {{System.Text.Json.JsonSerializer.Serialize(TestShell.Sh)}}, "args": ["-c"] } },
+                            "command": "sh \"{{emitScript.Replace("\\", "\\\\")}}\"",
                             "group": {
                                 "kind": "build",
                                 "isDefault": true,
@@ -205,23 +206,26 @@ public sealed class WorkbenchTasksTests : IDisposable
             WriteWorkspaceFile(
                 ws,
                 ".vscode/tasks.json",
-                """
+                $$"""
                 {
                     "version": "2.0.0",
                     "tasks": [
                         {
                             "label": "pre-ok",
                             "type": "shell",
+                            "options": { "shell": { "executable": {{System.Text.Json.JsonSerializer.Serialize(TestShell.Sh)}}, "args": ["-c"] } },
                             "command": "echo PRELAUNCH_OK",
                         },
                         {
                             "label": "pre-fail",
                             "type": "shell",
+                            "options": { "shell": { "executable": {{System.Text.Json.JsonSerializer.Serialize(TestShell.Sh)}}, "args": ["-c"] } },
                             "command": "echo PRELAUNCH_FAIL; exit 7",
                         },
                         {
                             "label": "pre-watch",
                             "type": "shell",
+                            "options": { "shell": { "executable": {{System.Text.Json.JsonSerializer.Serialize(TestShell.Sh)}}, "args": ["-c"] } },
                             "command": "echo 'Starting compilation in watch mode...'; sleep 0.05; echo 'Found 0 errors. Watching for file changes.'; sleep 60",
                             "isBackground": true,
                             "problemMatcher": "$tsc-watch",
@@ -285,6 +289,7 @@ public sealed class WorkbenchTasksTests : IDisposable
                         {
                             "label": "Dangerous Build",
                             "type": "shell",
+                            "options": { "shell": { "executable": {{System.Text.Json.JsonSerializer.Serialize(TestShell.Sh)}}, "args": ["-c"] } },
                             "command": "touch \"{{sentinelFile.Replace("\\", "\\\\")}}\"",
                             "group": {
                                 "kind": "build",
@@ -336,7 +341,7 @@ public sealed class WorkbenchTasksTests : IDisposable
             WriteWorkspaceFile(
                 ws,
                 ".vscode/tasks.json",
-                """
+                $$"""
                 {
                     "version": "2.0.0",
                     "tasks": [
@@ -344,19 +349,22 @@ public sealed class WorkbenchTasksTests : IDisposable
                             "label": "Compile App",
                             "detail": "Default build step",
                             "type": "shell",
+                            "options": { "shell": { "executable": {{System.Text.Json.JsonSerializer.Serialize(TestShell.Sh)}}, "args": ["-c"] } },
                             "command": "echo COMPILED",
                             "group": { "kind": "build", "isDefault": true },
                         },
                         {
                             "label": "Run Unit Tests",
                             "type": "shell",
+                            "options": { "shell": { "executable": {{System.Text.Json.JsonSerializer.Serialize(TestShell.Sh)}}, "args": ["-c"] } },
                             "command": "echo TESTS_OK",
                             "group": "test",
                         },
                         {
                             "label": "Dev Watch Server",
                             "type": "shell",
-                            "command": "sleep 60 & echo BG_CHILD_PID=$!; echo SERVER_READY_OK; wait",
+                            "options": { "shell": { "executable": {{System.Text.Json.JsonSerializer.Serialize(TestShell.Sh)}}, "args": ["-c"] } },
+                            "command": {{System.Text.Json.JsonSerializer.Serialize(TestShell.StartChild("BG_CHILD_PID", "echo SERVER_READY_OK; wait"))}},
                             "isBackground": true,
                             "problemMatcher": {
                                 "owner": "dev-server",

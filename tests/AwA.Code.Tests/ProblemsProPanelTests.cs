@@ -59,7 +59,7 @@ public sealed class ProblemsProPanelTests : IDisposable
         {
             var (_, alphaPath, betaPath, subPath) = CreateWorkspaceFixture("sev-pills");
             using var host = new ArcTestHost(1360, 814);
-            var shell = new Workbench(alphaPath);
+            var shell = new Workbench(WorkbenchOptions.ForBareWorkbench(alphaPath, null) with { DisplayLocaleOverride = "zh-CN" });
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
@@ -132,7 +132,7 @@ public sealed class ProblemsProPanelTests : IDisposable
         {
             var (_, alphaPath, betaPath, subPath) = CreateWorkspaceFixture("view-mode");
             using var host = new ArcTestHost(1360, 814);
-            var shell = new Workbench(alphaPath);
+            var shell = new Workbench(WorkbenchOptions.ForBareWorkbench(alphaPath, null) with { DisplayLocaleOverride = "zh-CN" });
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
@@ -210,7 +210,7 @@ public sealed class ProblemsProPanelTests : IDisposable
         {
             var (_, alphaPath, betaPath, _) = CreateWorkspaceFixture("active-file");
             using var host = new ArcTestHost(1360, 814);
-            var shell = new Workbench(alphaPath);
+            var shell = new Workbench(WorkbenchOptions.ForBareWorkbench(alphaPath, null) with { DisplayLocaleOverride = "zh-CN" });
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
@@ -269,7 +269,7 @@ public sealed class ProblemsProPanelTests : IDisposable
         {
             var (_, alphaPath, betaPath, _) = CreateWorkspaceFixture("inline-actions");
             using var host = new ArcTestHost(1360, 814);
-            var shell = new Workbench(alphaPath);
+            var shell = new Workbench(WorkbenchOptions.ForBareWorkbench(alphaPath, null) with { DisplayLocaleOverride = "zh-CN" });
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 

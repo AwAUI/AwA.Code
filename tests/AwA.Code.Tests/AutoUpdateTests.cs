@@ -31,6 +31,7 @@ public sealed class AutoUpdateTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 StartEmptyWindow = true,
                 ProfileDirectory = tempRoot.CreateSubdirectory("spinner-profile").FullName,
                 DisableExtensionHost = true,
@@ -649,6 +650,7 @@ public sealed class AutoUpdateTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = sampleFile,
                 ProfileDirectory = profileDir,
                 DisableExtensionHost = true,

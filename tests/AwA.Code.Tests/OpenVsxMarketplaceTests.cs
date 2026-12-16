@@ -498,7 +498,7 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
 
             shell.CloseExtensionDetailTabOnUi();
             shell.ApplyExtensionSearchPresetFromUi("@installed");
-            host.Frame();
+            await ui.WaitUntilAsync(host, () => host.FindAllBySlot("enable-language-pack").Count == 1);
             host.Click(Assert.Single(host.FindAllBySlot("enable-language-pack")));
             await ui.WaitUntilAsync(host, () => shell.ExtensionCatalog.FindExtension(id)?.IsEnabled == true);
             Assert.False(shell.IsExtensionTrusted(id));
@@ -1171,7 +1171,7 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
     // =========================================================================
 
     private static Workbench CreateTestWorkbench(string workspaceDir, string profileDir, bool isWorkspaceTrusted = true,
-        string? displayLocale = null) =>
+        string? displayLocale = "zh-CN") =>
         new(new WorkbenchOptions
         {
             InitialPath = workspaceDir,

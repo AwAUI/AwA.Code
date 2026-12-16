@@ -120,7 +120,7 @@ public sealed class WorkbenchSourceControlTests : IDisposable
         return process.ExitCode;
     }
 
-    private static Workbench CreateTestWorkbench(string initialPath, string? displayLocale = null) =>
+    private static Workbench CreateTestWorkbench(string initialPath, string? displayLocale = "zh-CN") =>
         new(new WorkbenchOptions
         {
             InitialPath = initialPath,

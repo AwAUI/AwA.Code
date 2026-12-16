@@ -279,6 +279,7 @@ public sealed class TerminalAndPanelThemeParityTests : IDisposable
                 shell.SelectBottomPanelTab(tabId);
                 await ui.DrainUiAsync(host, shell);
 
+                host.AdvanceClock(300);
                 var activeTabEl = host.FindAllBySlot("panel-tab")
                     .Single(e => e.GetAttribute("data-panel-tab") == tabId);
                 Assert.Contains("wb-panel-tab-active", activeTabEl.Classes);

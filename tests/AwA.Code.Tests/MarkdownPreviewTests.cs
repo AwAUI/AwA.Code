@@ -844,6 +844,7 @@ public sealed class MarkdownPreviewTests : IDisposable
     private static Workbench CreateWorkbench(string profileDir, string workspaceDir, string? initialPath = null) =>
         new(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = initialPath ?? workspaceDir,
             ProfileDirectory = profileDir,
             DisableExtensionHost = true,

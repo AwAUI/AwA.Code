@@ -10,7 +10,7 @@ public sealed class WorkspaceWatcherAndEncodingTests : IDisposable
     private readonly DirectoryInfo workspace = Directory.CreateTempSubdirectory("awacode-track26a-");
     private readonly LocalTextFiles files = new();
 
-    private string PathIn(string relative) => Path.Combine(workspace.FullName, relative);
+    private string PathIn(string relative) => Path.Combine(workspace.FullName, relative.Replace('/', Path.DirectorySeparatorChar));
 
     public void Dispose()
     {
@@ -78,6 +78,8 @@ public sealed class WorkspaceWatcherAndEncodingTests : IDisposable
     }
 
     [Fact]
+    // Do not switch JIT tiers inside the allocation measurement loop.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public void ShouldIgnorePathIsZeroAllocation()
     {
         const string root = "/Users/dev/target/project";

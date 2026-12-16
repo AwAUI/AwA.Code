@@ -544,6 +544,7 @@ public sealed class StatusBarPickersAndExplorerOpenEditorsTests : IDisposable
     private static Workbench CreateWorkbench(string profileDir, string initialPath) =>
         new(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = initialPath,
             ProfileDirectory = profileDir,
             DisableExtensionHost = true,

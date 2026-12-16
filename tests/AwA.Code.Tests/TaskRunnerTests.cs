@@ -30,7 +30,7 @@ public sealed class TaskRunnerTests : IDisposable
     {
         var full = Path.Combine(WorkspacePath, relativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        File.WriteAllText(full, content);
+        File.WriteAllText(full, content.ReplaceLineEndings("\n"));
         return full;
     }
 
@@ -266,9 +266,9 @@ public sealed class TaskRunnerTests : IDisposable
     [Fact]
     public void TaskGraphPlanner_DetectsCycleWithExactChain_AndMissingDependencyChain()
     {
-        var taskA = new TaskDefinition { Id = "A", WorkspaceRoot = WorkspacePath, Label = "A", Command = "/bin/echo", DependsOn = ["B"] };
-        var taskB = new TaskDefinition { Id = "B", WorkspaceRoot = WorkspacePath, Label = "B", Command = "/bin/echo", DependsOn = ["C"] };
-        var taskC = new TaskDefinition { Id = "C", WorkspaceRoot = WorkspacePath, Label = "C", Command = "/bin/echo", DependsOn = ["A"] };
+        var taskA = new TaskDefinition { Id = "A", WorkspaceRoot = WorkspacePath, Label = "A", Command = TestShell.Echo, DependsOn = ["B"] };
+        var taskB = new TaskDefinition { Id = "B", WorkspaceRoot = WorkspacePath, Label = "B", Command = TestShell.Echo, DependsOn = ["C"] };
+        var taskC = new TaskDefinition { Id = "C", WorkspaceRoot = WorkspacePath, Label = "C", Command = TestShell.Echo, DependsOn = ["A"] };
 
         var cyclePlan = TaskGraphPlanner.Plan([taskA, taskB, taskC], "A");
         Assert.False(cyclePlan.Succeeded);
@@ -277,8 +277,8 @@ public sealed class TaskRunnerTests : IDisposable
         Assert.Contains("A -> B -> C -> A", cyclePlan.ErrorMessage, StringComparison.Ordinal);
 
         // Missing dependency chain: deploy -> build -> missing-codegen
-        var deploy = new TaskDefinition { Id = "deploy", WorkspaceRoot = WorkspacePath, Label = "deploy", Command = "/bin/echo", DependsOn = ["build"] };
-        var build = new TaskDefinition { Id = "build", WorkspaceRoot = WorkspacePath, Label = "build", Command = "/bin/echo", DependsOn = ["missing-codegen"] };
+        var deploy = new TaskDefinition { Id = "deploy", WorkspaceRoot = WorkspacePath, Label = "deploy", Command = TestShell.Echo, DependsOn = ["build"] };
+        var build = new TaskDefinition { Id = "build", WorkspaceRoot = WorkspacePath, Label = "build", Command = TestShell.Echo, DependsOn = ["missing-codegen"] };
 
         var missingPlan = TaskGraphPlanner.Plan([deploy, build], "deploy");
         Assert.False(missingPlan.Succeeded);
@@ -298,6 +298,8 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = id,
             ExecutionType = TaskExecutionType.Shell,
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
             Command = $"echo {id} >> \"{logFile}\"",
             DependsOn = deps,
             DependsOrder = TaskDependsOrder.Parallel,
@@ -343,6 +345,8 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "s1",
             ExecutionType = TaskExecutionType.Shell,
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
             Command = $"echo s1-start >> \"{seqLog}\"; sleep 0.08; echo s1-end >> \"{seqLog}\"",
         };
         var s2 = new TaskDefinition
@@ -351,6 +355,8 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "s2",
             ExecutionType = TaskExecutionType.Shell,
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
             Command = $"echo s2-start >> \"{seqLog}\"; sleep 0.05; echo s2-end >> \"{seqLog}\"",
         };
         var rootSeq = new TaskDefinition
@@ -359,6 +365,8 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "root-seq",
             ExecutionType = TaskExecutionType.Shell,
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
             Command = $"echo root >> \"{seqLog}\"",
             DependsOn = ["s1", "s2"],
             DependsOrder = TaskDependsOrder.Sequence,
@@ -400,6 +408,8 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = $"worker-{i}",
             ExecutionType = TaskExecutionType.Shell,
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
             Command = "sleep 0.12",
         }).ToList();
 
@@ -409,7 +419,7 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "fan-in",
             ExecutionType = TaskExecutionType.Process,
-            Command = "/bin/echo",
+            Command = TestShell.Echo,
             Args = ["done"],
             DependsOn = workers.Select(w => w.Id).ToArray(),
             DependsOrder = TaskDependsOrder.Parallel,
@@ -436,6 +446,8 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "danger",
             ExecutionType = TaskExecutionType.Shell,
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
             Command = $"touch \"{sentinelFile}\"",
         };
 
@@ -470,7 +482,7 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "bad-env",
             ExecutionType = TaskExecutionType.Process,
-            Command = "/bin/echo",
+            Command = TestShell.Echo,
             Args = ["hello"],
             Environment = new Dictionary<string, string> { ["LD_PRELOAD"] = "/tmp/evil.so" },
         };
@@ -490,7 +502,7 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "literal-echo",
             ExecutionType = TaskExecutionType.Process,
-            Command = "/bin/echo",
+            Command = TestShell.Echo,
             Args = [$"$(touch {sentinelFile})", "; touch " + sentinelFile],
         };
 
@@ -647,7 +659,9 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "Multi Compile",
             ExecutionType = TaskExecutionType.Shell,
-            Command = $"/bin/sh \"{scriptRun1}\"",
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
+            Command = $"sh \"{scriptRun1}\"",
             ProblemMatchers =
             [
                 TaskProblemMatcherSpec.FromName("$tsc"),
@@ -729,6 +743,8 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "Dev Server",
             ExecutionType = TaskExecutionType.Shell,
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
             Command = "echo 'Starting compilation in watch mode...'; sleep 0.05; echo 'Found 0 errors. Watching for file changes.'; sleep 60",
             IsBackground = true,
             ProblemMatchers = [TaskProblemMatcherSpec.FromName("$tsc-watch")],
@@ -742,6 +758,8 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "Run Tests",
             ExecutionType = TaskExecutionType.Shell,
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
             Command = $"echo ran > \"{depMarker}\"",
             DependsOn = ["dev-server"],
         };
@@ -778,6 +796,8 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "Early Exit BG",
             ExecutionType = TaskExecutionType.Shell,
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
             Command = "echo 'boot failed'; exit 1",
             IsBackground = true,
             BackgroundReadyPattern = "SERVER_READY",
@@ -788,7 +808,7 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "Dep After Early",
             ExecutionType = TaskExecutionType.Process,
-            Command = "/bin/echo",
+            Command = TestShell.Echo,
             Args = ["should-not-run"],
             DependsOn = ["bg-early-exit"],
         };
@@ -807,6 +827,8 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "No Pattern BG",
             ExecutionType = TaskExecutionType.Shell,
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
             Command = "sleep 60",
             IsBackground = true,
         };
@@ -823,6 +845,8 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "Timeout BG",
             ExecutionType = TaskExecutionType.Shell,
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
             Command = "echo 'starting...'; sleep 60",
             IsBackground = true,
             BackgroundReadyPattern = "NEVER_MATCHES",
@@ -853,7 +877,9 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "Shared BG",
             ExecutionType = TaskExecutionType.Shell,
-            Command = "sleep 60 & echo CHILD_PID=$!; echo READY_NOW; wait",
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
+            Command = TestShell.StartChild("CHILD_PID", "echo READY_NOW; wait"),
             IsBackground = true,
             BackgroundReadyPattern = "^READY_NOW$",
         };
@@ -864,7 +890,7 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "Plan 1 Root",
             ExecutionType = TaskExecutionType.Process,
-            Command = "/bin/echo",
+            Command = TestShell.Echo,
             Args = ["p1-ok"],
             DependsOn = ["shared-bg"],
         };
@@ -875,7 +901,7 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "Plan 2 Root",
             ExecutionType = TaskExecutionType.Process,
-            Command = "/bin/echo",
+            Command = TestShell.Echo,
             Args = ["p2-ok"],
             DependsOn = ["shared-bg"],
         };
@@ -926,7 +952,9 @@ public sealed class TaskRunnerTests : IDisposable
                 WorkspaceRoot = WorkspacePath,
                 Label = "Dispose BG 1",
                 ExecutionType = TaskExecutionType.Shell,
-                Command = "sleep 60 & echo DCHILD=$!; echo READY; wait",
+                ShellExecutable = TestShell.Sh,
+                ShellArgs = ["-c"],
+                Command = TestShell.StartChild("DCHILD", "echo READY; wait"),
                 IsBackground = true,
                 BackgroundReadyPattern = "^READY$",
             };
@@ -936,7 +964,9 @@ public sealed class TaskRunnerTests : IDisposable
                 WorkspaceRoot = WorkspacePath,
                 Label = "Dispose BG 2",
                 ExecutionType = TaskExecutionType.Shell,
-                Command = "sleep 60 & echo DCHILD=$!; echo READY; wait",
+                ShellExecutable = TestShell.Sh,
+                ShellArgs = ["-c"],
+                Command = TestShell.StartChild("DCHILD", "echo READY; wait"),
                 IsBackground = true,
                 BackgroundReadyPattern = "^READY$",
             };
@@ -1010,7 +1040,9 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "Long Running",
             ExecutionType = TaskExecutionType.Shell,
-            Command = "sleep 60 & echo CHILD=$!; wait",
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
+            Command = TestShell.StartChild("CHILD", "wait"),
         };
 
         var execTask = runner.RunTaskAsync(longTask, TrustedOptions(planId: "cancel-run-plan"));
@@ -1132,7 +1164,9 @@ public sealed class TaskRunnerTests : IDisposable
             WorkspaceRoot = WorkspacePath,
             Label = "TSC Watch",
             ExecutionType = TaskExecutionType.Shell,
-            Command = $"/bin/sh \"{script}\"",
+            ShellExecutable = TestShell.Sh,
+            ShellArgs = ["-c"],
+            Command = $"sh \"{script}\"",
             IsBackground = true,
             ProblemMatchers = [TaskProblemMatcherSpec.FromName("$tsc-watch")],
         };

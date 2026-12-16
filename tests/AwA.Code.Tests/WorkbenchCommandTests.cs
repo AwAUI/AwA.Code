@@ -42,6 +42,7 @@ public sealed class WorkbenchCommandTests : IDisposable
         using var host = new ArcTestHost(1360, 814);
         var shell = new Workbench(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = secretFile,
             ProfileDirectory = ProfileDir,
             DisableExtensionHost = true,
@@ -113,6 +114,7 @@ public sealed class WorkbenchCommandTests : IDisposable
         using var host = new ArcTestHost(1360, 814);
         var shell = new Workbench(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = sampleFile,
             ProfileDirectory = ProfileDir,
             DisableExtensionHost = true,
@@ -235,6 +237,7 @@ public sealed class WorkbenchCommandTests : IDisposable
         using var host = new ArcTestHost(1360, 814);
         var shell = new Workbench(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = WorkspaceDir,
             ProfileDirectory = ProfileDir,
             DisableExtensionHost = true,
@@ -325,6 +328,7 @@ public sealed class WorkbenchCommandTests : IDisposable
         using var host = new ArcTestHost(1360, 814);
         var shell = new Workbench(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = sampleFile,
             ProfileDirectory = ProfileDir,
             ExtensionHostDirectory = bundle.Directory,
@@ -366,6 +370,7 @@ public sealed class WorkbenchCommandTests : IDisposable
                 using var roHost = new ArcTestHost(1360, 814);
                 var roShell = new Workbench(new WorkbenchOptions
                 {
+                    DisplayLocaleOverride = "zh-CN",
                     InitialPath = roFile,
                     ProfileDirectory = ProfileDir,
                     ExtensionHostDirectory = bundle.Directory,

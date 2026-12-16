@@ -1167,6 +1167,7 @@ public sealed class WorkbenchSettingsAndExplorerTests : IDisposable
     {
         var wb = new Workbench(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = initialPath ?? workspaceDir,
             ProfileDirectory = profileDir,
             InitialSidebarView = initialSidebarView,
