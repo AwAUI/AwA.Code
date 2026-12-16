@@ -156,7 +156,6 @@ public sealed partial class Workbench
 
     private readonly HashSet<EditorSession> standaloneLifecycleSessions = [with(ReferenceEqualityComparer.Instance)];
     private readonly Dictionary<long, NonTextTabPayload> nonTextPayloadsBySession = [];
-    private readonly Dictionary<long, string> largeFileNoticesBySession = [];
     private readonly Dictionary<long, ExternalFileConflictInfo> externalFileConflictsBySession = [];
     private readonly Dictionary<long, string> dismissedConflictFingerprints = [];
     private readonly HashSet<long> reloadingFromDiskSessionIds = [];
@@ -623,9 +622,7 @@ public sealed partial class Workbench
     {
         if (tab is null || tab.Session.IsDisposed || !tab.Document.IsLargeFileReadOnly)
             return null;
-        return largeFileNoticesBySession.TryGetValue(tab.Session.SessionId, out var notice)
-            ? notice
-            : L("file.largeReadOnly");
+        return L("file.largeReadOnly");
     }
 
     internal void ReloadExternalConflictOnUi(EditorTab tab)
@@ -751,7 +748,6 @@ public sealed partial class Workbench
         standaloneLifecycleSessions.Remove(session);
         if (nonTextPayloadsBySession.Remove(session.SessionId, out var payload) && payload.Value is ExtensionWebview webview)
             ReleaseWebviewOnUi(webview);
-        largeFileNoticesBySession.Remove(session.SessionId);
         externalFileConflictsBySession.Remove(session.SessionId);
         dismissedConflictFingerprints.Remove(session.SessionId);
         if (!session.IsDisposed)
@@ -910,7 +906,7 @@ public sealed partial class Workbench
                     FilePath: fullPath,
                     FileName: Path.GetFileName(fullPath),
                     ByteLength: bin.ByteLength,
-                    Reason: bin.Reason);
+                    Reason: bin.Kind is BinaryPayloadKind.Oversize ? L("file.oversizePreview") : L("file.binaryPreview"));
                 var targetGroup = ResolveTargetGroup(viewColumn);
                 return AttachNonTextPreviewSessionOnUi(fullPath, descriptor, targetGroup, openAsPreview);
             }, cancellation).ConfigureAwait(false),
@@ -1025,7 +1021,7 @@ public sealed partial class Workbench
                     FilePath: fullPath,
                     FileName: Path.GetFileName(fullPath),
                     ByteLength: bin.ByteLength,
-                    Reason: bin.Reason);
+                    Reason: bin.Kind is BinaryPayloadKind.Oversize ? L("file.oversizePreview") : L("file.binaryPreview"));
                 AttachNonTextPreviewSessionOnUi(fullPath, descriptor, group, openAsPreview);
                 break;
             }
@@ -1340,8 +1336,6 @@ public sealed partial class Workbench
         if (isLargeReadOnly)
         {
             session.Buffer.IsReadOnly = true;
-            if (!string.IsNullOrWhiteSpace(notice))
-                largeFileNoticesBySession[session.SessionId] = notice;
         }
 
         var tab = new EditorTab(session, group);
@@ -2305,7 +2299,6 @@ public sealed partial class Workbench
         }
         standaloneLifecycleSessions.Clear();
         nonTextPayloadsBySession.Clear();
-        largeFileNoticesBySession.Clear();
         externalFileConflictsBySession.Clear();
         dismissedConflictFingerprints.Clear();
         reloadingFromDiskSessionIds.Clear();

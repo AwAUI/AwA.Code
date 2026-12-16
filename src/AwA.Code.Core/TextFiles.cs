@@ -187,10 +187,17 @@ public sealed record class ImagePayload(
     bool IsSvg,
     string? SvgSourceText) : FileOpenPayload;
 
+public enum BinaryPayloadKind
+{
+    Binary,
+    Oversize,
+}
+
 public sealed record class BinaryPayload(
     string Path,
     long ByteLength,
-    string Reason) : FileOpenPayload;
+    string Reason,
+    BinaryPayloadKind Kind = BinaryPayloadKind.Binary) : FileOpenPayload;
 
 public interface ITextFiles
 {
@@ -326,7 +333,7 @@ public sealed class LocalTextFiles : ITextFiles
         }
 
         if (fileLength > MaxLargeReadOnlyBytes)
-            return new BinaryPayload(path, fileLength, OversizePreviewReason);
+            return new BinaryPayload(path, fileLength, OversizePreviewReason, BinaryPayloadKind.Oversize);
 
         int length = (int)fileLength;
         if (length == 0)
