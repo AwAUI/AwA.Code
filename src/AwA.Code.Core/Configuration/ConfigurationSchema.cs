@@ -656,6 +656,8 @@ public static class BuiltInConfigurationDefinitions
         new("terminal.integrated.fontSize", ConfigurationValueType.Integer, JsonValue(13), ConfigurationScopeKind.Resource,
             Minimum: 8, Maximum: 36,
             Description: "控制集成终端的字体大小（像素）。"),
+        new("terminal.integrated.fontFamily", ConfigurationValueType.String, JsonValue(""), ConfigurationScopeKind.Resource,
+            Description: "控制集成终端的字体系列。留空时使用编辑器默认等宽字体。"),
         new("terminal.integrated.cursorStyle", ConfigurationValueType.String, JsonValue("block"), ConfigurationScopeKind.Resource,
             EnumValues: [JsonValue("block"), JsonValue("line"), JsonValue("underline")],
             Description: "控制集成终端的光标样式。"),

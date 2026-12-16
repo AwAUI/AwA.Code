@@ -1137,6 +1137,94 @@ public sealed class WorkbenchSettingsAndExplorerTests : IDisposable
 
     // ---- Helpers ----
 
+    [Fact]
+    public Task SettingsUi_FontFamilyPicker_FiltersInstalledFonts_AndReplacesPrimaryFamily() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (profileDir, wsDir) = CreateWorkspace("settings-font-picker");
+            var csFile = WriteFile(wsDir, "Program.cs", "class Program {}\n");
+            File.WriteAllText(
+                Path.Combine(profileDir, "settings.json"),
+                """{ "editor.fontFamily": "Menlo, 'Courier New', monospace" }""",
+                Utf8NoBom);
+
+            var fontsDir = Directory.CreateDirectory(Path.Combine(tempRoot.FullName, "settings-font-picker-fonts")).FullName;
+            var monoFont = Path.Combine(fontsDir, "AcmeMono.ttf");
+            var sansFont = Path.Combine(fontsDir, "AcmeSans.ttf");
+            File.WriteAllBytes(monoFont, FontFamilyPickerTests.BuildFace([(3, 1, 0x0409, 1, "Acme Mono")], isFixedPitch: true));
+            File.WriteAllBytes(sansFont, FontFamilyPickerTests.BuildFace([(3, 1, 0x0409, 1, "Acme Sans")], isFixedPitch: false));
+            InstalledFontFamilies.ResetForTests(() => [monoFont, sansFont]);
+            try
+            {
+                using var host = new ArcTestHost(1360, 840);
+                var shell = CreateWorkbench(profileDir, wsDir, initialPath: csFile, initialSidebarView: "settings");
+                host.Mount(shell);
+                await ui.DrainUiAsync(host, shell);
+                await shell.ReloadConfigurationAsync();
+                await ui.DrainUiAsync(host, shell);
+
+                shell.SetSettingsSearchQuery("editor.fontFamily");
+                await ui.DrainUiAsync(host, shell);
+                var vm = Assert.Single(shell.BuildSettingsItemViewModels(SettingsScope.User, "editor.fontFamily"));
+                Assert.Equal(SettingInputHint.FontFamily, vm.Descriptor.InputHint);
+
+                // Fonts are enumerated in the background once the control mounts; Settings itself never waits for it.
+                await ui.WaitUntilAsync(host, () => shell.PeekInstalledFontFamiliesOnUi() is { InstalledFamilyCount: 2 });
+                Element Trigger() => host.FindAll(e =>
+                    e.GetAttribute("data-slot") == "settings-font-picker-trigger" &&
+                    e.GetAttribute("data-setting-key") == "editor.fontFamily").Single();
+                Assert.Equal("listbox", Trigger().GetAttribute("aria-haspopup"));
+
+                // Open the list: installed monospaced families first, flagged, with the current primary checked.
+                host.Click(Trigger());
+                await ui.DrainUiAsync(host, shell);
+                Assert.Single(host.FindAllBySlot("settings-font-picker-list"));
+                var items = host.FindAllBySlot("settings-font-picker-item");
+                Assert.Equal("Acme Mono", items[0].GetAttribute("data-font-family"));
+                Assert.Equal("true", items[0].GetAttribute("data-monospace"));
+                Assert.Equal("option", items[0].GetAttribute("role"));
+                var menlo = items.Single(e => e.GetAttribute("data-font-family") == "Menlo");
+                Assert.Equal("not-installed", menlo.GetAttribute("data-origin"));
+                Assert.Equal("true", menlo.GetAttribute("aria-selected"));
+                Assert.Equal("true", menlo.GetAttribute("data-active"));
+
+                // Typing filters; arrow keys move the highlight; Enter picks and replaces only the primary family.
+                host.TypeText("acme");
+                await ui.DrainUiAsync(host, shell);
+                Assert.Equal(
+                    ["Acme Mono", "Acme Sans"],
+                    host.FindAllBySlot("settings-font-picker-item").Select(e => e.GetAttribute("data-font-family")));
+                var filter = host.FindAllBySlot("settings-font-picker-filter").First();
+                host.KeyDown(filter, PhysicalKey.ArrowDown);
+                await ui.DrainUiAsync(host, shell);
+                Assert.Equal("true", host.FindAllBySlot("settings-font-picker-item")[1].GetAttribute("data-active"));
+                Assert.Single(host.FindAllBySlot("settings-font-picker-preview"));
+                host.KeyDown(filter, PhysicalKey.Enter);
+                await ui.WaitUntilAsync(host, () =>
+                    shell.GetConfigurationValue<string>("editor.fontFamily") == "'Acme Sans', 'Courier New', monospace");
+                await ui.DrainUiAsync(host, shell);
+                Assert.Empty(host.FindAllBySlot("settings-font-picker-list"));
+                Assert.Equal(["Acme Sans", "Courier New", "monospace"], shell.ActiveEditor!.FontFamily);
+
+                // Clicking an entry works the same way and the free-text field shows the new stack.
+                host.Click(Trigger());
+                await ui.DrainUiAsync(host, shell);
+                host.Click(host.FindAllBySlot("settings-font-picker-item").Single(e => e.GetAttribute("data-font-family") == "Acme Mono"));
+                await ui.WaitUntilAsync(host, () =>
+                    shell.GetConfigurationValue<string>("editor.fontFamily") == "'Acme Mono', 'Courier New', monospace");
+                await ui.DrainUiAsync(host, shell);
+                Assert.Equal(["Acme Mono", "Courier New", "monospace"], shell.ActiveEditor!.FontFamily);
+
+                Assert.Empty(host.Diagnostics);
+                host.Dispose();
+                await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                InstalledFontFamilies.ResetForTests(null);
+            }
+        });
+
     private (string ProfileDir, string WorkspaceDir) CreateWorkspace(string name)
     {
         var baseDir = Path.Combine(tempRoot.FullName, name);

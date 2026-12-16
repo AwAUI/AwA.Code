@@ -102,6 +102,18 @@ internal sealed partial class WorkbenchCatalog
         map.Add("settings.editKeyJson", ("Edit {0} in settings.json", "在 settings.json 中编辑 {0}"));
         map.Add("settings.noOverride", ("{0} is not overridden in this scope", "{0} 当前未在当前作用域覆盖"));
         map.Add("settings.custom", ("{0} (custom)", "{0}（自定义）"));
+        map.Add("settings.fontPicker.browse", ("Browse fonts for {0}", "浏览{0}可用字体"));
+        map.Add("settings.fontPicker.title", ("Font families", "字体系列"));
+        map.Add("settings.fontPicker.filter", ("Filter fonts", "筛选字体"));
+        map.Add("settings.fontPicker.noMatch", ("No fonts match “{0}”. You can still type any family name in the text field.", "没有与“{0}”匹配的字体。仍可在文本框中直接输入任意字体名称。"));
+        map.Add("settings.fontPicker.loading", ("Loading installed fonts…", "正在读取已安装的字体…"));
+        map.Add("settings.fontPicker.count", ("{0} installed families", "已安装 {0} 个字体系列"));
+        map.Add("settings.fontPicker.matches", ("{0} matching fonts", "{0} 个匹配的字体"));
+        map.Add("settings.fontPicker.truncated", ("Showing {0} of {1}. Type to filter", "显示 {1} 项中的 {0} 项，输入以筛选"));
+        map.Add("settings.fontPicker.monospace", ("Monospace", "等宽"));
+        map.Add("settings.fontPicker.generic", ("Generic", "通用"));
+        map.Add("settings.fontPicker.notInstalled", ("Not installed", "未安装"));
+        map.Add("settings.fontPicker.fallback", ("In fallback", "已在备选中"));
         map.Add("settings.jsonSyntax", ("Fix the syntax error in this scope’s settings.json (line {0}, column {1}) before saving.", "当前作用域的 settings.json 存在语法问题（第 {0} 行，第 {1} 列），写入前请先修复。"));
         map.Add("settings.workspaceName", ("Current workspace: {0}", "当前工作区：{0}"));
         map.Add("settings.trustSummary", ("{0} is trusted to run workspace settings, language servers, and extensions.", "{0} 已显式授权运行受信任的工作区设置、语言服务器与扩展能力。"));

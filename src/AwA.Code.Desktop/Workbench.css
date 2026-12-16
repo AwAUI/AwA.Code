@@ -1382,6 +1382,45 @@ div[data-slot="arc-select-content"] {
   background: var(--wb-editor);
 }
 
+/* Font family setting: free-text stack + searchable font list (issue #8). The list is portaled to the overlay
+   layer, outside .wb-root, so it uses the global Arc tokens to follow the active theme like the Enum dropdown. */
+.wb-font-picker-field { display: flex; flex-direction: row; align-items: center; gap: 4px; min-width: 0; width: 100%; }
+.wb-font-picker-trigger {
+  width: var(--arc-control-sm, 28px); height: var(--arc-control-sm, 28px); flex-shrink: 0; justify-content: center;
+  border-radius: var(--arc-radius-control, 6px); border: 1px solid var(--arc-border); background: var(--arc-surface);
+  color: var(--arc-text-secondary);
+}
+.wb-font-picker-trigger:hover { background: var(--arc-surface-muted); color: var(--arc-foreground); border-color: var(--arc-border-strong); }
+.wb-font-picker-trigger[data-state=open] { border-color: var(--arc-accent); color: var(--arc-foreground); }
+.wb-font-picker {
+  z-index: 80; width: max(300px, var(--aw-popper-anchor-width, 300px)); max-width: var(--aw-popper-available-width, 100vw);
+  background: var(--arc-surface-raised); color: var(--arc-foreground); border: 1px solid var(--arc-border);
+  border-radius: 10px; box-shadow: var(--arc-shadow-floating); overflow: hidden; outline: none;
+  font-size: 13px;
+  font-family: "Segoe UI", "PingFang SC", "Helvetica Neue", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif;
+}
+.wb-font-picker-panel { display: flex; flex-direction: column; min-width: 0; }
+.wb-font-picker-search { padding: 6px; border-bottom: 1px solid var(--arc-border-subtle); }
+.wb-font-picker-list { display: flex; flex-direction: column; gap: 1px; max-height: 264px; overflow-y: auto; padding: 4px; scrollbar-width: thin; }
+.wb-font-picker-row {
+  display: flex; flex-direction: row; align-items: center; gap: 8px; width: 100%; min-height: 26px; padding: 0 8px;
+  border-radius: 6px; background: transparent; color: var(--arc-foreground); text-align: left; flex-shrink: 0; cursor: pointer;
+}
+.wb-font-picker-row-active, .wb-font-picker-row-active:hover { background: var(--arc-accent-subtle); }
+.wb-font-picker-name { flex: 1; font-size: 13px; }
+.wb-font-picker-badge {
+  flex-shrink: 0; font-size: 10px; line-height: 16px; padding: 0 6px; border-radius: 8px;
+  color: var(--arc-text-secondary); background: var(--arc-surface-muted);
+}
+.wb-font-picker-row[data-origin=not-installed] .wb-font-picker-name { color: var(--arc-text-muted); }
+.wb-font-picker-empty { padding: 14px 10px; font-size: 12px; color: var(--arc-text-muted); white-space: normal; }
+.wb-font-picker-footer {
+  display: flex; flex-direction: row; align-items: center; gap: 8px; min-height: 30px; padding: 4px 10px;
+  border-top: 1px solid var(--arc-border-subtle); font-size: 11px; color: var(--arc-text-muted);
+}
+.wb-font-picker-preview { flex: 1; font-size: 13px; color: var(--arc-foreground); }
+.wb-font-picker-status { flex-shrink: 0; }
+
 /* Bottom-Left Manage Gear Popover Menu (#图1) */
 .wb-activity-manage-open {
   color: #ffffff;

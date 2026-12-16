@@ -471,6 +471,7 @@ public sealed partial class Workbench
               change.AffectsConfiguration("diffEditor.renderSideBySide") ||
               change.AffectsConfiguration("diffEditor.ignoreTrimWhitespace") ||
               change.AffectsConfiguration("terminal.integrated.fontSize") ||
+              change.AffectsConfiguration("terminal.integrated.fontFamily") ||
               change.AffectsConfiguration("terminal.integrated.cursorStyle") ||
               change.AffectsConfiguration("terminal.integrated.cursorBlinking") ||
               change.AffectsConfiguration("terminal.integrated.scrollback") ||
@@ -486,6 +487,7 @@ public sealed partial class Workbench
               HasNonDefaultSource(snapshot, "diffEditor.renderSideBySide") ||
               HasNonDefaultSource(snapshot, "diffEditor.ignoreTrimWhitespace") ||
               HasNonDefaultSource(snapshot, "terminal.integrated.fontSize") ||
+              HasNonDefaultSource(snapshot, "terminal.integrated.fontFamily") ||
               HasNonDefaultSource(snapshot, "terminal.integrated.cursorStyle") ||
               HasNonDefaultSource(snapshot, "terminal.integrated.cursorBlinking") ||
               HasNonDefaultSource(snapshot, "terminal.integrated.scrollback") ||
