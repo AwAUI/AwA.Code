@@ -535,6 +535,7 @@ public sealed class NetCoreDbgInstallerAndTerminalProTests : IDisposable
             using var host = new ArcTestHost(1360, 814);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = csFile,
                 ProfileDirectory = profileDir,
                 InitialSidebarView = "debug",

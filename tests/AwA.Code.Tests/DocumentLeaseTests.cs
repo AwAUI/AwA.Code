@@ -94,6 +94,7 @@ public sealed class DocumentLeaseTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => failing);
         flaky.AllowRead.TrySetResult();
         await Assert.ThrowsAsync<IOException>(() => flaky.LastReadTask!);
+        await WaitForOrphanCleanupAsync(flakyDocs);
 
         // Next open retries cleanly instead of observing a stuck faulted task.
         flaky.FailNextRead = false;
@@ -307,6 +308,7 @@ public sealed class DocumentLeaseTests : IDisposable
         // Complete the abandoned read; Documents must clean up the unowned WorkingCopy automatically.
         files.AllowRead.TrySetResult();
         await files.LastReadTask!;
+        await WaitForOrphanCleanupAsync(documents);
 
         // Next open must start a fresh read (ReadCount == 2) instead of returning the stale orphaned "v1".
         files.CurrentText = "v2";
@@ -385,6 +387,14 @@ public sealed class DocumentLeaseTests : IDisposable
     {
         try { workspace.Delete(true); }
         catch { }
+    }
+
+    private static async Task WaitForOrphanCleanupAsync(Documents documents)
+    {
+        // The file read completes before the load continuation removes its orphan.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (documents.OpenCount != 0)
+            await Task.Delay(10, timeout.Token);
     }
 
     private sealed class ControlledTextFiles(string initialText) : ITextFiles

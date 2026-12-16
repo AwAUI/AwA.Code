@@ -512,6 +512,7 @@ public sealed class Wave20ShellIntegrationTests : IDisposable
     private static Workbench CreateWorkbench(string profileDir, string workspaceDir, string? initialPath = null, string? sidebarView = "files") =>
         new(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = initialPath ?? workspaceDir,
             InitialSidebarView = sidebarView,
             ProfileDirectory = profileDir,

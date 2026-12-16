@@ -129,6 +129,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = filePath,
                 ProfileDirectory = profileDir,
                 DisableExtensionHost = true,
@@ -305,6 +306,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = mainPath,
                 ProfileDirectory = profileDir,
                 IsWorkspaceTrusted = true,
@@ -424,6 +426,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = defPath,
                 ProfileDirectory = profileDir,
                 IsWorkspaceTrusted = true,
@@ -512,6 +515,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = appPath,
                 ProfileDirectory = profileDir,
                 DisableExtensionHost = true,
@@ -645,12 +649,15 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = appPath,
                 ProfileDirectory = profileDir,
                 IsWorkspaceTrusted = true,
                 DisableExtensionHost = true,
                 DisableConfigurationWatching = true,
             });
+            using var registry = new AwA.Code.Core.Extensions.OpenVsxRegistryClient(new EmptyRegistryHandler());
+            shell.SetOpenVsxClientForTesting(registry);
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
             await ui.PumpWhileWaitingAsync(host, shell.ReloadConfigurationAsync());
@@ -765,6 +772,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = scriptPath,
                 ProfileDirectory = profileDir,
                 IsWorkspaceTrusted = true,
@@ -1058,6 +1066,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = repoDir,
                 ProfileDirectory = profileDir,
                 IsWorkspaceTrusted = true,
@@ -1082,6 +1091,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             await ui.WaitUntilAsync(host, () => shell.GetLanguageServerDocumentCounters(CanonicalUri(csPath)) is { DidOpenCount: 1, IsCurrentlyOpen: true });
             await ui.PumpWhileWaitingAsync(host, shell.RefreshActiveOutlineAsync());
             await ui.DrainUiAsync(host, shell);
+            await ui.WaitUntilAsync(host, () => shell.ActiveOutlineSymbols.Count > 0);
             Assert.Single(shell.ActiveOutlineSymbols);
 
             // Move cursor onto line 4 (MediaBackend property) -> Breadcrumbs show src > Core > GalleryModules.cs > GalleryModules > MediaBackend.
@@ -1110,7 +1120,8 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
                 csUri,
                 1,
                 [new WorkspaceDiagnosticEntry(4, 18, 4, 30, WorkspaceDiagnosticSeverity.Warning, "Unused property", "CS0169", "CS0169")]);
-            await ui.WaitUntilAsync(host, () => host.FindAllBySlot("tab-diagnostic-badge").Count == 1);
+            await ui.WaitUntilAsync(host, () => host.FindAllBySlot("tab-diagnostic-badge").Count == 1 &&
+                host.FindAllBySlot("explorer-file-badge").Count == 1);
 
             var tabBadge = Assert.Single(host.FindAllBySlot("tab-diagnostic-badge"));
             Assert.Equal("warning", tabBadge.GetAttribute("data-severity"));
@@ -1196,6 +1207,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
                 using var host = new ArcTestHost(1360, 840);
                 var shell = new Workbench(new WorkbenchOptions
                 {
+                    DisplayLocaleOverride = "zh-CN",
                     InitialPath = appPath,
                     ProfileDirectory = profileDir,
                     IsWorkspaceTrusted = true,

@@ -281,7 +281,8 @@ public sealed class CompleteSettingsAndNavigationE2ETests : IDisposable
                 string.Equals(Path.GetFileName(shell.ActiveDocument.Path), "settings.json", StringComparison.OrdinalIgnoreCase));
             Assert.False(shell.SettingsModalOpenState.Peek());
 
-            await shell.BeginTeardownAsync();
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
 
             // 7. workbench.startupEditor = "none" renders empty stage (no WelcomeView) on folder open.
             var (profileNone, wsNone) = CreateWorkspace("startup-none");

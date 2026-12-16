@@ -27,7 +27,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         }
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_RealKernelTty_Utf8Chinese_WorkingDirectory_AndDefaultEnv()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -97,7 +97,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
             (e.ErrorKind?.Contains("你好AwA终端", StringComparison.Ordinal) ?? false));
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_Resize_AppliesRealTiocswinsz_AndIgnoresNonPositiveHiddenPanelDimensions()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -147,7 +147,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         Assert.True(await capture.WaitForTextAsync("CLAMPED=2 500", TimeSpan.FromSeconds(5)), capture.Snapshot());
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_CtrlC_InterruptsForegroundProcess_AndKeepsShellAlive()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -155,8 +155,8 @@ public sealed class PtyTerminalSessionTests : IDisposable
 
         await using var session = new UnixPtyTerminalSession(new TerminalSessionOptions
         {
-            ShellPath = "/bin/sh",
-            Args = ["-i"],
+            ShellPath = "/bin/bash",
+            Args = ["--noprofile", "--norc", "-i"],
             WorkingDirectory = tempDir,
         });
 
@@ -166,10 +166,9 @@ public sealed class PtyTerminalSessionTests : IDisposable
         await session.WriteAsync("printf 'SHELL_%s\\n' READY\n");
         Assert.True(await capture.WaitForTextAsync("SHELL_READY", TimeSpan.FromSeconds(5)), capture.Snapshot());
 
-        // Launch a long foreground sleep and wait until the command begins executing.
-        // Use `&&` so SLEEP_COMPLETED only prints if sleep 30 exits 0 (uninterrupted),
-        // and print the real exit status (130 = 128 + SIGINT) on interruption.
-        await session.WriteAsync("printf 'SLEEP_%s\\n' STARTED; sleep 30 && printf 'SLEEP_%s\\n' COMPLETED || printf 'SLEEP_%s=%d\\n' RC $?\n");
+        // An interactive shell discards the rest of the current command list on SIGINT.
+        // Read $? on the next input line to get the status of the interrupted foreground job.
+        await session.WriteAsync("printf 'SLEEP_%s\\n' STARTED; sleep 30\n");
         Assert.True(await capture.WaitForTextAsync("SLEEP_STARTED", TimeSpan.FromSeconds(5)), capture.Snapshot());
 
         // Give the shell a moment to exec sleep 30 into the foreground process group.
@@ -178,6 +177,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         // Send Ctrl+C (ETX = 0x03) over the PTY master.
         var sw = Stopwatch.StartNew();
         await session.WriteAsync(new byte[] { 0x03 });
+        await session.WriteAsync("printf 'SLEEP_%s=%d\\n' RC $?\n");
         Assert.True(await capture.WaitForTextAsync("SLEEP_RC=", TimeSpan.FromSeconds(5)), capture.Snapshot());
 
         // Verify the shell survived SIGINT and executes subsequent commands immediately.
@@ -186,12 +186,11 @@ public sealed class PtyTerminalSessionTests : IDisposable
         sw.Stop();
 
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"Ctrl+C did not interrupt sleep 30 promptly (elapsed {sw.Elapsed}).");
-        Assert.DoesNotContain("SLEEP_COMPLETED", capture.Snapshot(), StringComparison.Ordinal);
         Assert.Equal(130, ParseIntMarker(capture.Snapshot(), "SLEEP_RC="));
         Assert.Equal(TerminalSessionState.Running, session.State);
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_Exit42_ReportsExactExitCode_DrainsFinalOutput_AndTransitionsToExited()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -227,7 +226,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         Assert.True(outputSawFinalMarkerBeforeExit, $"Final output was not drained before Exited fired.\n{capture.Snapshot()}");
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_DisposeAsync_TerminatesAndReapsProcessGroupWithZeroResidue()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -275,7 +274,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
             $"Foreground child PID {fgChildPid} leaked after DisposeAsync.");
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_KillAsync_TerminatesAndReapsProcess_TransitionsToExited_AndIsIdempotent()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -311,7 +310,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         Assert.True(await WaitUntilProcessGoneAsync(pid, TimeSpan.FromSeconds(5)), $"PID {pid} still present after KillAsync.");
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_DefaultPlatformShell_AndNonInteractiveCommandArgs_WorkEndToEnd()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -341,7 +340,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         Assert.Contains("AUTO_SHELL_TTY=OK", capture.Snapshot(), StringComparison.Ordinal);
     }
 
-    [Fact]
+    [UnixPtyFact]
     public async Task UnixPty_SerializedWriteQueue_HandlesConcurrentWritesWithoutCorruption()
     {
         if (!TerminalSessionFactory.IsNativePtySupported)
@@ -377,7 +376,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         var factory = new TerminalSessionFactory();
         await using var session = factory.CreatePipeFallback(new TerminalSessionOptions
         {
-            ShellPath = "/bin/sh",
+            ShellPath = TestShell.Sh,
             Args = ["-c", "test -t 0 && echo IS_TTY_YES || echo IS_TTY_NO; echo \"管道UTF8测试\"; exit 19"],
             WorkingDirectory = tempDir,
         });
@@ -413,11 +412,11 @@ public sealed class PtyTerminalSessionTests : IDisposable
         Assert.Equal(TerminalSessionOptions.MinRows, TerminalSessionOptions.ClampRows(0));
         Assert.Equal(TerminalSessionOptions.MaxRows, TerminalSessionOptions.ClampRows(9999));
 
-        if (TerminalSessionFactory.IsNativePtySupported)
+        if (!OperatingSystem.IsWindows() && TerminalSessionFactory.IsNativePtySupported)
         {
             var clampedSession = new UnixPtyTerminalSession(new TerminalSessionOptions
             {
-                ShellPath = "/bin/sh",
+                ShellPath = TestShell.Sh,
                 WorkingDirectory = tempDir,
                 InitialColumns = 0,
                 InitialRows = -3,
@@ -440,7 +439,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         Assert.Throws<ArgumentException>(() => TerminalShellResolver.ValidateShellPath("/bin/sh\0"));
         Assert.Throws<FileNotFoundException>(() => TerminalShellResolver.ValidateShellPath(Path.Combine(tempDir, "no-such-shell")));
 
-        if (TerminalSessionFactory.IsNativePtySupported)
+        if (!OperatingSystem.IsWindows() && TerminalSessionFactory.IsNativePtySupported)
         {
             var nonExecFile = Path.Combine(tempDir, "not-executable.txt");
             File.WriteAllText(nonExecFile, "hello");
@@ -592,5 +591,27 @@ public sealed class PtyTerminalSessionTests : IDisposable
         }
 
         return !IsOsProcessPresent(pid);
+    }
+    [Fact]
+    public async Task WindowsConPty_NativeSessionReturnsOutputAndExitCode()
+    {
+        if (!OperatingSystem.IsWindows() || !TerminalSessionFactory.IsNativePtySupported) return;
+        var factory = new TerminalSessionFactory();
+        await using var session = factory.Create(new TerminalSessionOptions
+        {
+            ShellPath = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            Args = TestShell.InteractiveArgs,
+            WorkingDirectory = tempDir,
+        });
+        Assert.True(session.IsPty);
+        var capture = new OutputCapture(session);
+        var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Exited += code => exited.TrySetResult(code);
+        await session.StartAsync();
+        await session.WriteAsync(TestShell.Print("AWA_CONPTY_", "OK"));
+        Assert.True(await capture.WaitForTextAsync("AWA_CONPTY_OK", TimeSpan.FromSeconds(10)),
+            $"ConPTY state: {session.State}, exit code: {session.ExitCode}. Output: {capture.Snapshot()}");
+        await session.WriteAsync("exit 19\r");
+        Assert.Equal(19, await exited.Task.WaitAsync(TimeSpan.FromSeconds(10)));
     }
 }

@@ -267,6 +267,8 @@ public sealed class Wave30ShellIntegrationTests : IDisposable
         shell.GitGraphLoaderOverrideForTesting = (_, _, _, _, _) => Task.FromResult(sampleSnap);
         shell.LocalOfficialCatalogPathOverrideForTesting = "";
 
+        using var registry = new AwA.Code.Core.Extensions.OpenVsxRegistryClient(new EmptyRegistryHandler());
+        shell.SetOpenVsxClientForTesting(registry);
         host.Mount(shell);
         DrainUi(host);
 

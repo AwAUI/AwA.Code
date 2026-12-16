@@ -329,6 +329,7 @@ public sealed class Wave26DailyDriverParityTests : IDisposable
     private static Workbench CreateShell(string initialPath, string profileDir) =>
         new(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = initialPath,
             ProfileDirectory = profileDir,
             DisableExtensionHost = true,

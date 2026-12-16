@@ -588,9 +588,9 @@ public sealed class Wave27DiffAndTerminalProTests : IDisposable
         {
             var ui = new UiTestContext();
             var prevSync = SynchronizationContext.Current;
-            var prevDispatcher = Reactive.DefaultDispatcher;
+            var prevDispatcher = Reactive.CurrentThreadDispatcher;
             SynchronizationContext.SetSynchronizationContext(ui.SyncContext);
-            Reactive.DefaultDispatcher = ui.Dispatcher;
+            Reactive.CurrentThreadDispatcher = ui.Dispatcher;
             try
             {
                 var task = body(ui);
@@ -606,7 +606,7 @@ public sealed class Wave27DiffAndTerminalProTests : IDisposable
             finally
             {
                 SynchronizationContext.SetSynchronizationContext(prevSync);
-                Reactive.DefaultDispatcher = prevDispatcher;
+                Reactive.CurrentThreadDispatcher = prevDispatcher;
             }
         })
         {

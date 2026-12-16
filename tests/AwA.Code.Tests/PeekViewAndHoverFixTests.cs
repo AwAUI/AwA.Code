@@ -747,6 +747,7 @@ public sealed class PeekViewAndHoverFixTests : IDisposable
         string initialSidebarView) =>
         new(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = initialPath,
             ProfileDirectory = profileDir,
             InitialSidebarView = initialSidebarView,

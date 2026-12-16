@@ -191,6 +191,7 @@ public sealed partial class Workbench
             if (comparison.Peek()?.Tab == tab) comparison.Value = null;
             TrimInactiveEditorCachesOnUi();
             extensions.NotifyWorkbenchLayoutChanged();
+            extensions.NotifyLanguageEncountered(tab.Language);
         }
     }
 

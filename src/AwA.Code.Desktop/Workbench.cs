@@ -477,6 +477,7 @@ public sealed partial class Workbench : Component
             SyncConfigurationContextKeysForActiveTabOnUi();
         }
         extensions.NotifyWorkbenchLayoutChanged();
+        extensions.NotifyLanguageEncountered(tab.Language);
     }
 
     private static bool MatchesNormalizedHistoryPath(string candidatePath, string normalizedFullPath)

@@ -627,7 +627,7 @@ public sealed partial class Workbench
             return null;
         return largeFileNoticesBySession.TryGetValue(tab.Session.SessionId, out var notice)
             ? notice
-            : "大文件只读模式（超过 4 MiB），已禁用语法高亮、缩略图与自动保存以保持流畅。";
+            : L("file.largeReadOnly");
     }
 
     internal void ReloadExternalConflictOnUi(EditorTab tab)
@@ -638,7 +638,7 @@ public sealed partial class Workbench
         if (externalFileConflictsBySession.TryGetValue(tab.Session.SessionId, out var conflict))
         {
             ApplyRevertedDiskTextToSessionOnUi(tab.Session, conflict.FreshDisk);
-            ShowNotificationOnUi(NotificationSeverity.Info, $"已从磁盘重新加载 {tab.Document.Name}。", source: "文件");
+            ShowNotificationOnUi(NotificationSeverity.Info, L("file.reloaded", tab.Document.Name), source: L("file.source"));
             return;
         }
 
@@ -1167,7 +1167,7 @@ public sealed partial class Workbench
 
             if (fileLength > LocalTextFiles.MaxLargeReadOnlyBytes)
             {
-                immediateBinary = new BinaryPayload(fullPath, fileLength, OversizeFilePreviewReason);
+                immediateBinary = new BinaryPayload(fullPath, fileLength, L("file.oversizePreview"));
             }
             else if (fileLength > LocalTextFiles.MaxBytes)
             {
@@ -1194,7 +1194,7 @@ public sealed partial class Workbench
 
                     if (header.StartsWith(Encoding.UTF32.Preamble) || header.StartsWith(Utf32BeBom))
                     {
-                        immediateBinary = new BinaryPayload(fullPath, fileLength, BinaryFilePreviewReason);
+                        immediateBinary = new BinaryPayload(fullPath, fileLength, L("file.binaryPreview"));
                     }
                     else if (header.StartsWith(TextFileEncodings.Utf16Le.Preamble) ||
                              header.StartsWith(TextFileEncodings.Utf16Be.Preamble))
@@ -1203,7 +1203,7 @@ public sealed partial class Workbench
                         ReadOnlySpan<byte> payload = header[2..];
                         if (ContainsUtf16Nul(payload))
                         {
-                            immediateBinary = new BinaryPayload(fullPath, fileLength, BinaryFilePreviewReason);
+                            immediateBinary = new BinaryPayload(fullPath, fileLength, L("file.binaryPreview"));
                         }
                         else if (!IsValidUtf16Header(payload, isBigEndian, truncated))
                         {
@@ -1218,7 +1218,7 @@ public sealed partial class Workbench
 
                         if (payload.IndexOfAny(ProbeNulByteSearch) >= 0)
                         {
-                            immediateBinary = new BinaryPayload(fullPath, fileLength, BinaryFilePreviewReason);
+                            immediateBinary = new BinaryPayload(fullPath, fileLength, L("file.binaryPreview"));
                         }
                         else
                         {
@@ -1458,7 +1458,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            ShowNotificationOnUi(NotificationSeverity.Warning, $"无法在系统中打开文件：{ex.Message}", source: "文件");
+            ShowNotificationOnUi(NotificationSeverity.Warning, L("file.openSystemFailed", ex.Message), source: L("file.source"));
         }
     }
 
@@ -1551,7 +1551,7 @@ public sealed partial class Workbench
             var ext = Path.GetExtension(suggestedName).TrimStart('.');
             var pickerOpts = new FilePickerOptions
             {
-                Title = "另存为",
+                Title = L("file.saveAs"),
                 SuggestedFileName = suggestedName,
                 DefaultExtension = string.IsNullOrWhiteSpace(ext) ? null : ext,
             };
@@ -1562,8 +1562,8 @@ public sealed partial class Workbench
         {
             UpdateOnUiOrInline(() => ShowNotificationOnUi(
                 NotificationSeverity.Warning,
-                "当前平台没有可用的文件保存对话框。",
-                source: "文件"));
+                L("file.noSaveDialog"),
+                source: L("file.source")));
             return false;
         }
 
@@ -1583,8 +1583,8 @@ public sealed partial class Workbench
         {
             UpdateOnUiOrInline(() => ShowNotificationOnUi(
                 NotificationSeverity.Error,
-                $"另存为失败：{ex.Message}",
-                source: "文件"));
+                L("file.saveAsFailed", ex.Message),
+                source: L("file.source")));
             return false;
         }
 
@@ -1618,7 +1618,7 @@ public sealed partial class Workbench
                      !captured.Tab.Session.IsDisposed)
             {
                 ApplyRevertedDiskTextToSessionOnUi(captured.Tab.Session, written);
-                ShowNotificationOnUi(NotificationSeverity.Info, $"已保存 {Path.GetFileName(fullDest)}。", source: "文件");
+                ShowNotificationOnUi(NotificationSeverity.Info, L("file.saved", Path.GetFileName(fullDest)), source: L("file.source"));
                 return true;
             }
 
@@ -1652,7 +1652,7 @@ public sealed partial class Workbench
             if (IsPathInsideActiveWorkspace(fullDest) && !string.IsNullOrWhiteSpace(folder.Peek()))
                 ScheduleBackgroundExplorerRefreshOnUi(folder.Peek(), WorkspaceEpoch, uiDispatcher.CurrentEpoch);
 
-            ShowNotificationOnUi(NotificationSeverity.Info, $"已另存为 {Path.GetFileName(fullDest)}。", source: "文件");
+            ShowNotificationOnUi(NotificationSeverity.Info, L("file.savedAs", Path.GetFileName(fullDest)), source: L("file.source"));
             return true;
         }, ct).ConfigureAwait(false);
     }
@@ -1684,8 +1684,8 @@ public sealed partial class Workbench
         {
             UpdateOnUiOrInline(() => ShowNotificationOnUi(
                 NotificationSeverity.Warning,
-                "未保存的无标题文件或不存在于磁盘的文件无法恢复。",
-                source: "文件"));
+                L("file.revertUnavailable"),
+                source: L("file.source")));
             return false;
         }
 
@@ -1698,8 +1698,8 @@ public sealed partial class Workbench
         {
             UpdateOnUiOrInline(() => ShowNotificationOnUi(
                 NotificationSeverity.Error,
-                $"恢复文件失败：{ex.Message}",
-                source: "文件"));
+                L("file.revertFailed", ex.Message),
+                source: L("file.source")));
             return false;
         }
 
@@ -1709,7 +1709,7 @@ public sealed partial class Workbench
                 return false;
 
             ApplyRevertedDiskTextToSessionOnUi(info.Session, freshDisk);
-            ShowNotificationOnUi(NotificationSeverity.Info, $"已将 {info.Name} 恢复为磁盘上的版本。", source: "文件");
+            ShowNotificationOnUi(NotificationSeverity.Info, L("file.reverted", info.Name), source: L("file.source"));
             return true;
         }, ct).ConfigureAwait(false);
     }
@@ -2088,8 +2088,8 @@ public sealed partial class Workbench
         };
         sash.Attributes["data-slot"] = "primary-sidebar-sash";
         sash.Attributes["aria-orientation"] = "vertical";
-        sash.Attributes["aria-label"] = "调整侧栏宽度（双击重置）";
-        sash.Attributes["title"] = "拖动调整侧栏宽度，双击重置为默认宽度";
+        sash.Attributes["aria-label"] = L("file.resizeSidebarAria");
+        sash.Attributes["title"] = L("file.resizeSidebarTitle");
         return sash;
     }
 
@@ -2271,7 +2271,7 @@ public sealed partial class Workbench
             Children =
             [
                 Glyph(ArcIcons.FolderOpen, 28),
-                new Text("释放以在 AwA.Code 中打开文件或文件夹") { Class = "wb-external-drop-title" },
+                new Text(L("file.dropTitle")) { Class = "wb-external-drop-title" },
             ],
         };
 

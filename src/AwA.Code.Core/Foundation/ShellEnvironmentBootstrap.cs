@@ -267,7 +267,7 @@ public static class ShellEnvironmentBootstrap
 
                 for (int i = 0; i < candidateNames.Length; i++)
                 {
-                    var candidate = Path.Combine(dir, candidateNames[i]);
+                    var candidate = isWindows ? Path.Combine(dir, candidateNames[i]) : dir.TrimEnd('/') + "/" + candidateNames[i];
                     if (fileExists(candidate))
                     {
                         resolved = candidate;
@@ -299,7 +299,7 @@ public static class ShellEnvironmentBootstrap
         // 3. Search well-known Node.js & developer tool directories (covers macOS Finder / Spotlight launches).
         foreach (var dir in EnumerateWellKnownToolDirectories(homeDirectory, isWindows, isMacOS, directoryExists))
         {
-            var candidate = Path.Combine(dir, binaryName);
+            var candidate = isWindows ? Path.Combine(dir, binaryName) : dir.TrimEnd('/') + "/" + binaryName;
             if (fileExists(candidate))
             {
                 resolved = candidate;
@@ -468,9 +468,11 @@ public static class ShellEnvironmentBootstrap
             if (string.IsNullOrWhiteSpace(expanded))
                 return;
 
-            var key = expanded.Length > 1
-                ? expanded.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                : expanded;
+            // Compare according to the target shell, even for a Unix PATH on Windows.
+            var comparable = !isWindows && OperatingSystem.IsWindows() ? expanded.Replace('\\', '/') : expanded;
+            var key = comparable.Length > 1
+                ? comparable.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                : comparable;
             if (seen.Add(key))
                 result.Add(expanded);
         }

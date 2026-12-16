@@ -19,3 +19,5 @@ marketplace services, or user-installed VS Code binaries are used or launched.
 - `vscode-regexpp` (MIT)
 - `@vscode/proxy-agent` (MIT)
 - `esbuild` (MIT, build-time bundler only)
+
+- `typescript` (Apache-2.0; license and notices included with the SDK)

@@ -890,7 +890,7 @@ public sealed class Wave29TestingViewTests : IDisposable
         return fullPath;
     }
 
-    private Workbench CreateTestWorkbench(string initialPath, bool isTrusted, string? displayLocale = null)
+    private Workbench CreateTestWorkbench(string initialPath, bool isTrusted, string? displayLocale = "zh-CN")
     {
         var profileDir = CreateTempDirectory("awacode-wave29-test-profile-").FullName;
         return new Workbench(new WorkbenchOptions

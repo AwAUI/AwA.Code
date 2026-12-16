@@ -241,7 +241,7 @@ public static class ShellCommandInstaller
                     $"目标路径已存在非 AwA Code 的文件，已跳过覆盖：{targetPath}");
             }
 
-            if (File.Exists(targetPath) || File.ResolveLinkTarget(targetPath, false) is not null)
+            if (PathExistsOrSymlink(targetPath))
                 File.Delete(targetPath);
 
             var script = BuildPosixLauncherScript(Path.GetFullPath(processPath));

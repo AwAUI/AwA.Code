@@ -27,6 +27,11 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
 
     steps:
+      # The Git fixtures compare the exact bytes staged and restored by Git.
+      - name: Preserve fixture line endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
       - name: Checkout AwA.Code
         uses: actions/checkout@v4
 

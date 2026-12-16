@@ -712,8 +712,8 @@ public sealed partial class Workbench
                     OpenPeekViewOnUi(
                         targetTab,
                         new AwA.Arc.Editor.TextPosition(line, col),
-                        "引用",
-                        string.IsNullOrWhiteSpace(symbolName) ? "引用" : symbolName!,
+                        L("output.references"),
+                        string.IsNullOrWhiteSpace(symbolName) ? L("output.references") : symbolName!,
                         locations);
                     return true;
                 }, cancellation).ConfigureAwait(false);
@@ -781,7 +781,7 @@ public sealed partial class Workbench
 
     internal void OnOutputAndReferencesWorkspaceChanged(long workspaceEpoch)
     {
-        AppendOutputLine(WorkbenchOutputChannel, $"工作区已切换 (epoch={workspaceEpoch})。");
+        AppendOutputLine(WorkbenchOutputChannel, L("output.workspaceSwitched", workspaceEpoch));
         RunProblemsUiMutation(() =>
         {
             ClosePeekViewOnUi(restoreEditorFocus: false);
@@ -798,13 +798,13 @@ public sealed partial class Workbench
     {
         var snapshot = await RefreshGitStatusAsync(ct).ConfigureAwait(false);
         if (!snapshot.IsGitAvailable)
-            AppendOutputLine(GitOutputChannel, "刷新 Git 状态：未检测到系统 Git 可执行文件。");
+            AppendOutputLine(GitOutputChannel, L("output.gitUnavailable"));
         else if (!snapshot.IsRepository)
-            AppendOutputLine(GitOutputChannel, "刷新 Git 状态：当前目录不是 Git 仓库。");
+            AppendOutputLine(GitOutputChannel, L("output.notGitRepo"));
         else
             AppendOutputLine(
                 GitOutputChannel,
-                $"刷新 Git 状态：分支 {snapshot.BranchName ?? "(detached)"} · 已暂存 {snapshot.StagedChanges.Count} · 更改 {snapshot.WorkingTreeChanges.Count + snapshot.UntrackedFiles.Count} · 冲突 {snapshot.MergeConflicts.Count}");
+                L("output.gitStatus", snapshot.BranchName ?? "(detached)", snapshot.StagedChanges.Count, snapshot.WorkingTreeChanges.Count + snapshot.UntrackedFiles.Count, snapshot.MergeConflicts.Count));
         return snapshot;
     }
 
@@ -814,8 +814,8 @@ public sealed partial class Workbench
         AppendOutputLine(
             GitOutputChannel,
             result.Succeeded
-                ? (string.IsNullOrWhiteSpace(result.Message) ? "已暂存所有工作树更改。" : result.Message)
-                : $"全部暂存未完成：{result.Message ?? "未知原因"}");
+                ? (string.IsNullOrWhiteSpace(result.Message) ? L("output.stageAllDone") : result.Message)
+                : L("output.stageAllFailed", result.Message ?? L("output.unknownReason")));
         return result;
     }
 
@@ -825,8 +825,8 @@ public sealed partial class Workbench
         AppendOutputLine(
             GitOutputChannel,
             result.Succeeded
-                ? "已取消暂存所有更改。"
-                : $"全部取消暂存未完成：{result.Message ?? "未知原因"}");
+                ? L("output.unstageAllDone")
+                : L("output.unstageAllFailed", result.Message ?? L("output.unknownReason")));
         return result;
     }
 
@@ -1171,7 +1171,7 @@ public sealed partial class Workbench
                 bool isActive = string.Equals(activeChannel, channel, StringComparison.Ordinal);
                 var captured = channel;
                 var btn = Workbench.ActionButton(
-                    $"切换到 {channel} 输出通道",
+                    owner.L("output.switchChannel", channel),
                     isActive ? "wb-output-channel-btn wb-output-channel-btn-active" : "wb-output-channel-btn",
                     () => owner.SelectOutputChannel(captured),
                     new Text(channel));
@@ -1190,7 +1190,7 @@ public sealed partial class Workbench
             selector.Attributes["data-slot"] = "output-channel-selector";
 
             var clearBtn = Workbench.ActionButton(
-                "清空输出",
+                owner.L("output.clear"),
                 "wb-tool",
                 () => owner.ClearOutputChannel(),
                 Workbench.Glyph(ArcIcons.Eraser, 14));
@@ -1202,7 +1202,7 @@ public sealed partial class Workbench
                 Children =
                 [
                     selector,
-                    new Tooltip { Key = "output-clear", Content = "清空当前通道输出", Side = Side.Top, Children = [clearBtn] },
+                    new Tooltip { Key = "output-clear", Content = owner.L("output.clearChannel"), Side = Side.Top, Children = [clearBtn] },
                 ],
             };
         }
@@ -1282,7 +1282,7 @@ public sealed partial class Workbench
                 var empty = new Div
                 {
                     Class = "wb-output-empty wb-problems-empty",
-                    Children = [new Text($"通道“{activeChannel}”暂无输出。")],
+                    Children = [new Text(owner.L("output.emptyChannel", activeChannel))],
                 };
                 empty.Attributes["data-slot"] = "output-empty";
                 empty.Attributes["data-channel"] = activeChannel;
@@ -1386,27 +1386,27 @@ public sealed partial class Workbench
             if (result is not null)
             {
                 var summaryText = string.IsNullOrWhiteSpace(result.SymbolLabel)
-                    ? $"{result.TotalCount} 处引用 · {result.FileGroups.Count} 个文件"
-                    : $"“{result.SymbolLabel}” · {result.TotalCount} 处引用 ({result.FileGroups.Count} 个文件)";
+                    ? owner.L("refs.count", result.TotalCount, result.FileGroups.Count)
+                    : owner.L("refs.symbolCount", result.SymbolLabel, result.TotalCount, result.FileGroups.Count);
                 var summary = new Text(summaryText) { Class = "wb-refs-summary wb-truncate" };
                 summary.Attributes["data-slot"] = "references-summary";
                 children.Add(summary);
 
                 var collapseBtn = Workbench.ActionButton(
-                    "折叠全部文件",
+                    owner.L("refs.collapseAll"),
                     "wb-tool",
                     owner.CollapseAllReferenceFileGroups,
                     Workbench.Glyph(ArcIcons.ChevronsDownUp, 14));
                 collapseBtn.Attributes["data-slot"] = "references-collapse-all";
-                children.Add(new Tooltip { Key = "refs-collapse", Content = "折叠全部文件", Side = Side.Top, Children = [collapseBtn] });
+                children.Add(new Tooltip { Key = "refs-collapse", Content = owner.L("refs.collapseAll"), Side = Side.Top, Children = [collapseBtn] });
 
                 var clearBtn = Workbench.ActionButton(
-                    "清除引用结果",
+                    owner.L("refs.clear"),
                     "wb-tool",
                     owner.ClearReferencesPanel,
                     Workbench.Glyph(ArcIcons.Eraser, 14));
                 clearBtn.Attributes["data-slot"] = "references-clear";
-                children.Add(new Tooltip { Key = "refs-clear", Content = "清除引用结果", Side = Side.Top, Children = [clearBtn] });
+                children.Add(new Tooltip { Key = "refs-clear", Content = owner.L("refs.clear"), Side = Side.Top, Children = [clearBtn] });
             }
 
             return new Div
@@ -1441,7 +1441,7 @@ public sealed partial class Workbench
                 var empty = new Div
                 {
                     Class = "wb-refs-empty wb-problems-empty",
-                    Children = [new Text("暂无引用结果。在编辑器中使用 Shift+F12 查找符号引用。")],
+                    Children = [new Text(owner.L("refs.empty"))],
                 };
                 empty.Attributes["data-slot"] = "references-empty";
                 return empty;
@@ -1450,8 +1450,8 @@ public sealed partial class Workbench
             if (result.TotalCount == 0 || result.FileGroups.Count == 0)
             {
                 var emptyText = string.IsNullOrWhiteSpace(result.SymbolLabel)
-                    ? "未找到任何引用。"
-                    : $"未找到“{result.SymbolLabel}”的任何引用。";
+                    ? owner.L("refs.none")
+                    : owner.L("refs.noneForSymbol", result.SymbolLabel);
                 var empty = new Div
                 {
                     Class = "wb-refs-empty wb-problems-empty",
@@ -1496,7 +1496,7 @@ public sealed partial class Workbench
                 groupRow.Attributes["title"] = string.IsNullOrEmpty(group.SecondaryPath)
                     ? group.FileName
                     : $"{group.FileName} ({group.SecondaryPath})";
-                groupRow.Attributes["aria-label"] = $"{group.FileName} ({group.Items.Count} 处引用)";
+                groupRow.Attributes["aria-label"] = owner.L("refs.fileGroupAria", group.FileName, group.Items.Count);
                 groupRow.Attributes["aria-expanded"] = isCollapsed ? "false" : "true";
                 groupRow.Attributes["data-slot"] = "reference-file-group";
                 groupRow.Attributes["data-uri-key"] = uriKey;
@@ -1532,7 +1532,7 @@ public sealed partial class Workbench
                     };
                     itemRow.Attributes["type"] = "button";
                     itemRow.Attributes["title"] = $"{item.RelativePath}:{item.StartLineNumber}:{item.StartColumn} — {item.LinePreview}";
-                    itemRow.Attributes["aria-label"] = $"{item.FileName} 第 {item.StartLineNumber} 行 第 {item.StartColumn} 列 {item.LinePreview}";
+                    itemRow.Attributes["aria-label"] = owner.L("refs.itemAria", item.FileName, item.StartLineNumber, item.StartColumn, item.LinePreview);
                     itemRow.Attributes["data-slot"] = "reference-item";
                     itemRow.Attributes["data-uri-key"] = item.CanonicalUriKey;
                     itemRow.Attributes["data-line"] = item.StartLineNumber.ToString(CultureInfo.InvariantCulture);
@@ -1550,13 +1550,13 @@ public sealed partial class Workbench
             return list;
         }
 
-        private static NodeList BuildPreviewNodes(ReferenceLocationItem item)
+        private NodeList BuildPreviewNodes(ReferenceLocationItem item)
         {
             var nodes = new NodeList();
             var line = item.LinePreview;
             if (string.IsNullOrEmpty(line))
             {
-                nodes.Add(new Text($"第 {item.StartLineNumber} 行") { Class = "wb-problem-source" });
+                nodes.Add(new Text(owner.L("refs.line", item.StartLineNumber)) { Class = "wb-problem-source" });
                 return nodes;
             }
 

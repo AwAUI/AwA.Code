@@ -128,7 +128,7 @@ public sealed class LanguageServerCorePolicyTests : IDisposable
               {
                 "id": "shell-cmd",
                 "languages": ["c"],
-                "command": "/bin/sh",
+                "command": {{JsonSerializer.Serialize(OperatingSystem.IsWindows() ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : "/bin/sh")}},
                 "args": ["-c", "echo hi"],
                 "allowedRoots": [{{JsonSerializer.Serialize(wsDir)}}]
               },

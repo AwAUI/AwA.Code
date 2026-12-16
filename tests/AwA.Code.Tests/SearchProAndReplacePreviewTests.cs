@@ -475,6 +475,7 @@ public sealed class SearchProAndReplacePreviewTests : IDisposable
     private static Workbench CreateWorkbench(string profileDir, string wsDir) =>
         new(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = wsDir,
             ProfileDirectory = profileDir,
             DisableExtensionHost = true,

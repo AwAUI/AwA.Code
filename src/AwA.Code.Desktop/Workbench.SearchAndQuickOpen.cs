@@ -111,35 +111,35 @@ public sealed record QuickOpenEntry(
 
 internal static class DocumentSymbolDisplay
 {
-    public static (string Badge, string Color, string GroupTitle, int GroupOrder) DescribeKind(int kind) => kind switch
+    public static (string Badge, string Color, string GroupTitle, int GroupOrder) DescribeKind(int kind, Func<string, string> localize) => kind switch
     {
-        1 => ("F", "#c5c5c5", "文件", 20),
-        2 => ("M", "#dcdcaa", "模块", 1),
-        3 => ("N", "#dcdcaa", "命名空间", 1),
-        4 => ("P", "#dcdcaa", "包", 1),
-        5 => ("C", "#ee9d28", "类", 2),
-        6 => ("M", "#b180d7", "方法", 6),
-        7 => ("P", "#75beff", "属性", 5),
-        8 => ("F", "#75beff", "字段", 8),
-        9 => ("C", "#b180d7", "构造函数", 4),
-        10 => ("E", "#ee9d28", "枚举", 3),
-        11 => ("I", "#75beff", "接口", 2),
-        12 => ("F", "#b180d7", "函数", 6),
-        13 => ("V", "#75beff", "变量", 9),
-        14 => ("K", "#4fc1ff", "常量", 7),
-        15 => ("S", "#ce9178", "字符串", 12),
-        16 => ("#", "#b5cea8", "数字", 12),
-        17 => ("B", "#569cd6", "布尔", 12),
-        18 => ("A", "#c5c5c5", "数组", 12),
-        19 => ("O", "#ee9d28", "对象", 12),
-        20 => ("K", "#9cdcfe", "键", 11),
-        21 => ("∅", "#808080", "空值", 15),
-        22 => ("E", "#75beff", "枚举成员", 8),
-        23 => ("S", "#ee9d28", "结构体", 2),
-        24 => ("E", "#ee9d28", "事件", 10),
-        25 => ("O", "#d4d4d4", "运算符", 11),
-        26 => ("T", "#4ec9b0", "类型参数", 11),
-        _ => ("S", "#c5c5c5", "符号", 30),
+        1 => ("F", "#c5c5c5", localize("symbol.file"), 20),
+        2 => ("M", "#dcdcaa", localize("symbol.module"), 1),
+        3 => ("N", "#dcdcaa", localize("symbol.namespace"), 1),
+        4 => ("P", "#dcdcaa", localize("symbol.package"), 1),
+        5 => ("C", "#ee9d28", localize("symbol.class"), 2),
+        6 => ("M", "#b180d7", localize("symbol.method"), 6),
+        7 => ("P", "#75beff", localize("symbol.property"), 5),
+        8 => ("F", "#75beff", localize("symbol.field"), 8),
+        9 => ("C", "#b180d7", localize("symbol.constructor"), 4),
+        10 => ("E", "#ee9d28", localize("symbol.enum"), 3),
+        11 => ("I", "#75beff", localize("symbol.interface"), 2),
+        12 => ("F", "#b180d7", localize("symbol.function"), 6),
+        13 => ("V", "#75beff", localize("symbol.variable"), 9),
+        14 => ("K", "#4fc1ff", localize("symbol.constant"), 7),
+        15 => ("S", "#ce9178", localize("symbol.string"), 12),
+        16 => ("#", "#b5cea8", localize("symbol.number"), 12),
+        17 => ("B", "#569cd6", localize("symbol.boolean"), 12),
+        18 => ("A", "#c5c5c5", localize("symbol.array"), 12),
+        19 => ("O", "#ee9d28", localize("symbol.object"), 12),
+        20 => ("K", "#9cdcfe", localize("symbol.key"), 11),
+        21 => ("∅", "#808080", localize("symbol.null"), 15),
+        22 => ("E", "#75beff", localize("symbol.enumMember"), 8),
+        23 => ("S", "#ee9d28", localize("symbol.struct"), 2),
+        24 => ("E", "#ee9d28", localize("symbol.event"), 10),
+        25 => ("O", "#d4d4d4", localize("symbol.operator"), 11),
+        26 => ("T", "#4ec9b0", localize("symbol.typeParameter"), 11),
+        _ => ("S", "#c5c5c5", localize("symbol.symbol"), 30),
     };
 
     public static string BuildSymbolKey(LanguageClientDocumentSymbol symbol, string parentPath, int ordinal) =>
@@ -743,7 +743,7 @@ public sealed partial class Workbench
                 workspaceSearchStreamingFiles.Value = result.Files;
                 workspaceSearchRunning.Value = false;
                 workspaceSearchTruncatedWarning.Value = result.IsTruncated
-                    ? $"搜索结果已截断，仅显示前 {result.TotalMatchCount} 处匹配（共 {result.MatchedFileCount} 个文件）。请缩小搜索范围或显式确认仅替换已显示的匹配。"
+                    ? L("search.truncated", result.TotalMatchCount, result.MatchedFileCount)
                     : null;
                 return true;
             }, CancellationToken.None).ConfigureAwait(false);
@@ -771,7 +771,7 @@ public sealed partial class Workbench
                     if (Volatile.Read(ref latestWorkspaceSearchQueryId) == queryId)
                     {
                         workspaceSearchRunning.Value = false;
-                        workspaceSearchNotice.Value = $"搜索失败：{ex.Message}";
+                        workspaceSearchNotice.Value = L("search.failed", ex.Message);
                     }
                 });
             }
@@ -799,7 +799,7 @@ public sealed partial class Workbench
 
         if (!WindowScope.IsActive || !uiDispatcher.IsAlive || IsTeardownStarted)
         {
-            return WorkspaceSearchReplaceExecutionResult.Failed("窗口已关闭或正在释放。");
+            return WorkspaceSearchReplaceExecutionResult.Failed(L("search.windowClosing"));
         }
 
         var expectedEpoch = WorkspaceEpoch;
@@ -826,7 +826,7 @@ public sealed partial class Workbench
 
         if (snapshot.latest is null)
         {
-            const string msg = "没有可替换的搜索结果。";
+            var msg = L("search.noReplaceResults");
             Post(() => workspaceSearchNotice.Value = msg);
             return WorkspaceSearchReplaceExecutionResult.Blocked(
                 WorkspaceSearchReplaceBlockReason.NoMatchesToReplace,
@@ -835,7 +835,7 @@ public sealed partial class Workbench
 
         if (snapshot.latest.WorkspaceEpoch != expectedEpoch)
         {
-            const string staleMsg = "工作区已切换，请重新搜索后再执行替换。";
+            var staleMsg = L("search.staleWorkspace");
             Post(() => workspaceSearchNotice.Value = staleMsg);
             return WorkspaceSearchReplaceExecutionResult.Failed(staleMsg);
         }
@@ -851,7 +851,7 @@ public sealed partial class Workbench
 
         if (!plan.CanExecute)
         {
-            var reasonMessage = plan.WarningMessage ?? "无法执行跨文件替换。";
+            var reasonMessage = plan.WarningMessage ?? L("search.replaceUnavailable");
             if (WindowScope.IsActive && uiDispatcher.IsAlive)
             {
                 await InvokeOnUiAsync(() =>
@@ -954,7 +954,7 @@ public sealed partial class Workbench
 
         if (!applyResult.Applied)
         {
-            var failureMessage = applyResult.FailureReason ?? "跨文件替换未应用。";
+            var failureMessage = applyResult.FailureReason ?? L("search.replaceNotApplied");
             if (WindowScope.IsActive && uiDispatcher.IsAlive)
             {
                 await InvokeOnUiAsync(() =>
@@ -991,8 +991,8 @@ public sealed partial class Workbench
         }
 
         var successMessage = plan.IsPartialReplaceOfTruncatedResults
-            ? $"已在 {applyResult.ModifiedFiles.Count} 个文件中部分替换 {plan.TotalReplacementCount} 处匹配（搜索结果曾截断）。"
-            : $"已在 {applyResult.ModifiedFiles.Count} 个文件中替换 {plan.TotalReplacementCount} 处匹配。";
+            ? L("search.partialReplaced", applyResult.ModifiedFiles.Count, plan.TotalReplacementCount)
+            : L("search.replaced", applyResult.ModifiedFiles.Count, plan.TotalReplacementCount);
 
         if (WindowScope.IsActive && uiDispatcher.IsAlive && WorkspaceEpoch == expectedEpoch)
         {
@@ -1069,7 +1069,7 @@ public sealed partial class Workbench
             throw new OperationCanceledException(ct);
 
         if (!WindowScope.IsActive || !uiDispatcher.IsAlive || IsTeardownStarted)
-            return WorkspaceSearchReplaceExecutionResult.Failed("窗口已关闭或正在释放。");
+            return WorkspaceSearchReplaceExecutionResult.Failed(L("search.windowClosing"));
 
         var expectedEpoch = WorkspaceEpoch;
         var snapshot = await InvokeOnUiAsync(() =>
@@ -1097,7 +1097,7 @@ public sealed partial class Workbench
 
         if (snapshot.latest is not null && snapshot.latest.WorkspaceEpoch != expectedEpoch)
         {
-            const string staleMsg = "工作区已切换，请重新搜索后再执行替换。";
+            var staleMsg = L("search.staleWorkspace");
             Post(() => workspaceSearchNotice.Value = staleMsg);
             return WorkspaceSearchReplaceExecutionResult.Failed(staleMsg);
         }
@@ -1105,7 +1105,7 @@ public sealed partial class Workbench
         var range = match.Range;
         if (!range.IsOrdered || range.StartLineNumber < 1 || range.StartColumn < 1 || range.EndLineNumber < 1 || range.EndColumn < 1)
         {
-            const string badRange = "匹配范围无效，无法替换该匹配。";
+            var badRange = L("search.invalidRange");
             Post(() => workspaceSearchNotice.Value = badRange);
             return WorkspaceSearchReplaceExecutionResult.Blocked(WorkspaceSearchReplaceBlockReason.InvalidReplacementText, badRange);
         }
@@ -1168,7 +1168,7 @@ public sealed partial class Workbench
             throw new OperationCanceledException(ct);
 
         if (!WindowScope.IsActive || !uiDispatcher.IsAlive || IsTeardownStarted)
-            return WorkspaceSearchReplaceExecutionResult.Failed("窗口已关闭或正在释放。");
+            return WorkspaceSearchReplaceExecutionResult.Failed(L("search.windowClosing"));
 
         var expectedEpoch = WorkspaceEpoch;
         var snapshot = await InvokeOnUiAsync(() =>
@@ -1198,7 +1198,7 @@ public sealed partial class Workbench
 
         if (snapshot.latest is not null && snapshot.latest.WorkspaceEpoch != expectedEpoch)
         {
-            const string staleMsg = "工作区已切换，请重新搜索后再执行替换。";
+            var staleMsg = L("search.staleWorkspace");
             Post(() => workspaceSearchNotice.Value = staleMsg);
             return WorkspaceSearchReplaceExecutionResult.Failed(staleMsg);
         }
@@ -1214,14 +1214,14 @@ public sealed partial class Workbench
             var range = match.Range;
             if (!range.IsOrdered || range.StartLineNumber < 1 || range.StartColumn < 1 || range.EndLineNumber < 1 || range.EndColumn < 1)
             {
-                const string badRange = "文件中存在无效的匹配范围，无法执行替换。";
+                var badRange = L("search.invalidFileRange");
                 Post(() => workspaceSearchNotice.Value = badRange);
                 return WorkspaceSearchReplaceExecutionResult.Blocked(WorkspaceSearchReplaceBlockReason.InvalidReplacementText, badRange);
             }
 
             if (lastEnd.HasValue && range.Start < lastEnd.Value)
             {
-                const string overlapErr = "文件中存在重叠的匹配范围，无法执行替换。";
+                var overlapErr = L("search.overlap");
                 Post(() => workspaceSearchNotice.Value = overlapErr);
                 return WorkspaceSearchReplaceExecutionResult.Blocked(WorkspaceSearchReplaceBlockReason.OverlappingMatches, overlapErr);
             }
@@ -1244,7 +1244,7 @@ public sealed partial class Workbench
 
         if (textEdits.Count == 0)
         {
-            const string noMatches = "该文件中没有可替换的匹配。";
+            var noMatches = L("search.noFileMatches");
             Post(() => workspaceSearchNotice.Value = noMatches);
             return WorkspaceSearchReplaceExecutionResult.Blocked(WorkspaceSearchReplaceBlockReason.NoMatchesToReplace, noMatches);
         }
@@ -1323,7 +1323,7 @@ public sealed partial class Workbench
 
         if (!applyResult.Applied)
         {
-            var failureMessage = applyResult.FailureReason ?? "替换未应用。";
+            var failureMessage = applyResult.FailureReason ?? L("search.replaceFailed");
             if (WindowScope.IsActive && uiDispatcher.IsAlive)
             {
                 await InvokeOnUiAsync(() =>
@@ -1357,7 +1357,7 @@ public sealed partial class Workbench
             }
         }
 
-        var successMessage = $"已在 {fileDisplayName} 中替换 {replacedMatchCount} 处匹配。";
+        var successMessage = L("search.fileReplaced", fileDisplayName, replacedMatchCount);
         if (WindowScope.IsActive && uiDispatcher.IsAlive && WorkspaceEpoch == expectedEpoch)
         {
             await InvokeOnUiAsync(() =>
@@ -1570,7 +1570,7 @@ public sealed partial class Workbench
 
         heading.Add(SearchHeaderTool(
             slot: "search-action-refresh",
-            label: "刷新搜索",
+            label: L("search.refresh"),
             icon: ArcIcons.RefreshCw,
             click: () =>
             {
@@ -1579,12 +1579,12 @@ public sealed partial class Workbench
             }));
         heading.Add(SearchHeaderTool(
             slot: "search-action-clear",
-            label: "清除搜索结果",
+            label: L("search.clear"),
             icon: ArcIcons.Eraser,
             click: ClearWorkspaceSearch));
         heading.Add(SearchHeaderTool(
             slot: "search-action-collapse-all",
-            label: allCollapsed ? "全部展开" : "全部折叠",
+            label: allCollapsed ? L("problems.expandAll") : L("problems.collapseAll"),
             icon: allCollapsed ? ArcIcons.ChevronsUpDown : ArcIcons.ChevronsDownUp,
             click: () =>
             {
@@ -1860,7 +1860,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            Post(() => workspaceSearchNotice.Value = $"打开匹配位置失败：{ex.Message}");
+            Post(() => workspaceSearchNotice.Value = L("search.openMatchFailed", ex.Message));
         }
     }
 
@@ -1876,7 +1876,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            Post(() => workspaceSearchNotice.Value = $"跨文件替换失败：{ex.Message}");
+            Post(() => workspaceSearchNotice.Value = L("search.crossFileReplaceFailed", ex.Message));
         }
     }
 
@@ -1892,7 +1892,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            Post(() => workspaceSearchNotice.Value = $"替换单个匹配失败：{ex.Message}");
+            Post(() => workspaceSearchNotice.Value = L("search.singleReplaceFailed", ex.Message));
         }
     }
 
@@ -1908,7 +1908,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            Post(() => workspaceSearchNotice.Value = $"替换文件匹配失败：{ex.Message}");
+            Post(() => workspaceSearchNotice.Value = L("search.fileReplaceFailed", ex.Message));
         }
     }
 
@@ -1976,7 +1976,7 @@ public sealed partial class Workbench
         }
         catch (Exception ex)
         {
-            Post(() => workspaceSearchNotice.Value = $"搜索失败：{ex.Message}");
+            Post(() => workspaceSearchNotice.Value = L("search.failed", ex.Message));
         }
         finally
         {
@@ -2232,23 +2232,23 @@ public sealed partial class Workbench
         return preserved;
     }
 
-    private static bool ValidateSearchReplacementText(string replacementText, string relativePath, out string? errorMessage)
+    private bool ValidateSearchReplacementText(string replacementText, string relativePath, out string? errorMessage)
     {
         if (replacementText.Contains('\0'))
         {
-            errorMessage = $"文件 '{relativePath}' 的替换文本包含无效的 NUL 字符。";
+            errorMessage = L("search.nullChar", relativePath);
             return false;
         }
 
         if (TextCoordinateConverter.HasUnpairedSurrogate(replacementText))
         {
-            errorMessage = $"文件 '{relativePath}' 的替换文本包含不成对的 UTF-16 代理项字符。";
+            errorMessage = L("search.surrogate", relativePath);
             return false;
         }
 
         if (TextCoordinateConverter.HasInvalidOrMixedEndOfLine(replacementText))
         {
-            errorMessage = $"文件 '{relativePath}' 的替换文本包含孤立的 CR 或混合换行符。";
+            errorMessage = L("search.lineBreak", relativePath);
             return false;
         }
 
@@ -3031,8 +3031,8 @@ public sealed partial class Workbench
 
         string? locationDetail = parsed.LineNumber.HasValue
             ? (parsed.Column.HasValue
-                ? $"转到第 {parsed.LineNumber.Value} 行，第 {parsed.Column.Value} 列"
-                : $"转到第 {parsed.LineNumber.Value} 行")
+                ? L("quickOpen.goToLine", parsed.LineNumber.Value, parsed.Column.Value)
+                : L("quickOpen.goToLineOnly", parsed.LineNumber.Value))
             : null;
 
         // Case 1: Empty file query -> show recently opened / open tabs first in MRU order, then fallback workspace files.
@@ -3067,7 +3067,7 @@ public sealed partial class Workbench
                     ResourceUri: uri,
                     LineNumber: parsed.LineNumber,
                     Column: parsed.Column,
-                    GroupLabel: "最近打开",
+                    GroupLabel: L("quickOpen.recentlyOpened"),
                     IsOpenOrRecent: true,
                     IsDirty: openSession?.Document.Dirty ?? false));
             }
@@ -3105,7 +3105,7 @@ public sealed partial class Workbench
                         ResourceUri: WorkspaceEditTransactionCoordinator.CanonicalizeUri(new Uri(item.FullPath)),
                         LineNumber: parsed.LineNumber,
                         Column: parsed.Column,
-                        GroupLabel: "工作区文件",
+                        GroupLabel: L("quickOpen.workspaceFiles"),
                         IsOpenOrRecent: false,
                         IsDirty: false));
                 }
@@ -3182,7 +3182,7 @@ public sealed partial class Workbench
 
         if (tab is null || tab.Session.IsDisposed)
         {
-            session.StatusMessage.Value = "请先打开一个编辑器以转到指定行。";
+            session.StatusMessage.Value = L("quickOpen.openEditorFirst");
             return [];
         }
 
@@ -3196,8 +3196,8 @@ public sealed partial class Workbench
                 new QuickOpenEntry(
                     Id: $"goto:{curLine}:{curCol}",
                     Kind: QuickOpenEntryKind.GoToLine,
-                    Label: $"当前位于第 {curLine} 行，第 {curCol} 列",
-                    Description: $"输入 1 到 {lineCount} 之间的行号（可选 :列号）",
+                    Label: L("quickOpen.currentPosition", curLine, curCol),
+                    Description: L("quickOpen.lineRange", lineCount),
                     FilePath: tab.Document.Path,
                     ResourceUri: tab.Session.CanonicalUri,
                     LineNumber: curLine,
@@ -3223,8 +3223,8 @@ public sealed partial class Workbench
             previewLine = previewLine[..100] + "…";
 
         var label = parsed.Column.HasValue
-            ? $"转到第 {clampedLine} 行，第 {clampedCol} 列"
-            : $"转到第 {clampedLine} 行";
+            ? L("quickOpen.goToLine", clampedLine, clampedCol)
+            : L("quickOpen.goToLineOnly", clampedLine);
 
         return
         [
@@ -3232,7 +3232,7 @@ public sealed partial class Workbench
                 Id: $"goto:{clampedLine}:{clampedCol}",
                 Kind: QuickOpenEntryKind.GoToLine,
                 Label: label,
-                Description: $"共 {lineCount} 行",
+                Description: L("quickOpen.lineCount", lineCount),
                 Detail: string.IsNullOrEmpty(previewLine) ? null : previewLine,
                 FilePath: tab.Document.Path,
                 ResourceUri: tab.Session.CanonicalUri,
@@ -3250,7 +3250,7 @@ public sealed partial class Workbench
         if (tab is null || tab.Session.IsDisposed)
         {
             session.IsLoading.Value = false;
-            session.StatusMessage.Value = "请先打开一个编辑器以浏览文档符号。";
+            session.StatusMessage.Value = L("quickOpen.openSymbolEditorFirst");
             session.Entries.Value = [];
             return;
         }
@@ -3333,7 +3333,7 @@ public sealed partial class Workbench
                 {
                     session.Entries.Value = BuildQuickOpenSymbolEntries(uri, symbols, latestParsed);
                     session.SelectedIndex.Value = 0;
-                    session.StatusMessage.Value = symbols.Count == 0 ? "当前文档未返回任何符号。" : null;
+                    session.StatusMessage.Value = symbols.Count == 0 ? L("quickOpen.noDocumentSymbols") : null;
                 }
 
                 return true;
@@ -3351,7 +3351,7 @@ public sealed partial class Workbench
                     if (ReferenceEquals(quickOpenSession.Peek(), session))
                     {
                         session.IsLoading.Value = false;
-                        session.StatusMessage.Value = $"加载文档符号失败：{ex.Message}";
+                        session.StatusMessage.Value = L("quickOpen.documentSymbolsFailed", ex.Message);
                     }
                 });
             }
@@ -3367,7 +3367,7 @@ public sealed partial class Workbench
         }
     }
 
-    private static IReadOnlyList<QuickOpenEntry> BuildQuickOpenSymbolEntries(
+    private IReadOnlyList<QuickOpenEntry> BuildQuickOpenSymbolEntries(
         Uri documentUri,
         IReadOnlyList<LanguageClientDocumentSymbol> roots,
         QuickOpenParsedInput parsed)
@@ -3416,7 +3416,7 @@ public sealed partial class Workbench
             if (!match.IsMatch)
                 continue;
 
-            var (_, _, groupTitle, groupOrder) = DocumentSymbolDisplay.DescribeKind(sym.Kind);
+            var (_, _, groupTitle, groupOrder) = DocumentSymbolDisplay.DescribeKind(sym.Kind, L);
             scored.Add((sym, container, ord, groupOrder, groupTitle, match));
         }
 
@@ -3463,7 +3463,7 @@ public sealed partial class Workbench
                 Kind: QuickOpenEntryKind.DocumentSymbol,
                 Label: sym.Name,
                 Description: description,
-                Detail: $"第 {line} 行",
+                Detail: L("quickOpen.lineDetail", line),
                 ResourceUri: documentUri,
                 LineNumber: line,
                 Column: col,
@@ -3568,7 +3568,7 @@ public sealed partial class Workbench
                     var entries = BuildQuickOpenWorkspaceSymbolEntries(localSymbols, lspSymbols, workspaceRoots, latestParsed.Query);
                     session.Entries.Value = entries;
                     session.SelectedIndex.Value = 0;
-                    session.StatusMessage.Value = entries.Count == 0 ? "未找到匹配的工作区符号。" : null;
+                    session.StatusMessage.Value = entries.Count == 0 ? L("quickOpen.noWorkspaceSymbols") : null;
                 }
 
                 return true;
@@ -3586,7 +3586,7 @@ public sealed partial class Workbench
                     if (ReferenceEquals(quickOpenSession.Peek(), session))
                     {
                         session.IsLoading.Value = false;
-                        session.StatusMessage.Value = $"加载工作区符号失败：{ex.Message}";
+                        session.StatusMessage.Value = L("quickOpen.workspaceSymbolsFailed", ex.Message);
                     }
                 });
             }
@@ -3781,7 +3781,7 @@ public sealed partial class Workbench
         _ => 13,
     };
 
-    private static IReadOnlyList<QuickOpenEntry> BuildQuickOpenWorkspaceSymbolEntries(
+    private IReadOnlyList<QuickOpenEntry> BuildQuickOpenWorkspaceSymbolEntries(
         IReadOnlyList<LocalWorkspaceSymbolItem> localSymbols,
         IReadOnlyList<LspWorkspaceSymbol> lspSymbols,
         IReadOnlyList<string> workspaceRoots,
@@ -3892,7 +3892,7 @@ public sealed partial class Workbench
                 Kind: QuickOpenEntryKind.DocumentSymbol,
                 Label: item.Name,
                 Description: item.Description,
-                Detail: $"第 {item.Line} 行",
+                Detail: L("quickOpen.lineDetail", item.Line),
                 FilePath: item.FilePath,
                 ResourceUri: item.ResourceUri,
                 LineNumber: item.Line,

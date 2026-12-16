@@ -1,0 +1,101 @@
+--- a/src/AwAUI.UI/Hosting/UIHost.cs
++++ b/src/AwAUI.UI/Hosting/UIHost.cs
+@@ -841,7 +841,15 @@
+     void SyncNativeViews()
+     {
+         var hosts = Root.NativeViewHostsOrNull;
+-        if (hosts is null || hosts.Count == 0) return;
++        if (hosts is null || hosts.Count == 0)
++        {
++            // The last host may have been detached between frames. Scratch lists
++            // otherwise root the closed native view and its entire component tree.
++            _nativeViewOrder?.Clear();
++            _nativeViewDirty?.Clear();
++            _nativeViewOcclusionChanges?.Clear();
++            return;
++        }
+         var manager = _window.GetFeature<NativeViewHostManager>();
+         if (manager is null) return;
+ 
+--- a/src/AwAUI.Render/Raster/GlyphCache.cs
++++ b/src/AwAUI.Render/Raster/GlyphCache.cs
+@@ -192,7 +192,9 @@
+             && Variation.Equals(variation);
+     }
+ 
+-    const int MaxFastBuckets = 8;
++    // The workbench uses more than eight face/style/size combinations in a
++    // single frame. Buckets are allocated lazily; bound the direct tables at 384 KiB.
++    const int MaxFastBuckets = 24;
+ 
+     readonly Dictionary<GlyphKey, GlyphMask> _map = new();
+     readonly FaceFastBucket?[] _fastBuckets = new FaceFastBucket?[MaxFastBuckets];
+--- a/src/AwAUI.Render/Gpu/Frame/FrameRecorder.cs
++++ b/src/AwAUI.Render/Gpu/Frame/FrameRecorder.cs
+@@ -180,7 +180,8 @@
+ 
+     struct ShadowSlotEntry
+     {
+-        public float[] Mask;
++        // The CPU mask cache owns the pixels. Atlas lookups need identity only.
++        public WeakReference<float[]> Mask;
+         public AtlasSlot Slot;
+         public long LastUsed;
+     }
+@@ -2712,7 +2713,10 @@
+     bool TryEmitNineSliceShadow(in BoxShadowCmd c, in Matrix3x2 ctm, ClipInfo clip)
+     {
+         int maxDim = Math.Max(64, _atlas.PageSize - 64);
+-        if (!_shadows.TryComputeAtlasPatch(c, ctm, clip.Bounds, _window, maxDim, 360_000, out var patch, out bool invisible, _degraded))
++        // Large, moving shadows churn CPU masks and atlas slots. Keep them on
++        // the existing analytic GPU path instead of allocating a large patch.
++        const int maxPatchPixels = 128 * 1024;
++        if (!_shadows.TryComputeAtlasPatch(c, ctm, clip.Bounds, _window, maxDim, maxPatchPixels, out var patch, out bool invisible, _degraded))
+             return invisible; // 阴影不可见时直接返回 true（与软件后端一致）；超出图集上限时返回 false 交由解析阴影着色器
+         var mr = patch.MaskRect;
+         if (!TryGetShadowSlot(patch.Mask, mr.Width, mr.Height, out var slot))
+@@ -2799,7 +2803,7 @@
+         for (int i = 0; i < _shadowSlots.Count; i++)
+         {
+             var e = _shadowSlots[i];
+-            if (ReferenceEquals(e.Mask, mask))
++            if (e.Mask.TryGetTarget(out var cached) && ReferenceEquals(cached, mask))
+             {
+                 if (e.Slot.IsValid)
+                 {
+@@ -2831,7 +2835,7 @@
+                     if (_shadowSlots[i].LastUsed < _shadowSlots[oldest].LastUsed) oldest = i;
+                 _shadowSlots.RemoveAt(oldest);
+             }
+-            _shadowSlots.Add(new ShadowSlotEntry { Mask = mask, Slot = slot, LastUsed = _frame });
++            _shadowSlots.Add(new ShadowSlotEntry { Mask = new WeakReference<float[]>(mask), Slot = slot, LastUsed = _frame });
+         }
+         return true;
+     }
+@@ -2842,7 +2846,7 @@
+         for (int i = _shadowSlots.Count - 1; i >= 0; i--)
+         {
+             var e = _shadowSlots[i];
+-            if (!e.Slot.IsValid || currentFrame - e.LastUsed > maxIdleFrames)
++            if (!e.Slot.IsValid || currentFrame - e.LastUsed > maxIdleFrames || !e.Mask.TryGetTarget(out _))
+                 _shadowSlots.RemoveAt(i);
+         }
+     }
+--- a/src/AwAUI.Render/Raster/ShadowRasterizer.cs
++++ b/src/AwAUI.Render/Raster/ShadowRasterizer.cs
+@@ -369,7 +369,14 @@
+             patch = default;
+             return false;
+         }
+-        if (vis.Width > maxMaskDim || vis.Height > maxMaskDim || (long)vis.Width * vis.Height > maxMaskPixels)
++        // Compute may canonicalize a partially visible shadow into a full-size
++        // mask. Budget that path before allocating its coverage and blur margins.
++        // TryNineSlice above already checked its smaller canonical patch.
++        int factor = Blur.DownsampleFactor(sigma);
++        int padding = Math.Max(margin, Blur.Support(sigma, factor)) + factor;
++        long paddedWidth = (long)extent.Width + 2L * (padding + factor - 1);
++        long paddedHeight = (long)extent.Height + 2L * (padding + factor - 1);
++        if (paddedWidth > maxMaskDim || paddedHeight > maxMaskDim || paddedWidth * paddedHeight > maxMaskPixels)
+         {
+             patch = default;
+             return false;

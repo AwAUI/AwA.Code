@@ -707,11 +707,25 @@ public sealed class ConfigurationSnapshot
         return false;
     }
 
+    // Uri.LocalPath and GetFullPath can allocate on Windows. Snapshots are immutable;
+    // keep only the last resource and publish its result as one atomic reference.
+    private sealed record FolderMatch(Uri Resource, int Index);
+    private FolderMatch? lastFolderMatch;
+
     private int ResolveOwningFolderIndex(Uri? resource)
     {
         if (resource is null || orderedFolders.Length == 0 || !resource.IsFile)
             return -1;
 
+        if (Volatile.Read(ref lastFolderMatch) is { } hit && ReferenceEquals(resource, hit.Resource))
+            return hit.Index;
+        int index = FindOwningFolderIndex(resource);
+        Volatile.Write(ref lastFolderMatch, new FolderMatch(resource, index));
+        return index;
+    }
+
+    private int FindOwningFolderIndex(Uri resource)
+    {
         string fullPath;
         try
         {

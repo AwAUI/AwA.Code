@@ -7,7 +7,7 @@ public sealed class DocumentTests : IDisposable
 {
     private readonly DirectoryInfo workspace = Directory.CreateTempSubdirectory("awacode-files-");
     private readonly Documents documents = new(new LocalTextFiles());
-    private string PathIn(string name) => Path.Combine(workspace.FullName, name);
+    private string PathIn(string name) => Path.Combine(workspace.FullName, name.Replace('/', Path.DirectorySeparatorChar));
 
     [Theory]
     [InlineData("utf8", "\n")]

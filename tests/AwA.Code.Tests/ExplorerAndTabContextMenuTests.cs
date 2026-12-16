@@ -870,6 +870,7 @@ public sealed class ExplorerAndTabContextMenuTests : IDisposable
         bool isTrusted = true) =>
         new(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = initialPath ?? workspaceDir,
             ProfileDirectory = profileDir,
             InitialSidebarView = "files",

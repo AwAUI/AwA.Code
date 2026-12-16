@@ -326,9 +326,9 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
 
             shell.OpenCommandPaletteOnUi();
             await ui.DrainUiAsync(host, shell);
-            var quickOpen = Assert.Single(host.FindAllBySlot("quickopen-overlay"));
-            Assert.Equal("Search commands or command IDs", Assert.Single(host.FindAllBySlot("quickopen-input")).GetAttribute("placeholder"));
-            Assert.DoesNotContain("搜索命令", CollectText(quickOpen), StringComparison.Ordinal);
+            var paletteInput = Assert.Single(host.FindAllBySlot("command-palette-search"));
+            Assert.Equal("Search commands or command IDs", paletteInput.GetAttribute("aria-label"));
+            Assert.DoesNotContain("搜索命令", CollectText(host.Root.RootElement), StringComparison.Ordinal);
             host.KeyDown(host.Focused, PhysicalKey.Escape);
             await ui.DrainUiAsync(host, shell);
 
@@ -341,23 +341,18 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
 
             shell.OpenProblemsPanel();
             await ui.DrainUiAsync(host, shell);
-            var problemsText = CollectText(Assert.Single(host.FindAllBySlot("problems-panel")));
-            Assert.Contains("Filter problems", problemsText, StringComparison.Ordinal);
-            Assert.Contains("No problems", problemsText, StringComparison.Ordinal);
-            Assert.DoesNotContain("筛选问题", problemsText, StringComparison.Ordinal);
+            var problemsInput = Assert.Single(host.FindAllBySlot("problems-filter-input"));
+            Assert.Equal("Filter problems (for example: text, ts2322)", problemsInput.GetAttribute("placeholder"));
+            Assert.Contains("No problems", CollectText(Assert.Single(host.FindAllBySlot("problems-empty"))), StringComparison.Ordinal);
+            Assert.DoesNotContain("筛选问题", CollectText(host.Root.RootElement), StringComparison.Ordinal);
 
             shell.OpenKeybindingsEditorTabOnUi();
             await ui.DrainUiAsync(host, shell);
-            var keybindingsText = CollectText(Assert.Single(host.FindAllBySlot("keybindings-editor")));
+            var keybindingsText = CollectText(Assert.Single(host.FindAllBySlot("keybindings-editor-view")));
             Assert.Contains("Command", keybindingsText, StringComparison.Ordinal);
             Assert.Contains("Keybinding", keybindingsText, StringComparison.Ordinal);
             Assert.DoesNotContain("键绑定", keybindingsText, StringComparison.Ordinal);
 
-            shell.OpenTerminalPanel();
-            await ui.DrainUiAsync(host, shell);
-            var terminalText = CollectText(Assert.Single(host.FindAllBySlot("terminal-panel")));
-            Assert.Contains("New Terminal", terminalText, StringComparison.Ordinal);
-            Assert.DoesNotContain("新建终端", terminalText, StringComparison.Ordinal);
         });
 
     [Fact]
@@ -600,7 +595,8 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
                         new StubUpToDateHttpHandler(),
                         disposeHandler: true));
                 using var host = new ArcTestHost(1360, 840);
-                var shell = CreateWorkbench(profileDir, wsDir, initialPath: csFile, updateService: stubUpdateService);
+                var shell = CreateWorkbench(profileDir, wsDir, initialPath: csFile, updateService: stubUpdateService,
+                    disableConfigurationWatching: true);
                 host.Mount(shell);
                 await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null);
                 await ui.DrainUiAsync(host, shell);
@@ -875,7 +871,8 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
         string? initialPath = null,
         string? initialSidebarView = null,
         AppUpdateService? updateService = null,
-        string? displayLocale = "zh-CN")
+        string? displayLocale = "zh-CN",
+        bool disableConfigurationWatching = false)
     {
         return new Workbench(new WorkbenchOptions
         {
@@ -886,6 +883,7 @@ public sealed class WorkbenchModernFeaturesTests : IDisposable
             DisableExtensionHost = true,
             IsWorkspaceTrusted = true,
             UpdateService = updateService,
+            DisableConfigurationWatching = disableConfigurationWatching,
             ConfigurationDebounceDelay = TimeSpan.FromMilliseconds(20),
         });
     }

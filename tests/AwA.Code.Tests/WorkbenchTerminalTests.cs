@@ -59,6 +59,36 @@ public sealed class WorkbenchTerminalTests : IDisposable
         });
 
     [Fact]
+    public Task TerminalPanel_UsesEnglishChromeInEnglishMode() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (wsDir, filePath) = CreateWorkspaceFixture("terminal-english");
+            using var host = new ArcTestHost(1360, 814);
+            var shell = new Workbench(new WorkbenchOptions
+            {
+                InitialPath = filePath,
+                DisplayLocaleOverride = "en",
+            });
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+            shell.OpenTerminalPanel();
+            await ui.DrainUiAsync(host, shell);
+
+            Assert.True(shell.IsBottomPanelOpen);
+            Assert.Equal("terminal", shell.ActiveBottomPanelTab);
+            var emptyText = CollectText(Assert.Single(host.FindAllBySlot("terminal-empty")));
+            Assert.Contains("New Terminal", emptyText, StringComparison.Ordinal);
+            Assert.Contains("No terminal sessions have been created.", emptyText, StringComparison.Ordinal);
+            Assert.DoesNotContain("新建终端", emptyText, StringComparison.Ordinal);
+            Assert.DoesNotContain("尚未创建终端会话", emptyText, StringComparison.Ordinal);
+            Assert.Equal("New Terminal", Assert.Single(host.FindAllBySlot("terminal-action-new")).GetAttribute("aria-label"));
+            Assert.Empty(shell.TerminalSessions);
+
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
+    [Fact]
     public Task RealKernelPty_EchoUtf8Chinese_CapturedFromManagedVtBackend_AndClearActiveTerminalWorks() =>
         RunOnSingleUiThreadAsync(async ui =>
         {
@@ -77,12 +107,15 @@ public sealed class WorkbenchTerminalTests : IDisposable
             shell.OpenTerminalPanel();
             await ui.DrainUiAsync(host, shell);
 
-            // Create a real OS kernel PTY session using platform default shell (with clean ZDOTDIR for deterministic speed).
+            // Create a real OS kernel PTY session using an explicit interactive shell.
             var terminalId = await shell.CreateTerminalSessionAsync(new TerminalSessionOptions
             {
+                ShellPath = TestShell.Interactive,
+                Args = TestShell.InteractiveArgs,
                 Environment = new Dictionary<string, string>
                 {
                     ["ZDOTDIR"] = cleanZdotDir,
+                    ["AWA_TEST_MESSAGE"] = "HELLO_AWA_中文_123",
                 },
             });
             await ui.DrainUiAsync(host, shell);
@@ -108,33 +141,41 @@ public sealed class WorkbenchTerminalTests : IDisposable
             }
 
             // Write UTF-8 Chinese echo command and verify ManagedVtBackend renders it into CaptureTerminalText.
-            Assert.True(await shell.WriteToTerminalAsync(terminalId, "echo \"HELLO_AWA_中文_123\"\n"));
-            await ui.WaitUntilAsync(
-                host,
-                () => shell.CaptureTerminalText(terminalId).Contains("HELLO_AWA_中文_123", StringComparison.Ordinal),
-                TimeSpan.FromSeconds(8));
+            await PrepareViewportAsync(shell, terminalId);
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.True(await shell.WriteToTerminalAsync(terminalId, "chcp 65001 && echo UTF8_^READY\r"));
+                await ui.WaitForOutputAsync(host, shell, terminalId, "UTF8_READY", 8);
+            }
+            var echo = OperatingSystem.IsWindows() ? "powershell.exe -NoProfile -NonInteractive -Command \"[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::WriteLine($env:AWA_TEST_MESSAGE)\"\r" : "echo \"HELLO_AWA_中文_123\"\n";
+            Assert.True(await shell.WriteToTerminalAsync(terminalId, echo));
+            await ui.WaitForOutputAsync(host, shell, terminalId, "HELLO_AWA_中文_123", 8);
 
             var captured = shell.CaptureTerminalText(terminalId);
             Assert.Contains("HELLO_AWA_中文_123", captured, StringComparison.Ordinal);
 
-            // Verify working directory in the real shell matches the workspace folder.
-            Assert.True(await shell.WriteToTerminalAsync(terminalId, "pwd -P\n"));
-            var physicalWsDir = ResolvePhysicalDirectoryPath(wsDir);
-            await ui.WaitUntilAsync(
-                host,
-                () => shell.CaptureTerminalText(terminalId).Contains(physicalWsDir, StringComparison.Ordinal),
-                TimeSpan.FromSeconds(8));
+            // The console may reflow long paths during layout. Read cmd's actual
+            // working directory from a relative file in the fixture instead.
+            if (OperatingSystem.IsWindows())
+            {
+                var cwdFile = Path.Combine(wsDir, "terminal-cwd.txt");
+                Assert.True(await shell.WriteToTerminalAsync(terminalId, "cd >terminal-cwd.tmp && move /y terminal-cwd.tmp terminal-cwd.txt >nul\r"));
+                await ui.WaitUntilAsync(host, () => File.Exists(cwdFile));
+                Assert.Equal(Path.GetFullPath(wsDir), File.ReadAllText(cwdFile).Trim(), ignoreCase: true);
+            }
+            else
+            {
+                Assert.True(await shell.WriteToTerminalAsync(terminalId, "pwd -P\n"));
+                await ui.WaitForOutputAsync(host, shell, terminalId, ResolvePhysicalDirectoryPath(wsDir), 8);
+            }
 
             // Verify ClearActiveTerminal wipes the VT screen buffer while keeping the shell alive.
             shell.ClearActiveTerminal();
             await ui.DrainUiAsync(host, shell);
             Assert.DoesNotContain("HELLO_AWA_中文_123", shell.CaptureTerminalText(terminalId), StringComparison.Ordinal);
 
-            Assert.True(await shell.WriteToTerminalAsync(terminalId, "printf 'AFTER_CLEAR_%s\\n' ALIVE\n"));
-            await ui.WaitUntilAsync(
-                host,
-                () => shell.CaptureTerminalText(terminalId).Contains("AFTER_CLEAR_ALIVE", StringComparison.Ordinal),
-                TimeSpan.FromSeconds(8));
+            Assert.True(await shell.WriteToTerminalAsync(terminalId, TestShell.Print("AFTER_CLEAR_", "ALIVE")));
+            await ui.WaitForOutputAsync(host, shell, terminalId, "AFTER_CLEAR_ALIVE", 8);
 
             var pid = summary.ProcessId!.Value;
             Assert.Empty(host.Diagnostics);
@@ -157,12 +198,13 @@ public sealed class WorkbenchTerminalTests : IDisposable
             await ui.DrainUiAsync(host, shell);
 
             shell.OpenTerminalPanel();
+            shell.ToggleBottomPanelMaximized();
             await ui.DrainUiAsync(host, shell);
 
             var terminalId = await shell.CreateTerminalSessionAsync(new TerminalSessionOptions
             {
-                ShellPath = "/bin/sh",
-                Args = ["-i"],
+                ShellPath = TestShell.Interactive,
+                Args = TestShell.InteractiveArgs,
             });
             await ui.DrainUiAsync(host, shell);
 
@@ -170,11 +212,8 @@ public sealed class WorkbenchTerminalTests : IDisposable
             var originalPid = initialSummary.ProcessId!.Value;
             Assert.True(IsOsProcessPresent(originalPid));
 
-            Assert.True(await shell.WriteToTerminalAsync(terminalId, "printf 'BEFORE_HIDE_%s\\n' OK\n"));
-            await ui.WaitUntilAsync(
-                host,
-                () => shell.CaptureTerminalText(terminalId).Contains("BEFORE_HIDE_OK", StringComparison.Ordinal),
-                TimeSpan.FromSeconds(6));
+            Assert.True(await shell.WriteToTerminalAsync(terminalId, TestShell.Print("BEFORE_HIDE_", "OK")));
+            await ui.WaitForOutputAsync(host, shell, terminalId, "BEFORE_HIDE_OK", 6);
 
             // 1. Switch bottom panel tab from "terminal" to "problems" -> TerminalPanel unmounts, PTY MUST stay alive.
             shell.OpenProblemsPanel();
@@ -185,11 +224,8 @@ public sealed class WorkbenchTerminalTests : IDisposable
             Assert.True(IsOsProcessPresent(originalPid));
 
             // Write while on Problems tab.
-            Assert.True(await shell.WriteToTerminalAsync(terminalId, "printf 'WHILE_PROBLEMS_%s\\n' KEPT\n"));
-            await ui.WaitUntilAsync(
-                host,
-                () => shell.CaptureTerminalText(terminalId).Contains("WHILE_PROBLEMS_KEPT", StringComparison.Ordinal),
-                TimeSpan.FromSeconds(6));
+            Assert.True(await shell.WriteToTerminalAsync(terminalId, TestShell.Print("WHILE_PROBLEMS_", "KEPT")));
+            await ui.WaitForOutputAsync(host, shell, terminalId, "WHILE_PROBLEMS_KEPT", 6);
 
             // 2. Collapse/close bottom panel completely -> PTY MUST stay alive and never receive 0x0 resize.
             shell.CloseBottomPanel();
@@ -199,11 +235,8 @@ public sealed class WorkbenchTerminalTests : IDisposable
             Assert.True(IsOsProcessPresent(originalPid));
 
             // Write while completely hidden.
-            Assert.True(await shell.WriteToTerminalAsync(terminalId, "printf 'WHILE_HIDDEN_%s\\n' SURVIVED\n"));
-            await ui.WaitUntilAsync(
-                host,
-                () => shell.CaptureTerminalText(terminalId).Contains("WHILE_HIDDEN_SURVIVED", StringComparison.Ordinal),
-                TimeSpan.FromSeconds(6));
+            Assert.True(await shell.WriteToTerminalAsync(terminalId, TestShell.Print("WHILE_HIDDEN_", "SURVIVED")));
+            await ui.WaitForOutputAsync(host, shell, terminalId, "WHILE_HIDDEN_SURVIVED", 6);
 
             // 3. Re-open terminal panel -> same PID still running and all outputs preserved intact on the same ManagedVtBackend.
             shell.OpenTerminalPanel();
@@ -216,10 +249,15 @@ public sealed class WorkbenchTerminalTests : IDisposable
             Assert.Equal(TerminalSessionState.Running, reopened.State);
             Assert.True(IsOsProcessPresent(originalPid));
 
-            var text = shell.CaptureTerminalText(terminalId);
-            Assert.Contains("BEFORE_HIDE_OK", text, StringComparison.Ordinal);
-            Assert.Contains("WHILE_PROBLEMS_KEPT", text, StringComparison.Ordinal);
-            Assert.Contains("WHILE_HIDDEN_SURVIVED", text, StringComparison.Ordinal);
+            // A resize can move output into scrollback. Search the re-opened backend,
+            // not just the rows that happen to be visible in the new viewport.
+            var active = shell.GetActiveTerminalInstance()!;
+            foreach (var marker in new[] { "BEFORE_HIDE_OK", "WHILE_PROBLEMS_KEPT", "WHILE_HIDDEN_SURVIVED" })
+            {
+                Assert.True(active.ApplySearchOnUi(marker).TotalMatches > 0,
+                    $"Missing {marker} after reopening: {shell.CaptureTerminalText(terminalId)}");
+            }
+            active.ClearSearchOnUi();
 
             Assert.Empty(host.Diagnostics);
             Assert.True(await shell.RequestCloseAsync(force: true));
@@ -245,13 +283,13 @@ public sealed class WorkbenchTerminalTests : IDisposable
 
             var term1 = await shell.CreateTerminalSessionAsync(new TerminalSessionOptions
             {
-                ShellPath = "/bin/sh",
-                Args = ["-i"],
+                ShellPath = TestShell.Interactive,
+                Args = TestShell.InteractiveArgs,
             });
             var term2 = await shell.CreateTerminalSessionAsync(new TerminalSessionOptions
             {
-                ShellPath = "/bin/sh",
-                Args = ["-i"],
+                ShellPath = TestShell.Interactive,
+                Args = TestShell.InteractiveArgs,
             });
             await ui.DrainUiAsync(host, shell);
 
@@ -271,8 +309,8 @@ public sealed class WorkbenchTerminalTests : IDisposable
             Assert.True(IsOsProcessPresent(pid2));
 
             // Write distinct markers into each terminal.
-            Assert.True(await shell.WriteToTerminalAsync(term1, "printf 'TERM_ONE_%s\\n' ALPHA\n"));
-            Assert.True(await shell.WriteToTerminalAsync(term2, "printf 'TERM_TWO_%s\\n' BETA\n"));
+            Assert.True(await shell.WriteToTerminalAsync(term1, TestShell.Print("TERM_ONE_", "ALPHA")));
+            Assert.True(await shell.WriteToTerminalAsync(term2, TestShell.Print("TERM_TWO_", "BETA")));
 
             await ui.WaitUntilAsync(
                 host,
@@ -306,11 +344,11 @@ public sealed class WorkbenchTerminalTests : IDisposable
             Assert.True(IsOsProcessPresent(pid2));
             Assert.Empty(host.FindAllBySlot("terminal-session-list"));
 
-            Assert.True(await shell.WriteToTerminalAsync(term2, "printf 'STILL_ALIVE_%s\\n' TWO\n"));
-            await ui.WaitUntilAsync(
-                host,
-                () => shell.CaptureTerminalText(term2).Contains("STILL_ALIVE_TWO", StringComparison.Ordinal),
-                TimeSpan.FromSeconds(6));
+            Assert.True(await shell.WriteToTerminalAsync(term2, TestShell.Print("STILL_ALIVE_", "TWO")));
+            await ui.WaitUntilAsync(host, () =>
+                shell.GetActiveTerminalInstance()?.ApplySearchOnUi("STILL_ALIVE_TWO").TotalMatches > 0,
+                failure: () => shell.CaptureTerminalText(term2));
+            shell.GetActiveTerminalInstance()!.ClearSearchOnUi();
 
             Assert.Empty(host.Diagnostics);
             Assert.True(await shell.RequestCloseAsync(force: true));
@@ -327,7 +365,7 @@ public sealed class WorkbenchTerminalTests : IDisposable
 
             var (_, filePath) = CreateWorkspaceFixture("exit-code-7");
             using var host = new ArcTestHost(1360, 814);
-            var shell = new Workbench(filePath);
+            var shell = new Workbench(new WorkbenchOptions { InitialPath = filePath, DisplayLocaleOverride = "zh-CN" });
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
@@ -336,12 +374,12 @@ public sealed class WorkbenchTerminalTests : IDisposable
 
             var termId = await shell.CreateTerminalSessionAsync(new TerminalSessionOptions
             {
-                ShellPath = "/bin/sh",
-                Args = ["-i"],
+                ShellPath = TestShell.Interactive,
+                Args = TestShell.InteractiveArgs,
             });
             await ui.DrainUiAsync(host, shell);
 
-            Assert.True(await shell.WriteToTerminalAsync(termId, "printf 'EXIT_MARKER_%s\\n' SAVED; exit 7\n"));
+            Assert.True(await shell.WriteToTerminalAsync(termId, TestShell.Print("EXIT_MARKER_", "SAVED", exit: true)));
 
             await ui.WaitUntilAsync(
                 host,
@@ -381,7 +419,7 @@ public sealed class WorkbenchTerminalTests : IDisposable
             Assert.Empty(host.FindAllBySlot("terminal-exited-banner"));
 
             var restartedPid = restarted.ProcessId!.Value;
-            Assert.True(await shell.WriteToTerminalAsync(restarted.TerminalId, "printf 'RESTARTED_%s\\n' OK\n"));
+            Assert.True(await shell.WriteToTerminalAsync(restarted.TerminalId, TestShell.Print("RESTARTED_", "OK")));
             await ui.WaitUntilAsync(
                 host,
                 () => shell.CaptureTerminalText(restarted.TerminalId).Contains("RESTARTED_OK", StringComparison.Ordinal),
@@ -408,14 +446,14 @@ public sealed class WorkbenchTerminalTests : IDisposable
 
             var term1 = await shell.CreateTerminalSessionAsync(new TerminalSessionOptions
             {
-                ShellPath = "/bin/sh",
-                Args = ["-i"],
+                ShellPath = TestShell.Interactive,
+                Args = TestShell.InteractiveArgs,
                 GracefulShutdownTimeout = TimeSpan.FromMilliseconds(400),
             });
             var term2 = await shell.CreateTerminalSessionAsync(new TerminalSessionOptions
             {
-                ShellPath = "/bin/sh",
-                Args = ["-i"],
+                ShellPath = TestShell.Interactive,
+                Args = TestShell.InteractiveArgs,
                 GracefulShutdownTimeout = TimeSpan.FromMilliseconds(400),
             });
             await ui.DrainUiAsync(host, shell);
@@ -425,16 +463,24 @@ public sealed class WorkbenchTerminalTests : IDisposable
             Assert.True(IsOsProcessPresent(pid1));
             Assert.True(IsOsProcessPresent(pid2));
 
-            // Spawn a long-running foreground child inside term1 to verify entire process-group reaping.
-            Assert.True(await shell.WriteToTerminalAsync(
-                term1,
-                "/bin/sh -c 'printf \"CHILD_FG_%s=%d\\n\" \"PID\" \"$$\"; exec sleep 60'\n"));
-            await ui.WaitUntilAsync(
-                host,
-                () => shell.CaptureTerminalText(term1).Contains("CHILD_FG_PID=", StringComparison.Ordinal),
-                TimeSpan.FromSeconds(6));
-
-            var childPid = ParseIntMarker(shell.CaptureTerminalText(term1), "CHILD_FG_PID=");
+            // Verify the foreground child independently of screen redraws.
+            int childPid;
+            if (OperatingSystem.IsWindows())
+            {
+                var cwd = shell.TerminalSessions.Single(s => s.TerminalId == term1).WorkingDirectory;
+                var pidFile = Path.Combine(cwd, "child.pid");
+                Assert.True(await shell.WriteToTerminalAsync(term1,
+                    "node -e \"require('fs').writeFileSync('child.pid',String(process.pid));setTimeout(()=>{},60000)\"\r"));
+                await ui.WaitUntilAsync(host, () => File.Exists(pidFile) && new FileInfo(pidFile).Length > 0);
+                childPid = int.Parse(File.ReadAllText(pidFile), System.Globalization.CultureInfo.InvariantCulture);
+            }
+            else
+            {
+                Assert.True(await shell.WriteToTerminalAsync(term1,
+                    "/bin/sh -c 'printf \"CHILD_FG_%s=%d\\n\" \"PID\" \"$$\"; exec sleep 60'\n"));
+                await ui.WaitForOutputAsync(host, shell, term1, "CHILD_FG_PID=", 6);
+                childPid = ParseIntMarker(shell.CaptureTerminalText(term1), "CHILD_FG_PID=");
+            }
             Assert.True(childPid > 0 && childPid != pid1, $"Unexpected child PID {childPid}.\n{shell.CaptureTerminalText(term1)}");
             await Task.Delay(150);
             Assert.True(IsOsProcessPresent(childPid));
@@ -536,11 +582,11 @@ public sealed class WorkbenchTerminalTests : IDisposable
             var (_, filePath) = CreateWorkspaceFixture("commands-ui");
             using var host = new ArcTestHost(1360, 814);
             var shell = new Workbench(filePath);
-            // Use fast /bin/sh for deterministic command-triggered launches while still running real OS kernel PTYs.
-            shell.ConfigureTerminalSessionFactory(opts => new UnixPtyTerminalSession(opts with
+            // Use an explicit shell for deterministic command-triggered launches while still running real OS kernel PTYs.
+            shell.ConfigureTerminalSessionFactory(opts => new TerminalSessionFactory().Create(opts with
             {
-                ShellPath = "/bin/sh",
-                Args = ["-i"],
+                ShellPath = TestShell.Interactive,
+                Args = TestShell.InteractiveArgs,
             }));
 
             host.Mount(shell);
@@ -603,11 +649,8 @@ public sealed class WorkbenchTerminalTests : IDisposable
             Assert.True(IsOsProcessPresent(thirdPid));
 
             // 6. Clicking header Clear button clears the active terminal output.
-            Assert.True(await shell.WriteToTerminalAsync(thirdId, "printf 'CLEAR_BTN_%s\\n' TEST\n"));
-            await ui.WaitUntilAsync(
-                host,
-                () => shell.CaptureTerminalText(thirdId).Contains("CLEAR_BTN_TEST", StringComparison.Ordinal),
-                TimeSpan.FromSeconds(6));
+            Assert.True(await shell.WriteToTerminalAsync(thirdId, TestShell.Print("CLEAR_BTN_", "TEST")));
+            await ui.WaitForOutputAsync(host, shell, thirdId, "CLEAR_BTN_TEST", 6);
             host.Click(host.FindAllBySlot("terminal-action-clear").Single());
             await ui.DrainUiAsync(host, shell);
             Assert.DoesNotContain("CLEAR_BTN_TEST", shell.CaptureTerminalText(thirdId), StringComparison.Ordinal);
@@ -716,6 +759,14 @@ public sealed class WorkbenchTerminalTests : IDisposable
         }
     }
 
+    // CaptureTerminalText returns the visible frame. Keep the Windows console's
+    // echoed input, prompt and output in view even after the panel changes size.
+    private static async Task PrepareViewportAsync(Workbench shell, string id)
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.True(await shell.ResizeTerminalAsync(id, 120, 32));
+    }
+
     private static string ResolvePhysicalDirectoryPath(string path)
     {
         using var proc = Process.Start(new ProcessStartInfo
@@ -753,6 +804,16 @@ public sealed class WorkbenchTerminalTests : IDisposable
 
     private static bool IsOsProcessPresent(int pid)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                using var process = Process.GetProcessById(pid);
+                return !process.HasExited;
+            }
+            catch (ArgumentException) { return false; }
+        }
+
         using var proc = Process.Start(new ProcessStartInfo
         {
             FileName = "/bin/ps",
@@ -880,7 +941,11 @@ public sealed class WorkbenchTerminalTests : IDisposable
             host.AdvanceClock(25);
         }
 
-        public async Task WaitUntilAsync(ArcTestHost host, Func<bool> condition, TimeSpan? timeout = null)
+        public Task WaitForOutputAsync(ArcTestHost host, Workbench shell, string id, string expected, int seconds) =>
+            WaitUntilAsync(host, () => shell.CaptureTerminalText(id).Contains(expected, StringComparison.Ordinal),
+                TimeSpan.FromSeconds(seconds), () => $"Expected {expected} in terminal: {shell.CaptureTerminalText(id)}");
+
+        public async Task WaitUntilAsync(ArcTestHost host, Func<bool> condition, TimeSpan? timeout = null, Func<string>? failure = null)
         {
             activeHost = host;
             var deadline = Environment.TickCount64 + (long)(timeout ?? TimeSpan.FromSeconds(6)).TotalMilliseconds;
@@ -894,7 +959,7 @@ public sealed class WorkbenchTerminalTests : IDisposable
             }
             await YieldOnUiAsync();
             host.Frame();
-            Assert.True(condition(), "Condition did not become true before timeout.");
+            Assert.True(condition(), failure?.Invoke() ?? "Condition did not become true before timeout.");
         }
 
         private Task YieldOnUiAsync()

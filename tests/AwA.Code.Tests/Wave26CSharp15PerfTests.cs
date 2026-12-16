@@ -176,12 +176,13 @@ public sealed class Wave26CSharp15PerfTests(ITestOutputHelper output) : IDisposa
 
         Assert.False(WorkspaceSymbolNavigationAnalyzer.TryLookupBuiltInQuickHint("MyCustomDomainSymbol".AsSpan(), out _));
 
-        // Warmup tiered JIT past call-count (30 calls) and loop OSR thresholds before measuring allocations.
-        for (int w = 0; w < 40; w++)
-            _ = RunBuiltInQuickHintsLookupLoop(iterations: 16);
+        // Run the complete workload before sampling so loop promotion and frozen
+        // dictionary setup occur outside the zero-allocation measurement.
+        const int iterations = 10_000;
+        _ = RunBuiltInQuickHintsLookupLoop(iterations);
 
         long before = GC.GetAllocatedBytesForCurrentThread();
-        int checksum = RunBuiltInQuickHintsLookupLoop(iterations: 10_000);
+        int checksum = RunBuiltInQuickHintsLookupLoop(iterations);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.True(checksum > 0);
@@ -189,7 +190,7 @@ public sealed class Wave26CSharp15PerfTests(ITestOutputHelper output) : IDisposa
         output.WriteLine($"[BuiltInQuickHints FrozenDictionary AlternateLookup] 10,000 hover lookups allocated: {allocated:N0} bytes");
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.AggressiveOptimization)]
     private static int RunBuiltInQuickHintsLookupLoop(int iterations)
     {
         ReadOnlySpan<char> csLine = "public async ValueTask<int> RunAsync(CancellationToken token) => await Task.FromResult(0);";

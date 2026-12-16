@@ -1,0 +1,565 @@
+{
+  "desktopCommit": "2f0adc5247e4e3630899f0bb0080f9ec5f077682",
+  "uiCommit": "f55664328f89284358560378fc9c0b763b7dd84c",
+  "patchSha256": "e5054af8b038b3d3a62ae0829d555700855dfdf69fb91819d937232a6d279787",
+  "platform": "macOS 27.2.1 arm64, Apple M5, 32 GiB",
+  "notes": "Desktop PID only. One 16-cycle Native AOT replay per variant. Separate Release DLL allocation and heap diagnostic runs (12 cycles). Sample weights are estimates, not retained bytes. GCDump triggers collections. Physical footprint includes native and graphics memory; it is not a heap measurement.",
+  "native": {
+    "before": {
+      "desktopSha256": "8aedb97fea7ebcc8d44651e0d02b7fdbc95f7dcf5165f2fc39bc1e8322578e3e",
+      "cycles": 16,
+      "allocationMiBPerCycle": 16.795,
+      "footprintDeltaMiB": 27.3,
+      "managedDeltaMiB": 12.68,
+      "webKitCandidatePidsStillPresentAfterExit": 0,
+      "listReopen": true,
+      "medianListFramePeakMs": 2.23,
+      "medianScrollFramePeakMs": 1.81,
+      "samples": [
+        {
+          "phase": "idle-before-webview",
+          "cycle": 0,
+          "rssKiB": 174832,
+          "footprintKiB": 127283,
+          "managedBytes": 23585072,
+          "allocatedBytes": 45787080,
+          "elements": 291
+        },
+        {
+          "phase": "open",
+          "cycle": 1,
+          "rssKiB": 190080,
+          "footprintKiB": 218726,
+          "managedBytes": 21767608,
+          "allocatedBytes": 51419848,
+          "elements": 239
+        },
+        {
+          "phase": "closed",
+          "cycle": 1,
+          "rssKiB": 189952,
+          "footprintKiB": 218317,
+          "managedBytes": 24709888,
+          "allocatedBytes": 54357304,
+          "elements": 301
+        },
+        {
+          "phase": "closed",
+          "cycle": 2,
+          "rssKiB": 190880,
+          "footprintKiB": 218931,
+          "managedBytes": 24265672,
+          "allocatedBytes": 60337512,
+          "elements": 310
+        },
+        {
+          "phase": "closed",
+          "cycle": 3,
+          "rssKiB": 191488,
+          "footprintKiB": null,
+          "managedBytes": 23731496,
+          "allocatedBytes": 64587008,
+          "elements": 319
+        },
+        {
+          "phase": "closed",
+          "cycle": 4,
+          "rssKiB": 194944,
+          "footprintKiB": 222310,
+          "managedBytes": 23376368,
+          "allocatedBytes": 71450752,
+          "elements": 328
+        },
+        {
+          "phase": "closed",
+          "cycle": 5,
+          "rssKiB": 195136,
+          "footprintKiB": null,
+          "managedBytes": 28678264,
+          "allocatedBytes": 83963000,
+          "elements": 337
+        },
+        {
+          "phase": "closed",
+          "cycle": 6,
+          "rssKiB": 195824,
+          "footprintKiB": null,
+          "managedBytes": 25741968,
+          "allocatedBytes": 88188696,
+          "elements": 346
+        },
+        {
+          "phase": "closed",
+          "cycle": 7,
+          "rssKiB": 197152,
+          "footprintKiB": null,
+          "managedBytes": 25339608,
+          "allocatedBytes": 105348152,
+          "elements": 359
+        },
+        {
+          "phase": "closed",
+          "cycle": 8,
+          "rssKiB": 213120,
+          "footprintKiB": 244634,
+          "managedBytes": 36474552,
+          "allocatedBytes": 144289048,
+          "elements": 364
+        },
+        {
+          "phase": "closed",
+          "cycle": 9,
+          "rssKiB": 213248,
+          "footprintKiB": null,
+          "managedBytes": 39197848,
+          "allocatedBytes": 152894976,
+          "elements": 364
+        },
+        {
+          "phase": "closed",
+          "cycle": 10,
+          "rssKiB": 212544,
+          "footprintKiB": null,
+          "managedBytes": 44563040,
+          "allocatedBytes": 177824512,
+          "elements": 364
+        },
+        {
+          "phase": "closed",
+          "cycle": 11,
+          "rssKiB": 213968,
+          "footprintKiB": null,
+          "managedBytes": 36571024,
+          "allocatedBytes": 202960328,
+          "elements": 364
+        },
+        {
+          "phase": "closed",
+          "cycle": 12,
+          "rssKiB": 211408,
+          "footprintKiB": null,
+          "managedBytes": 35880056,
+          "allocatedBytes": 227592456,
+          "elements": 364
+        },
+        {
+          "phase": "closed",
+          "cycle": 13,
+          "rssKiB": 216128,
+          "footprintKiB": null,
+          "managedBytes": 36997640,
+          "allocatedBytes": 253780880,
+          "elements": 364
+        },
+        {
+          "phase": "closed",
+          "cycle": 14,
+          "rssKiB": 218256,
+          "footprintKiB": null,
+          "managedBytes": 41004128,
+          "allocatedBytes": 278347368,
+          "elements": 364
+        },
+        {
+          "phase": "closed",
+          "cycle": 15,
+          "rssKiB": 218576,
+          "footprintKiB": null,
+          "managedBytes": 45463024,
+          "allocatedBytes": 302916440,
+          "elements": 364
+        },
+        {
+          "phase": "closed",
+          "cycle": 16,
+          "rssKiB": 218592,
+          "footprintKiB": 250061,
+          "managedBytes": 36801936,
+          "allocatedBytes": 327471984,
+          "elements": 364
+        },
+        {
+          "phase": "closed-quiescent",
+          "cycle": 16,
+          "rssKiB": 218496,
+          "footprintKiB": 165683,
+          "managedBytes": 36826424,
+          "allocatedBytes": 327504624,
+          "elements": 364
+        },
+        {
+          "phase": "closed-30s",
+          "cycle": 16,
+          "rssKiB": 218352,
+          "footprintKiB": 155238,
+          "managedBytes": 36883752,
+          "allocatedBytes": 327553656,
+          "elements": 364
+        }
+      ]
+    },
+    "after": {
+      "desktopSha256": "0d4f417a9eb561a3f68e2089a6454dcff5b632cbc9c189e83129d14b4471aa52",
+      "cycles": 16,
+      "allocationMiBPerCycle": 2.785,
+      "footprintDeltaMiB": 3.0,
+      "managedDeltaMiB": 9.01,
+      "webKitCandidatePidsStillPresentAfterExit": 0,
+      "listReopen": true,
+      "medianListFramePeakMs": 7.82,
+      "medianScrollFramePeakMs": 11.0,
+      "samples": [
+        {
+          "phase": "idle-before-webview",
+          "cycle": 0,
+          "rssKiB": 173552,
+          "footprintKiB": 127386,
+          "managedBytes": 17238192,
+          "allocatedBytes": 38761384,
+          "elements": 291
+        },
+        {
+          "phase": "open",
+          "cycle": 1,
+          "rssKiB": 190416,
+          "footprintKiB": 224563,
+          "managedBytes": 22408512,
+          "allocatedBytes": 43931912,
+          "elements": 243
+        },
+        {
+          "phase": "closed",
+          "cycle": 1,
+          "rssKiB": 190768,
+          "footprintKiB": 223846,
+          "managedBytes": 25535256,
+          "allocatedBytes": 47045104,
+          "elements": 301
+        },
+        {
+          "phase": "closed",
+          "cycle": 2,
+          "rssKiB": 192864,
+          "footprintKiB": 225485,
+          "managedBytes": 23800392,
+          "allocatedBytes": 51125400,
+          "elements": 314
+        },
+        {
+          "phase": "closed",
+          "cycle": 3,
+          "rssKiB": 192816,
+          "footprintKiB": null,
+          "managedBytes": 26187752,
+          "allocatedBytes": 53507408,
+          "elements": 323
+        },
+        {
+          "phase": "closed",
+          "cycle": 4,
+          "rssKiB": 193600,
+          "footprintKiB": 225997,
+          "managedBytes": 28549320,
+          "allocatedBytes": 55855424,
+          "elements": 332
+        },
+        {
+          "phase": "closed",
+          "cycle": 5,
+          "rssKiB": 194992,
+          "footprintKiB": null,
+          "managedBytes": 21152912,
+          "allocatedBytes": 58225528,
+          "elements": 341
+        },
+        {
+          "phase": "closed",
+          "cycle": 6,
+          "rssKiB": 195984,
+          "footprintKiB": null,
+          "managedBytes": 23676952,
+          "allocatedBytes": 60752056,
+          "elements": 350
+        },
+        {
+          "phase": "closed",
+          "cycle": 7,
+          "rssKiB": 196720,
+          "footprintKiB": null,
+          "managedBytes": 26226512,
+          "allocatedBytes": 63295832,
+          "elements": 359
+        },
+        {
+          "phase": "closed",
+          "cycle": 8,
+          "rssKiB": 197232,
+          "footprintKiB": 229171,
+          "managedBytes": 28629240,
+          "allocatedBytes": 65692968,
+          "elements": 368
+        },
+        {
+          "phase": "closed",
+          "cycle": 9,
+          "rssKiB": 197312,
+          "footprintKiB": null,
+          "managedBytes": 24401184,
+          "allocatedBytes": 68118696,
+          "elements": 368
+        },
+        {
+          "phase": "closed",
+          "cycle": 10,
+          "rssKiB": 197456,
+          "footprintKiB": null,
+          "managedBytes": 26941424,
+          "allocatedBytes": 70653200,
+          "elements": 368
+        },
+        {
+          "phase": "closed",
+          "cycle": 11,
+          "rssKiB": 197440,
+          "footprintKiB": null,
+          "managedBytes": 29445744,
+          "allocatedBytes": 73151856,
+          "elements": 368
+        },
+        {
+          "phase": "closed",
+          "cycle": 12,
+          "rssKiB": 197520,
+          "footprintKiB": null,
+          "managedBytes": 24289224,
+          "allocatedBytes": 75615240,
+          "elements": 368
+        },
+        {
+          "phase": "closed",
+          "cycle": 13,
+          "rssKiB": 197568,
+          "footprintKiB": null,
+          "managedBytes": 26784624,
+          "allocatedBytes": 78104832,
+          "elements": 368
+        },
+        {
+          "phase": "closed",
+          "cycle": 14,
+          "rssKiB": 195232,
+          "footprintKiB": null,
+          "managedBytes": 29250728,
+          "allocatedBytes": 80565224,
+          "elements": 368
+        },
+        {
+          "phase": "closed",
+          "cycle": 15,
+          "rssKiB": 195664,
+          "footprintKiB": null,
+          "managedBytes": 31667616,
+          "allocatedBytes": 82968296,
+          "elements": 368
+        },
+        {
+          "phase": "closed",
+          "cycle": 16,
+          "rssKiB": 196064,
+          "footprintKiB": 196710,
+          "managedBytes": 26633680,
+          "allocatedBytes": 85430640,
+          "elements": 368
+        },
+        {
+          "phase": "closed-quiescent",
+          "cycle": 16,
+          "rssKiB": 195888,
+          "footprintKiB": 140800,
+          "managedBytes": 26666464,
+          "allocatedBytes": 85463376,
+          "elements": 368
+        },
+        {
+          "phase": "closed-30s",
+          "cycle": 16,
+          "rssKiB": 159024,
+          "footprintKiB": 130458,
+          "managedBytes": 26690136,
+          "allocatedBytes": 85484088,
+          "elements": 368
+        }
+      ]
+    }
+  },
+  "diagnostic": {
+    "before": {
+      "desktopSha256": "dcc3ce3413434b175f22993cb597fb3018f9d36b99b72784fff340b8e734a6ae",
+      "cycles": 12,
+      "allocationTickCount": 1456,
+      "allocationTickBytes": {
+        "other": 45582152,
+        "glyph": 85074616,
+        "webResource": 12108664,
+        "shadow": 152696256,
+        "atlas": 5243000
+      },
+      "idle": {
+        "heapBytes": 16469495,
+        "largeObjectBytesByOneReferrer": {
+          "rasterScratch": 1048600,
+          "gpuQuad": 720920,
+          "other": 627380
+        },
+        "webviewObjects": {}
+      },
+      "closed": {
+        "heapBytes": 36624677,
+        "largeObjectBytesByOneReferrer": {
+          "shadowSlots": 7262192,
+          "schemePool": 3539208,
+          "shadowCache": 2155080,
+          "gpuQuad": 1441840,
+          "atlas": 3145800,
+          "rasterScratch": 1048600,
+          "boundedPool": 1048600,
+          "other": 725732
+        },
+        "webviewObjects": {
+          "AwAUI.WebView.WebViewController": 1,
+          "AwA.Code.Desktop.ExtensionWebview": 1
+        }
+      }
+    },
+    "after": {
+      "desktopSha256": "cf285e6e4e6c597c56c79dc13a14f5df2cdb992ce4d08bdb6b33a8de824e7e51",
+      "cycles": 12,
+      "allocationTickCount": 397,
+      "allocationTickBytes": {
+        "other": 35695856,
+        "webResource": 5792880,
+        "glyph": 3777448,
+        "atlas": 1146952
+      },
+      "idle": {
+        "heapBytes": 16517090,
+        "largeObjectBytesByOneReferrer": {
+          "rasterScratch": 1048600,
+          "gpuQuad": 720920,
+          "other": 627380
+        },
+        "webviewObjects": {}
+      },
+      "closed": {
+        "heapBytes": 22723788,
+        "largeObjectBytesByOneReferrer": {
+          "schemePool": 2490512,
+          "gpuQuad": 1441840,
+          "rasterScratch": 1048600,
+          "atlas": 1048600,
+          "other": 725732
+        },
+        "webviewObjects": {}
+      }
+    }
+  },
+  "archiveSha256": "f95c1c685ef7e7da4c02750257cd98f1356872a0d9db346f6465c06451dec31e",
+  "bridgeSha256": "ae6b85080b4639f27d01e3222038e9234d4971cd273d8528aa2cdb982a5a70ad",
+  "referenceCommit": "c1c08d4bc39acf595a956a93846b9cd257d466af",
+  "intermediateTrials": {
+    "v1": {
+      "maxPatchPixels": 131072,
+      "patchSha256": "d16a46197689579d096d7a9f3c2482478e67793c88fd2aefab7c7fa603df9aba",
+      "native": {
+        "desktopSha256": "2067a018e7bcc4b057f27288b28298aff1412fd98924f1328c06e88ef9a6e437",
+        "cycles": 16,
+        "allocationMiBPerCycle": 5.51,
+        "footprintDeltaMiB": 14.0,
+        "managedDeltaMiB": 14.19,
+        "webKitCandidatePidsStillPresentAfterExit": 0,
+        "listReopen": true,
+        "medianListFramePeakMs": 6.33,
+        "medianScrollFramePeakMs": 9.17
+      },
+      "diagnostic": {
+        "desktopSha256": "cf285e6e4e6c597c56c79dc13a14f5df2cdb992ce4d08bdb6b33a8de824e7e51",
+        "cycles": 12,
+        "allocationTickCount": 707,
+        "allocationTickBytes": {
+          "other": 43724240,
+          "webResource": 12177600,
+          "shadow": 143979648,
+          "glyph": 5684328,
+          "atlas": 1048600
+        },
+        "idle": {
+          "heapBytes": 16528147,
+          "largeObjectBytesByOneReferrer": {
+            "rasterScratch": 1048600,
+            "gpuQuad": 720920,
+            "other": 627380
+          },
+          "webviewObjects": {}
+        },
+        "closed": {
+          "heapBytes": 25046237,
+          "largeObjectBytesByOneReferrer": {
+            "schemePool": 3539208,
+            "gpuQuad": 1441840,
+            "rasterScratch": 1048600,
+            "atlas": 1048600,
+            "other": 1575188
+          },
+          "webviewObjects": {}
+        }
+      }
+    },
+    "v2": {
+      "maxPatchPixels": 65536,
+      "patchSha256": "a27cc042d384dcf5e0a37890cd1f07a64929ac2fa3fbe3a92f0f9c43919e3848",
+      "native": {
+        "desktopSha256": "ea6ba76b624807d9ba5498ab7217c3f93aaf3c155a52d72773bf339bd829579e",
+        "cycles": 16,
+        "allocationMiBPerCycle": 17.378,
+        "footprintDeltaMiB": 19.1,
+        "managedDeltaMiB": 12.25,
+        "webKitCandidatePidsStillPresentAfterExit": 0,
+        "listReopen": true,
+        "medianListFramePeakMs": 2.29,
+        "medianScrollFramePeakMs": 2.0
+      },
+      "diagnostic": {
+        "desktopSha256": "cf285e6e4e6c597c56c79dc13a14f5df2cdb992ce4d08bdb6b33a8de824e7e51",
+        "cycles": 12,
+        "allocationTickCount": 723,
+        "allocationTickBytes": {
+          "other": 43701848,
+          "webResource": 10342112,
+          "shadow": 157956208,
+          "glyph": 4777568,
+          "atlas": 2097200
+        },
+        "idle": {
+          "heapBytes": 16571319,
+          "largeObjectBytesByOneReferrer": {
+            "rasterScratch": 1048600,
+            "gpuQuad": 720920,
+            "other": 627380
+          },
+          "webviewObjects": {}
+        },
+        "closed": {
+          "heapBytes": 28575603,
+          "largeObjectBytesByOneReferrer": {
+            "schemePool": 3539208,
+            "shadowCache": 2873440,
+            "atlas": 3145800,
+            "gpuQuad": 1441840,
+            "other": 1428476
+          },
+          "webviewObjects": {}
+        }
+      }
+    }
+  }
+}

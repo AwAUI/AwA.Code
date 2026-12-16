@@ -32,7 +32,6 @@ namespace AwA.Code.Tests;
 public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
 {
     private const string OfficialCSharpVsixPath = "/Users/token/code/AwA.Extensions/artifacts/awacode.csharp-0.2.0.vsix";
-    private const string OfficialCatalogPath = "/Users/token/code/AwA.Extensions/registry/catalog.json";
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     private readonly DirectoryInfo tempRoot = Directory.CreateTempSubdirectory("awacode-csharp-e2e-");
@@ -221,6 +220,7 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
             using var host = new ArcTestHost(1440, 900);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = wsDir,
                 ProfileDirectory = profileDir,
                 ExtensionHostDirectory = bundle.Directory,
@@ -448,11 +448,23 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
     public Task OfficialCatalogDiscovery_WorkspaceCSharpRecommendationToast_And_VsCodeOpenCommand_WorkEndToEnd() =>
         RunOnSingleUiThreadAsync(async ui =>
         {
-            Assert.True(File.Exists(OfficialCatalogPath), $"Expected official catalog at '{OfficialCatalogPath}'.");
+            // Provide the same registry layout on a clean checkout without a sibling repository.
+            var registry = Directory.CreateDirectory(Path.Combine(tempRoot.FullName, "registry"));
+            var catalogPath = Path.Combine(registry.FullName, "catalog.json");
+            var entries = new[] { "csharp", "typescript", "python" }.Select(language => new
+            {
+                id = $"awacode.{language}", publisher = "awacode", name = language,
+                displayName = language == "csharp" ? "AwA C# (Dev Kit)" : language,
+                version = "0.3.0", vsixRelativePath = $"artifacts/{language}.vsix",
+                languages = new[] { language }, commandCount = 50, settingCount = 28,
+            }).ToArray();
+            Directory.CreateDirectory(Path.Combine(tempRoot.FullName, "artifacts"));
+            foreach (var entry in entries)
+                File.WriteAllBytes(Path.Combine(tempRoot.FullName, entry.vsixRelativePath), []);
+            File.WriteAllText(catalogPath, JsonSerializer.Serialize(new { extensions = entries }));
 
-            // 1. Official catalog loader reads ../AwA.Extensions/registry/catalog.json cleanly with 0 errors.
-            var snapshot = OfficialExtensionCatalogLoader.TryLoad(OfficialCatalogPath);
-            Assert.Equal(OfficialCatalogPath, snapshot.CatalogPath);
+            var snapshot = OfficialExtensionCatalogLoader.TryLoad(catalogPath);
+            Assert.Equal(catalogPath, snapshot.CatalogPath);
             var csharpEntry = snapshot.FindById("awacode.csharp");
             Assert.NotNull(csharpEntry);
             Assert.Equal("0.3.0", csharpEntry!.Version);
@@ -461,7 +473,7 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
             Assert.Equal(28, csharpEntry.SettingCount);
 
             // 2. Opening a C# workspace (.csproj) when awacode.csharp is NOT installed triggers ONE non-intrusive
-            //    bottom-right recommendation toast with [安装] and [暂不], and Extensions view shows "AwA 官方扩展"!
+            //    bottom-right recommendation toast with [安装] and [暂不],!
             var wsDir = Path.Combine(tempRoot.FullName, "rec-ws");
             var profileDir = Path.Combine(tempRoot.FullName, "rec-profile");
             Directory.CreateDirectory(wsDir);
@@ -477,6 +489,7 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = wsDir,
                 ProfileDirectory = profileDir,
                 InitialSidebarView = "extensions",
@@ -485,10 +498,12 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
                 ConfigurationDebounceDelay = TimeSpan.FromMilliseconds(20),
             });
 
+            using var marketClient = new AwA.Code.Core.Extensions.OpenVsxRegistryClient(new EmptyRegistryHandler());
+            shell.SetOpenVsxClientForTesting(marketClient);
             host.Mount(shell);
             try
             {
-                shell.RefreshOfficialExtensionCatalog(OfficialCatalogPath);
+                shell.RefreshOfficialExtensionCatalog(catalogPath);
                 await ui.WaitUntilAsync(
                     host,
                     () => shell.ActiveToastNotifications.Any(n => n.Message.Contains("AwA C# (Dev Kit)", StringComparison.Ordinal)),
@@ -501,22 +516,14 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
                 Assert.Contains(recToast.Actions, a => a.Label == "安装" && a.IsPrimary);
                 Assert.Contains(recToast.Actions, a => a.Label == "暂不" && !a.IsPrimary);
 
-                // Official curated banner rendered in Extensions sidebar (C#, TypeScript, Python)!
-                var officialSection = Assert.Single(host.FindAllBySlot("official-extensions-section"));
-                Assert.Contains("AwA 官方扩展", CollectText(officialSection));
-                var officialInstallButtons = host.FindAllBySlot("official-ext-install");
-                Assert.True(
-                    officialInstallButtons.Count >= 3,
-                    $"Expected at least 3 official extension install buttons (csharp, typescript, python), found {officialInstallButtons.Count}.");
-                Assert.Single(
-                    officialInstallButtons,
-                    b => string.Equals(b.GetAttribute("data-extension-id"), "awacode.csharp", StringComparison.OrdinalIgnoreCase));
-                Assert.Contains(
-                    officialInstallButtons,
-                    b => string.Equals(b.GetAttribute("data-extension-id"), "awacode.typescript", StringComparison.OrdinalIgnoreCase));
-                Assert.Contains(
-                    officialInstallButtons,
-                    b => string.Equals(b.GetAttribute("data-extension-id"), "awacode.python", StringComparison.OrdinalIgnoreCase));
+                // The recommendation is now a toast rather than an Extensions sidebar banner.
+                var catalog = shell.OfficialExtensionCatalog;
+                Assert.Equal(catalogPath, catalog.CatalogPath);
+                Assert.Equal(3, catalog.Extensions.Count);
+                Assert.All(catalog.Extensions, e => Assert.True(e.VsixExists));
+                Assert.NotNull(catalog.FindById("awacode.csharp"));
+                Assert.NotNull(catalog.FindById("awacode.typescript"));
+                Assert.NotNull(catalog.FindById("awacode.python"));
 
                 // 3. Built-in `vscode.open` command opens workspace file with VS Code serialized Uri + 0-based selection!
                 using var openUriDoc = JsonDocument.Parse(
@@ -627,6 +634,7 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
             using var host = new ArcTestHost(1360, 840);
             var shell = new Workbench(new WorkbenchOptions
             {
+                DisplayLocaleOverride = "zh-CN",
                 InitialPath = programPath,
                 ProfileDirectory = profileDir,
                 DisableExtensionHost = true,

@@ -627,7 +627,12 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         if (ctxMenu is not null)
         {
-            rootChildren.Add(BuildContextMenuOverlay(ctxMenu, chrome, terminalTheme));
+            // Keep the menu above the panel resize sash, even when clamped near the top edge.
+            rootChildren.Add(new Portal
+            {
+                Key = "terminal-context-menu",
+                Children = [BuildContextMenuOverlay(ctxMenu, chrome, terminalTheme)],
+            });
         }
 
         var root = new Div

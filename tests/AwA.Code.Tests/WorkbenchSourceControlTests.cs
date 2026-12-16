@@ -56,6 +56,7 @@ public sealed class WorkbenchSourceControlTests : IDisposable
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
             RedirectStandardError = true,
             RedirectStandardInput = true,
         };
@@ -95,6 +96,7 @@ public sealed class WorkbenchSourceControlTests : IDisposable
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
             RedirectStandardError = true,
             RedirectStandardInput = true,
         };
@@ -120,7 +122,7 @@ public sealed class WorkbenchSourceControlTests : IDisposable
         return process.ExitCode;
     }
 
-    private static Workbench CreateTestWorkbench(string initialPath, string? displayLocale = null) =>
+    private static Workbench CreateTestWorkbench(string initialPath, string? displayLocale = "zh-CN") =>
         new(new WorkbenchOptions
         {
             InitialPath = initialPath,
@@ -143,6 +145,8 @@ public sealed class WorkbenchSourceControlTests : IDisposable
             host.Mount(shell);
             await ui.DrainUiAsync(host, shell);
 
+            await ui.WaitUntilAsync(host, () => shell.GitStatus.StagedChanges.Count == 1 &&
+                host.FindAllBySlot("scm-commit-input").Count == 1);
             var commitInput = Assert.Single(host.FindAllBySlot("scm-commit-input"));
             Assert.Equal("Message (type a commit message and press Enter)", commitInput.GetAttribute("placeholder"));
             Assert.Contains("Commit (1)", CollectText(Assert.Single(host.FindAllBySlot("scm-commit-button"))), StringComparison.Ordinal);

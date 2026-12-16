@@ -24,7 +24,7 @@ public sealed class WorkbenchTests : IDisposable
         File.WriteAllText(First, "int first;\n");
         File.WriteAllText(Second, "int second;\n");
         host = new ArcTestHost(1360, 814);
-        shell = new Workbench(First);
+        shell = new Workbench(WorkbenchOptions.ForBareWorkbench(First, null) with { DisplayLocaleOverride = "zh-CN" });
         host.Mount(shell);
         Settle();
     }
@@ -130,8 +130,12 @@ public sealed class WorkbenchTests : IDisposable
     public void DragSplitsResizesAndMovesTabWithoutLosingEdits()
     {
         Click(Second);
-        host.TypeText("X");
         var changed = shell.ActiveDocument!;
+        Assert.Equal(Second, changed.Path);
+        shell.ActiveEditor!.FocusEditor();
+        host.TypeText("X");
+        Settle();
+        Assert.True(changed.Dirty, "The edit must be applied before dragging the tab.");
         var tab = host.FindAll(e => e.GetAttribute("aria-label") == "Second.cs").Single();
         var area = host.FindAllBySlot("editor-group").Single().GetBoundingClientRect();
         void Drag(Element origin, Point target)
@@ -290,9 +294,22 @@ public sealed class WorkbenchTests : IDisposable
     public void Dispose()
     {
         host.Dispose();
+        shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
         Reactive.CurrentThreadDispatcher = previous;
         queue.Actions.Dispose();
-        directory.Delete(true);
+        // Windows can hold the working directory briefly after a child process exits.
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                directory.Delete(true);
+                break;
+            }
+            catch (IOException) when (OperatingSystem.IsWindows() && attempt < 20)
+            {
+                Thread.Sleep(50);
+            }
+        }
     }
 
     private sealed class TestDispatcher : IDispatcher

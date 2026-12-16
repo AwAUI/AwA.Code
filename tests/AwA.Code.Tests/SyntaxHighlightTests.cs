@@ -111,6 +111,7 @@ public sealed class SyntaxHighlightTests : IDisposable
         Assert.Equal("jsonc", LanguageRegistry.ResolveLanguageId("tsconfig.json"));
         Assert.Equal("jsonc", LanguageRegistry.ResolveLanguageId("demo.jsonc"));
         Assert.Equal("html", LanguageRegistry.ResolveLanguageId("index.html"));
+        Assert.Equal("vue", LanguageRegistry.ResolveLanguageId("App.vue"));
         Assert.Equal("css", LanguageRegistry.ResolveLanguageId("styles.css"));
         Assert.Equal("markdown", LanguageRegistry.ResolveLanguageId("README.md"));
         Assert.Equal("c", LanguageRegistry.ResolveLanguageId("main.c"));

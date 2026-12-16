@@ -41,10 +41,13 @@ public sealed class WorkbenchExtensionsTests : IDisposable
         using var host = new ArcTestHost(1360, 814);
         var shell = new Workbench(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = sampleFile,
             ProfileDirectory = ProfileDir,
             DisableExtensionHost = true,
         });
+        using var registry = new AwA.Code.Core.Extensions.OpenVsxRegistryClient(new EmptyRegistryHandler());
+        shell.SetOpenVsxClientForTesting(registry);
         host.Mount(shell);
         DrainUi(host, shell);
 
@@ -132,10 +135,13 @@ public sealed class WorkbenchExtensionsTests : IDisposable
         using var host = new ArcTestHost(1360, 814);
         var shell = new Workbench(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = sampleFile,
             ProfileDirectory = ProfileDir,
             ExtensionHostDirectory = missingHostDir,
         });
+        using var registry = new AwA.Code.Core.Extensions.OpenVsxRegistryClient(new EmptyRegistryHandler());
+        shell.SetOpenVsxClientForTesting(registry);
         host.Mount(shell);
         DrainUi(host, shell);
 
@@ -202,10 +208,13 @@ public sealed class WorkbenchExtensionsTests : IDisposable
         using var host = new ArcTestHost(1360, 814);
         var shell = new Workbench(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = sampleFile,
             ProfileDirectory = ProfileDir,
             DisableExtensionHost = true,
         });
+        using var registry = new AwA.Code.Core.Extensions.OpenVsxRegistryClient(new EmptyRegistryHandler());
+        shell.SetOpenVsxClientForTesting(registry);
         host.Mount(shell);
         DrainUi(host, shell);
 
@@ -270,10 +279,13 @@ public sealed class WorkbenchExtensionsTests : IDisposable
         using var host = new ArcTestHost(1360, 814);
         var shell = new Workbench(new WorkbenchOptions
         {
+            DisplayLocaleOverride = "zh-CN",
             InitialPath = sampleFile,
             ProfileDirectory = ProfileDir,
             DisableExtensionHost = true,
         });
+        using var registry = new AwA.Code.Core.Extensions.OpenVsxRegistryClient(new EmptyRegistryHandler());
+        shell.SetOpenVsxClientForTesting(registry);
         host.Mount(shell);
         DrainUi(host, shell);
 
@@ -432,4 +444,15 @@ public sealed class WorkbenchExtensionsTests : IDisposable
         public bool CheckAccess() => Environment.CurrentManagedThreadId == owner;
         public void Post(Action action) => Actions.Add(action);
     }
+}
+
+// Local VSIX lifecycle tests must not pull a live marketplace page or remote icons.
+internal sealed class EmptyRegistryHandler : System.Net.Http.HttpMessageHandler
+{
+    protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+        System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new System.Net.Http.StringContent("""{"offset":0,"totalSize":0,"extensions":[]}""", System.Text.Encoding.UTF8, "application/json"),
+        });
 }
