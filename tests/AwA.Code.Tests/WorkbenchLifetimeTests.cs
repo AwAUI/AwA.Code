@@ -107,14 +107,13 @@ public sealed class WorkbenchLifetimeTests : IDisposable
 
             var epochBefore = shell.UiDispatcher.CurrentEpoch;
             var staleCallbackRan = false;
-            var targetEnqueues = ui.EnqueuedCount + 2;
-
-            // Enqueue a background invoke and post bound to epochBefore.
-            var queuedInvoke = Task.Run(() => shell.UiDispatcher.InvokeAsync(() =>
+            // Wait for these exact submissions. Unrelated workbench messages can also
+            // increment the dispatcher's queue count before either producer runs.
+            var queuedInvoke = await Task.Factory.StartNew(() => shell.UiDispatcher.InvokeAsync(() =>
             {
                 staleCallbackRan = true;
                 return 42;
-            }, expectedEpoch: epochBefore));
+            }, expectedEpoch: epochBefore), CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
 
             var queuedPostEnqueued = await Task.Run(() => shell.UiDispatcher.TryPost(() =>
             {
@@ -122,7 +121,7 @@ public sealed class WorkbenchLifetimeTests : IDisposable
             }, expectedEpoch: epochBefore, category: DiagnosticCategories.Window, operationName: "late.result"));
 
             Assert.True(queuedPostEnqueued);
-            await ui.WaitForDispatcherEnqueueAsync(targetEnqueues, TimeSpan.FromSeconds(5));
+            Assert.False(queuedInvoke.IsCompleted);
 
             // Advance UI epoch before pumping the queued callbacks.
             var epochAfter = shell.AdvanceUiEpoch();

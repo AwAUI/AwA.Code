@@ -13,7 +13,7 @@ internal sealed class UnixPtyFactAttribute : FactAttribute
 internal static class TestShell
 {
     public static string Interactive => OperatingSystem.IsWindows() ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : Sh;
-    public static string[] InteractiveArgs => OperatingSystem.IsWindows() ? ["/d", "/q"] : ["-i"];
+    public static string[] InteractiveArgs => OperatingSystem.IsWindows() ? ["/d", "/q", "/k"] : ["-i"];
 
     // Split the marker so PTY input echo cannot satisfy the output assertion.
     public static string Print(string prefix, string suffix, bool exit = false) => OperatingSystem.IsWindows()

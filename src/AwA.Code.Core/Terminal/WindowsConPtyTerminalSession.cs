@@ -238,7 +238,7 @@ public sealed class WindowsConPtyTerminalSession : ITerminalSession
             var safeOutRead = new SafeFileHandle(ptyOutRead, ownsHandle: true);
             ptyOutRead = IntPtr.Zero;
 
-            var inFs = new FileStream(safeInWrite, FileAccess.Write, ReadBufferSize, isAsync: false);
+            var inFs = new FileStream(safeInWrite, FileAccess.Write, bufferSize: 1, isAsync: false);
             var outFs = new FileStream(safeOutRead, FileAccess.Read, ReadBufferSize, isAsync: false);
 
             var cts = new CancellationTokenSource();
@@ -584,7 +584,6 @@ public sealed class WindowsConPtyTerminalSession : ITerminalSession
             await foreach (var payload in inChannel.Reader.ReadAllAsync(shutdownToken).ConfigureAwait(false))
             {
                 inFs.Write(payload.Span);
-                inFs.Flush();
             }
         }
         catch (OperationCanceledException)
@@ -663,50 +662,17 @@ public sealed class WindowsConPtyTerminalSession : ITerminalSession
         _ = childPid;
     }
 
-    private static async Task WaitForProcessExitAsync(IntPtr hProc)
-    {
-        using var safeWaitHandle = new SafeWaitHandle(hProc, ownsHandle: false);
-        if (!safeWaitHandle.IsInvalid && !safeWaitHandle.IsClosed)
+    // Only a signalled process handle proves exit. Keep ownership in the session;
+    // do not let a managed wait registration or its disposal tear down a live PTY.
+    private static Task WaitForProcessExitAsync(IntPtr hProc) => Task.Factory.StartNew(
+        () =>
         {
-            using var waitHandle = new ProcessWaitHandle(safeWaitHandle);
-            var exitTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            RegisteredWaitHandle? registered = null;
-            try
-            {
-                registered = ThreadPool.RegisterWaitForSingleObject(
-                    waitHandle,
-                    static (state, _) => ((TaskCompletionSource<bool>)state!).TrySetResult(true),
-                    exitTcs,
-                    Timeout.Infinite,
-                    executeOnlyOnce: true);
-
-                await exitTcs.Task.ConfigureAwait(false);
-                return;
-            }
-            catch
-            {
-                // Fall back to a dedicated LongRunning thread if wait registration fails.
-            }
-            finally
-            {
-                registered?.Unregister(null);
-            }
-        }
-
-        await Task.Factory.StartNew(
-            () => _ = WaitForSingleObject(hProc, InfiniteWait),
-            CancellationToken.None,
-            TaskCreationOptions.LongRunning,
-            TaskScheduler.Default).ConfigureAwait(false);
-    }
-
-    private sealed class ProcessWaitHandle : WaitHandle
-    {
-        public ProcessWaitHandle(SafeWaitHandle safeWaitHandle)
-        {
-            SafeWaitHandle = safeWaitHandle;
-        }
-    }
+            if (WaitForSingleObject(hProc, InfiniteWait) != 0)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Waiting for the ConPTY process failed.");
+        },
+        CancellationToken.None,
+        TaskCreationOptions.LongRunning,
+        TaskScheduler.Default);
 
     private static void TryTerminateProcessTree(int? pid, IntPtr hProcess)
     {

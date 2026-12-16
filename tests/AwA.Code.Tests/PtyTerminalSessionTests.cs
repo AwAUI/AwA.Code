@@ -166,10 +166,9 @@ public sealed class PtyTerminalSessionTests : IDisposable
         await session.WriteAsync("printf 'SHELL_%s\\n' READY\n");
         Assert.True(await capture.WaitForTextAsync("SHELL_READY", TimeSpan.FromSeconds(5)), capture.Snapshot());
 
-        // Launch a long foreground sleep and wait until the command begins executing.
-        // Use `&&` so SLEEP_COMPLETED only prints if sleep 30 exits 0 (uninterrupted),
-        // and print the real exit status (130 = 128 + SIGINT) on interruption.
-        await session.WriteAsync("printf 'SLEEP_%s\\n' STARTED; sleep 30 && printf 'SLEEP_%s\\n' COMPLETED || printf 'SLEEP_%s=%d\\n' RC $?\n");
+        // An interactive shell discards the rest of the current command list on SIGINT.
+        // Read $? on the next input line to get the status of the interrupted foreground job.
+        await session.WriteAsync("printf 'SLEEP_%s\\n' STARTED; sleep 30\n");
         Assert.True(await capture.WaitForTextAsync("SLEEP_STARTED", TimeSpan.FromSeconds(5)), capture.Snapshot());
 
         // Give the shell a moment to exec sleep 30 into the foreground process group.
@@ -178,6 +177,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         // Send Ctrl+C (ETX = 0x03) over the PTY master.
         var sw = Stopwatch.StartNew();
         await session.WriteAsync(new byte[] { 0x03 });
+        await session.WriteAsync("printf 'SLEEP_%s=%d\\n' RC $?\n");
         Assert.True(await capture.WaitForTextAsync("SLEEP_RC=", TimeSpan.FromSeconds(5)), capture.Snapshot());
 
         // Verify the shell survived SIGINT and executes subsequent commands immediately.
@@ -186,7 +186,6 @@ public sealed class PtyTerminalSessionTests : IDisposable
         sw.Stop();
 
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"Ctrl+C did not interrupt sleep 30 promptly (elapsed {sw.Elapsed}).");
-        Assert.DoesNotContain("SLEEP_COMPLETED", capture.Snapshot(), StringComparison.Ordinal);
         Assert.Equal(130, ParseIntMarker(capture.Snapshot(), "SLEEP_RC="));
         Assert.Equal(TerminalSessionState.Running, session.State);
     }
@@ -601,7 +600,7 @@ public sealed class PtyTerminalSessionTests : IDisposable
         await using var session = factory.Create(new TerminalSessionOptions
         {
             ShellPath = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
-            Args = ["/d", "/q"],
+            Args = TestShell.InteractiveArgs,
             WorkingDirectory = tempDir,
         });
         Assert.True(session.IsPty);
@@ -610,7 +609,8 @@ public sealed class PtyTerminalSessionTests : IDisposable
         session.Exited += code => exited.TrySetResult(code);
         await session.StartAsync();
         await session.WriteAsync(TestShell.Print("AWA_CONPTY_", "OK"));
-        Assert.True(await capture.WaitForTextAsync("AWA_CONPTY_OK", TimeSpan.FromSeconds(10)), capture.Snapshot());
+        Assert.True(await capture.WaitForTextAsync("AWA_CONPTY_OK", TimeSpan.FromSeconds(10)),
+            $"ConPTY state: {session.State}, exit code: {session.ExitCode}. Output: {capture.Snapshot()}");
         await session.WriteAsync("exit 19\r");
         Assert.Equal(19, await exited.Task.WaitAsync(TimeSpan.FromSeconds(10)));
     }

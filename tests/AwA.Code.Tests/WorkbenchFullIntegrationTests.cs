@@ -1089,6 +1089,7 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
             await ui.WaitUntilAsync(host, () => shell.GetLanguageServerDocumentCounters(CanonicalUri(csPath)) is { DidOpenCount: 1, IsCurrentlyOpen: true });
             await ui.PumpWhileWaitingAsync(host, shell.RefreshActiveOutlineAsync());
             await ui.DrainUiAsync(host, shell);
+            await ui.WaitUntilAsync(host, () => shell.ActiveOutlineSymbols.Count > 0);
             Assert.Single(shell.ActiveOutlineSymbols);
 
             // Move cursor onto line 4 (MediaBackend property) -> Breadcrumbs show src > Core > GalleryModules.cs > GalleryModules > MediaBackend.
@@ -1117,7 +1118,8 @@ public sealed class WorkbenchFullIntegrationTests : IDisposable
                 csUri,
                 1,
                 [new WorkspaceDiagnosticEntry(4, 18, 4, 30, WorkspaceDiagnosticSeverity.Warning, "Unused property", "CS0169", "CS0169")]);
-            await ui.WaitUntilAsync(host, () => host.FindAllBySlot("tab-diagnostic-badge").Count == 1);
+            await ui.WaitUntilAsync(host, () => host.FindAllBySlot("tab-diagnostic-badge").Count == 1 &&
+                host.FindAllBySlot("explorer-file-badge").Count == 1);
 
             var tabBadge = Assert.Single(host.FindAllBySlot("tab-diagnostic-badge"));
             Assert.Equal("warning", tabBadge.GetAttribute("data-severity"));
