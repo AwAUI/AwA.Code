@@ -154,13 +154,20 @@ public sealed class WorkbenchTerminalTests : IDisposable
             var captured = shell.CaptureTerminalText(terminalId);
             Assert.Contains("HELLO_AWA_中文_123", captured, StringComparison.Ordinal);
 
-            // Verify working directory in the real shell matches the workspace folder.
-            Assert.True(await shell.WriteToTerminalAsync(terminalId, OperatingSystem.IsWindows() ? "cd\r" : "pwd -P\n"));
-            var physicalWsDir = ResolvePhysicalDirectoryPath(wsDir);
-            await ui.WaitUntilAsync(
-                host,
-                () => shell.CaptureTerminalText(terminalId).ReplaceLineEndings(string.Empty).Contains(physicalWsDir, StringComparison.Ordinal),
-                TimeSpan.FromSeconds(8));
+            // The console may reflow long paths during layout. Read cmd's actual
+            // working directory from a relative file in the fixture instead.
+            if (OperatingSystem.IsWindows())
+            {
+                var cwdFile = Path.Combine(wsDir, "terminal-cwd.txt");
+                Assert.True(await shell.WriteToTerminalAsync(terminalId, "cd >terminal-cwd.tmp && move /y terminal-cwd.tmp terminal-cwd.txt >nul\r"));
+                await ui.WaitUntilAsync(host, () => File.Exists(cwdFile));
+                Assert.Equal(Path.GetFullPath(wsDir), File.ReadAllText(cwdFile).Trim(), ignoreCase: true);
+            }
+            else
+            {
+                Assert.True(await shell.WriteToTerminalAsync(terminalId, "pwd -P\n"));
+                await ui.WaitForOutputAsync(host, shell, terminalId, ResolvePhysicalDirectoryPath(wsDir), 8);
+            }
 
             // Verify ClearActiveTerminal wipes the VT screen buffer while keeping the shell alive.
             shell.ClearActiveTerminal();
@@ -762,9 +769,6 @@ public sealed class WorkbenchTerminalTests : IDisposable
 
     private static string ResolvePhysicalDirectoryPath(string path)
     {
-        if (OperatingSystem.IsWindows())
-            return Path.GetFullPath(path);
-
         using var proc = Process.Start(new ProcessStartInfo
         {
             FileName = "/bin/sh",

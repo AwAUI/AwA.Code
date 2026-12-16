@@ -583,6 +583,10 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
 
     protected override Node Build()
     {
+        // A queued render can outlive the document when a window is torn down.
+        if (tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed)
+            return new Fragment();
+
         var editorSettings = tab.Settings.Value;
         var ownerWorkbench = ResolveOwnerWorkbench();
         if (ownerWorkbench is not null)
