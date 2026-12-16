@@ -78,8 +78,6 @@ public sealed class WorkspaceWatcherAndEncodingTests : IDisposable
     }
 
     [Fact]
-    // Do not switch JIT tiers inside the allocation measurement loop.
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
     public void ShouldIgnorePathIsZeroAllocation()
     {
         const string root = "/Users/dev/target/project";
@@ -95,7 +93,11 @@ public sealed class WorkspaceWatcherAndEncodingTests : IDisposable
             "/Users/dev/target/project/src/.awacode-abcdef012345.tmp",
         ];
 
-        // Exercise the same paths before sampling, outside the measured interval.
+        // The loop is a separate method. Compile it once at the optimized tier
+        // so the measured pass cannot trigger on-stack replacement.
+        [System.Runtime.CompilerServices.MethodImpl(
+            System.Runtime.CompilerServices.MethodImplOptions.NoInlining |
+            System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         static int CountVisible(string[] paths)
         {
             int count = 0;
