@@ -5,6 +5,21 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.9] - 2026-12-17
+
+### Changed
+
+- **Faster startup & first frame:**
+  - Arc and Workbench stylesheets are now pre-registered in exact cascade order and pre-parsed on background cores, and system font directories plus the welcome logo are prewarmed in parallel, so window creation and the first rendered frame no longer block on stylesheet parsing or font discovery.
+  - Unix login-shell environment capture (`zsh`/`bash` startup) now runs off the UI thread as a background task, so launching the app never stalls behind slow shell profiles.
+- **Smaller & leaner Native AOT builds:** Enabled aggressive size and trimming switches for published binaries (identical method body folding, system resource keys, and disabled EventSource, metrics, debugger, startup-hook and binary formatter support), and trimmed unused Metal runtime shader compilation assets on Apple Silicon (`osx-arm64`).
+- **Memory reclamation:** Tightened mounted-editor-pane reclamation, memory trim hooks, and configuration/editor settings resolution paths to reduce retained memory and allocation churn.
+- **AwAUI.Arc 0.1.13:** Updated all `AwAUI.Arc.*` editor, terminal, and control packages to `0.1.13`.
+
+### Fixed
+
+- **Localization startup cost:** Interpolating localized messages whose arguments are plain strings no longer triggers lazy `CultureInfo.CurrentCulture` / ICU table initialization during startup; those templates now format with the invariant culture.
+
 ## [v0.1.8] - 2026-12-17
 
 ### Added
