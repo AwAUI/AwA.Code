@@ -5,6 +5,18 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.11] - 2026-12-18
+
+### Changed
+
+- **AwAUI 0.2.25 & Metal rendering fluidity:** Upgraded all `AwAUI.*` runtime, desktop, and WebView packages from `0.2.22` to `0.2.25`, bringing expanded 64-slot O(1) LRU glyph fast buckets (eliminating per-frame bucket thrashing and temporary array allocation storms), deferred swapchain drawable acquisition after CPU frame recording, Metal triple buffering by default (`maximumDrawableCount = 3`), cached capsule stroke polyline flattening, batched `FrameGraph` reordering, and the Windows DirectWrite `gasp` table rendering fix.
+- **AwAUI.Arc 0.1.14 & smooth native scrolling:** Upgraded all `AwAUI.Arc.*` editor, terminal, and UI control packages from `0.1.13` to `0.1.14`, bringing 1:1 immediate trackpad/gesture scrolling with `MayBegin` animation cancellation, future-viewport accumulation for smooth discrete mouse-wheel scrolling, Retina physical-pixel sub-pixel visual scrolling, display-refresh-aligned (`UIHost.FrameCompleted`) editor animation frames, cached minimap `DisplayList` rendering, and reduced scroll-time layer invalidation.
+- **Native AOT runtime speed:** Switched default Native AOT `OptimizationPreference` from `Size` to `Speed` in `AwA.Code.Desktop.csproj` (still overridable via `-p:OptimizationPreference=`) so hot rendering, text shaping, and editor paths get full native inlining and code generation.
+
+### Fixed
+
+- **Eliminated active-window GC & cache-clear hitches after opening files:** `RunEditorLoadSettleGcOnUi` in `Workbench.Memory.cs` no longer clears active-window `TextEngine`/GPU caches or runs a blocking compacting Gen2 GC on the UI thread 2.5 seconds after opening a file; it now trims inactive editor caches and requests a non-blocking background optimized GC, deferring full aggressive host cache trimming and compacting GC until window blur.
+
 ## [v0.1.10] - 2026-12-18
 
 ### Added
