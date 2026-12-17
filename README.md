@@ -85,17 +85,8 @@ Currently unimplemented, incomplete, or not broadly verified areas include:
 ### Required for the editor itself
 
 - .NET 11 SDK.
-- A sibling checkout of the AwAUI source repository:
 
-```text
-code/
-├── AwA.Code/
-└── AwAUI/
-```
-
-`src/AwA.Code.Desktop/AwA.Code.Desktop.csproj` defaults `AwAUIRoot` to `../../../AwAUI/`. If your checkout is elsewhere, pass `-p:AwAUIRoot=/absolute/path/to/AwAUI/` to `dotnet` commands.
-
-AwA.Arc editor, theme, and terminal components are referenced as NuGet `AwAUI.Arc.*` packages (currently `0.1.6`). A sibling `AwA.Arc` checkout is not required for the normal application or default tests.
+`AwAUI.*` (`0.2.22`) and `AwAUI.Arc.*` (`0.1.11`) dependencies are referenced as NuGet packages and restored automatically. Sibling `AwAUI` or `AwA.Arc` checkouts are not required for the normal application or default tests.
 
 ### Required for the optional extension-host bundle
 

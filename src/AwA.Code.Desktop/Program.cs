@@ -76,11 +76,26 @@ public sealed class CodeApplication : Application
             app.AppendRuntimeDiag($"localization.ignored_community_messages count={ignoredMessages}");
         if (localizer.Locale.InvalidProfilePreference)
             app.AppendRuntimeDiag("localization.invalid_profile_preference");
+#if AWAUI_WEBVIEW_WIN32
+        DesktopWebView.Register("Windows", static () => new AwAUI.WebView.Win32.Win32WebViewBackend());
+#elif AWAUI_WEBVIEW_MACOS
+        DesktopWebView.Register("macOS", static () => new AwAUI.WebView.MacOS.MacWebViewBackend());
+#elif AWAUI_WEBVIEW_LINUX
+        DesktopWebView.Register("Linux", static () => new AwAUI.WebView.Linux.LinuxWebViewBackend());
+#endif
         try
         {
-            return AwAppBuilder.Create()
+            var builder = AwAppBuilder.Create()
                 .UsePlatformDetect()
-                .UseGpuRenderer(!args.Contains("--software"))
+                .UseGpuRenderer(!args.Contains("--software"));
+#if AWAUI_WEBVIEW_LINUX
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"))
+                && AwAUI.Linux.Gtk.GtkPlatform.IsAvailable)
+            {
+                builder.UsePlatform(new AwAUI.Linux.Gtk.GtkPlatform());
+            }
+#endif
+            return builder
                 .UseWebView(web => web.RegisterCustomScheme("awaview"))
                 .UseDefaultTextEngine()
                 .RunApplication(app, args);

@@ -1,8 +1,7 @@
 <Project>
   <!--
     Unified version and build metadata for AwA.Code projects only.
-    Use -p:AwACodeVersion=x.y.z instead of -p:Version=... when building or publishing
-    so sibling AwAUI ProjectReferences keep their own declared package versions.
+    Use -p:AwACodeVersion=x.y.z instead of -p:Version=... when building or publishing.
   -->
   <PropertyGroup>
     <AwACodeVersion Condition="'$(AwACodeVersion)' == ''">0.1.5</AwACodeVersion>

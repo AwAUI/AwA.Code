@@ -33,8 +33,6 @@ When publishing a real Native AOT binary (e.g. `win-x64`), **`-p:PublishAot=true
 
 ```powershell
 # Windows win-x64 Native AOT publish example
-dotnet restore ..\AwAUI\src\Windows\AwAUI.Win32\AwAUI.Win32.csproj -r win-x64
-dotnet restore ..\AwAUI\src\Rhi\AwAUI.Rhi.D3D11\AwAUI.Rhi.D3D11.csproj -r win-x64
 dotnet restore src\AwA.Code.Desktop\AwA.Code.Desktop.csproj -r win-x64 -p:AwAUIDesktopTargetOS=Windows -p:PublishAot=true
 dotnet publish src\AwA.Code.Desktop\AwA.Code.Desktop.csproj -c Release -r win-x64 --no-restore -m:1 `
   -p:AwAUIDesktopTargetOS=Windows -p:PublishAot=true `

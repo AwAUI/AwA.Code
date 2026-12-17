@@ -35,20 +35,6 @@ jobs:
       - name: Checkout AwA.Code
         uses: actions/checkout@v4
 
-      - name: Checkout sibling AwAUI repository
-        shell: bash
-        env:
-          AWAUI_REF: ${{ vars.AWAUI_REF }}
-        run: |
-          set -euo pipefail
-          rm -rf ../AwAUI
-          if [ -n "$AWAUI_REF" ]; then
-            git clone https://github.com/AwAUI/AwAUI.git ../AwAUI
-            git -C ../AwAUI checkout "$AWAUI_REF"
-          else
-            git clone --depth 1 https://github.com/AwAUI/AwAUI.git ../AwAUI
-          fi
-
       - name: Setup .NET 11 SDK
         uses: actions/setup-dotnet@v4
         with:
@@ -57,23 +43,6 @@ jobs:
 
       - name: Restore solution
         run: dotnet restore AwA.Code.slnx
-
-      # AwAUI.Desktop conditionally references platform window & RHI backends by host/target OS;
-      # restore the active platform backend projects explicitly so project.assets.json is present.
-      - name: Restore platform backend projects
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            dotnet restore ../AwAUI/src/Linux/AwAUI.X11/AwAUI.X11.csproj
-            dotnet restore ../AwAUI/src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj
-          elif [ "$RUNNER_OS" = "macOS" ]; then
-            dotnet restore ../AwAUI/src/MacOS/AwAUI.MacOS/AwAUI.MacOS.csproj
-            dotnet restore ../AwAUI/src/Rhi/AwAUI.Rhi.Metal/AwAUI.Rhi.Metal.csproj
-          elif [ "$RUNNER_OS" = "Windows" ]; then
-            dotnet restore ../AwAUI/src/Windows/AwAUI.Win32/AwAUI.Win32.csproj
-            dotnet restore ../AwAUI/src/Rhi/AwAUI.Rhi.D3D11/AwAUI.Rhi.D3D11.csproj
-          fi
 
       - name: Build solution (Release)
         run: dotnet build AwA.Code.slnx -c Release --no-restore -m:1

@@ -13,7 +13,7 @@ internal sealed partial class FirstRunParticles : Component
     private IDisposable? pendingFrame;
     private TimeSpan? start;
     private Action? frameCallback;
-    private Bitmap? layer;
+    private List<CircleInstance>? instances;
     private List<Spark>? sparks;
 
     public bool Animated { get; set; }
@@ -46,8 +46,7 @@ internal sealed partial class FirstRunParticles : Component
     protected override void OnUnmount()
     {
         Stop();
-        layer?.Dispose();
-        layer = null;
+        instances = null;
         sparks = null;
     }
 
@@ -117,28 +116,18 @@ internal sealed partial class FirstRunParticles : Component
         float cycle = start is { } origin && Root?.Clock is { } clock
             ? MathF.Tau * (float)(((clock.Now - origin).TotalSeconds % cycleSeconds) / cycleSeconds)
             : MathF.PI;
-        // Draw all particles into one reusable layer. FillCircle records a separate
-        // vector path per disc, including both rings of each glow.
-        const int maxSide = 640;
-        float density = MathF.Min(context.Scale, maxSide / MathF.Max(box.Width, box.Height));
-        int width = Math.Clamp((int)MathF.Round(box.Width * density), 1, maxSide);
-        int height = Math.Clamp((int)MathF.Round(box.Height * density), 1, maxSide);
-        if (layer is null || layer.Width != width || layer.Height != height)
-        {
-            layer?.Dispose();
-            layer = new Bitmap(new PixelSize(width, height));
-        }
-        else
-        {
-            for (int y = 0; y < height; y++) layer.GetRow(y).Clear();
-        }
 
-        float cx = width * 0.5f;
-        float cy = height * 0.5f;
+        float halfW = box.Width * 0.5f;
+        float halfH = box.Height * 0.5f;
+        float cx = box.Left + halfW;
+        float cy = box.Top + halfH;
         float sweep = 0.67f * MathF.Sin(cycle - MathF.PI);
-        float pointScale = Math.Clamp(scale / 340f, 0.5f, 1.2f) * density;
-        scale *= density;
-        foreach (ref readonly var spark in CollectionsMarshal.AsSpan(sparks ??= SampleLogo()))
+        float pointScale = Math.Clamp(scale / 340f, 0.5f, 1.2f);
+        var sparkList = sparks ??= SampleLogo();
+        var batch = instances ??= new List<CircleInstance>(sparkList.Count + (sparkList.Count >> 2));
+        batch.Clear();
+
+        foreach (ref readonly var spark in CollectionsMarshal.AsSpan(sparkList))
         {
             // Stagger release across the mark. A few motes stay loose to soften its silhouette.
             float wave = MathF.Cos(cycle + spark.WaveOffset);
@@ -152,8 +141,7 @@ internal sealed partial class FirstRunParticles : Component
             var (sin, cos) = MathF.SinCos(spark.Phase + cycle + 1.8f * scatter);
             float x = spark.X + scatter * (0.44f * cos - 0.52f * spark.Y);
             float y = spark.Y + scatter * (0.34f * sin + 0.44f * spark.X);
-            float edge = MathF.Min(cx - MathF.Abs(x) * scale,
-                cy - MathF.Abs(y) * scale);
+            float edge = MathF.Min(halfW - MathF.Abs(x) * scale, halfH - MathF.Abs(y) * scale);
             if (edge <= 0) continue;
 
             float glint = MathF.Max(0, 1 - 9 * MathF.Abs(spark.X - 0.26f * spark.Y - sweep));
@@ -161,6 +149,8 @@ internal sealed partial class FirstRunParticles : Component
             float alpha = (0.55f + 0.3f * pulse + 0.15f * glint) * (1 - 0.43f * scatter)
                 * MathF.Min(1, edge / (scale * 0.12f));
             float size = pointScale * (0.64f + 0.82f * spark.Size + 0.29f * glint);
+            if (!(size > 0f) || !float.IsFinite(size) || !(alpha > 0f) || !float.IsFinite(alpha)) continue;
+
             var point = new Point(cx + x * scale, cy + y * scale);
             var ink = spark.Color;
             float flash = 0.36f * glint;
@@ -170,46 +160,24 @@ internal sealed partial class FirstRunParticles : Component
                     MathF.Min(1, 0.22f + ink.B * 0.76f + flash));
             if (spark.Size > 0.86f)
             {
-                DrawDisc(layer, point, size * 4.2f, tint, alpha * 0.07f);
-                DrawDisc(layer, point, size * 2.1f, tint, alpha * 0.17f);
+                float outerAlpha = alpha * 0.07f;
+                if (outerAlpha > 0.02f)
+                {
+                    var outer = tint.WithAlpha(outerAlpha);
+                    if (!outer.IsTransparent) batch.Add(new CircleInstance(point, size * 4.2f, outer));
+                }
+                float innerAlpha = alpha * 0.17f;
+                if (innerAlpha > 0.015f)
+                {
+                    var inner = tint.WithAlpha(innerAlpha);
+                    if (!inner.IsTransparent) batch.Add(new CircleInstance(point, size * 2.1f, inner));
+                }
             }
-            DrawDisc(layer, point, size, tint, alpha);
+            var core = tint.WithAlpha(alpha);
+            if (!core.IsTransparent) batch.Add(new CircleInstance(point, size, core));
         }
-        layer.Invalidate();
-        // Nearest preserves the antialiased pixels at native size. A capped layer on
-        // a high-DPI display needs linear filtering to keep subpixel motion smooth.
-        bool native = MathF.Abs(width - box.Width * context.Scale) < 0.01f
-            && MathF.Abs(height - box.Height * context.Scale) < 0.01f;
-        context.DrawingContext.DrawImage(layer, box, native ? ImageSampling.Nearest : ImageSampling.Linear);
-    }
 
-    // One pixel of antialiasing around a disc, composited into premultiplied RGBA.
-    private static void DrawDisc(Bitmap target, Point center, float radius, Color color, float opacity)
-    {
-        float outer = radius + 0.5f;
-        float limit = outer * outer;
-        int left = Math.Max(0, (int)(center.X - outer));
-        int right = Math.Min(target.Width, (int)MathF.Ceiling(center.X + outer));
-        int top = Math.Max(0, (int)(center.Y - outer));
-        int bottom = Math.Min(target.Height, (int)MathF.Ceiling(center.Y + outer));
-        for (int y = top; y < bottom; y++)
-        {
-            var row = target.GetRow(y);
-            float dy = y + 0.5f - center.Y;
-            for (int x = left; x < right; x++)
-            {
-                float dx = x + 0.5f - center.X;
-                float distanceSq = dx * dx + dy * dy;
-                if (distanceSq >= limit) continue;
-                float alpha = opacity * MathF.Min(1f, outer - MathF.Sqrt(distanceSq));
-                float keep = 1f - alpha;
-                float add = alpha * 255f;
-                var pixel = row.Slice(x * 4, 4);
-                pixel[0] = (byte)(pixel[0] * keep + color.R * add + 0.5f);
-                pixel[1] = (byte)(pixel[1] * keep + color.G * add + 0.5f);
-                pixel[2] = (byte)(pixel[2] * keep + color.B * add + 0.5f);
-                pixel[3] = (byte)(pixel[3] * keep + add + 0.5f);
-            }
-        }
+        if (batch.Count > 0)
+            context.DrawingContext.FillCircles(CollectionsMarshal.AsSpan(batch));
     }
 }

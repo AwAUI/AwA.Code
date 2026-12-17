@@ -606,6 +606,7 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         ownerWorkbench?.AttachEditorPaneLanguageFeaturesOnUi(tab, this);
         if (tab.View is not null)
             ownerWorkbench?.SyncEditorDebugDecorationsOnUi(tab);
+        ownerWorkbench?.ScheduleEditorLoadSettleGcOnUi();
     }
 
     protected override Node Build()

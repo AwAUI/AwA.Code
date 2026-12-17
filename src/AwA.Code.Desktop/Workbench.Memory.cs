@@ -26,13 +26,25 @@ public sealed partial class Workbench
     private static readonly TimeSpan WindowBlurTrimDelay = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan MinimumAutoGcInterval = TimeSpan.FromSeconds(15);
 
+    /// <summary>Quiet period after the last editor mount before the load-settle GC runs (debounced).</summary>
+    private static readonly TimeSpan EditorLoadSettleDelay = TimeSpan.FromSeconds(3);
+
+    /// <summary>Load-settle GCs are already debounced, so they only need a short throttle against other automatic GCs.</summary>
+    private static readonly TimeSpan EditorLoadSettleMinimumGcInterval = TimeSpan.FromSeconds(3);
+
+    /// <summary>Skip the load-settle GC unless at least this much was allocated since the previous automatic GC.</summary>
+    private const long EditorLoadSettleMinimumAllocatedBytes = 16L * 1024 * 1024;
+
     private IDisposable? memoryTrimRegistration;
     private int memoryTrimRegistered;
     private long backgroundTabTrimCount;
     private long hostMemoryTrimCount;
     private long tabMruSequence;
     private long lastAutoGcTimestampTicks;
+    private long lastAutoGcAllocatedBytes;
+    private long editorLoadSettleGcCount;
     private CancellationTokenSource? pendingAutoMemoryTrimCts;
+    private CancellationTokenSource? pendingEditorLoadSettleCts;
     private readonly Dictionary<string, long> tabMruOrder = new(StringComparer.Ordinal);
 
     /// <summary>Total number of background-tab <c>CodeEditor.TrimMemoryCaches()</c> invocations performed by this window.</summary>
@@ -40,6 +52,9 @@ public sealed partial class Workbench
 
     /// <summary>Total number of AwAUI host GPU/text <c>TrimMemory</c> invocations performed by this window.</summary>
     internal long HostMemoryTrimCount => Interlocked.Read(ref hostMemoryTrimCount);
+
+    /// <summary>Total number of debounced post-editor-load GCs performed by this window.</summary>
+    internal long EditorLoadSettleGcCount => Interlocked.Read(ref editorLoadSettleGcCount);
 
     /// <summary>True while this window's trimmer is actively registered with <see cref="MemoryTrimCoordinator.Shared"/>.</summary>
     internal bool IsMemoryTrimmerRegistered => Volatile.Read(ref memoryTrimRegistration) is not null;
@@ -157,6 +172,7 @@ public sealed partial class Workbench
     internal void UnregisterMemoryTrimmerOnTeardown()
     {
         CancelPendingAutoMemoryTrim();
+        CancelPendingEditorLoadSettle();
         tabMruOrder.Clear();
 
         var registration = Interlocked.Exchange(ref memoryTrimRegistration, null);
@@ -248,21 +264,100 @@ public sealed partial class Workbench
         if (!compactGc)
             return;
 
+        TryRunAutomaticCompactingGc(MinimumAutoGcInterval);
+    }
+
+    private bool TryRunAutomaticCompactingGc(TimeSpan minimumInterval)
+    {
         long nowTicks = DateTime.UtcNow.Ticks;
         long prevTicks = Volatile.Read(ref lastAutoGcTimestampTicks);
-        if (prevTicks != 0 && nowTicks - prevTicks < MinimumAutoGcInterval.Ticks)
-            return;
+        if (prevTicks != 0 && nowTicks - prevTicks < minimumInterval.Ticks)
+            return false;
 
         Volatile.Write(ref lastAutoGcTimestampTicks, nowTicks);
         try
         {
+            // A compacting collection is blocking either way; Aggressive additionally decommits the freed
+            // regions. Forced only returned them to the GC's free list, which left phys_footprint unchanged
+            // (measured: same ~20-30 ms pause, but 12-22 MB lower footprint after opening files).
             GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
-            GC.Collect(2, GCCollectionMode.Forced, blocking: false, compacting: true);
+            GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+            Volatile.Write(ref lastAutoGcAllocatedBytes, GC.GetTotalAllocatedBytes(precise: false));
+            return true;
         }
         catch
         {
             // Automatic background GC compaction is strictly best-effort.
+            return false;
         }
+    }
+
+    /// <summary>
+    /// Debounced GC after editor mount bursts. Opening a document allocates far more than it retains
+    /// (text decode, tokenization, bracket-pair trees, CodeLens/folding scans), and once the editor is
+    /// idle nothing allocates, so no GC would otherwise run and the garbage stays committed until the
+    /// next window blur. Each mount restarts the timer, so opening many files yields one collection
+    /// after the burst. Skipped in headless hosts and when little was allocated since the last automatic GC.
+    /// </summary>
+    internal void ScheduleEditorLoadSettleGcOnUi()
+    {
+        if (!WindowScope.IsActive || IsTeardownStarted || ActiveHostWindow is null)
+            return;
+
+        CancelPendingEditorLoadSettle();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(WindowScope.LifetimeToken);
+        Volatile.Write(ref pendingEditorLoadSettleCts, cts);
+        var token = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(EditorLoadSettleDelay, token).ConfigureAwait(false);
+                if (token.IsCancellationRequested || !WindowScope.IsActive || IsTeardownStarted || !uiDispatcher.IsAlive)
+                    return;
+
+                Post(() =>
+                {
+                    if (token.IsCancellationRequested || !WindowScope.IsActive || IsTeardownStarted)
+                        return;
+                    RunEditorLoadSettleGcOnUi();
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                // Superseded by a newer mount or window teardown.
+            }
+            catch
+            {
+                // Load-settle GC is strictly best-effort.
+            }
+            finally
+            {
+                if (ReferenceEquals(Interlocked.CompareExchange(ref pendingEditorLoadSettleCts, null, cts), cts))
+                    cts.Dispose();
+            }
+        }, CancellationToken.None);
+    }
+
+    private void RunEditorLoadSettleGcOnUi()
+    {
+        long allocatedSinceLastGc = GC.GetTotalAllocatedBytes(precise: false) - Volatile.Read(ref lastAutoGcAllocatedBytes);
+        if (allocatedSinceLastGc < EditorLoadSettleMinimumAllocatedBytes)
+            return;
+
+        if (TryRunAutomaticCompactingGc(EditorLoadSettleMinimumGcInterval))
+            Interlocked.Increment(ref editorLoadSettleGcCount);
+    }
+
+    private void CancelPendingEditorLoadSettle()
+    {
+        var previous = Interlocked.Exchange(ref pendingEditorLoadSettleCts, null);
+        if (previous is null)
+            return;
+
+        try { previous.Cancel(); } catch { }
+        try { previous.Dispose(); } catch { }
     }
 
     /// <summary>

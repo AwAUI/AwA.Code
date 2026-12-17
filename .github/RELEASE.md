@@ -5,8 +5,7 @@
 Triggered on every push to `main` and every pull request:
 
 - **Cross-platform Build & Test** (`ubuntu-latest`, `macos-latest`, `windows-latest`):
-  - Clones sibling `AwAUI` (optionally pinned via repository variable `AWAUI_REF`)
-  - Restores the active platform backend + RHI projects
+  - Restores `AwA.Code.slnx` (including NuGet `AwAUI.*` and `AwAUI.Arc.*` packages)
   - Builds `AwA.Code.slnx` in `Release`
   - Runs Native AOT & Trimming analyzers (`EnableAotAnalyzer=true`, `EnableTrimAnalyzer=true`) and fails on any `IL2026`, `IL3050`, or `IL2070`–`IL2095` warning
   - Executes the full `AwA.Code.Tests` suite
@@ -28,7 +27,6 @@ git push origin v0.2.0
 
 Run **Actions -> Release -> Run workflow**:
 - `version`: SemVer without leading `v`, e.g. `0.2.0` or `0.2.0-beta.1`
-- `awaui_ref`: optional `AwAUI` tag/branch/SHA (defaults to repository variable `AWAUI_REF` or `main`)
 - `include_extension_host`: bundle `extension-host/` (default `true`)
 - `dry_run`: when `true`, builds and uploads all platform packages + `SHA256SUMS.txt` + `update-manifest.json` as workflow artifacts without publishing a GitHub Release
 

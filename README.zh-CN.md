@@ -85,17 +85,8 @@ AwA.Code 试图在原生 .NET 桌面技术栈上重现 VS Code 的实用工作�
 ### 编辑器本体
 
 - .NET 11 SDK。
-- 与本仓库同级放置 AwAUI 源码仓库：
 
-```text
-code/
-├── AwA.Code/
-└── AwAUI/
-```
-
-`src/AwA.Code.Desktop/AwA.Code.Desktop.csproj` 默认把 `AwAUIRoot` 设为 `../../../AwAUI/`。如果 AwAUI 位于其他路径，请在 `dotnet` 命令中传入 `-p:AwAUIRoot=/absolute/path/to/AwAUI/`。
-
-AwA.Arc 编辑器、主题与终端组件通过 NuGet `AwAUI.Arc.*` 包引用（当前为 `0.1.6`）。正常运行应用和默认测试不需要同级 `AwA.Arc` 源码目录。
+`AwAUI.*`（`0.2.22`）与 `AwAUI.Arc.*`（`0.1.11`）依赖均通过 NuGet 包自动还原，正常运行应用和默认测试不需要同级 `AwAUI` 或 `AwA.Arc` 源码目录。
 
 ### 可选扩展宿主包
 

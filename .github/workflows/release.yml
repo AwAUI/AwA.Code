@@ -17,11 +17,6 @@ on:
         description: "Release version without leading v (e.g. 0.1.0 or 0.2.0-beta.1)"
         required: true
         type: string
-      awaui_ref:
-        description: "Optional AwAUI git ref (tag/branch/sha; empty = vars.AWAUI_REF or main)"
-        required: false
-        default: ""
-        type: string
       include_extension_host:
         description: "Bundle the locked MIT Code OSS Extension Host into release archives"
         required: false
@@ -56,7 +51,6 @@ jobs:
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       build_time_utc: ${{ steps.meta.outputs.build_time_utc }}
       commit: ${{ steps.meta.outputs.commit }}
-      awaui_ref: ${{ steps.meta.outputs.awaui_ref }}
       include_extension_host: ${{ steps.meta.outputs.include_extension_host }}
       should_publish: ${{ steps.meta.outputs.should_publish }}
 
@@ -71,8 +65,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.version }}
-          INPUT_AWAUI_REF: ${{ inputs.awaui_ref }}
-          VAR_AWAUI_REF: ${{ vars.AWAUI_REF }}
           INPUT_INCLUDE_EXTHOST: ${{ inputs.include_extension_host }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
@@ -106,7 +98,6 @@ jobs:
             is_prerelease="false"
           fi
 
-          awaui_ref="${INPUT_AWAUI_REF:-$VAR_AWAUI_REF}"
           build_time_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -115,7 +106,6 @@ jobs:
           echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
           echo "build_time_utc=$build_time_utc" >> "$GITHUB_OUTPUT"
           echo "commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-          echo "awaui_ref=$awaui_ref" >> "$GITHUB_OUTPUT"
           echo "include_extension_host=$include_exthost" >> "$GITHUB_OUTPUT"
           echo "should_publish=$should_publish" >> "$GITHUB_OUTPUT"
           echo "Prepared release $tag (channel=$channel, publish=$should_publish, exthost=$include_exthost)"
@@ -182,20 +172,6 @@ jobs:
       - name: Checkout AwA.Code
         uses: actions/checkout@v4
 
-      - name: Checkout sibling AwAUI repository
-        shell: bash
-        env:
-          AWAUI_REF: ${{ needs.prepare.outputs.awaui_ref }}
-        run: |
-          set -euo pipefail
-          rm -rf ../AwAUI
-          if [ -n "$AWAUI_REF" ]; then
-            git clone https://github.com/AwAUI/AwAUI.git ../AwAUI
-            git -C ../AwAUI checkout "$AWAUI_REF"
-          else
-            git clone --depth 1 https://github.com/AwAUI/AwAUI.git ../AwAUI
-          fi
-
       - name: Setup .NET 11 SDK
         uses: actions/setup-dotnet@v4
         with:
@@ -258,24 +234,13 @@ jobs:
           name: extension-host-bundle
           path: artifacts/extension-host
 
-      - name: Restore platform backends & Desktop for Native AOT (${{ matrix.rid }})
+      - name: Restore Desktop for Native AOT (${{ matrix.rid }})
         shell: bash
         env:
           RID: ${{ matrix.rid }}
           TARGET_OS: ${{ matrix.target_os }}
         run: |
           set -euo pipefail
-          if [ "$TARGET_OS" = "Windows" ]; then
-            dotnet restore ../AwAUI/src/Windows/AwAUI.Win32/AwAUI.Win32.csproj -r "$RID"
-            dotnet restore ../AwAUI/src/Rhi/AwAUI.Rhi.D3D11/AwAUI.Rhi.D3D11.csproj -r "$RID"
-          elif [ "$TARGET_OS" = "macOS" ]; then
-            dotnet restore ../AwAUI/src/MacOS/AwAUI.MacOS/AwAUI.MacOS.csproj -r "$RID"
-            dotnet restore ../AwAUI/src/Rhi/AwAUI.Rhi.Metal/AwAUI.Rhi.Metal.csproj -r "$RID"
-          elif [ "$TARGET_OS" = "Linux" ]; then
-            dotnet restore ../AwAUI/src/Linux/AwAUI.X11/AwAUI.X11.csproj -r "$RID"
-            dotnet restore ../AwAUI/src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj -r "$RID"
-          fi
-
           dotnet restore src/AwA.Code.Desktop/AwA.Code.Desktop.csproj \
             -r "$RID" \
             -p:AwAUIDesktopTargetOS="$TARGET_OS" \

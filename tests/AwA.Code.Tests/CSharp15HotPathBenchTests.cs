@@ -611,6 +611,58 @@ public sealed class CSharp15HotPathBenchTests(ITestOutputHelper output) : IDispo
         Assert.True(allocated < 4 * 1024, $"Expected 3,000 hot-path TryGetRaw calls < 4 KB, actual: {allocated:N0} bytes.");
     }
 
+    [Fact]
+    public void CodeLens_AnalyzeDocument_PeerFilesHonourBomsSkipOversize_AndAllocateNoPerFileText()
+    {
+        var ws = Path.Combine(tempRoot.FullName, "peer-ws");
+        var mainPath = WriteFile("peer-ws/Main.cs", "namespace Peers;\npublic sealed class PeerTarget\n{\n}\n");
+
+        var utf8Bom = Path.Combine(ws, "Utf8Bom.cs");
+        File.WriteAllText(utf8Bom, "class A { PeerTarget x; PeerTarget y; }\n", new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        var utf16 = Path.Combine(ws, "Utf16.cs");
+        File.WriteAllText(utf16, "class B { PeerTarget z; }\n", new UnicodeEncoding(bigEndian: false, byteOrderMark: true));
+
+        // > 256 KiB peers are skipped entirely.
+        var oversize = new StringBuilder(300 * 1024);
+        while (oversize.Length < 300 * 1024)
+            oversize.AppendLine("// filler PeerTarget PeerTarget PeerTarget");
+        oversize.AppendLine("class Big { PeerTarget big; }");
+        WriteFile("peer-ws/Oversize.cs", oversize.ToString());
+
+        const int PlainPeers = 40;
+        long plainPeerBytes = 0;
+        for (int i = 0; i < PlainPeers; i++)
+        {
+            var body = new StringBuilder(20 * 1024);
+            body.Append("class Peer").Append(i).AppendLine(" { PeerTarget t; }");
+            while (body.Length < 20 * 1024)
+                body.Append("    // padding line ").Append(i).AppendLine(" lorem ipsum dolor sit amet");
+            plainPeerBytes += new FileInfo(WriteFile($"peer-ws/plain/Peer{i}.cs", body.ToString())).Length;
+        }
+
+        var mainText = File.ReadAllText(mainPath);
+        var mainUri = new Uri(Path.GetFullPath(mainPath));
+        IReadOnlyList<ReferenceCodeLensEntry> Analyze() => WorkspaceReferenceCodeLensAnalyzer.AnalyzeDocument(
+            mainText, mainUri, "csharp", ws, openDocumentsByRealPath: null, CancellationToken.None);
+
+        var entry = Assert.Single(Analyze(), static e => e.Declaration.SymbolName == "PeerTarget");
+        Assert.Equal(2 + 1 + PlainPeers, entry.ReferenceCount);
+
+        var locations = WorkspaceReferenceCodeLensAnalyzer.FindReferenceLocations(
+            "PeerTarget", mainText, mainUri, "csharp", ws, openDocumentsByRealPath: null, CancellationToken.None);
+        Assert.Equal(1 + 2 + 1 + PlainPeers, locations.Count);
+        Assert.DoesNotContain(locations, static l => l.TargetUri.LocalPath.EndsWith("Oversize.cs", StringComparison.OrdinalIgnoreCase));
+
+        // Peer files are decoded into pooled buffers: materializing them as strings alone would cost
+        // 2 bytes per byte read (File.ReadAllText cost ~5x), so stay well below the bytes scanned.
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Analyze();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        output.WriteLine($"AnalyzeDocument over {PlainPeers + 3} peers ({plainPeerBytes:N0} B): {allocated:N0} B allocated");
+        Assert.True(allocated < plainPeerBytes / 4,
+            $"Expected peer scan to allocate < {plainPeerBytes / 4:N0} B (no per-file text), actual: {allocated:N0} B.");
+    }
+
     public void Dispose()
     {
         try { tempRoot.Delete(recursive: true); }

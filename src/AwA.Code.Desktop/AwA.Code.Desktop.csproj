@@ -3,7 +3,12 @@
     <DefineConstants>$(DefineConstants);AWACODE_CHAT_STAGE_B_PROBE</DefineConstants>
   </PropertyGroup>
   <PropertyGroup>
-    <AwAUIRoot Condition="'$(AwAUIRoot)' == ''">$(MSBuildThisFileDirectory)../../../AwAUI/</AwAUIRoot>
+    <AwAUIDesktopTargetOS Condition="'$(AwAUIDesktopTargetOS)' == '' and $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))">Windows</AwAUIDesktopTargetOS>
+    <AwAUIDesktopTargetOS Condition="'$(AwAUIDesktopTargetOS)' == '' and $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx'))">macOS</AwAUIDesktopTargetOS>
+    <AwAUIDesktopTargetOS Condition="'$(AwAUIDesktopTargetOS)' == '' and $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('linux'))">Linux</AwAUIDesktopTargetOS>
+    <AwAUIDesktopTargetOS Condition="'$(AwAUIDesktopTargetOS)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">Windows</AwAUIDesktopTargetOS>
+    <AwAUIDesktopTargetOS Condition="'$(AwAUIDesktopTargetOS)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">macOS</AwAUIDesktopTargetOS>
+    <AwAUIDesktopTargetOS Condition="'$(AwAUIDesktopTargetOS)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">Linux</AwAUIDesktopTargetOS>
     <OutputType>WinExe</OutputType>
     <AssemblyName>AwA Code</AssemblyName>
     <Product>AwA Code</Product>
@@ -18,26 +23,44 @@
     <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'">
+    <DefineConstants>$(DefineConstants);AWAUI_WEBVIEW_WIN32</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'">
+    <DefineConstants>$(DefineConstants);AWAUI_WEBVIEW_MACOS</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'">
+    <DefineConstants>$(DefineConstants);AWAUI_WEBVIEW_LINUX</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
     <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="1" />
     <RuntimeHostConfigurationOption Include="System.GC.DynamicAdaptationMode" Value="1" />
   </ItemGroup>
-  <Import Project="$(AwAUIRoot)src/AwAUI.Desktop/buildTransitive/AwAUI.Desktop.props" />
   <ItemGroup>
     <ProjectReference Include="../AwA.Code.Core/AwA.Code.Core.csproj" />
-    <ProjectReference Include="$(AwAUIRoot)src/AwAUI.Desktop/AwAUI.Desktop.csproj"
-                      AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
-    <ProjectReference Include="$(AwAUIRoot)src/WebView/AwAUI.WebView.Desktop/AwAUI.WebView.Desktop.csproj"
-                      AdditionalProperties="AwAUIDesktopTargetOS=$(AwAUIDesktopTargetOS)" />
-    <PackageReference Include="AwAUI.Arc.Primitives" Version="0.1.11" />
-    <PackageReference Include="AwAUI.Arc.GradientMesh" Version="0.1.11" />
-    <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.1.11" />
-    <PackageReference Include="AwAUI.Arc.Editor" Version="0.1.11" />
-    <PackageReference Include="AwAUI.Arc.Editor.Controls" Version="0.1.11" />
-    <PackageReference Include="AwAUI.Arc.Editor.Lsp" Version="0.1.11" />
-    <PackageReference Include="AwAUI.Arc.Editor.Controls.Lsp" Version="0.1.11" />
-    <PackageReference Include="AwAUI.Arc.Terminal" Version="0.1.11" />
+    <PackageReference Include="AwAUI.Desktop" Version="0.2.22" />
+    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.22"
+                      Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'" />
+    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.22"
+                      Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" />
+    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.22"
+                      Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" />
+    <PackageReference Include="AwAUI.WebView.Desktop" Version="0.2.22" />
+    <PackageReference Include="AwAUI.WebView.Win32" Version="0.2.22"
+                      Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'" />
+    <PackageReference Include="AwAUI.WebView.MacOS" Version="0.2.22"
+                      Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" />
+    <PackageReference Include="AwAUI.WebView.Linux" Version="0.2.22"
+                      Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" />
+    <PackageReference Include="AwAUI.Arc.Primitives" Version="0.1.12" />
+    <PackageReference Include="AwAUI.Arc.GradientMesh" Version="0.1.12" />
+    <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.1.12" />
+    <PackageReference Include="AwAUI.Arc.Editor" Version="0.1.12" />
+    <PackageReference Include="AwAUI.Arc.Editor.Controls" Version="0.1.12" />
+    <PackageReference Include="AwAUI.Arc.Editor.Lsp" Version="0.1.12" />
+    <PackageReference Include="AwAUI.Arc.Editor.Controls.Lsp" Version="0.1.12" />
+    <PackageReference Include="AwAUI.Arc.Terminal" Version="0.1.12" />
     <EmbeddedResource Include="Workbench.css" LogicalName="Workbench.css" />
     <EmbeddedResource Include="../../assets/app-icon-256.png" LogicalName="AwA.Code.app-icon.png" />
     <EmbeddedResource Include="../../assets/logo-128.png" LogicalName="AwA.Code.logo.png" />

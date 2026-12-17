@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Frozen;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO.Enumeration;
 using System.Runtime.CompilerServices;
@@ -195,6 +196,7 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         if (!string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot))
         {
             int filesScanned = 0;
+            using var reader = new PooledSmallTextFileReader();
             foreach (var filePath in EnumerateWorkspaceFiles(workspaceRoot!, extensions, ct))
             {
                 ct.ThrowIfCancellationRequested();
@@ -205,8 +207,7 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
                 if (!scannedPaths.Add(pathKey))
                     continue;
 
-                var text = TryReadSmallTextFile(filePath);
-                if (text is null)
+                if (!reader.TryRead(filePath, out var text))
                     continue;
 
                 filesScanned++;
@@ -266,6 +267,7 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         if (!string.IsNullOrWhiteSpace(workspaceRoot) && Directory.Exists(workspaceRoot))
         {
             int filesScanned = 0;
+            using var reader = new PooledSmallTextFileReader();
             foreach (var filePath in EnumerateWorkspaceFiles(workspaceRoot!, extensions, ct))
             {
                 ct.ThrowIfCancellationRequested();
@@ -276,8 +278,7 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
                 if (!scannedPaths.Add(pathKey))
                     continue;
 
-                var text = TryReadSmallTextFile(filePath);
-                if (text is null)
+                if (!reader.TryRead(filePath, out var text))
                     continue;
 
                 filesScanned++;
@@ -763,7 +764,7 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
     }
 
     private static void CountOccurrencesInText(
-        string text,
+        ReadOnlySpan<char> text,
         bool isPython,
         Dictionary<string, int> counts,
         HashSet<(int Line, int StartCol)>? excludedPositions,
@@ -773,11 +774,11 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
 
         if (isPython)
         {
-            CountPythonOccurrencesInText(text.AsSpan(), countsLookup, excludedPositions, ct);
+            CountPythonOccurrencesInText(text, countsLookup, excludedPositions, ct);
         }
         else
         {
-            CountCStyleOccurrencesInText(text.AsSpan(), countsLookup, excludedPositions, ct);
+            CountCStyleOccurrencesInText(text, countsLookup, excludedPositions, ct);
         }
     }
 
@@ -1052,14 +1053,13 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
     }
 
     private static void CollectLocationsInText(
-        string text,
+        ReadOnlySpan<char> source,
         Uri uri,
         bool isPython,
         string symbolName,
         List<LanguageClientLocation> results,
         CancellationToken ct)
     {
-        var source = text.AsSpan();
         var targetSpan = symbolName.AsSpan();
 
         if (isPython)
@@ -1425,18 +1425,89 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         return false;
     }
 
-    private static string? TryReadSmallTextFile(string filePath)
+    /// <summary>
+    /// Reads bounded (&lt;= <see cref="MaxFileSizeBytes"/>) peer workspace files into a byte/char buffer pair
+    /// rented once per scan, so counting references across up to <see cref="MaxWorkspaceFilesToScan"/> files
+    /// allocates no per-file strings. <see cref="File.ReadAllText(string, Encoding)"/> used to materialize
+    /// each file three times (StringBuilder chunks, a char[] copy and the final string), which made every
+    /// CodeLens refresh allocate ~5x the scanned bytes (~24 MB per editor open in a typical C# workspace).
+    /// Decoding mirrors <c>ReadAllText</c>: UTF-8/UTF-16 byte-order marks are honoured, otherwise UTF-8
+    /// with replacement characters.
+    /// </summary>
+    private sealed class PooledSmallTextFileReader : IDisposable
     {
-        try
+        private byte[]? bytes;
+        private char[]? chars;
+
+        public bool TryRead(string filePath, out ReadOnlySpan<char> text)
         {
-            var info = new FileInfo(filePath);
-            if (!info.Exists || info.Length > MaxFileSizeBytes)
-                return null;
-            return File.ReadAllText(filePath, Encoding.UTF8);
+            text = default;
+            int length;
+            try
+            {
+                using var handle = File.OpenHandle(
+                    filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                long fileLength = RandomAccess.GetLength(handle);
+                if (fileLength > MaxFileSizeBytes)
+                    return false;
+
+                length = (int)fileLength;
+                EnsureCapacity(ref bytes, length);
+                int total = 0;
+                while (total < length)
+                {
+                    int n = RandomAccess.Read(handle, bytes.AsSpan(total, length - total), total);
+                    if (n == 0)
+                        break;
+                    total += n;
+                }
+                length = total;
+            }
+            catch
+            {
+                return false;
+            }
+
+            ReadOnlySpan<byte> data = bytes.AsSpan(0, length);
+            Encoding encoding = Encoding.UTF8;
+            if (data.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
+            {
+                data = data[3..];
+            }
+            else if (data.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE]))
+            {
+                encoding = Encoding.Unicode;
+                data = data[2..];
+            }
+            else if (data.StartsWith((ReadOnlySpan<byte>)[0xFE, 0xFF]))
+            {
+                encoding = Encoding.BigEndianUnicode;
+                data = data[2..];
+            }
+
+            EnsureCapacity(ref chars, encoding.GetCharCount(data));
+            int charCount = encoding.GetChars(data, chars);
+            text = chars.AsSpan(0, charCount);
+            return true;
         }
-        catch
+
+        public void Dispose()
         {
-            return null;
+            if (bytes is not null)
+                ArrayPool<byte>.Shared.Return(bytes);
+            if (chars is not null)
+                ArrayPool<char>.Shared.Return(chars);
+            bytes = null;
+            chars = null;
+        }
+
+        private static void EnsureCapacity<T>([NotNull] ref T[]? buffer, int required)
+        {
+            if (buffer is not null && buffer.Length >= required)
+                return;
+            if (buffer is not null)
+                ArrayPool<T>.Shared.Return(buffer);
+            buffer = ArrayPool<T>.Shared.Rent(Math.Max(required, 16 * 1024));
         }
     }
 
