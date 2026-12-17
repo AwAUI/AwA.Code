@@ -420,13 +420,32 @@ public sealed partial class Workbench
         if (allocatedSinceLastGc < EditorLoadSettleMinimumAllocatedBytes)
             return;
 
-        // Release inactive CodeEditor layout/render caches and transient GPU/text staging buffers
-        // BEFORE compacting GC so freed regions are decommitted in the same settle pass.
+        // Release inactive CodeEditor layout/render caches while keeping the active window's hot
+        // TextEngine / GPU render caches intact (full aggressive trim + blocking compaction runs on window blur).
         TrimInactiveEditorCachesOnUi(includeWorkspaceCaches: false);
-        TrimHostRenderAndTextCachesOnUi(aggressive: false);
 
-        if (TryRunAutomaticCompactingGc(EditorLoadSettleMinimumGcInterval))
+        if (TryRunBackgroundOptimizedGc(EditorLoadSettleMinimumGcInterval))
             Interlocked.Increment(ref editorLoadSettleGcCount);
+    }
+
+    private bool TryRunBackgroundOptimizedGc(TimeSpan minimumInterval)
+    {
+        long nowTicks = DateTime.UtcNow.Ticks;
+        long prevTicks = Volatile.Read(ref lastAutoGcTimestampTicks);
+        if (prevTicks != 0 && nowTicks - prevTicks < minimumInterval.Ticks)
+            return false;
+
+        Volatile.Write(ref lastAutoGcTimestampTicks, nowTicks);
+        try
+        {
+            GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+            Volatile.Write(ref lastAutoGcAllocatedBytes, GC.GetTotalAllocatedBytes(precise: false));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private void CancelPendingEditorLoadSettle()
