@@ -18,6 +18,7 @@ public enum ExtensionUpdateSource
 {
     OpenVsx,
     LocalOfficialCatalog,
+    OfficialRelease,
 }
 
 /// <summary>
@@ -33,7 +34,8 @@ public sealed record ExtensionUpdateCandidate(
     ExtensionUpdateSource Source,
     OpenVsxExtensionSummary? OpenVsxSummary = null,
     string? LocalVsixPath = null,
-    string? ExpectedSha256 = null);
+    string? ExpectedSha256 = null,
+    OfficialExtensionCatalogEntry? OfficialEntry = null);
 
 /// <summary>
 /// Summary report produced by <see cref="Workbench.UpdateAllAvailableExtensionsAsync"/>.
@@ -179,25 +181,36 @@ public sealed partial class Workbench
                 return [];
             }
 
-            // Source 1 (local official AwA.Extensions catalog) & Source 2 (Open VSX Registry) run in parallel.
+            // Source 1 (local official AwA.Extensions catalog), Source 2 (Open VSX Registry),
+            // & Source 3 (remote AwA.Extensions GitHub Release) run in parallel.
             var localCatalogTask = LoadLocalOfficialCatalogUpdatesAsync(installedList, ct);
             var openVsxTask = CheckOpenVsxRegistryUpdatesConcurrentlyAsync(installedList, ct);
+            var remoteOfficialTask = LoadRemoteOfficialReleaseUpdatesAsync(installedList, ct);
 
-            await Task.WhenAll(localCatalogTask, openVsxTask).ConfigureAwait(false);
+            await Task.WhenAll(localCatalogTask, openVsxTask, remoteOfficialTask).ConfigureAwait(false);
 
             var localCandidates = await localCatalogTask.ConfigureAwait(false);
             var openVsxCandidates = await openVsxTask.ConfigureAwait(false);
+            var remoteOfficialCandidates = await remoteOfficialTask.ConfigureAwait(false);
 
             Dictionary<string, ExtensionUpdateCandidate> merged =
-                [with(localCandidates.Count + openVsxCandidates.Count, StringComparer.OrdinalIgnoreCase)];
+                [with(localCandidates.Count + openVsxCandidates.Count + remoteOfficialCandidates.Count, StringComparer.OrdinalIgnoreCase)];
 
             foreach (var (extId, localCand) in localCandidates)
                 merged[extId] = localCand;
 
-            foreach (var (extId, openVsxCand) in openVsxCandidates)
+            foreach (var (extId, remoteCand) in remoteOfficialCandidates)
             {
                 if (merged.TryGetValue(extId, out var existingLocal))
-                    merged[extId] = SelectPreferredUpdateCandidate(existingLocal, openVsxCand);
+                    merged[extId] = SelectPreferredUpdateCandidate(existingLocal, remoteCand);
+                else
+                    merged[extId] = remoteCand;
+            }
+
+            foreach (var (extId, openVsxCand) in openVsxCandidates)
+            {
+                if (merged.TryGetValue(extId, out var existingOfficial))
+                    merged[extId] = SelectPreferredUpdateCandidate(existingOfficial, openVsxCand);
                 else
                     merged[extId] = openVsxCand;
             }
@@ -321,6 +334,10 @@ public sealed partial class Workbench
         if (candidate.Source == ExtensionUpdateSource.LocalOfficialCatalog)
         {
             opResult = await UpdateFromLocalOfficialCatalogAsync(candidate, ct).ConfigureAwait(false);
+        }
+        else if (candidate.Source == ExtensionUpdateSource.OfficialRelease && candidate.OfficialEntry is { } officialEntry)
+        {
+            opResult = await InstallAndEnableOfficialExtensionAsync(officialEntry, ct).ConfigureAwait(false);
         }
         else
         {
@@ -915,7 +932,7 @@ public sealed partial class Workbench
         IReadOnlyDictionary<string, string> installingMap,
         ExtensionUpdatesThemePalette palette)
     {
-        bool isOfficial = cand.Source == ExtensionUpdateSource.LocalOfficialCatalog;
+        bool isOfficial = cand.Source is ExtensionUpdateSource.LocalOfficialCatalog or ExtensionUpdateSource.OfficialRelease;
         var sourceLabel = isOfficial ? L("extupd.officialGallery") : "Open VSX";
         var sourceBg = isOfficial ? palette.OfficialBadgeBg : palette.OpenVsxBadgeBg;
         var sourceBorder = isOfficial ? palette.OfficialBadgeBorder : palette.OpenVsxBadgeBorder;
@@ -1110,6 +1127,62 @@ public sealed partial class Workbench
         catch
         {
             // Malformed or unreadable local catalog must never abort update checking.
+        }
+
+        return updates;
+    }
+
+    private async Task<Dictionary<string, ExtensionUpdateCandidate>> LoadRemoteOfficialReleaseUpdatesAsync(
+        IReadOnlyList<InstalledExtensionDescriptor> installedExtensions,
+        CancellationToken ct)
+    {
+        Dictionary<string, ExtensionUpdateCandidate> updates = [with(StringComparer.OrdinalIgnoreCase)];
+        if (installedExtensions.Count == 0 || !ShouldFetchRemoteOfficialCatalog())
+            return updates;
+
+        try
+        {
+            var client = ResolveOfficialCatalogClient();
+            var feedOverride = ReadConfiguredOfficialExtensionsFeedUrl();
+            var remote = await client.FetchLatestCatalogAsync(feedOverride, ct).ConfigureAwait(false);
+            if (remote is null || remote.Extensions.Count == 0)
+                return updates;
+
+            var remoteSnapshot = OfficialExtensionCatalogLoader.FromRemote(remote);
+            Dictionary<string, InstalledExtensionDescriptor> installedById =
+                [with(installedExtensions.Count, StringComparer.OrdinalIgnoreCase)];
+            for (int i = 0; i < installedExtensions.Count; i++)
+                installedById[installedExtensions[i].ExtensionId] = installedExtensions[i];
+
+            for (int i = 0; i < remoteSnapshot.Extensions.Count; i++)
+            {
+                var entry = remoteSnapshot.Extensions[i];
+                if (!entry.HasDownloadUrl || !installedById.TryGetValue(entry.Id, out var installed))
+                    continue;
+                if (!OpenVsxRegistryClient.IsNewerVersion(entry.Version, installed.Version))
+                    continue;
+
+                updates[installed.ExtensionId] = new ExtensionUpdateCandidate(
+                    ExtensionId: installed.ExtensionId,
+                    Publisher: entry.Publisher,
+                    Name: entry.Name,
+                    DisplayName: !string.IsNullOrWhiteSpace(entry.DisplayName) ? entry.DisplayName : (installed.DisplayName ?? installed.ExtensionId),
+                    InstalledVersion: installed.Version,
+                    AvailableVersion: entry.Version,
+                    Source: ExtensionUpdateSource.OfficialRelease,
+                    OpenVsxSummary: null,
+                    LocalVsixPath: null,
+                    ExpectedSha256: entry.ExpectedSha256,
+                    OfficialEntry: entry);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            // Network/rate-limit failures for remote official releases must never abort update checking.
         }
 
         return updates;

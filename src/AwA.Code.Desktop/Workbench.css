@@ -3912,6 +3912,15 @@ div[data-slot="arc-select-content"] {
   font-weight: 500;
   color: #9e9e9e;
 }
+.wb-ext-official-tag {
+  font-size: 10px;
+  line-height: 14px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgba(55, 148, 255, 0.16);
+  color: #6cb6ff;
+  flex-shrink: 0;
+}
 .wb-ext-row-actions {
   display: flex;
   flex-direction: row;

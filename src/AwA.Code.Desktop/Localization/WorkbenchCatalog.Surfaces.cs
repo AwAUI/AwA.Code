@@ -517,6 +517,13 @@ internal sealed partial class WorkbenchCatalog
         map.Add("extensions.enabled", ("Enabled", "已启用"));
         map.Add("extensions.disabled", ("Disabled", "已禁用"));
         map.Add("extensions.outdated", ("Outdated", "已过时"));
+        map.Add("extensions.official", ("Official Extensions", "官方插件"));
+        map.Add("extensions.officialTag", ("Official", "官方"));
+        map.Add("extensions.officialLanguages", ("Languages", "支持语言"));
+        map.Add("extensions.loadingOfficial", ("Loading official extensions…", "正在加载官方插件…"));
+        map.Add("extensions.emptyOfficial", ("No official AwA.Extensions packages found yet. Publish a GitHub Release or retry.", "暂未获取到 AwA.Extensions 官方插件，请重试或检查网络连接。"));
+        map.Add("extensions.retryOfficial", ("Retry", "重试"));
+        map.Add("extensions.noMatchingOfficial", ("No official extensions match “{0}”.", "没有与“{0}”匹配的官方插件。"));
         map.Add("extensions.recommended", ("Recommended", "推荐"));
         map.Add("extensions.noUpdates", ("There are no installed extensions available for update.", "当前没有可更新的已安装扩展。"));
         map.Add("extensions.noMatchingInstalled", ("No installed extensions match the current filter.", "没有符合条件的已安装扩展。"));
@@ -555,11 +562,13 @@ internal sealed partial class WorkbenchCatalog
         map.Add("extensions.installVsixShort", ("Install from VSIX...", "从 VSIX 安装..."));
         map.Add("extensions.showInstalled", ("Show Installed Extensions (@installed)", "显示已安装扩展 (@installed)"));
         map.Add("extensions.showOutdated", ("Show Outdated Extensions (@outdated)", "显示过时扩展 (@outdated)"));
+        map.Add("extensions.showOfficial", ("Show Official Extensions (@official)", "显示官方插件 (@official)"));
         map.Add("extensions.showRecommended", ("Show Recommended Extensions (@recommended)", "显示推荐扩展 (@recommended)"));
         map.Add("extensions.filterInstalled", ("Installed (@installed)", "已安装 (@installed)"));
         map.Add("extensions.filterEnabled", ("Enabled (@enabled)", "已启用 (@enabled)"));
         map.Add("extensions.filterDisabled", ("Disabled (@disabled)", "已禁用 (@disabled)"));
         map.Add("extensions.filterOutdated", ("Updatable (@outdated)", "可更新 (@outdated)"));
+        map.Add("extensions.filterOfficial", ("Official Extensions (@official)", "官方插件 (@official)"));
         map.Add("extensions.filterRecommended", ("Recommended (@recommended)", "推荐 (@recommended)"));
         map.Add("extensions.commandCount", ("Commands: {0} ({1})", "命令：{0} 项（{1}）"));
         map.Add("extensions.nodeHost", ("Node Host", "Node 宿主"));

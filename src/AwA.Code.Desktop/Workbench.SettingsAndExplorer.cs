@@ -5298,6 +5298,16 @@ public sealed partial class Workbench
             CategoryId: "extensions", EnglishTitle: "Open VSX Registry URL", CategoryPrefix: "AwA.Code"),
 
         new(
+            Key: "awacode.extensions.officialFeedUrl",
+            Title: "官方插件源地址",
+            Description: "可选的官方扩展目录 URL（GitHub Releases API 或 catalog.json，留空则使用 AwAUI/AwA.Extensions 官方 GitHub Releases，仅用户级生效）。",
+            Category: "扩展",
+            ControlKind: SettingControlKind.String,
+            FallbackDefaultValue: AotJson.Element(""),
+            AllowsWorkspaceScope: false,
+            CategoryId: "extensions", EnglishTitle: "Official Extensions Feed URL", CategoryPrefix: "AwA.Code"),
+
+        new(
             Key: "awacode.motion.level",
             Title: "界面动效级别",
             Description: "控制界面过渡动效与弹簧动画的强度级别（full / reduced / off）。",

@@ -21,6 +21,7 @@ internal enum ExtensionSidebarFilterMode
     Outdated = 5,
     Recommended = 6,
     LanguagePacks = 7,
+    Official = 8,
 }
 
 /// <summary>
@@ -44,6 +45,7 @@ public sealed partial class Workbench
     private readonly State<int> extensionIconRevision = new(0);
 
     private readonly State<bool> extensionsInstalledSectionExpanded = new(true);
+    private readonly State<bool> extensionsOfficialSectionExpanded = new(true);
     private readonly State<bool> extensionsRecommendedSectionExpanded = new(true);
     private readonly State<bool> extensionsFilterMenuOpen = new(false);
     private readonly State<bool> extensionsMoreMenuOpen = new(false);
@@ -64,6 +66,7 @@ public sealed partial class Workbench
     internal State<int> ExtensionIconRevisionState => extensionIconRevision;
 
     internal State<bool> ExtensionsInstalledSectionExpandedState => extensionsInstalledSectionExpanded;
+    internal State<bool> ExtensionsOfficialSectionExpandedState => extensionsOfficialSectionExpanded;
     internal State<bool> ExtensionsRecommendedSectionExpandedState => extensionsRecommendedSectionExpanded;
     internal State<bool> ExtensionsFilterMenuOpenState => extensionsFilterMenuOpen;
     internal State<bool> ExtensionsMoreMenuOpenState => extensionsMoreMenuOpen;
@@ -90,10 +93,13 @@ public sealed partial class Workbench
         bool sameExt = string.Equals(extensionDetailExtensionId.Peek(), summary.ExtensionId, StringComparison.OrdinalIgnoreCase);
         extensionDetailExtensionId.Value = summary.ExtensionId;
         extensionDetailSummary.Value = summary;
+        officialExtensionSelectedEntry.Value = officialExtensionCatalog.Peek().FindById(summary.ExtensionId);
         if (!sameExt)
         {
             extensionDetailSubTab.Value = ExtensionDetailSubTab.Details;
             openVsxSelectedChangelog.Value = null;
+            officialExtensionSelectedReadme.Value = null;
+            officialExtensionDetailLoading.Value = false;
         }
         extensionDetailVersionMenuOpen.Value = false;
         extensionDetailTabOpen.Value = true;
@@ -128,12 +134,15 @@ public sealed partial class Workbench
 
         bool sameExt = string.Equals(extensionDetailExtensionId.Peek(), ext.ExtensionId, StringComparison.OrdinalIgnoreCase);
         extensionDetailExtensionId.Value = ext.ExtensionId;
+        officialExtensionSelectedEntry.Value = officialExtensionCatalog.Peek().FindById(ext.ExtensionId);
         if (!sameExt)
         {
             extensionDetailSubTab.Value = ExtensionDetailSubTab.Details;
             openVsxSelectedDetail.Value = null;
             openVsxSelectedReadme.Value = null;
             openVsxSelectedChangelog.Value = null;
+            officialExtensionSelectedReadme.Value = null;
+            officialExtensionDetailLoading.Value = false;
         }
         extensionDetailVersionMenuOpen.Value = false;
         extensionDetailTabOpen.Value = true;
@@ -168,6 +177,85 @@ public sealed partial class Workbench
                 },
                 epoch: WindowEpoch);
         }
+    }
+
+    internal void OpenOfficialExtensionDetailOnUi(OfficialExtensionCatalogEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        EnsureOpenVsxLifecycleHooked();
+
+        CloseCompetingEditorSpecialTabsForExtensionDetailOnUi();
+        CloseExtensionsMenusOnUi();
+
+        bool sameExt = string.Equals(extensionDetailExtensionId.Peek(), entry.Id, StringComparison.OrdinalIgnoreCase);
+        extensionDetailExtensionId.Value = entry.Id;
+        officialExtensionSelectedEntry.Value = entry;
+        extensionDetailSummary.Value = null;
+        if (!sameExt)
+        {
+            extensionDetailSubTab.Value = ExtensionDetailSubTab.Details;
+            openVsxSelectedDetail.Value = null;
+            openVsxSelectedReadme.Value = null;
+            openVsxSelectedChangelog.Value = null;
+            officialExtensionSelectedReadme.Value = null;
+        }
+        extensionDetailVersionMenuOpen.Value = false;
+        extensionDetailTabOpen.Value = true;
+        openVsxSelectedExtensionId.Value = entry.Id;
+        EnsureOfficialExtensionIconLoadedOnUi(entry);
+
+        var targetId = entry.Id;
+        var localReadmePath = entry.LocalReadmePath;
+        var readmeUrl = entry.ReadmeUrl;
+
+        if (!string.IsNullOrWhiteSpace(localReadmePath) && File.Exists(localReadmePath))
+        {
+            try
+            {
+                officialExtensionSelectedReadme.Value = File.ReadAllText(localReadmePath);
+                officialExtensionDetailLoading.Value = false;
+                return;
+            }
+            catch
+            {
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(readmeUrl) || !ShouldFetchRemoteOfficialCatalog())
+        {
+            officialExtensionDetailLoading.Value = false;
+            return;
+        }
+
+        officialExtensionDetailLoading.Value = true;
+        Tasks.Run(
+            DiagnosticCategories.ExtensionHost,
+            "official_catalog.fetch_readme",
+            async ct =>
+            {
+                try
+                {
+                    var client = ResolveOfficialCatalogClient();
+                    var markdown = await client.FetchTextAsync(readmeUrl, maxChars: 65536, ct).ConfigureAwait(false);
+                    await ApplyOpenVsxUiUpdateAsync(() =>
+                    {
+                        if (string.Equals(extensionDetailExtensionId.Peek(), targetId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            officialExtensionSelectedReadme.Value = markdown;
+                            officialExtensionDetailLoading.Value = false;
+                        }
+                    }, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    await ApplyOpenVsxUiUpdateAsync(() =>
+                    {
+                        if (string.Equals(extensionDetailExtensionId.Peek(), targetId, StringComparison.OrdinalIgnoreCase))
+                            officialExtensionDetailLoading.Value = false;
+                    }, CancellationToken.None).ConfigureAwait(false);
+                }
+            },
+            epoch: WindowEpoch);
     }
 
     public void CloseExtensionDetailTabOnUi()
@@ -208,6 +296,14 @@ public sealed partial class Workbench
 
     internal void ToggleExtensionsInstalledSectionOnUi() =>
         extensionsInstalledSectionExpanded.Value = !extensionsInstalledSectionExpanded.Peek();
+
+    internal void ToggleExtensionsOfficialSectionOnUi()
+    {
+        bool next = !extensionsOfficialSectionExpanded.Peek();
+        extensionsOfficialSectionExpanded.Value = next;
+        if (next && officialExtensionCatalog.Peek().Extensions.Count == 0 && !officialExtensionCatalogLoading.Peek())
+            TriggerLoadOfficialExtensionsFromUi(force: false);
+    }
 
     internal void ToggleExtensionsRecommendedSectionOnUi()
     {
@@ -301,6 +397,10 @@ public sealed partial class Workbench
             {
                 mode = ExtensionSidebarFilterMode.Recommended;
             }
+            else if (string.Equals(token, "@official", StringComparison.OrdinalIgnoreCase))
+            {
+                mode = ExtensionSidebarFilterMode.Official;
+            }
             else if (string.Equals(token, "@sort:installs", StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(token, "@sort:popular", StringComparison.OrdinalIgnoreCase))
             {
@@ -357,6 +457,13 @@ public sealed partial class Workbench
         if (mode == ExtensionSidebarFilterMode.Recommended)
         {
             TriggerLoadRecommendedExtensionsFromUi(force: false);
+            return;
+        }
+
+        if (mode == ExtensionSidebarFilterMode.Official)
+        {
+            if (officialExtensionCatalog.Peek().Extensions.Count == 0)
+                TriggerLoadOfficialExtensionsFromUi(force: false);
             return;
         }
 
@@ -460,6 +567,95 @@ public sealed partial class Workbench
         {
             TriggerLoadRecommendedExtensionsFromUi(force: true);
         }
+
+        TriggerLoadOfficialExtensionsFromUi(force: true);
+    }
+
+    internal CachedExtensionIcon? ResolveOfficialExtensionIconOnUi(
+        OfficialExtensionCatalogEntry entry,
+        InstalledExtensionDescriptor? installed = null)
+    {
+        _ = extensionIconRevision.Value;
+
+        if (installed is not null)
+        {
+            var localMeta = ExtensionVisualAssets.GetOrLoadLocalMetadata(installed);
+            if (!string.IsNullOrWhiteSpace(localMeta.IconFilePath))
+            {
+                var installedIcon = ExtensionVisualAssets.GetOrLoadLocalIcon(localMeta.IconFilePath);
+                if (installedIcon is not null)
+                    return installedIcon;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(entry.LocalIconPath))
+        {
+            var localIcon = ExtensionVisualAssets.GetOrLoadLocalIcon(entry.LocalIconPath);
+            if (localIcon is not null)
+                return localIcon;
+        }
+
+        if (string.IsNullOrWhiteSpace(entry.IconUrl))
+            return null;
+
+        if (ExtensionVisualAssets.TryGetCachedIcon(entry.IconUrl, out var cached))
+            return cached;
+
+        EnsureOfficialExtensionIconLoadedOnUi(entry);
+        return null;
+    }
+
+    internal void EnsureOfficialExtensionIconLoadedOnUi(OfficialExtensionCatalogEntry entry)
+    {
+        if (!string.IsNullOrWhiteSpace(entry.LocalIconPath) && File.Exists(entry.LocalIconPath))
+            return;
+
+        var iconUrl = entry.IconUrl;
+        if (string.IsNullOrWhiteSpace(iconUrl))
+            return;
+        if (!ShouldFetchRemoteOfficialCatalog())
+            return;
+        if (Volatile.Read(ref openVsxDetached) != 0 || !WindowScope.IsActive)
+            return;
+        if (ExtensionVisualAssets.TryGetCachedIcon(iconUrl, out _))
+            return;
+
+        lock (extIconSync)
+        {
+            if (!inFlightExtensionIcons.Add(iconUrl))
+                return;
+        }
+
+        var capturedUrl = iconUrl;
+        EnsureOpenVsxLifecycleHooked();
+        Tasks.Run(
+            DiagnosticCategories.ExtensionHost,
+            "official_catalog.fetch_icon",
+            async ct =>
+            {
+                try
+                {
+                    var client = ResolveOfficialCatalogClient();
+                    var bytes = await client.FetchIconBytesAsync(capturedUrl, ct: ct).ConfigureAwait(false);
+                    var stored = ExtensionVisualAssets.StoreIconBytes(capturedUrl, bytes);
+                    if (stored is not null)
+                    {
+                        await ApplyOpenVsxUiUpdateAsync(
+                            () => extensionIconRevision.Value = extensionIconRevision.Peek() + 1,
+                            CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
+                catch
+                {
+                    ExtensionVisualAssets.StoreIconBytes(capturedUrl, null);
+                }
+                finally
+                {
+                    lock (extIconSync)
+                        inFlightExtensionIcons.Remove(capturedUrl);
+                }
+            },
+            epoch: WindowEpoch);
     }
 
     // ---- Async Remote Icon Loader (bounded & deduplicated) ----

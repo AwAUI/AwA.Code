@@ -30,6 +30,7 @@ internal static class OpenVsxMarketplaceView
         ArgumentNullException.ThrowIfNull(body);
 
         owner.EnsureRecommendedExtensionsLoadedOnUi();
+        owner.EnsureOfficialExtensionsLoadedOnUi();
 
         var query = owner.OpenVsxSearchQueryState.Value;
         var sortBy = owner.OpenVsxSortByState.Value;
@@ -48,9 +49,13 @@ internal static class OpenVsxMarketplaceView
         var checkingUpdates = owner.OpenVsxCheckingUpdatesState.Value;
         var catalog = owner.ExtensionCatalogState.Value;
         var host = owner.ExtensionHostStatusSnapshotOnUi();
+        var officialCatalog = owner.OfficialExtensionCatalogState.Value;
+        var officialLoading = owner.OfficialExtensionCatalogLoadingState.Value;
+        var officialError = owner.OfficialExtensionCatalogErrorState.Value;
         var recommended = owner.OpenVsxRecommendedResultsState.Value;
         var recommendedLoading = owner.OpenVsxRecommendedLoadingState.Value;
         var installedExpanded = owner.ExtensionsInstalledSectionExpandedState.Value;
+        var officialExpanded = owner.ExtensionsOfficialSectionExpandedState.Value;
         var recommendedExpanded = owner.ExtensionsRecommendedSectionExpandedState.Value;
         var filterMenuOpen = owner.ExtensionsFilterMenuOpenState.Value;
         var moreMenuOpen = owner.ExtensionsMoreMenuOpenState.Value;
@@ -94,7 +99,7 @@ internal static class OpenVsxMarketplaceView
         // ---- 2. Pinned Unified VS Code Search Box ----
         body.Add(BuildUnifiedSearchBox(owner, query, filterMenuOpen));
 
-        if (isSearching || checkingUpdates || recommendedLoading)
+        if (isSearching || checkingUpdates || recommendedLoading || officialLoading)
             body.Add(WorkbenchMotion.BuildProgressBar("openvsx-progress", active: true));
 
         // ---- 3. Optional Dropdown Menus (Filter ▽ / More ···) ----
@@ -254,6 +259,23 @@ internal static class OpenVsxMarketplaceView
                     : owner.L("extensions.noMatchingInstalledShort"),
                 emptySlot: parsedMode == ExtensionSidebarFilterMode.Outdated ? "extensions-outdated-empty" : null);
         }
+        else if (parsedMode == ExtensionSidebarFilterMode.Official)
+        {
+            var filteredOfficial = FilterOfficialExtensions(officialCatalog.Extensions, cleanQuery);
+            RenderOfficialSection(
+                owner,
+                scrollChildren,
+                expanded: true,
+                collapsible: false,
+                filteredOfficial,
+                officialLoading,
+                officialError,
+                cleanQuery,
+                catalog,
+                activeDetailId,
+                installingMap,
+                updateCandidates);
+        }
         else if (parsedMode == ExtensionSidebarFilterMode.Recommended)
         {
             RenderRecommendedSection(
@@ -271,7 +293,7 @@ internal static class OpenVsxMarketplaceView
         }
         else
         {
-            // Default VS Code view (#图2): 已安装 (collapsible) + 推荐 (collapsible)
+            // Default VS Code view: 已安装 (collapsible) + 官方插件 (collapsible) + 推荐 (collapsible)
             RenderInstalledSection(
                 owner,
                 scrollChildren,
@@ -286,6 +308,20 @@ internal static class OpenVsxMarketplaceView
                 manageMenuTargetId,
                 emptyText: owner.L("extensions.noneInstalled"),
                 emptySlot: null);
+
+            RenderOfficialSection(
+                owner,
+                scrollChildren,
+                expanded: officialExpanded,
+                collapsible: true,
+                officialCatalog.Extensions,
+                officialLoading,
+                officialError,
+                keyword: string.Empty,
+                catalog,
+                activeDetailId,
+                installingMap,
+                updateCandidates);
 
             RenderRecommendedSection(
                 owner,
@@ -418,6 +454,7 @@ internal static class OpenVsxMarketplaceView
         items.Add(new Div { Class = "wb-ext-dropdown-sep" });
         items.Add(BuildDropdownRow(owner.L("extensions.showInstalled"), false, () => owner.ApplyExtensionSearchPresetFromUi("@installed")));
         items.Add(BuildDropdownRow(owner.L("extensions.showOutdated"), false, () => owner.ApplyExtensionSearchPresetFromUi("@outdated")));
+        items.Add(BuildDropdownRow(owner.L("extensions.showOfficial"), false, () => owner.ApplyExtensionSearchPresetFromUi("@official")));
         items.Add(BuildDropdownRow(owner.L("extensions.showRecommended"), false, () => owner.ApplyExtensionSearchPresetFromUi("@recommended")));
         items.Add(BuildDropdownRow(owner.L("languagePack.marketplaceFilter"), false, () => owner.ApplyExtensionSearchPresetFromUi("@languagepacks")));
 
@@ -437,6 +474,11 @@ internal static class OpenVsxMarketplaceView
         languagePackRow.Attributes["data-slot"] = "openvsx-filter-language-packs";
         languagePackRow.Attributes["aria-pressed"] = mode == ExtensionSidebarFilterMode.LanguagePacks ? "true" : "false";
 
+        var officialFilterRow = BuildDropdownRow(owner.L("extensions.filterOfficial"), false,
+            () => owner.ApplyExtensionSearchPresetFromUi("@official"), active: mode == ExtensionSidebarFilterMode.Official);
+        officialFilterRow.Attributes["data-slot"] = "extensions-filter-official";
+        officialFilterRow.Attributes["aria-pressed"] = mode == ExtensionSidebarFilterMode.Official ? "true" : "false";
+
         var items = new NodeList
         {
             new Text(owner.L("extensions.filterHeading")) { Class = "wb-ext-dropdown-header" },
@@ -444,6 +486,7 @@ internal static class OpenVsxMarketplaceView
             BuildDropdownRow(owner.L("extensions.filterEnabled"), false, () => owner.ApplyExtensionSearchPresetFromUi("@enabled"), active: mode == ExtensionSidebarFilterMode.Enabled),
             BuildDropdownRow(owner.L("extensions.filterDisabled"), false, () => owner.ApplyExtensionSearchPresetFromUi("@disabled"), active: mode == ExtensionSidebarFilterMode.Disabled),
             BuildDropdownRow(owner.L("extensions.filterOutdated"), false, () => owner.ApplyExtensionSearchPresetFromUi("@outdated"), active: mode == ExtensionSidebarFilterMode.Outdated),
+            officialFilterRow,
             BuildDropdownRow(owner.L("extensions.filterRecommended"), false, () => owner.ApplyExtensionSearchPresetFromUi("@recommended"), active: mode == ExtensionSidebarFilterMode.Recommended),
             languagePackRow,
             new Div { Class = "wb-ext-dropdown-sep" },
@@ -791,6 +834,283 @@ internal static class OpenVsxMarketplaceView
             Style = "display:flex;flex-direction:column;",
             Children = [rowMain, manageMenu],
         };
+    }
+
+    // ---- Section: Official Extensions (AwA.Extensions) ----
+
+    private static void RenderOfficialSection(
+        Workbench owner,
+        NodeList target,
+        bool expanded,
+        bool collapsible,
+        IReadOnlyList<OfficialExtensionCatalogEntry> items,
+        bool loading,
+        string? errorText,
+        string keyword,
+        ExtensionCatalogSnapshot catalog,
+        string? activeDetailId,
+        IReadOnlyDictionary<string, string> installingMap,
+        IReadOnlyDictionary<string, ExtensionUpdateCandidate> updateCandidates)
+    {
+        target.Add(BuildAccordionHeader(
+            owner.L("extensions.official"),
+            items.Count,
+            expanded,
+            collapsible,
+            owner.ToggleExtensionsOfficialSectionOnUi,
+            "extensions-official-section"));
+
+        if (!expanded)
+            return;
+
+        if (loading && items.Count == 0)
+        {
+            target.Add(new Text(owner.L("extensions.loadingOfficial")) { Class = "wb-hint" });
+            return;
+        }
+
+        if (items.Count == 0)
+        {
+            if (!string.IsNullOrWhiteSpace(keyword))
+            {
+                target.Add(new Text(owner.L("extensions.noMatchingOfficial", keyword)) { Class = "wb-hint" });
+                return;
+            }
+
+            var retryBtn = CreateCompactButton(
+                label: owner.L("extensions.retryOfficial"),
+                cls: "wb-ext-install-btn",
+                onClick: () => owner.TriggerLoadOfficialExtensionsFromUi(force: true),
+                disabled: loading,
+                new Text(owner.L("extensions.retryOfficial")));
+            retryBtn.Attributes["data-slot"] = "official-extensions-retry";
+
+            target.Add(new Div
+            {
+                Class = "wb-ext-empty-rec",
+                Children =
+                [
+                    new Text(string.IsNullOrWhiteSpace(errorText) ? owner.L("extensions.emptyOfficial") : errorText!)
+                    {
+                        Class = "wb-ext-empty-rec-text",
+                    },
+                    retryBtn,
+                ],
+            });
+            return;
+        }
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            var entry = items[i];
+            var installed = catalog.FindExtension(entry.Id);
+            bool trusted = installed is not null && owner.IsInstalledExtensionReady(installed);
+            bool selected = string.Equals(activeDetailId, entry.Id, StringComparison.OrdinalIgnoreCase);
+            installingMap.TryGetValue(entry.Id, out var installingStatus);
+            updateCandidates.TryGetValue(entry.Id, out var unifiedUpdate);
+
+            target.Add(BuildOfficialExtensionRow(
+                owner,
+                entry,
+                installed,
+                trusted,
+                selected,
+                installingStatus,
+                unifiedUpdate));
+        }
+    }
+
+    private static Node BuildOfficialExtensionRow(
+        Workbench owner,
+        OfficialExtensionCatalogEntry entry,
+        InstalledExtensionDescriptor? installed,
+        bool isTrusted,
+        bool isSelected,
+        string? installingStatus,
+        ExtensionUpdateCandidate? unifiedUpdate)
+    {
+        var captured = entry;
+        var cachedIcon = owner.ResolveOfficialExtensionIconOnUi(entry, installed);
+        var iconNode = ExtensionVisualAssets.BuildIconNode(cachedIcon, 42, "wb-ext-row-icon");
+
+        var line1 = new Div
+        {
+            Class = "wb-ext-row-line1",
+            Children =
+            [
+                new Text(entry.DisplayName) { Class = "wb-ext-row-name wb-truncate" },
+                new Text($"v{entry.Version}") { Class = "wb-ext-row-stat" },
+            ],
+        };
+
+        var line2 = new Text(string.IsNullOrWhiteSpace(entry.Description) ? entry.Id : entry.Description)
+        {
+            Class = "wb-ext-row-desc wb-truncate",
+        };
+
+        var verifiedBadge = new Svg(ExtensionVisualAssets.VerifiedBadgeIcon)
+        {
+            Style = "width:12px;height:12px;flex-shrink:0;pointer-events:none;",
+        };
+        verifiedBadge.Attributes["data-slot"] = "official-verified-badge";
+
+        var pubChildren = new NodeList
+        {
+            verifiedBadge,
+            new Text(entry.Publisher) { Class = "wb-ext-row-publisher wb-truncate" },
+            new Text(owner.L("extensions.officialTag")) { Class = "wb-ext-official-tag" },
+        };
+
+        Node actionNode = BuildOfficialRowAction(owner, entry, installed, isTrusted, installingStatus, unifiedUpdate);
+
+        var line3 = new Div
+        {
+            Class = "wb-ext-row-line3",
+            Children =
+            [
+                new Div { Class = "wb-ext-row-pub-wrap", Children = pubChildren },
+                new Div { Class = "wb-ext-row-actions", Children = [actionNode] },
+            ],
+        };
+
+        var clickToggle = new Div
+        {
+            Class = isSelected ? "wb-ext-row wb-ext-row-selected" : "wb-ext-row",
+            OnClick = _ => owner.OpenOfficialExtensionDetailOnUi(captured),
+            Children =
+            [
+                iconNode,
+                new Div
+                {
+                    Class = "wb-ext-row-info",
+                    Children = [line1, line2, line3],
+                },
+            ],
+        };
+        clickToggle.Attributes["data-slot"] = "official-extension-item-toggle";
+
+        var wrapper = new Div
+        {
+            Key = $"official:{entry.Id}",
+            Children = [clickToggle],
+        };
+        wrapper.Attributes["data-slot"] = "official-extension-item";
+        wrapper.Attributes["data-extension-id"] = entry.Id;
+        return wrapper;
+    }
+
+    private static Node BuildOfficialRowAction(
+        Workbench owner,
+        OfficialExtensionCatalogEntry entry,
+        InstalledExtensionDescriptor? installed,
+        bool isTrusted,
+        string? installingStatus,
+        ExtensionUpdateCandidate? unifiedUpdate)
+    {
+        if (!string.IsNullOrWhiteSpace(installingStatus))
+        {
+            var busyBtn = new Button
+            {
+                Class = "wb-button wb-ext-install-btn wb-ext-install-btn-busy",
+                Disabled = true,
+                Children = [new Text(installingStatus!)],
+            };
+            busyBtn.Attributes["type"] = "button";
+            busyBtn.Attributes["data-slot"] = "official-action-installing";
+            return busyBtn;
+        }
+
+        if (installed is null)
+        {
+            var captured = entry;
+            var btn = CreateCompactButton(
+                label: owner.L("extensions.installNamed", entry.Id),
+                cls: "wb-ext-install-btn",
+                onClick: () => owner.TriggerInstallOfficialExtensionFromUi(captured),
+                disabled: !entry.CanInstall,
+                new Text(owner.L("extensions.install")));
+            btn.Attributes["data-slot"] = "official-action-install";
+            return btn;
+        }
+
+        if (!installed.IsEnabled || !isTrusted)
+        {
+            var captured = installed;
+            var btn = CreateCompactButton(
+                label: owner.L("extensions.trustEnableNamed", installed.ExtensionId),
+                cls: "wb-ext-install-btn",
+                onClick: () => owner.RequestEnableInstalledExtensionOnUi(captured),
+                disabled: false,
+                new Text(owner.L("extensions.trustEnable")));
+            btn.Attributes["data-slot"] = "official-action-trust";
+            return btn;
+        }
+
+        if (unifiedUpdate is not null)
+        {
+            var updId = unifiedUpdate.ExtensionId;
+            var btn = CreateCompactButton(
+                label: owner.L("extensions.updatingNamed", updId),
+                cls: "wb-ext-install-btn",
+                onClick: () => owner.TriggerUpdateSingleExtensionFromUi(updId),
+                disabled: false,
+                new Text(owner.L("extensions.update")));
+            btn.Attributes["data-slot"] = "official-action-update";
+            return btn;
+        }
+
+        if (entry.CanInstall && OpenVsxRegistryClient.IsNewerVersion(entry.Version, installed.Version))
+        {
+            var captured = entry;
+            var btn = CreateCompactButton(
+                label: owner.L("extensions.updateNamedTo", entry.Id, entry.Version),
+                cls: "wb-ext-install-btn",
+                onClick: () => owner.TriggerInstallOfficialExtensionFromUi(captured),
+                disabled: false,
+                new Text(owner.L("extensions.update")));
+            btn.Attributes["data-slot"] = "official-action-update";
+            return btn;
+        }
+
+        var gearBtn = Workbench.ActionButton(
+            owner.L("extensions.installedNamed", installed.ExtensionId),
+            "wb-ext-row-gear",
+            () => owner.OpenOfficialExtensionDetailOnUi(entry),
+            Workbench.Glyph(ArcIcons.Settings, 13));
+        gearBtn.Attributes["data-slot"] = "official-action-installed";
+        return gearBtn;
+    }
+
+    private static List<OfficialExtensionCatalogEntry> FilterOfficialExtensions(
+        IReadOnlyList<OfficialExtensionCatalogEntry> all,
+        string keyword)
+    {
+        if (string.IsNullOrWhiteSpace(keyword))
+            return [with(capacity: all.Count), .. all];
+
+        List<OfficialExtensionCatalogEntry> list = [with(capacity: all.Count)];
+        for (int i = 0; i < all.Count; i++)
+        {
+            var entry = all[i];
+            bool hit = entry.Id.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                       entry.DisplayName.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                       entry.Description.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                       entry.Publisher.Contains(keyword, StringComparison.OrdinalIgnoreCase);
+            if (!hit)
+            {
+                for (int j = 0; j < entry.Languages.Count; j++)
+                {
+                    if (entry.Languages[j].Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+            if (hit)
+                list.Add(entry);
+        }
+        return list;
     }
 
     // ---- Section: Recommended Extensions (#图2) ----

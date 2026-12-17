@@ -18,7 +18,8 @@ using Text = AwAUI.UI.Text;
 namespace AwA.Code.Desktop;
 
 /// <summary>
-/// Single official extension entry discovered from a local <c>AwA.Extensions/registry/catalog.json</c>.
+/// Single official extension entry discovered from an <c>AwA.Extensions</c> GitHub Release
+/// or a local <c>AwA.Extensions/artifacts/catalog.json</c> (or legacy <c>registry/catalog.json</c>).
 /// </summary>
 public sealed record OfficialExtensionCatalogEntry(
     string Id,
@@ -31,18 +32,34 @@ public sealed record OfficialExtensionCatalogEntry(
     string? ExpectedSha256,
     IReadOnlyList<string> Languages,
     int CommandCount,
-    int SettingCount)
+    int SettingCount,
+    string? DownloadUrl = null,
+    string? Sha256Url = null,
+    string? IconUrl = null,
+    string? LocalIconPath = null,
+    string? ReadmeUrl = null,
+    string? LocalReadmePath = null,
+    string? RepositoryUrl = null,
+    long ByteLength = 0,
+    string? ReleaseTag = null,
+    IReadOnlyList<string>? Categories = null,
+    string? AssetName = null)
 {
     public bool VsixExists => !string.IsNullOrWhiteSpace(VsixPath) && File.Exists(VsixPath);
+    public bool HasDownloadUrl => !string.IsNullOrWhiteSpace(DownloadUrl);
+    public bool CanInstall => VsixExists || HasDownloadUrl;
 }
 
 /// <summary>
-/// Immutable snapshot of locally discovered official <c>AwA.Extensions</c> catalog entries.
+/// Immutable snapshot of official <c>AwA.Extensions</c> catalog entries (from GitHub Releases and/or local checkout).
 /// </summary>
 public sealed record OfficialExtensionCatalogSnapshot(
     string? CatalogPath,
     string Name,
-    IReadOnlyList<OfficialExtensionCatalogEntry> Extensions)
+    IReadOnlyList<OfficialExtensionCatalogEntry> Extensions,
+    string? ReleaseTag = null,
+    string? SourceUrl = null,
+    bool IsFromRemoteRelease = false)
 {
     public static OfficialExtensionCatalogSnapshot Empty { get; } =
         new(null, "AwA 官方扩展", Array.Empty<OfficialExtensionCatalogEntry>());
@@ -61,8 +78,9 @@ public sealed record OfficialExtensionCatalogSnapshot(
 }
 
 /// <summary>
-/// Safe, reflection-free read-only loader for local <c>../AwA.Extensions/registry/catalog.json</c>
-/// (or <c>AWACODE_OFFICIAL_EXTENSIONS_CATALOG</c> override). Never throws when missing or malformed.
+/// Safe, reflection-free read-only loader for local <c>../AwA.Extensions/artifacts/catalog.json</c>
+/// (or legacy <c>registry/catalog.json</c> / <c>AWACODE_OFFICIAL_EXTENSIONS_CATALOG</c> override)
+/// and merger for remote GitHub Release catalogs. Never throws when missing or malformed.
 /// </summary>
 public static class OfficialExtensionCatalogLoader
 {
@@ -99,14 +117,24 @@ public static class OfficialExtensionCatalogLoader
                 {
                     if (visited.Add(dir.FullName))
                     {
-                        var siblingCandidate = Path.Combine(dir.FullName, "AwA.Extensions", "registry", "catalog.json");
-                        if (File.Exists(siblingCandidate))
-                            return siblingCandidate;
+                        var siblingArtifacts = Path.Combine(dir.FullName, "AwA.Extensions", "artifacts", "catalog.json");
+                        if (File.Exists(siblingArtifacts))
+                            return siblingArtifacts;
 
-                        var directCandidate = Path.Combine(dir.FullName, "registry", "catalog.json");
-                        if (File.Exists(directCandidate) &&
-                            string.Equals(dir.Name, "AwA.Extensions", StringComparison.OrdinalIgnoreCase))
-                            return directCandidate;
+                        var siblingLegacy = Path.Combine(dir.FullName, "AwA.Extensions", "registry", "catalog.json");
+                        if (File.Exists(siblingLegacy))
+                            return siblingLegacy;
+
+                        if (string.Equals(dir.Name, "AwA.Extensions", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var directArtifacts = Path.Combine(dir.FullName, "artifacts", "catalog.json");
+                            if (File.Exists(directArtifacts))
+                                return directArtifacts;
+
+                            var directLegacy = Path.Combine(dir.FullName, "registry", "catalog.json");
+                            if (File.Exists(directLegacy))
+                                return directLegacy;
+                        }
                     }
                     dir = dir.Parent;
                 }
@@ -134,12 +162,13 @@ public static class OfficialExtensionCatalogLoader
                 return OfficialExtensionCatalogSnapshot.Empty;
 
             var catalogName = ReadString(root, "name") ?? "AwA 官方扩展";
+            var releaseTag = ReadString(root, "releaseTag");
             var catalogDir = Path.GetDirectoryName(catalogPath)!;
             var repoRoot = Directory.GetParent(catalogDir)?.FullName ?? catalogDir;
             var normalizedRepoRoot = Path.GetFullPath(repoRoot);
 
             if (!root.TryGetProperty("extensions", out var extArray) || extArray.ValueKind != JsonValueKind.Array)
-                return new OfficialExtensionCatalogSnapshot(catalogPath, catalogName, Array.Empty<OfficialExtensionCatalogEntry>());
+                return new OfficialExtensionCatalogSnapshot(catalogPath, catalogName, Array.Empty<OfficialExtensionCatalogEntry>(), ReleaseTag: releaseTag);
 
             var entries = new List<OfficialExtensionCatalogEntry>();
             foreach (var elem in extArray.EnumerateArray())
@@ -152,26 +181,46 @@ public static class OfficialExtensionCatalogLoader
                 var name = ReadString(elem, "name");
                 var version = ReadString(elem, "version");
                 var relVsix = ReadString(elem, "vsixRelativePath");
+                var downloadUrl = ReadString(elem, "downloadUrl");
                 if (string.IsNullOrWhiteSpace(id) ||
                     string.IsNullOrWhiteSpace(publisher) ||
                     string.IsNullOrWhiteSpace(name) ||
                     string.IsNullOrWhiteSpace(version) ||
-                    string.IsNullOrWhiteSpace(relVsix))
+                    (string.IsNullOrWhiteSpace(relVsix) && string.IsNullOrWhiteSpace(downloadUrl)))
                 {
                     continue;
                 }
 
                 // Resolve vsixRelativePath strictly inside the catalog repository root (no path traversal).
-                var fullVsix = Path.GetFullPath(Path.Combine(normalizedRepoRoot, relVsix.Replace('/', Path.DirectorySeparatorChar)));
-                if (!IsSubPath(fullVsix, normalizedRepoRoot))
-                    continue;
+                string fullVsix = string.Empty;
+                if (!string.IsNullOrWhiteSpace(relVsix))
+                {
+                    var candidate = Path.GetFullPath(Path.Combine(normalizedRepoRoot, relVsix.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!IsSubPath(candidate, normalizedRepoRoot))
+                        continue;
+                    fullVsix = candidate;
+                }
+
+                var extDirRel = ReadString(elem, "directory") ?? $"extensions/awa-{name.ToLowerInvariant()}";
+                var iconRel = ReadString(elem, "iconRelativePath") ?? $"{extDirRel}/icon.svg";
+                var readmeRel = ReadString(elem, "readmeRelativePath") ?? $"{extDirRel}/README.md";
+
+                var localIconPath = ResolveOptionalLocalAsset(normalizedRepoRoot, iconRel);
+                var localReadmePath = ResolveOptionalLocalAsset(normalizedRepoRoot, readmeRel);
 
                 var displayName = ReadString(elem, "displayName") ?? id;
                 var description = ReadString(elem, "description") ?? string.Empty;
                 var sha256 = ReadString(elem, "sha256");
+                var sha256Url = ReadString(elem, "sha256Url");
+                var iconUrl = ReadString(elem, "iconUrl");
+                var readmeUrl = ReadString(elem, "readmeUrl");
+                var repositoryUrl = ReadString(elem, "repositoryUrl");
+                var assetName = ReadString(elem, "assetName") ?? (!string.IsNullOrWhiteSpace(fullVsix) ? Path.GetFileName(fullVsix) : $"{id}-{version}.vsix");
                 var languages = ReadStringList(elem, "languages");
+                var categories = ReadStringList(elem, "categories");
                 int commandCount = ReadInt(elem, "commandCount");
                 int settingCount = ReadInt(elem, "settingCount");
+                long byteLength = ReadLong(elem, "byteLength");
 
                 entries.Add(new OfficialExtensionCatalogEntry(
                     Id: id,
@@ -184,14 +233,142 @@ public static class OfficialExtensionCatalogLoader
                     ExpectedSha256: sha256,
                     Languages: languages,
                     CommandCount: commandCount,
-                    SettingCount: settingCount));
+                    SettingCount: settingCount,
+                    DownloadUrl: downloadUrl,
+                    Sha256Url: sha256Url,
+                    IconUrl: iconUrl,
+                    LocalIconPath: localIconPath,
+                    ReadmeUrl: readmeUrl,
+                    LocalReadmePath: localReadmePath,
+                    RepositoryUrl: repositoryUrl,
+                    ByteLength: byteLength,
+                    ReleaseTag: releaseTag,
+                    Categories: categories,
+                    AssetName: assetName));
             }
 
-            return new OfficialExtensionCatalogSnapshot(catalogPath, catalogName, entries);
+            return new OfficialExtensionCatalogSnapshot(catalogPath, catalogName, entries, ReleaseTag: releaseTag);
         }
         catch
         {
             return OfficialExtensionCatalogSnapshot.Empty;
+        }
+    }
+
+    public static OfficialExtensionCatalogSnapshot FromRemote(OfficialExtensionRemoteCatalog remote)
+    {
+        ArgumentNullException.ThrowIfNull(remote);
+        List<OfficialExtensionCatalogEntry> entries = [with(capacity: remote.Extensions.Count)];
+        for (int i = 0; i < remote.Extensions.Count; i++)
+        {
+            var item = remote.Extensions[i];
+            entries.Add(new OfficialExtensionCatalogEntry(
+                Id: item.Id,
+                Publisher: item.Publisher,
+                Name: item.Name,
+                Version: item.Version,
+                DisplayName: item.DisplayName,
+                Description: item.Description,
+                VsixPath: string.Empty,
+                ExpectedSha256: item.ExpectedSha256,
+                Languages: item.Languages,
+                CommandCount: item.CommandCount,
+                SettingCount: item.SettingCount,
+                DownloadUrl: item.DownloadUrl,
+                Sha256Url: item.Sha256Url,
+                IconUrl: item.IconUrl,
+                LocalIconPath: null,
+                ReadmeUrl: item.ReadmeUrl,
+                LocalReadmePath: null,
+                RepositoryUrl: item.RepositoryUrl,
+                ByteLength: item.ByteLength,
+                ReleaseTag: item.ReleaseTag ?? remote.ReleaseTag,
+                Categories: item.Categories,
+                AssetName: item.AssetName));
+        }
+
+        return new OfficialExtensionCatalogSnapshot(
+            CatalogPath: null,
+            Name: remote.Name,
+            Extensions: entries,
+            ReleaseTag: remote.ReleaseTag,
+            SourceUrl: remote.SourceUrl,
+            IsFromRemoteRelease: true);
+    }
+
+    public static OfficialExtensionCatalogSnapshot Merge(
+        OfficialExtensionCatalogSnapshot local,
+        OfficialExtensionCatalogSnapshot? remote)
+    {
+        if (remote is null || remote.Extensions.Count == 0)
+            return local;
+        if (local.Extensions.Count == 0)
+            return remote;
+
+        Dictionary<string, OfficialExtensionCatalogEntry> merged =
+            [with(local.Extensions.Count + remote.Extensions.Count, StringComparer.OrdinalIgnoreCase)];
+
+        for (int i = 0; i < local.Extensions.Count; i++)
+            merged[local.Extensions[i].Id] = local.Extensions[i];
+
+        for (int i = 0; i < remote.Extensions.Count; i++)
+        {
+            var rem = remote.Extensions[i];
+            if (!merged.TryGetValue(rem.Id, out var loc))
+            {
+                merged[rem.Id] = rem;
+                continue;
+            }
+
+            if (OpenVsxRegistryClient.IsNewerVersion(rem.Version, loc.Version) || !loc.VsixExists)
+            {
+                merged[rem.Id] = rem with
+                {
+                    LocalIconPath = rem.LocalIconPath ?? loc.LocalIconPath,
+                    LocalReadmePath = rem.LocalReadmePath ?? loc.LocalReadmePath,
+                };
+            }
+            else
+            {
+                merged[rem.Id] = loc with
+                {
+                    DownloadUrl = !string.IsNullOrWhiteSpace(loc.DownloadUrl) ? loc.DownloadUrl : rem.DownloadUrl,
+                    Sha256Url = !string.IsNullOrWhiteSpace(loc.Sha256Url) ? loc.Sha256Url : rem.Sha256Url,
+                    IconUrl = !string.IsNullOrWhiteSpace(loc.IconUrl) ? loc.IconUrl : rem.IconUrl,
+                    ReadmeUrl = !string.IsNullOrWhiteSpace(loc.ReadmeUrl) ? loc.ReadmeUrl : rem.ReadmeUrl,
+                    RepositoryUrl = !string.IsNullOrWhiteSpace(loc.RepositoryUrl) ? loc.RepositoryUrl : rem.RepositoryUrl,
+                    ReleaseTag = !string.IsNullOrWhiteSpace(loc.ReleaseTag) ? loc.ReleaseTag : rem.ReleaseTag,
+                    Categories = loc.Categories is { Count: > 0 } ? loc.Categories : rem.Categories,
+                };
+            }
+        }
+
+        List<OfficialExtensionCatalogEntry> ordered = [with(capacity: merged.Count)];
+        foreach (var entry in merged.Values)
+            ordered.Add(entry);
+        ordered.Sort(static (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Id, b.Id));
+
+        return new OfficialExtensionCatalogSnapshot(
+            CatalogPath: local.CatalogPath,
+            Name: remote.Name,
+            Extensions: ordered,
+            ReleaseTag: remote.ReleaseTag ?? local.ReleaseTag,
+            SourceUrl: remote.SourceUrl ?? local.SourceUrl,
+            IsFromRemoteRelease: true);
+    }
+
+    private static string? ResolveOptionalLocalAsset(string normalizedRepoRoot, string? relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath))
+            return null;
+        try
+        {
+            var full = Path.GetFullPath(Path.Combine(normalizedRepoRoot, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+            return IsSubPath(full, normalizedRepoRoot) && File.Exists(full) ? full : null;
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -202,6 +379,11 @@ public static class OfficialExtensionCatalogLoader
 
     private static int ReadInt(JsonElement obj, string property) =>
         obj.TryGetProperty(property, out var val) && val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out var n)
+            ? n
+            : 0;
+
+    private static long ReadLong(JsonElement obj, string property) =>
+        obj.TryGetProperty(property, out var val) && val.ValueKind == JsonValueKind.Number && val.TryGetInt64(out var n)
             ? n
             : 0;
 
@@ -228,8 +410,15 @@ public static class OfficialExtensionCatalogLoader
 
 public sealed partial class Workbench
 {
+    public const string OfficialExtensionsFeedUrlSettingKey = "awacode.extensions.officialFeedUrl";
     private const string OfficialCSharpExtensionId = "awacode.csharp";
+    private const string OfficialExtensionsCacheDirectoryName = ".official-extensions-cache";
     private const string DismissedRecommendationsFileName = "dismissed-recommendations.json";
+
+    private readonly Lock officialCatalogSync = new();
+    private OfficialExtensionCatalogClient? ownedOfficialCatalogClient;
+    private OfficialExtensionCatalogClient? testingOfficialCatalogClient;
+    private int officialCatalogRequested;
 
     private readonly State<string?> activeCustomActivityContainerId = new((string?)null);
     private readonly State<Dictionary<string, bool>> extensionViewExpandedOverrides =
@@ -238,7 +427,12 @@ public sealed partial class Workbench
         new(new Dictionary<string, long>(StringComparer.Ordinal));
     private readonly State<OfficialExtensionCatalogSnapshot> officialExtensionCatalog =
         new(OfficialExtensionCatalogSnapshot.Empty);
+    private readonly State<bool> officialExtensionCatalogLoading = new(false);
+    private readonly State<string?> officialExtensionCatalogError = new((string?)null);
     private readonly State<string?> officialExtensionInstallingId = new((string?)null);
+    private readonly State<OfficialExtensionCatalogEntry?> officialExtensionSelectedEntry = new((OfficialExtensionCatalogEntry?)null);
+    private readonly State<string?> officialExtensionSelectedReadme = new((string?)null);
+    private readonly State<bool> officialExtensionDetailLoading = new(false);
 
     private readonly Lock extensionMessagePromptLock = new();
     private readonly HashSet<TaskCompletionSource<int?>> pendingExtensionMessagePrompts = [];
@@ -255,7 +449,12 @@ public sealed partial class Workbench
     internal State<ExtensionHostStatusSnapshot> ExtensionHostStatusState => extensionHostStatus;
     internal State<Dictionary<string, long>> ExtensionTreeViewManualRefreshState => extensionTreeViewManualRefresh;
     internal State<OfficialExtensionCatalogSnapshot> OfficialExtensionCatalogState => officialExtensionCatalog;
+    internal State<bool> OfficialExtensionCatalogLoadingState => officialExtensionCatalogLoading;
+    internal State<string?> OfficialExtensionCatalogErrorState => officialExtensionCatalogError;
     internal State<string?> OfficialExtensionInstallingIdState => officialExtensionInstallingId;
+    internal State<OfficialExtensionCatalogEntry?> OfficialExtensionSelectedEntryState => officialExtensionSelectedEntry;
+    internal State<string?> OfficialExtensionSelectedReadmeState => officialExtensionSelectedReadme;
+    internal State<bool> OfficialExtensionDetailLoadingState => officialExtensionDetailLoading;
 
     // ---- Public reflection-free APIs for UI & tests ----
 
@@ -275,6 +474,19 @@ public sealed partial class Workbench
     public Task CancelExtensionProgressAsync(int handle, CancellationToken ct = default) =>
         extensions.CancelExtensionProgressAsync(handle, ct);
 
+    internal void SetOfficialExtensionCatalogClientForTesting(OfficialExtensionCatalogClient client)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        OfficialExtensionCatalogClient? previous;
+        lock (officialCatalogSync)
+        {
+            testingOfficialCatalogClient = client;
+            previous = ownedOfficialCatalogClient;
+            ownedOfficialCatalogClient = null;
+        }
+        previous?.Dispose();
+    }
+
     public OfficialExtensionCatalogSnapshot RefreshOfficialExtensionCatalog(string? explicitCatalogPath = null)
     {
         var loaded = OfficialExtensionCatalogLoader.TryLoad(explicitCatalogPath);
@@ -283,6 +495,160 @@ public sealed partial class Workbench
         else
             Post(() => officialExtensionCatalog.Value = loaded);
         return loaded;
+    }
+
+    internal string? ReadConfiguredOfficialExtensionsFeedUrl()
+    {
+        if (configuration is null)
+            return null;
+
+        // Security: Official extensions feed URL is user/application-scoped only.
+        // Never allow an untrusted workspace .vscode/settings.json to redirect downloads.
+        var inspection = configuration.Inspect(OfficialExtensionsFeedUrlSettingKey);
+        var candidate = inspection.PolicyValue
+            ?? inspection.SessionValue
+            ?? inspection.UserValue
+            ?? inspection.DefaultValue;
+
+        if (candidate is { ValueKind: JsonValueKind.String } elem)
+        {
+            var raw = elem.GetString();
+            if (!string.IsNullOrWhiteSpace(raw))
+                return raw.Trim();
+        }
+
+        return null;
+    }
+
+    private OfficialExtensionCatalogClient ResolveOfficialCatalogClient()
+    {
+        lock (officialCatalogSync)
+        {
+            if (testingOfficialCatalogClient is not null)
+                return testingOfficialCatalogClient;
+
+            ownedOfficialCatalogClient ??= new OfficialExtensionCatalogClient();
+            return ownedOfficialCatalogClient;
+        }
+    }
+
+    private bool ShouldFetchRemoteOfficialCatalog() =>
+        testingOfficialCatalogClient is not null ||
+        (!options.OwnsEphemeralProfile &&
+         testingOpenVsxClient is null &&
+         LocalOfficialCatalogPathOverrideForTesting is null);
+
+    internal void EnsureOfficialExtensionsLoadedOnUi()
+    {
+        if (!ShouldFetchRemoteOfficialCatalog())
+            return;
+        if (Interlocked.Exchange(ref officialCatalogRequested, 1) != 0)
+            return;
+
+        TriggerLoadOfficialExtensionsFromUi(force: false);
+    }
+
+    internal void TriggerLoadOfficialExtensionsFromUi(bool force)
+    {
+        if (!force && officialExtensionCatalogLoading.Peek())
+            return;
+
+        if (!ShouldFetchRemoteOfficialCatalog())
+        {
+            if (LocalOfficialCatalogPathOverrideForTesting is { } overridePath)
+            {
+                officialExtensionCatalog.Value = string.IsNullOrWhiteSpace(overridePath)
+                    ? OfficialExtensionCatalogSnapshot.Empty
+                    : OfficialExtensionCatalogLoader.TryLoad(overridePath);
+            }
+            else
+            {
+                officialExtensionCatalog.Value = OfficialExtensionCatalogLoader.TryLoad();
+            }
+            return;
+        }
+
+        EnsureOpenVsxLifecycleHooked();
+        Tasks.Run(
+            DiagnosticCategories.ExtensionHost,
+            "official_catalog.load_remote",
+            async ct =>
+            {
+                try
+                {
+                    await LoadOfficialExtensionsCatalogAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            },
+            epoch: WindowEpoch);
+    }
+
+    public async Task<OfficialExtensionCatalogSnapshot> LoadOfficialExtensionsCatalogAsync(CancellationToken ct = default)
+    {
+        EnsureOpenVsxLifecycleHooked();
+        ct.ThrowIfCancellationRequested();
+
+        if (Volatile.Read(ref openVsxDetached) != 0 || !WindowScope.IsActive)
+            return officialExtensionCatalog.Peek();
+
+        await ApplyOpenVsxUiUpdateAsync(() =>
+        {
+            officialExtensionCatalogLoading.Value = true;
+            officialExtensionCatalogError.Value = null;
+        }, ct).ConfigureAwait(false);
+
+        OfficialExtensionCatalogSnapshot localSnapshot = LocalOfficialCatalogPathOverrideForTesting is { } overridePath
+            ? (string.IsNullOrWhiteSpace(overridePath)
+                ? OfficialExtensionCatalogSnapshot.Empty
+                : OfficialExtensionCatalogLoader.TryLoad(overridePath))
+            : OfficialExtensionCatalogLoader.TryLoad();
+
+        try
+        {
+            var client = ResolveOfficialCatalogClient();
+            var feedOverride = ReadConfiguredOfficialExtensionsFeedUrl();
+            var remote = await client.FetchLatestCatalogAsync(feedOverride, ct).ConfigureAwait(false);
+            var remoteSnapshot = remote is not null ? OfficialExtensionCatalogLoader.FromRemote(remote) : null;
+            var merged = OfficialExtensionCatalogLoader.Merge(localSnapshot, remoteSnapshot);
+
+            await ApplyOpenVsxUiUpdateAsync(() =>
+            {
+                officialExtensionCatalog.Value = merged;
+                officialExtensionCatalogLoading.Value = false;
+                officialExtensionCatalogError.Value = null;
+                for (int i = 0; i < merged.Extensions.Count; i++)
+                    EnsureOfficialExtensionIconLoadedOnUi(merged.Extensions[i]);
+                if (folder.Peek() is { Length: > 0 } loadedRoot)
+                    ScheduleWorkspaceCSharpRecommendationCheckOnUi(loadedRoot);
+            }, CancellationToken.None).ConfigureAwait(false);
+
+            return merged;
+        }
+        catch (OperationCanceledException)
+        {
+            await ApplyOpenVsxUiUpdateAsync(() => officialExtensionCatalogLoading.Value = false, CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await ApplyOpenVsxUiUpdateAsync(() =>
+            {
+                if (localSnapshot.Extensions.Count > 0)
+                {
+                    officialExtensionCatalog.Value = localSnapshot;
+                    officialExtensionCatalogError.Value = null;
+                }
+                else
+                {
+                    officialExtensionCatalogError.Value = ex.Message;
+                }
+                officialExtensionCatalogLoading.Value = false;
+            }, CancellationToken.None).ConfigureAwait(false);
+
+            return officialExtensionCatalog.Peek();
+        }
     }
 
     public void OpenCustomActivityContainerOnUi(string containerId)
@@ -463,6 +829,14 @@ public sealed partial class Workbench
 
         for (int i = 0; i < pending.Count; i++)
             pending[i].TrySetResult(null);
+
+        OfficialExtensionCatalogClient? ownedOfficial;
+        lock (officialCatalogSync)
+        {
+            ownedOfficial = ownedOfficialCatalogClient;
+            ownedOfficialCatalogClient = null;
+        }
+        ownedOfficial?.Dispose();
     }
 
     private async Task<int?> PresentExtensionMessageAsync(
@@ -1214,39 +1588,114 @@ public sealed partial class Workbench
         CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        if (!File.Exists(entry.VsixPath))
+        if (!entry.CanInstall)
         {
             return new VsixOperationResult(
                 Succeeded: false,
                 FailureCode: VsixFailureCode.ArchiveNotFound,
-                FailureMessage: L("extui.officialPackageMissing", entry.VsixPath),
+                FailureMessage: L("extui.officialPackageMissing", string.IsNullOrWhiteSpace(entry.VsixPath) ? entry.Id : entry.VsixPath),
                 Extension: null,
                 Snapshot: extensionCatalog.Peek());
-        }
-
-        if (!string.IsNullOrWhiteSpace(entry.ExpectedSha256))
-        {
-            var actualHash = await ComputeFileSha256HexAsync(entry.VsixPath, cancellation).ConfigureAwait(false);
-            if (!string.Equals(actualHash, entry.ExpectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                return new VsixOperationResult(
-                    Succeeded: false,
-                    FailureCode: VsixFailureCode.InvalidArchive,
-                    FailureMessage: L("extui.officialHashMismatch", entry.Id),
-                    Extension: null,
-                    Snapshot: extensionCatalog.Peek());
-            }
         }
 
         await InvokeOnUiAsync(() =>
         {
             officialExtensionInstallingId.Value = entry.Id;
+            UpdateInstallingStatusDirectOnUi(entry.Id, entry.VsixExists ? L("openvsx.statusInstalling") : L("openvsx.statusDownloading"));
             return true;
         }, cancellation).ConfigureAwait(false);
 
+        string? downloadedTempPath = null;
         try
         {
-            var installed = await InstallVsixAsync(entry.VsixPath, cancellation).ConfigureAwait(false);
+            string vsixPathToInstall;
+            string? expectedPackageSha = null;
+
+            if (entry.VsixExists)
+            {
+                if (!string.IsNullOrWhiteSpace(entry.ExpectedSha256))
+                {
+                    var actualHash = await ComputeFileSha256HexAsync(entry.VsixPath, cancellation).ConfigureAwait(false);
+                    if (!string.Equals(actualHash, entry.ExpectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new VsixOperationResult(
+                            Succeeded: false,
+                            FailureCode: VsixFailureCode.InvalidArchive,
+                            FailureMessage: L("extui.officialHashMismatch", entry.Id),
+                            Extension: null,
+                            Snapshot: extensionCatalog.Peek());
+                    }
+                    expectedPackageSha = actualHash;
+                }
+                vsixPathToInstall = entry.VsixPath;
+            }
+            else
+            {
+                var client = ResolveOfficialCatalogClient();
+                var cacheDir = Path.Combine(ProfileDirectory, OfficialExtensionsCacheDirectoryName);
+                var progress = new Progress<double>(fraction =>
+                {
+                    int pct = Math.Clamp((int)Math.Round(fraction * 100.0), 0, 100);
+                    Post(() => UpdateInstallingStatusDirectOnUi(entry.Id, L("openvsx.statusDownloadingPercent", pct)));
+                });
+
+                var download = await client.DownloadVsixAsync(
+                    entry.Id,
+                    entry.Version,
+                    entry.DownloadUrl!,
+                    cacheDir,
+                    expectedSha256: entry.ExpectedSha256,
+                    sha256Url: entry.Sha256Url,
+                    expectedByteLength: entry.ByteLength,
+                    progress: progress,
+                    ct: cancellation).ConfigureAwait(false);
+
+                if (!download.Succeeded || string.IsNullOrWhiteSpace(download.LocalVsixPath))
+                {
+                    var errMsg = download.ErrorMessage ?? L("extui.officialInstallFailed", entry.DisplayName);
+                    var failureCode = errMsg.Contains("SHA-256", StringComparison.OrdinalIgnoreCase)
+                        ? VsixFailureCode.VsixManifestMismatch
+                        : VsixFailureCode.IoError;
+                    return new VsixOperationResult(
+                        Succeeded: false,
+                        FailureCode: failureCode,
+                        FailureMessage: errMsg,
+                        Extension: extensions.Manager.GetSnapshot().FindExtension(entry.Id),
+                        Snapshot: extensions.Manager.GetSnapshot());
+                }
+
+                downloadedTempPath = download.LocalVsixPath;
+                vsixPathToInstall = downloadedTempPath;
+                expectedPackageSha = download.ActualSha256;
+
+                await SetInstallingStatusOnUiAsync(entry.Id, L("openvsx.statusInstalling"), cancellation).ConfigureAwait(false);
+            }
+
+            var currentSnapshot = extensions.Manager.GetSnapshot();
+            if (currentSnapshot.CatalogVersion == 0 && File.Exists(Path.Combine(ProfileDirectory, "state.json")))
+                currentSnapshot = await extensions.InitializeAsync(cancellation).ConfigureAwait(false);
+
+            var existing = currentSnapshot.FindExtension(entry.Id);
+            var installOptions = new VsixInstallOptions
+            {
+                ExpectedExtensionId = entry.Id,
+                ExpectedVersion = entry.Version,
+                ExpectedPackageSha256 = expectedPackageSha,
+            };
+
+            var installed = existing is not null
+                ? await extensions.UpgradeAsync(existing.ExtensionId, vsixPathToInstall, cancellation, installOptions).ConfigureAwait(false)
+                : await extensions.InstallLocalVsixAsync(vsixPathToInstall, cancellation, installOptions).ConfigureAwait(false);
+
+            await InvokeOnUiAsync(() =>
+            {
+                if (existing is not null)
+                    ApplyUpgradeResultOnUi(installed);
+                else
+                    ApplyInstallResultOnUi(installed);
+                return true;
+            }, CancellationToken.None).ConfigureAwait(false);
+
             if (!installed.Succeeded || installed.Extension is null)
                 return installed;
 
@@ -1258,16 +1707,25 @@ public sealed partial class Workbench
 
             if (enabled.Succeeded)
             {
-                ShowNotificationOnUi(
-                    NotificationSeverity.Info,
-                    L("extui.officialInstalled", entry.DisplayName, entry.Version),
-                    source: L("extui.officialSource"));
+                await ApplyOpenVsxUiUpdateAsync(() =>
+                {
+                    RemoveExtensionUpdateCandidateDirectOnUi(entry.Id);
+                    RemoveAvailableUpdateDirectOnUi(entry.Id);
+                    ShowNotificationOnUi(
+                        NotificationSeverity.Info,
+                        L("extui.officialInstalled", entry.DisplayName, entry.Version),
+                        source: L("extui.officialSource"));
+                }, CancellationToken.None).ConfigureAwait(false);
             }
 
             return enabled;
         }
         finally
         {
+            if (!string.IsNullOrWhiteSpace(downloadedTempPath))
+                SafeDeleteOpenVsxTempFile(downloadedTempPath);
+
+            await ClearInstallingStatusOnUiAsync(entry.Id).ConfigureAwait(false);
             if (uiDispatcher.IsAlive && !IsTeardownStarted)
             {
                 Post(() =>
@@ -1321,7 +1779,7 @@ public sealed partial class Workbench
             return;
 
         var catalogEntry = officialExtensionCatalog.Peek().FindById(OfficialCSharpExtensionId);
-        if (catalogEntry is null || !catalogEntry.VsixExists)
+        if (catalogEntry is null || !catalogEntry.CanInstall)
             return;
 
         if (extensionCatalog.Peek().FindExtension(OfficialCSharpExtensionId) is not null)

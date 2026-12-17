@@ -771,6 +771,8 @@ public static class BuiltInConfigurationDefinitions
             Description: "Automatically checks installed extensions for updates."),
         new("awacode.extensions.openVsxUrl", ConfigurationValueType.String, JsonValue("https://open-vsx.org"), ConfigurationScopeKind.Application,
             Description: "Base URL of the Open VSX registry. Only applies in User settings."),
+        new("awacode.extensions.officialFeedUrl", ConfigurationValueType.String, JsonValue(""), ConfigurationScopeKind.Application,
+            Description: "Optional official extensions catalog URL (GitHub Releases API or catalog.json). Leave empty to use AwAUI/AwA.Extensions GitHub Releases. Only applies in User settings."),
         new("awacode.motion.level", ConfigurationValueType.String, JsonValue("full"), ConfigurationScopeKind.Application,
             EnumValues: [JsonValue("full"), JsonValue("reduced"), JsonValue("off")],
             Description: "Controls the amount of interface animation: full, reduced, or off."),

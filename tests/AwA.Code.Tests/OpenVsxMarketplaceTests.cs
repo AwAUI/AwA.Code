@@ -40,9 +40,11 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
             Assert.Equal("Search Extensions in Marketplace", search.GetAttribute("placeholder"));
             var viewText = CollectText(Assert.Single(host.FindAllBySlot("extensions-scroll-list")));
             Assert.Contains("Installed", viewText, StringComparison.Ordinal);
+            Assert.Contains("Official Extensions", viewText, StringComparison.Ordinal);
             Assert.Contains("Recommended", viewText, StringComparison.Ordinal);
             Assert.DoesNotContain("在应用商店中搜索扩展", viewText, StringComparison.Ordinal);
             Assert.DoesNotContain("已安装", viewText, StringComparison.Ordinal);
+            Assert.DoesNotContain("官方插件", viewText, StringComparison.Ordinal);
             Assert.DoesNotContain("推荐", viewText, StringComparison.Ordinal);
         });
 

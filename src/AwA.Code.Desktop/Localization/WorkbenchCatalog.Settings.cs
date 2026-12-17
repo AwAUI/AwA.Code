@@ -123,6 +123,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("settings.description.extensions.autoUpdate", ("Controls whether extensions are updated automatically.", "控制扩展的自动更新行为。"));
         map.Add("settings.description.extensions.autoCheckUpdates", ("Automatically checks installed extensions for updates.", "启用后，自动检查已安装的扩展是否有新版本。"));
         map.Add("settings.description.awacode.extensions.openVsxUrl", ("Base URL of the Open VSX registry. Only applies in User settings.", "指定 Open VSX 扩展市场服务的基础 URL（仅用户级生效）。"));
+        map.Add("settings.description.awacode.extensions.officialFeedUrl", ("Optional official extensions catalog URL (GitHub Releases API or catalog.json). Leave empty to use AwAUI/AwA.Extensions GitHub Releases. Only applies in User settings.", "可选的官方扩展目录 URL（GitHub Releases API 或 catalog.json，留空则使用 AwAUI/AwA.Extensions 官方 GitHub Releases，仅用户级生效）。"));
         map.Add("settings.description.awacode.motion.level", ("Controls the amount of interface animation: full, reduced, or off.", "控制界面过渡动效与弹簧动画的强度级别（full / reduced / off）。"));
         map.Add("settings.option.editor.wordWrap.off", ("Off", "off（关闭）"));
         map.Add("settings.option.editor.wordWrap.on", ("Wrap at Viewport Width", "on（按视口宽度换行）"));

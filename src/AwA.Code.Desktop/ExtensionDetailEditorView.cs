@@ -49,9 +49,18 @@ internal static partial class ExtensionDetailEditorView
         if (detail is not null && !string.Equals(detail.ExtensionId, targetId, StringComparison.OrdinalIgnoreCase))
             detail = null;
 
-        var readme = detail is not null ? owner.OpenVsxSelectedReadmeState.Value : null;
+        var officialEntry = owner.OfficialExtensionSelectedEntryState.Value;
+        if (officialEntry is not null && !string.Equals(officialEntry.Id, targetId, StringComparison.OrdinalIgnoreCase))
+            officialEntry = null;
+        officialEntry ??= !string.IsNullOrWhiteSpace(targetId)
+            ? owner.OfficialExtensionCatalogState.Value.FindById(targetId)
+            : null;
+
+        var readme = detail is not null
+            ? owner.OpenVsxSelectedReadmeState.Value
+            : owner.OfficialExtensionSelectedReadmeState.Value;
         var remoteChangelog = detail is not null ? owner.OpenVsxSelectedChangelogState.Value : null;
-        var detailLoading = owner.OpenVsxDetailLoadingState.Value;
+        var detailLoading = owner.OpenVsxDetailLoadingState.Value || owner.OfficialExtensionDetailLoadingState.Value;
         var subTab = owner.ExtensionDetailSubTabState.Value;
         var catalog = owner.ExtensionCatalogState.Value;
         var installed = !string.IsNullOrWhiteSpace(targetId) ? catalog.FindExtension(targetId) : null;
@@ -60,6 +69,7 @@ internal static partial class ExtensionDetailEditorView
         var updateCandidates = owner.ExtensionUpdateCandidatesState.Value;
 
         string displayName = installed?.DisplayName
+            ?? officialEntry?.DisplayName
             ?? detail?.DisplayName
             ?? summary?.DisplayName
             ?? installed?.Name
@@ -75,6 +85,7 @@ internal static partial class ExtensionDetailEditorView
             displayName,
             summary,
             detail,
+            officialEntry,
             installed,
             readme,
             remoteChangelog,
@@ -156,6 +167,7 @@ internal static partial class ExtensionDetailEditorView
         string displayName,
         OpenVsxExtensionSummary? summary,
         OpenVsxExtensionDetail? detail,
+        OfficialExtensionCatalogEntry? officialEntry,
         InstalledExtensionDescriptor? installed,
         string? remoteReadme,
         string? remoteChangelog,
@@ -167,18 +179,21 @@ internal static partial class ExtensionDetailEditorView
     {
         var localMeta = installed is not null ? ExtensionVisualAssets.GetOrLoadLocalMetadata(installed) : null;
         string? iconUrl = detail?.IconUrl ?? summary?.IconUrl;
-        var cachedIcon = owner.ResolveMarketplaceIconOnUi(iconUrl, installed);
+        var cachedIcon = officialEntry is not null && string.IsNullOrWhiteSpace(iconUrl)
+            ? owner.ResolveOfficialExtensionIconOnUi(officialEntry, installed)
+            : owner.ResolveMarketplaceIconOnUi(iconUrl, installed);
 
         string publisher = detail?.NamespaceDisplayName
             ?? detail?.Namespace
             ?? summary?.Namespace
+            ?? officialEntry?.Publisher
             ?? installed?.Publisher
             ?? string.Empty;
-        string ns = detail?.Namespace ?? summary?.Namespace ?? installed?.Publisher ?? string.Empty;
-        string name = detail?.Name ?? summary?.Name ?? installed?.Name ?? string.Empty;
-        string version = installed?.Version ?? detail?.Version ?? summary?.Version ?? string.Empty;
-        string description = installed?.Manifest.Description ?? detail?.Description ?? summary?.Description ?? string.Empty;
-        bool verified = detail?.Verified ?? summary?.Verified ?? false;
+        string ns = detail?.Namespace ?? summary?.Namespace ?? officialEntry?.Publisher ?? installed?.Publisher ?? string.Empty;
+        string name = detail?.Name ?? summary?.Name ?? officialEntry?.Name ?? installed?.Name ?? string.Empty;
+        string version = installed?.Version ?? officialEntry?.Version ?? detail?.Version ?? summary?.Version ?? string.Empty;
+        string description = installed?.Manifest.Description ?? officialEntry?.Description ?? detail?.Description ?? summary?.Description ?? string.Empty;
+        bool verified = detail?.Verified ?? summary?.Verified ?? (officialEntry is not null);
         bool preRelease = detail?.PreRelease ?? summary?.PreRelease ?? false;
         bool deprecated = detail?.Deprecated ?? summary?.Deprecated ?? false;
         long downloadCount = detail?.DownloadCount ?? summary?.DownloadCount ?? 0;
@@ -208,6 +223,7 @@ internal static partial class ExtensionDetailEditorView
             cachedIcon,
             installed,
             summary,
+            officialEntry,
             isTrusted,
             installingStatus,
             detail,
@@ -234,6 +250,7 @@ internal static partial class ExtensionDetailEditorView
             isTrusted,
             detail,
             summary,
+            officialEntry,
             localMeta);
 
         var bodyRow = new Div
@@ -270,6 +287,7 @@ internal static partial class ExtensionDetailEditorView
         CachedExtensionIcon? cachedIcon,
         InstalledExtensionDescriptor? installed,
         OpenVsxExtensionSummary? summary,
+        OfficialExtensionCatalogEntry? officialEntry,
         bool isTrusted,
         string? installingStatus,
         OpenVsxExtensionDetail? detail,
@@ -419,6 +437,17 @@ internal static partial class ExtensionDetailEditorView
                 updBtn.Attributes["data-slot"] = "ext-detail-action-update";
                 actionButtons.Add(updBtn);
             }
+            else if (officialEntry is { CanInstall: true } && OpenVsxRegistryClient.IsNewerVersion(officialEntry.Version, installed.Version))
+            {
+                var capturedOfficial = officialEntry;
+                var updBtn = Workbench.ActionButton(
+                    owner.L("extensionDetail.updateTo", capturedOfficial.Version),
+                    "wb-ext-detail-btn wb-ext-detail-btn-primary",
+                    () => owner.TriggerInstallOfficialExtensionFromUi(capturedOfficial),
+                    new Text(owner.L("extensionDetail.updateTo", capturedOfficial.Version)));
+                updBtn.Attributes["data-slot"] = "ext-detail-action-update";
+                actionButtons.Add(updBtn);
+            }
 
             {
                 var capturedId = installed.ExtensionId;
@@ -448,6 +477,17 @@ internal static partial class ExtensionDetailEditorView
                 owner.OpenSettingsOnUi,
                 Workbench.Glyph(ArcIcons.Settings, 14));
             actionButtons.Add(settingsGear);
+        }
+        else if (installed is null && officialEntry is { CanInstall: true } && detail is null && summary is null)
+        {
+            var capturedOfficial = officialEntry;
+            var installBtn = Workbench.ActionButton(
+                owner.L("extensions.installNamed", targetId),
+                "wb-ext-detail-btn wb-ext-detail-btn-primary",
+                () => owner.TriggerInstallOfficialExtensionFromUi(capturedOfficial),
+                new Text(owner.L("extensionDetail.installShort")));
+            installBtn.Attributes["data-slot"] = "ext-detail-action-install";
+            actionButtons.Add(installBtn);
         }
         else if (installed is null && !string.IsNullOrWhiteSpace(ns) && !string.IsNullOrWhiteSpace(name))
         {
@@ -763,6 +803,7 @@ internal static partial class ExtensionDetailEditorView
         bool isTrusted,
         OpenVsxExtensionDetail? detail,
         OpenVsxExtensionSummary? summary,
+        OfficialExtensionCatalogEntry? officialEntry,
         LocalExtensionPackageMetadata? localMeta)
     {
         var sections = new NodeList();
@@ -788,7 +829,8 @@ internal static partial class ExtensionDetailEditorView
         if (!string.IsNullOrWhiteSpace(platform))
             installRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.platform"), platform));
 
-        long? pkgSize = ResolveExpectedPackageSize(detail, owner.OpenVsxHostTargetPlatform);
+        long? pkgSize = ResolveExpectedPackageSize(detail, owner.OpenVsxHostTargetPlatform)
+            ?? (officialEntry is { ByteLength: > 0 } ? officialEntry.ByteLength : null);
         if (pkgSize is > 0)
             installRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.size"), FormatByteSize(pkgSize.Value)));
 
@@ -810,11 +852,25 @@ internal static partial class ExtensionDetailEditorView
             marketRows.Add(BuildMetaKeyValue(owner.L("extensionDetail.source"), Workbench.FormatOpenVsxSourceHost(owner.OpenVsxRegistryBaseUrl)));
             sections.Add(BuildAsideSection(owner.L("extensionDetail.marketplace"), marketRows));
         }
+        else if (officialEntry is not null)
+        {
+            var officialRows = new NodeList
+            {
+                BuildMetaKeyValue(owner.L("extensionDetail.source"), owner.L("extui.officialSource")),
+            };
+            if (!string.IsNullOrWhiteSpace(officialEntry.ReleaseTag))
+                officialRows.Add(BuildMetaKeyValue("Release", officialEntry.ReleaseTag!));
+            if (officialEntry.Languages.Count > 0)
+                officialRows.Add(BuildMetaKeyValue(owner.L("extensions.officialLanguages"), string.Join(", ", officialEntry.Languages)));
+            sections.Add(BuildAsideSection(owner.L("extensionDetail.marketplace"), officialRows));
+        }
 
         // ---- 类别 / Categories section ----
         IReadOnlyList<string> categories = detail is { Categories.Count: > 0 }
             ? detail.Categories
-            : (localMeta is { Categories.Count: > 0 } ? localMeta.Categories : []);
+            : (officialEntry?.Categories is { Count: > 0 }
+                ? officialEntry.Categories
+                : (localMeta is { Categories.Count: > 0 } ? localMeta.Categories : []));
         if (categories.Count > 0)
         {
             var chips = new NodeList();
@@ -855,7 +911,7 @@ internal static partial class ExtensionDetailEditorView
         }
 
         // ---- 资源 / Resources section ----
-        var repoUrl = detail?.Repository ?? localMeta?.RepositoryUrl;
+        var repoUrl = detail?.Repository ?? officialEntry?.RepositoryUrl ?? localMeta?.RepositoryUrl;
         var bugsUrl = detail?.BugsUrl ?? localMeta?.BugsUrl;
         var homeUrl = detail?.Homepage ?? localMeta?.HomepageUrl;
         var license = detail?.License ?? localMeta?.License;

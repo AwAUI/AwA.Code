@@ -369,6 +369,7 @@ public sealed class ExtensionHostUiBridgeTests : IDisposable
     {
         string[] candidates =
         [
+            "/Users/token/code/AwA.Extensions/artifacts/awacode.csharp-0.3.0.vsix",
             "/Users/token/code/AwA.Extensions/artifacts/awacode.csharp-0.2.0.vsix",
             "/Users/token/code/AwA.Extensions/artifacts/awacode.csharp-0.1.0.vsix",
         ];
@@ -397,7 +398,7 @@ public sealed class ExtensionHostUiBridgeTests : IDisposable
         Assert.Equal("Microsoft.CodeAnalysis.LanguageServer", roslyn.Command);
         Assert.Contains("--stdio", roslyn.Args);
 
-        if (vsixPath.EndsWith("0.2.0.vsix", StringComparison.Ordinal))
+        if (vsixPath.EndsWith("0.3.0.vsix", StringComparison.Ordinal) || vsixPath.EndsWith("0.2.0.vsix", StringComparison.Ordinal))
         {
             Assert.Contains(manifest.ViewContainers, vc => vc.Location == "activitybar" && vc.Id == "awacode-csharp-testing");
             Assert.Contains(manifest.Views, v => v.Location == "explorer" && v.Id == "awacode.csharp.solutionExplorer");
@@ -1044,8 +1045,13 @@ public sealed class ExtensionHostUiBridgeTests : IDisposable
     [RealExtensionHostFact]
     public async Task RealHostActivatesAwaCodeCSharpVsixUiContributionsIfPresent()
     {
-        var vsixPath = "/Users/token/code/AwA.Extensions/artifacts/awacode.csharp-0.2.0.vsix";
-        if (!File.Exists(vsixPath))
+        string[] candidates =
+        [
+            "/Users/token/code/AwA.Extensions/artifacts/awacode.csharp-0.3.0.vsix",
+            "/Users/token/code/AwA.Extensions/artifacts/awacode.csharp-0.2.0.vsix",
+        ];
+        var vsixPath = candidates.FirstOrDefault(File.Exists);
+        if (vsixPath is null)
             return;
 
         var bundle = RequireRealHost();
