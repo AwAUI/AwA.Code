@@ -199,6 +199,8 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
     public long Generation { get; }
     public ExtensionHostInfo? Info { get; private set; }
+    public string? ResolvedNodeExecutable { get; private set; }
+    public string LastStderr => GetStderr();
     public int? BridgePid => process?.HasExited == false ? process.Id : Info?.BridgePid;
 
     public bool IsConnected =>
@@ -249,6 +251,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     public event Action<ExtensionCommandRegistrationEvent>? CommandRegistered;
     public event Action<ExtensionCommandRegistrationEvent>? CommandUnregistered;
     public event Action<ExtensionHostDisconnectedEvent>? Disconnected;
+    public event Action<string>? StderrReceived;
     public event Action<ExtensionStatusBarEntry>? StatusBarEntryChanged;
     public event Action<string>? StatusBarEntryDisposed;
     public event Action<JsonElement>? WebviewChanged;
@@ -325,6 +328,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         var requiredCapabilities = ResolveRequiredCapabilities();
         var bridgeFullPath = Path.GetFullPath(options.BridgeScriptPath);
         var resolvedNodeExecutable = ShellEnvironmentBootstrap.ResolveNodeExecutable(options.NodeExecutable, options.Localizer);
+        ResolvedNodeExecutable = resolvedNodeExecutable;
         var workingDirectory = ResolveExtensionHostWorkingDirectory(options.WorkspaceFolder, bridgeFullPath);
 
         var startInfo = new ProcessStartInfo
@@ -2976,15 +2980,54 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         try
         {
             var buffer = new char[1024];
+            var pendingLine = new StringBuilder(256);
             int count;
             while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
             {
-                lock (stderrLock) stderrBuffer.Append(buffer.AsSpan(0, count));
+                var chunk = buffer.AsSpan(0, count);
+                lock (stderrLock) stderrBuffer.Append(chunk);
+
+                if (StderrReceived is null)
+                    continue;
+
+                for (int i = 0; i < chunk.Length; i++)
+                {
+                    char ch = chunk[i];
+                    if (ch == '\r')
+                        continue;
+                    if (ch == '\n')
+                    {
+                        if (pendingLine.Length > 0)
+                        {
+                            EmitStderrLine(pendingLine.ToString());
+                            pendingLine.Clear();
+                        }
+                    }
+                    else if (pendingLine.Length < 4096)
+                    {
+                        pendingLine.Append(ch);
+                    }
+                }
             }
+
+            if (pendingLine.Length > 0)
+                EmitStderrLine(pendingLine.ToString());
         }
         catch
         {
             // Ignore stream close errors during teardown.
+        }
+    }
+
+    private void EmitStderrLine(string line)
+    {
+        try
+        {
+            StderrReceived?.Invoke(line);
+        }
+        catch
+        {
+            // Never allow log subscribers to interrupt stderr draining.
         }
     }
 

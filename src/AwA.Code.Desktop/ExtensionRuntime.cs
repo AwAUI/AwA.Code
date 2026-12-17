@@ -1056,13 +1056,21 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             client.CommandRegistered += evt => OnHostCommandRegistered(createdSession, evt);
             client.CommandUnregistered += evt => OnHostCommandUnregistered(createdSession, evt);
             client.Disconnected += evt => OnHostDisconnected(createdSession, evt);
+            client.StderrReceived += line => owner.AppendOutputLine(Workbench.ExtensionHostOutputChannel, $"[stderr] {line}");
             AttachUiContributionBridge(createdSession);
             AttachLanguageAndDiagnosticsBridge(createdSession);
             AttachTerminalTestingDebugBridge(createdSession);
 
+            owner.AppendOutputLine(
+                Workbench.ExtensionHostOutputChannel,
+                $"Starting extension host (generation=#{client.Generation}, node={launchOptions.NodeExecutable}, bundle={bundle.Directory}, extensions={extensionPaths.Length})...");
+
             try
             {
-                await client.StartAsync(cancellation).ConfigureAwait(false);
+                var info = await client.StartAsync(cancellation).ConfigureAwait(false);
+                owner.AppendOutputLine(
+                    Workbench.ExtensionHostOutputChannel,
+                    $"Extension host started (generation=#{info.Generation}, hostPid={info.HostPid}, bridgePid={info.BridgePid}, node=v{info.NodeVersion}, protocol=v{info.ProtocolVersion}, nodePath={client.ResolvedNodeExecutable ?? launchOptions.NodeExecutable}).");
             }
             catch (Exception ex)
             {
@@ -1070,8 +1078,20 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
                 ResetUiContributionsForGeneration(createdSession.Generation);
                 ResetLanguageAndDiagnosticsForGeneration(createdSession.Generation);
                 ResetTerminalTestingDebugForGeneration(createdSession.Generation);
+                if (!string.IsNullOrWhiteSpace(client.ResolvedNodeExecutable))
+                {
+                    owner.AppendOutputLine(
+                        Workbench.ExtensionHostOutputChannel,
+                        $"Resolved Node.js executable: {client.ResolvedNodeExecutable}");
+                }
+                var capturedStderr = client.LastStderr.Trim();
+                if (!string.IsNullOrWhiteSpace(capturedStderr) &&
+                    !ex.Message.Contains(capturedStderr, StringComparison.Ordinal))
+                {
+                    owner.AppendOutputLine(Workbench.ExtensionHostOutputChannel, $"[stderr] {capturedStderr}");
+                }
                 try { await client.DisposeAsync().ConfigureAwait(false); } catch { }
-        SetHostError(owner.L("extensionHost.startFailed", ex.Message));
+                SetHostError(owner.L("extensionHost.startFailed", ex.Message));
                 owner.NotifyExtensionRuntimeChanged();
                 throw;
             }
@@ -1122,6 +1142,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         {
             lastHostNotice = notice;
         }
+        if (!string.IsNullOrWhiteSpace(notice))
+            owner.AppendOutputLine(Workbench.ExtensionHostOutputChannel, notice);
         owner.NotifyExtensionRuntimeChanged();
     }
 
@@ -2002,8 +2024,15 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     private void SetHostError(string message)
     {
+        bool changed;
         lock (statusLock)
+        {
+            changed = !string.Equals(lastHostError, message, StringComparison.Ordinal);
             lastHostError = message;
+        }
+
+        if (changed && !string.IsNullOrWhiteSpace(message))
+            owner.AppendOutputLine(Workbench.ExtensionHostOutputChannel, message);
     }
 
     private void ClearHostError()

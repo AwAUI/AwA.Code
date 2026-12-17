@@ -472,6 +472,12 @@ public sealed partial class Workbench
 
     internal void ClearExtensionNoticeOnUi() => extensionNotice.Value = null;
 
+    internal void OpenExtensionHostOutputOnUi()
+    {
+        SelectOutputChannel(ExtensionHostOutputChannel);
+        OpenBottomPanelTab(OutputBottomPanelTabId);
+    }
+
     private void ExtensionsSidebar(NodeList heading, NodeList body)
     {
         var upgrading = upgradeTargetExtensionId.Value;

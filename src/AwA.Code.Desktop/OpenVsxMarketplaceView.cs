@@ -110,16 +110,38 @@ internal static class OpenVsxMarketplaceView
         // ---- 5. Compact Host Warning / Notice / Error Strips (only when present) ----
         if (owner.ShouldShowExtensionHostWarningOnUi(host))
         {
+            var hostMessage = string.IsNullOrWhiteSpace(host.ErrorMessage) ? host.StatusText : host.ErrorMessage!;
+            var viewOutputBtn = Workbench.ActionButton(
+                owner.L("extui.viewOutputTooltip"),
+                "wb-ext-host-action",
+                owner.OpenExtensionHostOutputOnUi,
+                new Text(owner.L("extui.viewOutput")));
+            viewOutputBtn.Attributes["data-slot"] = "extensions-host-error-output-btn";
+
+            var hostMessageNode = new Text(hostMessage) { Class = "wb-ext-host-msg" };
             var hostStrip = new Div
             {
                 Class = "wb-ext-host wb-ext-host-warn",
                 Children =
                 [
-                    Workbench.Glyph(ArcIcons.TriangleAlert, 13),
-                    new Text(string.IsNullOrWhiteSpace(host.ErrorMessage) ? host.StatusText : host.ErrorMessage!) { Class = "wb-truncate" },
+                    new Div
+                    {
+                        Class = "wb-ext-host-row",
+                        Children =
+                        [
+                            new Div { Class = "wb-ext-host-icon", Children = [Workbench.Glyph(ArcIcons.TriangleAlert, 13)] },
+                            hostMessageNode,
+                        ],
+                    },
+                    new Div
+                    {
+                        Class = "wb-ext-host-actions",
+                        Children = [viewOutputBtn],
+                    },
                 ],
             };
             hostStrip.Attributes["data-slot"] = "extensions-host-error";
+            hostStrip.Attributes["title"] = hostMessage;
             body.Add(hostStrip);
         }
 

@@ -269,6 +269,53 @@ function desktopWebviewUrls() {
 	};
 }
 
+// Ensure the Code OSS extension host starts cleanly on Node.js 20+ (not just Node 22.10+/24):
+// Code OSS 1.150.0 statically imports enableCompileCache/flushCompileCache/getCompileCacheDir
+// from 'node:module' (added in Node 22.8/22.10) and uses import.meta.dirname (Node 20.11+).
+function nodeRuntimeCompatibility() {
+	return {
+		name: 'awacode-node-runtime-compat',
+		setup(build) {
+			build.onLoad({ filter: /[\\/]base[\\/]node[\\/]nodeCompileCache\.ts$/ }, ({ path }) => {
+				const input = readFileSync(path, 'utf8');
+				const namedImport = "import { constants, enableCompileCache, flushCompileCache, getCompileCacheDir } from 'node:module';";
+				const enableCall = 'const result = enableCompileCache({';
+				const flushCall = 'flushCompileCache();';
+				if (!input.includes(namedImport) || !input.includes(enableCall) || !input.includes(flushCall)) {
+					throw new Error('Code OSS nodeCompileCache.ts API changed; check the Node runtime compatibility adapter.');
+				}
+				const compatImport = [
+					"import * as _awaNodeModule from 'node:module';",
+					"import { dirname as _awaDirname } from 'node:path';",
+					"import { fileURLToPath as _awaFileURLToPath } from 'node:url';",
+					"const constants: any = (_awaNodeModule as any).constants ?? {};",
+					"const enableCompileCache: any = (_awaNodeModule as any).enableCompileCache;",
+					"const flushCompileCache: any = (_awaNodeModule as any).flushCompileCache;",
+					"const getCompileCacheDir: any = (_awaNodeModule as any).getCompileCacheDir;",
+				].join('\n');
+				const contents = input
+					.replace(namedImport, compatImport)
+					.replace(enableCall, `if (typeof enableCompileCache !== 'function') {\n\t\treturn false;\n\t}\n\t${enableCall}`)
+					.replace(flushCall, 'flushCompileCache?.();')
+					.replaceAll('import.meta.dirname', '(import.meta.dirname ?? _awaDirname(_awaFileURLToPath(import.meta.url)))');
+				return { contents, loader: 'ts' };
+			});
+			build.onLoad({ filter: /[\\/]api[\\/]node[\\/]extHostExtensionService\.ts$/ }, ({ path }) => {
+				const input = readFileSync(path, 'utf8');
+				if (!input.includes('import.meta.dirname')) {
+					return null;
+				}
+				const shim = "import { dirname as _awaExtDirname } from 'node:path';\nimport { fileURLToPath as _awaExtFileURLToPath } from 'node:url';\n";
+				const contents = shim + input.replaceAll(
+					'import.meta.dirname',
+					'(import.meta.dirname ?? _awaExtDirname(_awaExtFileURLToPath(import.meta.url)))'
+				);
+				return { contents, loader: 'ts' };
+			});
+		},
+	};
+}
+
 // Only the isolated probe bundle changes registration operands in the paired ExtHost.
 // This transports genuine registration ownership; the bridge never guesses from active extensions.
 function stageBRegistrationOperands() {
@@ -335,11 +382,11 @@ async function bundle() {
 		bundle: true,
 		platform: 'node',
 		format: 'esm',
-		target: 'node24',
+		target: 'node20',
 		outfile: extHostOut,
 		metafile: true,
 		banner: { js: productBanner },
-		plugins: [desktopWebviewUrls(), ...(cli.chatStageB ? [stageBRegistrationOperands()] : []), createCodeOssResolverPlugin(srcRoot, externals)],
+		plugins: [desktopWebviewUrls(), nodeRuntimeCompatibility(), ...(cli.chatStageB ? [stageBRegistrationOperands()] : []), createCodeOssResolverPlugin(srcRoot, externals)],
 	});
 
 	const bridgeOut = join(distDir, 'bridge.mjs');
@@ -348,7 +395,7 @@ async function bundle() {
 		bundle: true,
 		platform: 'node',
 		format: 'esm',
-		target: 'node24',
+		target: 'node20',
 		outfile: bridgeOut,
 		metafile: true,
 		banner: { js: productBanner },

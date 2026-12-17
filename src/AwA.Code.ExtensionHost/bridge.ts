@@ -4996,6 +4996,14 @@ class CodeOssHostSession {
 			throw new BridgeCodedError('ALREADY_INITIALIZED', 'Extension host session is already initialized.');
 		}
 
+		const nodeMajor = Number.parseInt(process.versions.node.split('.')[0] ?? '', 10);
+		if (!Number.isFinite(nodeMajor) || nodeMajor < 20) {
+			throw new BridgeCodedError(
+				'NODE_VERSION_UNSUPPORTED',
+				`Node.js v${process.versions.node} (${process.execPath}) is too old for the Code OSS Extension Host; Node.js v20+ (v22+ recommended) is required.`
+			);
+		}
+
 		if (typeof params.minProtocolVersion === 'number' && params.minProtocolVersion > PROTOCOL_VERSION) {
 			throw new BridgeCodedError(
 				'PROTOCOL_VERSION_UNSUPPORTED',
@@ -5312,24 +5320,41 @@ class CodeOssHostSession {
 					child.once('exit', (code, signal) => resolveExit({ code, signal }));
 				});
 				child.stdout?.setEncoding('utf8').on('data', (text: string) => this.hostStdout.append(text));
-				child.stderr?.setEncoding('utf8').on('data', (text: string) => this.hostStderr.append(text));
+				child.stderr?.setEncoding('utf8').on('data', (text: string) => {
+					this.hostStderr.append(text);
+					try {
+						process.stderr.write(text);
+					} catch {
+						// Ignore broken stderr pipe during shutdown.
+					}
+				});
 				child.once('error', err => {
 					clearTimeout(timer);
 					rejectReady(err);
 				});
-				child.once('exit', (code, signal) => {
+				child.once('close', (code, signal) => {
 					if (!this.initialized && !this.isShuttingDown) {
 						clearTimeout(timer);
+						const stderrText = this.hostStderr.text().trim();
+						const stdoutText = this.hostStdout.text().trim();
+						const details = stderrText
+							? `stderr=${stderrText}`
+							: stdoutText
+								? `stdout=${stdoutText}`
+								: 'stderr=<empty>';
 						rejectReady(
 							new Error(
-								`Code OSS ExtensionHost exited prematurely during startup (code=${code}, signal=${signal}). stderr=${this.hostStderr.text()}`
+								`Code OSS ExtensionHost exited prematurely during startup (code=${code}, signal=${signal}, node=v${process.versions.node}, execPath=${process.execPath}). ${details}`
 							)
 						);
 						return;
 					}
 					if (this.initialized && !this.isShuttingDown && !this.disconnected) {
 						this.disconnected = true;
-						const reason = `Extension host process exited unexpectedly (code=${code}, signal=${signal})`;
+						const stderrText = this.hostStderr.text().trim();
+						const reason = stderrText
+							? `Extension host process exited unexpectedly (code=${code}, signal=${signal}). stderr=${stderrText}`
+							: `Extension host process exited unexpectedly (code=${code}, signal=${signal})`;
 						this.failAllCallbacks(reason);
 						this.rpc?.dispose();
 						this.rpc = null;

@@ -18,6 +18,8 @@ internal sealed partial class WorkbenchCatalog
         map.Add("extui.officialInstallFailed", ("Failed to install official extension {0}.", "安装官方扩展 {0} 失败。"));
         map.Add("extui.csharpRecommendation", ("This workspace contains C#/.NET projects. Do you want to install the official AwA C# (Dev Kit) extension?", "检测到当前工作区包含 C#/.NET 项目，是否安装官方 AwA C# (Dev Kit) 扩展？"));
         map.Add("extui.notNow", ("Not Now", "暂不"));
+        map.Add("extui.viewOutput", ("View Output", "查看输出"));
+        map.Add("extui.viewOutputTooltip", ("Open Extension Host output logs", "打开扩展宿主输出日志"));
         map.Add("extrt.syncConfigFailed", ("Failed to sync configuration changes: {0}", "同步配置变更失败：{0}"));
         map.Add("extrt.runtimeDisposed", ("The extension runtime has been disposed.", "扩展运行时已释放。"));
         map.Add("extrt.dynamicCommandStaleGeneration", ("The host generation that owns dynamic command '{0}' has expired (#{1}).", "动态命令“{0}”所属宿主代号已过期（#{1}）。"));

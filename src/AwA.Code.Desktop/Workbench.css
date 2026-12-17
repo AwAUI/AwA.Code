@@ -424,7 +424,13 @@
 .wb-ext-install { display: flex; flex-direction: row; align-items: center; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--wb-border); background: #1c1c1d; }
 .wb-ext-install .wb-ext-btn { height: 26px; padding: 0 9px; font-size: 12px; }
 .wb-ext-input-wrap { flex: 1; min-width: 0; }
-.wb-ext-host { display: flex; flex-direction: row; align-items: center; gap: 5px; margin: 4px 10px 6px; padding: 4px 7px; border-radius: 3px; background: #222223; border: 1px solid var(--wb-border); font-size: 11px; color: #b8b8b8; }
+.wb-ext-host { display: flex; flex-direction: column; gap: 5px; margin: 4px 10px 6px; padding: 6px 8px; border-radius: 3px; background: #222223; border: 1px solid var(--wb-border); font-size: 11px; color: #b8b8b8; }
+.wb-ext-host-row { display: flex; flex-direction: row; align-items: flex-start; gap: 6px; min-width: 0; }
+.wb-ext-host-icon { flex-shrink: 0; padding-top: 1px; display: flex; align-items: center; }
+.wb-ext-host-msg { flex: 1; min-width: 0; line-height: 1.4; white-space: normal; word-break: break-word; max-height: 66px; overflow-y: auto; }
+.wb-ext-host-actions { display: flex; flex-direction: row; align-items: center; justify-content: flex-end; gap: 6px; }
+.wb-ext-host-action { height: 20px; padding: 0 7px; border-radius: 3px; border: 1px solid rgba(242, 201, 125, 0.35); background: rgba(242, 201, 125, 0.12); color: inherit; font-size: 11px; justify-content: center; }
+.wb-ext-host-action:hover { background: rgba(242, 201, 125, 0.22); color: #ffffff; }
 .wb-ext-host-ok { border-color: #2f5b3a; background: #1c2c20; color: #8ee0a4; }
 .wb-ext-host-warn { border-color: #6b4b24; background: #2e2418; color: #f2c97d; }
 .wb-ext-notice { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 6px; margin: 4px 10px 6px; padding: 4px 8px; border-radius: 3px; background: #1e2d3b; border: 1px solid #2b4c6b; font-size: 11px; color: #a7d5ff; }
@@ -4637,3 +4643,18 @@ div[data-slot="arc-select-content"] {
   .wb-first-run-rail { gap:12px; }
   .wb-first-run-backdrop { max-height:240px; }
 }
+
+/* Fallback Tailwind utility rules for AwAUI.Arc.Editor.Controls <= 0.1.12 overlays (Find/Replace, Rename, Hover, Suggest)
+   which previously shipped without an embedded AwAUITailwindStylesheet. */
+[data-slot=arc-code-editor] .w-48 { width: 12rem; flex-shrink: 0; }
+[data-slot=arc-code-editor] .w-\[220px\] { width: 220px; }
+[data-slot=arc-code-editor] .w-\[260px\] { width: 260px; }
+[data-slot=arc-code-editor] .max-w-\[360px\] { max-width: 360px; }
+[data-slot=arc-code-editor] .max-h-\[260px\] { max-height: 260px; }
+[data-slot=arc-code-editor] .min-h-\[200px\] { min-height: 200px; }
+[data-slot=arc-code-editor] .grid-cols-8 { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+[data-slot=arc-code-editor] .border-l-4 { border-left-width: 4px; }
+[data-slot=arc-code-editor] .break-all { word-break: break-all; }
+[data-slot=arc-code-editor] .px-0\.5 { padding-left: 0.125rem; padding-right: 0.125rem; }
+[data-slot=arc-code-editor] .text-danger-strong { color: var(--arc-danger); }
+
