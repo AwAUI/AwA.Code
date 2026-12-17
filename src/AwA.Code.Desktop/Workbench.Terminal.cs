@@ -2,10 +2,12 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using AwA.Arc.Terminal;
 using AwA.Code.Core;
+using AwA.Code.Core.Configuration;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.Terminal;
 using AwAUI;
@@ -28,6 +30,14 @@ public sealed record TerminalFileLink(
     string ResolvedPath,
     int Line,
     int Column,
+    int StartIndex,
+    int Length);
+
+/// <summary>
+/// Detected clickable HTTP/HTTPS URL link extracted from terminal output text.
+/// </summary>
+public sealed record TerminalWebLink(
+    string Url,
     int StartIndex,
     int Length);
 
@@ -1037,6 +1047,12 @@ public sealed partial class Workbench
         RegexOptions.CultureInvariant,
         matchTimeoutMilliseconds: 150)]
     private static partial Regex ColonFileLineRegex();
+
+    [GeneratedRegex(
+        @"https?://[^\s<>""'`\x00-\x1f]+",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase,
+        matchTimeoutMilliseconds: 150)]
+    private static partial Regex WebUrlRegex();
 
     private static readonly TerminalPalette VsCodeDarkModernTerminalPalette = CreateVsCodeDarkModernTerminalPalette();
     private static readonly TerminalPalette VsCodeLightModernTerminalPalette = CreateVsCodeLightModernTerminalPalette();
@@ -2103,6 +2119,95 @@ public sealed partial class Workbench
     }
 
     /// <summary>
+    /// Pure, bounded, reflection-free scanner extracting clickable <c>http://</c> / <c>https://</c> URLs
+    /// from a terminal output line, trimming trailing sentence punctuation while preserving balanced brackets.
+    /// </summary>
+    public static IReadOnlyList<TerminalWebLink> TryParseTerminalWebLinks(string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+            return Array.Empty<TerminalWebLink>();
+
+        string slice = line.Length > MaxTerminalLinkScanLineLength
+            ? line[..MaxTerminalLinkScanLineLength]
+            : line;
+
+        MatchCollection matches;
+        try
+        {
+            matches = WebUrlRegex().Matches(slice);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return Array.Empty<TerminalWebLink>();
+        }
+
+        if (matches.Count == 0)
+            return Array.Empty<TerminalWebLink>();
+
+        var links = new List<TerminalWebLink>(Math.Min(matches.Count, MaxTerminalLinksPerLine));
+        for (int i = 0; i < matches.Count && links.Count < MaxTerminalLinksPerLine; i++)
+        {
+            var match = matches[i];
+            if (!match.Success || match.Length == 0)
+                continue;
+
+            var candidate = TrimTrailingUrlPunctuation(match.Value);
+            if (candidate.Length == 0)
+                continue;
+
+            if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            {
+                continue;
+            }
+
+            links.Add(new TerminalWebLink(candidate, match.Index, candidate.Length));
+        }
+
+        return links;
+    }
+
+    private static string TrimTrailingUrlPunctuation(string raw)
+    {
+        int end = raw.Length;
+        while (end > 0)
+        {
+            char ch = raw[end - 1];
+            if (ch is '.' or ',' or ';' or ':' or '!' or '?' or '\'' or '"' or '>')
+            {
+                end--;
+                continue;
+            }
+
+            if (ch is ')' or ']' or '}')
+            {
+                char open = ch switch
+                {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                int openCount = 0;
+                int closeCount = 0;
+                for (int i = 0; i < end; i++)
+                {
+                    if (raw[i] == open) openCount++;
+                    else if (raw[i] == ch) closeCount++;
+                }
+                if (closeCount > openCount)
+                {
+                    end--;
+                    continue;
+                }
+            }
+
+            break;
+        }
+
+        return end == raw.Length ? raw : raw[..end];
+    }
+
+    /// <summary>
     /// Pure, bounded, reflection-free scanner extracting clickable <c>file:line(:col)</c> links from a terminal
     /// output line across .NET/MSBuild, .NET stack traces, GCC/TypeScript/Node/Rust/Go, and Python tracebacks.
     /// Relative paths are resolved against <paramref name="workspaceRoot"/> when provided.
@@ -2687,20 +2792,64 @@ public sealed partial class Workbench
 
         if (OperatingSystem.IsWindows())
         {
+            var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var systemDir = Environment.SystemDirectory;
             var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
             var dirs = pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
-            string[] names = ["pwsh.exe", "powershell.exe", "cmd.exe"];
-            for (int n = 0; n < names.Length; n++)
+
+            string? FindOnPath(string exeName)
             {
                 for (int d = 0; d < dirs.Length; d++)
                 {
-                    var candidate = Path.Combine(dirs[d].Trim(), names[n]);
-                    if (File.Exists(candidate))
+                    var dir = dirs[d].Trim().Trim('"');
+                    if (string.IsNullOrWhiteSpace(dir))
+                        continue;
+                    try
                     {
-                        TryAdd(candidate, isDefault: profiles.Count == 0);
-                        break;
+                        var candidate = Path.Combine(dir, exeName);
+                        if (File.Exists(candidate))
+                            return candidate;
+                    }
+                    catch
+                    {
+                        // Ignore malformed PATH entries.
                     }
                 }
+                return null;
+            }
+
+            // 1. PowerShell 7+ (pwsh.exe)
+            string? pwsh =
+                (!string.IsNullOrWhiteSpace(programFiles) && File.Exists(Path.Combine(programFiles, "PowerShell", "7", "pwsh.exe"))
+                    ? Path.Combine(programFiles, "PowerShell", "7", "pwsh.exe")
+                    : null)
+                ?? (!string.IsNullOrWhiteSpace(programFiles) && File.Exists(Path.Combine(programFiles, "PowerShell", "7-preview", "pwsh.exe"))
+                    ? Path.Combine(programFiles, "PowerShell", "7-preview", "pwsh.exe")
+                    : null)
+                ?? (!string.IsNullOrWhiteSpace(localAppData) && File.Exists(Path.Combine(localAppData, "Microsoft", "WindowsApps", "pwsh.exe"))
+                    ? Path.Combine(localAppData, "Microsoft", "WindowsApps", "pwsh.exe")
+                    : null)
+                ?? FindOnPath("pwsh.exe");
+            TryAdd(pwsh, displayNameOverride: "PowerShell", isDefault: profiles.Count == 0);
+
+            // 2. Windows PowerShell (powershell.exe)
+            var winPs = Path.Combine(systemDir, "WindowsPowerShell", "v1.0", "powershell.exe");
+            TryAdd(File.Exists(winPs) ? winPs : FindOnPath("powershell.exe"),
+                displayNameOverride: "Windows PowerShell",
+                isDefault: profiles.Count == 0);
+
+            // 3. Command Prompt (cmd.exe)
+            var cmdExe = Path.Combine(systemDir, "cmd.exe");
+            TryAdd(File.Exists(cmdExe) ? cmdExe : (Environment.GetEnvironmentVariable("COMSPEC") ?? FindOnPath("cmd.exe")),
+                displayNameOverride: "Command Prompt",
+                isDefault: profiles.Count == 0);
+
+            // 4. Git Bash (if installed)
+            if (!string.IsNullOrWhiteSpace(programFiles))
+            {
+                var gitBash = Path.Combine(programFiles, "Git", "bin", "bash.exe");
+                TryAdd(gitBash, displayNameOverride: "Git Bash", isDefault: false);
             }
         }
         else
@@ -2732,6 +2881,289 @@ public sealed partial class Workbench
         return profiles;
     }
 
+    internal IReadOnlyList<TerminalShellProfile> DetectConfiguredShellProfiles() =>
+        MergeConfiguredShellProfiles(
+            ConfigurationSnapshot,
+            DetectAvailableShellProfiles(),
+            OperatingSystem.IsWindows(),
+            OperatingSystem.IsMacOS(),
+            File.Exists);
+
+    internal static IReadOnlyList<TerminalShellProfile> MergeConfiguredShellProfiles(
+        ConfigurationSnapshot snapshot,
+        IReadOnlyList<TerminalShellProfile> detectedProfiles,
+        bool isWindows,
+        bool isMacOS,
+        Func<string, bool>? fileExists = null)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(detectedProfiles);
+        fileExists ??= File.Exists;
+
+        var platformSuffix = isWindows ? "windows" : (isMacOS ? "osx" : "linux");
+        var profilesKey = "terminal.integrated.profiles." + platformSuffix;
+        var defaultProfileKey = "terminal.integrated.defaultProfile." + platformSuffix;
+        var defaultProfileName = snapshot.Get<string>(defaultProfileKey, fallback: null)?.Trim();
+
+        var merged = new List<TerminalShellProfile>(detectedProfiles.Count + 4);
+        var byName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < detectedProfiles.Count; i++)
+        {
+            var p = detectedProfiles[i];
+            byName[p.Name] = merged.Count;
+            merged.Add(p);
+        }
+
+        if (snapshot.TryGetRaw(profilesKey, out var profilesElem) && profilesElem.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in profilesElem.EnumerateObject())
+            {
+                var name = prop.Name?.Trim();
+                if (string.IsNullOrWhiteSpace(name))
+                    continue;
+
+                if (prop.Value.ValueKind == JsonValueKind.Null)
+                {
+                    if (byName.TryGetValue(name, out var removeIdx))
+                    {
+                        merged[removeIdx] = null!;
+                        byName.Remove(name);
+                    }
+                    continue;
+                }
+
+                if (prop.Value.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                string? resolvedPath = ResolveProfilePathFromJson(prop.Value, fileExists);
+                IReadOnlyList<string>? profileArgs = ReadStringArrayProperty(prop.Value, "args");
+
+                if (string.IsNullOrWhiteSpace(resolvedPath))
+                {
+                    if (byName.TryGetValue(name, out var existingIdx) && merged[existingIdx] is { } existing)
+                    {
+                        merged[existingIdx] = existing with { Args = profileArgs ?? existing.Args };
+                    }
+                    continue;
+                }
+
+                var custom = new TerminalShellProfile(
+                    Id: $"{name}:{resolvedPath}",
+                    Name: name,
+                    ShellPath: resolvedPath,
+                    Args: profileArgs,
+                    IsDefault: false);
+
+                if (byName.TryGetValue(name, out var idx))
+                    merged[idx] = custom;
+                else
+                {
+                    byName[name] = merged.Count;
+                    merged.Add(custom);
+                }
+            }
+        }
+
+        var result = new List<TerminalShellProfile>(merged.Count);
+        for (int i = 0; i < merged.Count; i++)
+        {
+            if (merged[i] is not null)
+                result.Add(merged[i]);
+        }
+
+        if (!string.IsNullOrWhiteSpace(defaultProfileName))
+        {
+            int matchedIdx = FindMatchingProfileIndex(result, defaultProfileName, isWindows);
+            if (matchedIdx >= 0)
+            {
+                for (int i = 0; i < result.Count; i++)
+                    result[i] = result[i] with { IsDefault = i == matchedIdx };
+            }
+        }
+
+        return result;
+    }
+
+    internal static (string? ShellPath, IReadOnlyList<string>? Args) ResolveConfiguredDefaultShell(
+        ConfigurationSnapshot snapshot,
+        IReadOnlyList<TerminalShellProfile> detectedProfiles,
+        bool isWindows,
+        bool isMacOS,
+        Func<string, bool>? fileExists = null)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(detectedProfiles);
+        fileExists ??= File.Exists;
+
+        var platformSuffix = isWindows ? "windows" : (isMacOS ? "osx" : "linux");
+        var defaultProfileKey = "terminal.integrated.defaultProfile." + platformSuffix;
+        var defaultProfileName = snapshot.Get<string>(defaultProfileKey, fallback: null)?.Trim();
+        var globalShellArgs = ReadConfiguredShellArgs(snapshot);
+
+        var profiles = MergeConfiguredShellProfiles(snapshot, detectedProfiles, isWindows, isMacOS, fileExists);
+
+        if (!string.IsNullOrWhiteSpace(defaultProfileName))
+        {
+            int matchedIdx = FindMatchingProfileIndex(profiles, defaultProfileName, isWindows);
+            if (matchedIdx >= 0)
+            {
+                var matched = profiles[matchedIdx];
+                return (matched.ShellPath, matched.Args is { Count: > 0 } ? matched.Args : globalShellArgs);
+            }
+
+            if (Path.IsPathFullyQualified(defaultProfileName) && fileExists(defaultProfileName))
+            {
+                return (defaultProfileName, globalShellArgs);
+            }
+        }
+
+        for (int i = 0; i < profiles.Count; i++)
+        {
+            if (profiles[i].IsDefault)
+                return (profiles[i].ShellPath, profiles[i].Args is { Count: > 0 } ? profiles[i].Args : globalShellArgs);
+        }
+
+        return (null, globalShellArgs);
+    }
+
+    private static int FindMatchingProfileIndex(
+        IReadOnlyList<TerminalShellProfile> profiles,
+        string requestedName,
+        bool isWindows)
+    {
+        // 1. Exact profile name match (case-insensitive)
+        for (int i = 0; i < profiles.Count; i++)
+        {
+            if (string.Equals(profiles[i].Name, requestedName, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+
+        // 2. Match by executable file name or stem (e.g. "pwsh", "pwsh.exe", "powershell", "cmd")
+        for (int i = 0; i < profiles.Count; i++)
+        {
+            var fileName = ExtractShellFileName(profiles[i].ShellPath, isWindows);
+            var stem = Path.GetFileNameWithoutExtension(fileName);
+            if (string.Equals(fileName, requestedName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(stem, requestedName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(profiles[i].ShellPath, requestedName, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+
+        // 3. Common Windows friendly aliases (e.g. "PowerShell 7", "Windows PowerShell 7", "PowerShell Core", "Command Prompt")
+        if (isWindows)
+        {
+            var normalized = requestedName.Trim().ToLowerInvariant();
+            string? targetExe = null;
+            if (normalized.Contains("pwsh", StringComparison.Ordinal) ||
+                normalized.Contains("powershell 7", StringComparison.Ordinal) ||
+                normalized.Contains("powershell7", StringComparison.Ordinal) ||
+                normalized.Contains("powershell core", StringComparison.Ordinal) ||
+                normalized is "powershell")
+            {
+                targetExe = "pwsh.exe";
+            }
+            else if (normalized.Contains("windows powershell", StringComparison.Ordinal) ||
+                     normalized.Contains("powershell 5", StringComparison.Ordinal))
+            {
+                targetExe = "powershell.exe";
+            }
+            else if (normalized.Contains("command prompt", StringComparison.Ordinal) ||
+                     normalized.Contains("windows command", StringComparison.Ordinal) ||
+                     normalized is "cmd" or "cmd.exe")
+            {
+                targetExe = "cmd.exe";
+            }
+            else if (normalized.Contains("git bash", StringComparison.Ordinal))
+            {
+                targetExe = "bash.exe";
+            }
+
+            if (targetExe is not null)
+            {
+                for (int i = 0; i < profiles.Count; i++)
+                {
+                    if (string.Equals(ExtractShellFileName(profiles[i].ShellPath, isWindows), targetExe, StringComparison.OrdinalIgnoreCase))
+                        return i;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    private static string ExtractShellFileName(string shellPath, bool isWindows)
+    {
+        if (string.IsNullOrEmpty(shellPath))
+            return string.Empty;
+        int sep = isWindows ? shellPath.LastIndexOfAny(['\\', '/']) : shellPath.LastIndexOf('/');
+        return sep >= 0 ? shellPath[(sep + 1)..] : shellPath;
+    }
+
+    private static string? ResolveProfilePathFromJson(JsonElement profileObj, Func<string, bool> fileExists)
+    {
+        if (!profileObj.TryGetProperty("path", out var pathProp))
+            return null;
+
+        if (pathProp.ValueKind == JsonValueKind.String)
+        {
+            var candidate = ExpandProfileEnvVars(pathProp.GetString());
+            return !string.IsNullOrWhiteSpace(candidate) && fileExists(candidate) ? candidate : null;
+        }
+
+        if (pathProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in pathProp.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String)
+                    continue;
+                var candidate = ExpandProfileEnvVars(item.GetString());
+                if (!string.IsNullOrWhiteSpace(candidate) && fileExists(candidate))
+                    return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? ExpandProfileEnvVars(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        var expanded = Environment.ExpandEnvironmentVariables(raw.Trim());
+        return string.IsNullOrWhiteSpace(expanded) ? null : expanded;
+    }
+
+    private static IReadOnlyList<string>? ReadStringArrayProperty(JsonElement obj, string propertyName)
+    {
+        if (!obj.TryGetProperty(propertyName, out var prop) || prop.ValueKind != JsonValueKind.Array)
+            return null;
+
+        List<string>? list = null;
+        foreach (var item in prop.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
+                (list ??= []).Add(s);
+        }
+        return list;
+    }
+
+    private static IReadOnlyList<string>? ReadConfiguredShellArgs(ConfigurationSnapshot snapshot)
+    {
+        if (!snapshot.TryGetRaw("terminal.integrated.shellArgs", out var elem) || elem.ValueKind != JsonValueKind.Array)
+            return null;
+
+        List<string>? list = null;
+        foreach (var item in elem.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
+                (list ??= []).Add(s);
+        }
+        return list is { Count: > 0 } ? list : null;
+    }
+
     internal void TriggerSelectShellProfileFromUi()
     {
         EnsureTerminalServiceInitialized();
@@ -2749,7 +3181,7 @@ public sealed partial class Workbench
     {
         try
         {
-            var profiles = DetectAvailableShellProfiles();
+            var profiles = DetectConfiguredShellProfiles();
             if (profiles.Count == 0)
             {
                 await CreateTerminalSessionAsync(options: null, WindowScope.LifetimeToken).ConfigureAwait(false);
@@ -3325,12 +3757,27 @@ public sealed partial class Workbench
             ? $"term-{sequence.ToString(CultureInfo.InvariantCulture)}-{Guid.NewGuid().ToString("N")[..8]}"
             : input.TerminalId.Trim();
 
+        string? resolvedShellPath = input?.ShellPath;
+        IReadOnlyList<string>? resolvedArgs = input?.Args;
+        if (string.IsNullOrWhiteSpace(resolvedShellPath))
+        {
+            var (configuredShell, configuredArgs) = ResolveConfiguredDefaultShell(
+                ConfigurationSnapshot,
+                DetectAvailableShellProfiles(),
+                OperatingSystem.IsWindows(),
+                OperatingSystem.IsMacOS());
+            if (!string.IsNullOrWhiteSpace(configuredShell))
+                resolvedShellPath = configuredShell;
+            if (resolvedArgs is null && configuredArgs is { Count: > 0 })
+                resolvedArgs = configuredArgs;
+        }
+
         return new TerminalSessionOptions
         {
             TerminalId = terminalId,
             Title = input?.Title,
-            ShellPath = input?.ShellPath,
-            Args = input?.Args,
+            ShellPath = resolvedShellPath,
+            Args = resolvedArgs,
             WorkingDirectory = workingDirectory,
             InitialColumns = initialCols,
             InitialRows = initialRows,

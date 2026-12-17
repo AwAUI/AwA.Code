@@ -69,7 +69,7 @@ public static class LanguageRegistry
         new("dockerfile", "Dockerfile", [".dockerfile"], ["dockerfile", "containerfile"], ["dockerfile", "docker"]),
         new("graphql", "GraphQL", [".graphql", ".gql"], [], ["graphql", "gql"]),
         new("razor", "Razor", [".cshtml", ".razor"], [], ["razor", "cshtml"]),
-        new(PlaintextId, "纯文本", [".txt", ".log"], [], ["text", "txt", "plain", "plaintext"]),
+        new(PlaintextId, "Plain Text", [".txt", ".log"], [], ["text", "txt", "plain", "plaintext"]),
     ];
 
     private static readonly FrozenDictionary<string, LanguageDescriptor> s_byId =

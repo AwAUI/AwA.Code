@@ -105,7 +105,7 @@ public static class WorkbenchCompositionRoot
         var uiDispatcher = new UiDispatcherGate(windowScope.Id, windowScope.LifetimeToken, diagnostics);
         windowScope.RegisterStoppingCallback(uiDispatcher.Invalidate);
 
-        var documents = new Documents(options.Files ?? new LocalTextFiles());
+        var documents = new Documents(options.Files ?? new LocalTextFiles(applicationScope.Localizer));
         bool ownsManager = options.ExtensionManager is null;
         var manager = options.ExtensionManager ?? new LocalVsixExtensionManager(new VsixProfileOptions
         {

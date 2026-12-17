@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
 using AwA.Code.Core.Extensions;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.Updates;
 
@@ -56,6 +57,9 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
         ownsHttpClient = disposeClient;
     }
 
+    /// <summary>Localizes user-visible error messages; English when <see langword="null"/>.</summary>
+    public UiLocalizer? Localizer { get; init; }
+
     /// <summary>
     /// Queries the configured feed (custom manifest URL or GitHub Releases API) and returns
     /// the newest applicable release, or <see langword="null"/> if no release exists yet.
@@ -74,7 +78,7 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
 
         if (!string.IsNullOrWhiteSpace(options.FeedUrl))
         {
-            var customUri = ValidateAndNormalizeUri(options.FeedUrl, "update.feedUrl");
+            var customUri = ValidateAndNormalizeUri(options.FeedUrl, "update.feedUrl", Localizer);
             return await FetchFromCustomFeedOrGitHubEndpointAsync(customUri, options, rid, ct).ConfigureAwait(false);
         }
 
@@ -82,7 +86,8 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
             string.IsNullOrWhiteSpace(options.GitHubApiBaseUrl)
                 ? UpdateFeedOptions.DefaultGitHubApiBaseUrl
                 : options.GitHubApiBaseUrl,
-            nameof(options.GitHubApiBaseUrl));
+            nameof(options.GitHubApiBaseUrl),
+            Localizer);
 
         var repo = ValidateRepositorySlug(options.Repository);
         var endpointPath = options.Channel == UpdateChannel.Prerelease
@@ -102,7 +107,7 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
         if (response.StatusCode == HttpStatusCode.NotFound)
             return null;
 
-        EnsureSuccessOrThrow(response, "检查更新失败");
+        EnsureSuccessOrThrow(response, Localizer.Text("core.update.checkFailedPrefix", "Checking for updates failed"));
         var bytes = await ReadBoundedBytesAsync(response, MaxJsonResponseBytes, timeoutCts.Token).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(bytes);
 
@@ -137,7 +142,7 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
         ArgumentNullException.ThrowIfNull(options);
         ct.ThrowIfCancellationRequested();
 
-        var downloadUri = ValidateAndNormalizeUri(asset.DownloadUrl, nameof(asset.DownloadUrl));
+        var downloadUri = ValidateAndNormalizeUri(asset.DownloadUrl, nameof(asset.DownloadUrl), Localizer);
         var fullDestination = Path.GetFullPath(destinationArchivePath);
         var parentDir = Path.GetDirectoryName(fullDestination);
         if (!string.IsNullOrWhiteSpace(parentDir))
@@ -157,11 +162,15 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
                 "application/octet-stream",
                 dlToken).ConfigureAwait(false);
 
-            EnsureSuccessOrThrow(response, "下载更新包失败");
+            EnsureSuccessOrThrow(response, Localizer.Text("core.update.downloadPackageFailedPrefix", "Downloading the update package failed"));
 
             long? contentLength = response.Content.Headers.ContentLength ?? (asset.SizeBytes > 0 ? asset.SizeBytes : null);
             if (contentLength.HasValue && contentLength.Value > maxBytes)
-                throw new InvalidOperationException($"更新包体积 ({contentLength.Value} 字节) 超出安全上限 ({maxBytes} 字节)。");
+                throw new InvalidOperationException(Localizer.Text(
+                    "core.update.packageTooLarge",
+                    "The update package ({0} bytes) exceeds the safety limit ({1} bytes).",
+                    contentLength.Value,
+                    maxBytes));
 
             long received = 0;
             string actualSha256;
@@ -187,7 +196,10 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
 
                         received += read;
                         if (received > maxBytes)
-                            throw new InvalidOperationException($"下载更新包超出允许的最大体积 ({maxBytes} 字节)。");
+                            throw new InvalidOperationException(Localizer.Text(
+                                "core.update.downloadExceededLimit",
+                                "The update download exceeded the maximum allowed size ({0} bytes).",
+                                maxBytes));
 
                         sha.AppendData(buffer, 0, read);
                         await fileStream.WriteAsync(buffer.AsMemory(0, read), dlToken).ConfigureAwait(false);
@@ -210,7 +222,7 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
             }
 
             if (received == 0)
-                throw new InvalidOperationException("下载的更新包为空。");
+                throw new InvalidOperationException(Localizer.Text("core.update.downloadEmpty", "The downloaded update package is empty."));
 
             progress?.Report(new UpdateProgress(received, contentLength ?? received, "verifying"));
 
@@ -219,12 +231,18 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
             {
                 var expected = NormalizeSha256(asset.ExpectedSha256);
                 if (expected is null)
-                    throw new InvalidOperationException($"无效的期望 SHA-256 校验值: '{asset.ExpectedSha256}'。已终止安装。");
+                    throw new InvalidOperationException(Localizer.Text(
+                        "core.update.invalidExpectedSha256",
+                        "Invalid expected SHA-256 checksum: '{0}'. Installation aborted.",
+                        asset.ExpectedSha256));
 
                 if (!string.Equals(actualSha256, expected, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidOperationException(
-                        $"更新包 SHA-256 校验失败：期望 {expected}，实际 {actualSha256}。已终止安装。");
+                    throw new InvalidOperationException(Localizer.Text(
+                        "core.update.sha256Mismatch",
+                        "Update package SHA-256 verification failed: expected {0}, got {1}. Installation aborted.",
+                        expected,
+                        actualSha256));
                 }
                 checksumVerified = true;
             }
@@ -235,7 +253,10 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             TryDeleteFile(tempPath);
-            throw new TimeoutException($"下载更新包超时（超过 {(int)options.DownloadTimeout.TotalSeconds} 秒）。");
+            throw new TimeoutException(Localizer.Text(
+                "core.update.downloadTimeout",
+                "Downloading the update package timed out (more than {0} seconds).",
+                (int)options.DownloadTimeout.TotalSeconds));
         }
         catch
         {
@@ -260,7 +281,7 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
         if (response.StatusCode == HttpStatusCode.NotFound)
             return null;
 
-        EnsureSuccessOrThrow(response, "获取更新清单失败");
+        EnsureSuccessOrThrow(response, Localizer.Text("core.update.fetchManifestFailedPrefix", "Fetching the update manifest failed"));
         var bytes = await ReadBoundedBytesAsync(response, MaxJsonResponseBytes, timeoutCts.Token).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(bytes);
 
@@ -298,7 +319,7 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
         {
             try
             {
-                var manifestUri = ValidateAndNormalizeUri(release.ManifestAssetUrl, "manifestAssetUrl");
+                var manifestUri = ValidateAndNormalizeUri(release.ManifestAssetUrl, "manifestAssetUrl", Localizer);
                 using var timeoutCts = CreateTimeoutCts(options.RequestTimeout, ct);
                 using var response = await SendSafeAsync(
                     manifestUri,
@@ -338,7 +359,7 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
         {
             try
             {
-                var sumsUri = ValidateAndNormalizeUri(release.ChecksumsAssetUrl, "checksumsAssetUrl");
+                var sumsUri = ValidateAndNormalizeUri(release.ChecksumsAssetUrl, "checksumsAssetUrl", Localizer);
                 using var timeoutCts = CreateTimeoutCts(options.RequestTimeout, ct);
                 using var response = await SendSafeAsync(
                     sumsUri,
@@ -688,28 +709,40 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
         return UpdateArchiveFormat.Unknown;
     }
 
-    internal static Uri ValidateAndNormalizeUri(string rawUrl, string parameterName)
+    internal static Uri ValidateAndNormalizeUri(string rawUrl, string parameterName, UiLocalizer? localizer = null)
     {
         if (string.IsNullOrWhiteSpace(rawUrl) ||
             !Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri))
         {
-            throw new ArgumentException($"无效的更新服务 URL: '{rawUrl}'。", parameterName);
+            throw new ArgumentException(
+                localizer.Text("core.update.invalidFeedUrl", "Invalid update service URL: '{0}'.", rawUrl),
+                parameterName);
         }
 
         if (!string.IsNullOrEmpty(uri.UserInfo))
-            throw new ArgumentException("更新服务 URL 不允许包含内嵌凭据。", parameterName);
+        {
+            throw new ArgumentException(
+                localizer.Text("core.update.feedUrlHasCredentials", "The update service URL must not contain embedded credentials."),
+                parameterName);
+        }
 
         bool isHttps = string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
         bool isLoopbackHttp = string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
             (uri.IsLoopback || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase));
 
         if (!isHttps && !isLoopbackHttp)
-            throw new ArgumentException("更新服务 URL 必须使用 HTTPS（仅允许本地环回地址使用 HTTP）。", parameterName);
+        {
+            throw new ArgumentException(
+                localizer.Text(
+                    "core.update.feedUrlRequiresHttps",
+                    "The update service URL must use HTTPS (HTTP is allowed only for local loopback addresses)."),
+                parameterName);
+        }
 
         return uri;
     }
 
-    private static string ValidateRepositorySlug(string? repository)
+    private string ValidateRepositorySlug(string? repository)
     {
         var slug = string.IsNullOrWhiteSpace(repository)
             ? AppVersionInfo.DefaultRepository
@@ -717,7 +750,11 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
 
         int slash = slug.IndexOf('/');
         if (slash <= 0 || slash == slug.Length - 1 || slug.IndexOf('/', slash + 1) >= 0)
-            throw new ArgumentException($"无效的 GitHub 仓库标识 '{repository}'，应为 owner/repo。", nameof(repository));
+        {
+            throw new ArgumentException(
+                Localizer.Text("core.update.invalidRepository", "Invalid GitHub repository '{0}'; expected owner/repo.", repository),
+                nameof(repository));
+        }
 
         return slug;
     }
@@ -749,7 +786,7 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
             if (IsRedirectStatus(response.StatusCode) && response.Headers.Location is { } location)
             {
                 var nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
-                ValidateAndNormalizeUri(nextUri.AbsoluteUri, "redirectLocation");
+                ValidateAndNormalizeUri(nextUri.AbsoluteUri, "redirectLocation", Localizer);
                 response.Dispose();
                 currentUri = nextUri;
                 continue;
@@ -758,7 +795,10 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
             return response;
         }
 
-        throw new InvalidOperationException($"更新请求重定向次数过多（超过 {MaxRedirects} 次）。");
+        throw new InvalidOperationException(Localizer.Text(
+            "core.update.tooManyRedirects",
+            "Too many redirects for the update request (more than {0}).",
+            MaxRedirects));
     }
 
     private static bool IsRedirectStatus(HttpStatusCode code) =>
@@ -768,7 +808,7 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
             or HttpStatusCode.TemporaryRedirect
             or HttpStatusCode.PermanentRedirect;
 
-    private static void EnsureSuccessOrThrow(HttpResponseMessage response, string operationPrefix)
+    private void EnsureSuccessOrThrow(HttpResponseMessage response, string operationPrefix)
     {
         if (response.IsSuccessStatusCode)
             return;
@@ -777,22 +817,34 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
             response.Headers.TryGetValues("X-RateLimit-Remaining", out var remaining) &&
             remaining.Any(static v => string.Equals(v.Trim(), "0", StringComparison.Ordinal)))
         {
-            throw new HttpRequestException($"{operationPrefix}：已触发 GitHub API 速率限制，请稍后重试。", null, response.StatusCode);
+            throw new HttpRequestException(
+                Localizer.Text("core.update.rateLimited", "{0}: GitHub API rate limit reached. Please try again later.", operationPrefix),
+                null,
+                response.StatusCode);
         }
 
         throw new HttpRequestException(
-            $"{operationPrefix}：服务器返回 HTTP {(int)response.StatusCode} ({response.ReasonPhrase})。",
+            Localizer.Text(
+                "core.update.httpError",
+                "{0}: the server returned HTTP {1} ({2}).",
+                operationPrefix,
+                (int)response.StatusCode,
+                response.ReasonPhrase),
             null,
             response.StatusCode);
     }
 
-    private static async Task<byte[]> ReadBoundedBytesAsync(
+    private async Task<byte[]> ReadBoundedBytesAsync(
         HttpResponseMessage response,
         int maxBytes,
         CancellationToken ct)
     {
         if (response.Content.Headers.ContentLength is { } declared && declared > maxBytes)
-            throw new InvalidOperationException($"响应体积 ({declared} 字节) 超出安全上限 ({maxBytes} 字节)。");
+            throw new InvalidOperationException(Localizer.Text(
+                "core.update.responseTooLarge",
+                "The response size ({0} bytes) exceeds the safety limit ({1} bytes).",
+                declared,
+                maxBytes));
 
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         using var ms = new MemoryStream();
@@ -807,7 +859,10 @@ public sealed class GitHubReleaseUpdateClient : IDisposable
                     break;
                 total += read;
                 if (total > maxBytes)
-                    throw new InvalidOperationException($"响应体积超出安全上限 ({maxBytes} 字节)。");
+                    throw new InvalidOperationException(Localizer.Text(
+                        "core.update.responseExceededLimit",
+                        "The response exceeded the safety limit ({0} bytes).",
+                        maxBytes));
                 ms.Write(buffer, 0, read);
             }
             return ms.ToArray();

@@ -9,6 +9,7 @@ using System.Xml.Linq;
 using AwA.Code.Core.Configuration;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.LanguageServices;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.Debug;
 
@@ -104,7 +105,8 @@ public static class LaunchConfigurationScaffolder
     /// </summary>
     public static IReadOnlyList<DebugLaunchTemplate> DetectTemplates(
         string? workspaceRoot,
-        string? activeFilePath = null)
+        string? activeFilePath = null,
+        UiLocalizer? localizer = null)
     {
         string? normalizedRoot = TryNormalizeExistingDirectory(workspaceRoot);
         string? canonicalActiveFile = TryCanonicalizeFilePath(activeFilePath);
@@ -147,16 +149,17 @@ public static class LaunchConfigurationScaffolder
 
         var dotnetLaunchTemplates = new List<DebugLaunchTemplate>(executableProjects.Count);
         for (int i = 0; i < executableProjects.Count; i++)
-            dotnetLaunchTemplates.Add(BuildDotnetLaunchTemplate(executableProjects[i]));
+            dotnetLaunchTemplates.Add(BuildDotnetLaunchTemplate(executableProjects[i], localizer));
 
+        string dotnetAttachName = localizer.Text("core.debug.dotnetAttachName", ".NET: Attach to Process");
         DebugLaunchTemplate? dotnetAttachTemplate = hasAnyCsproj
             ? new DebugLaunchTemplate(
                 Id: "dotnet-attach",
-                Label: ".NET 附加到进程",
+                Label: dotnetAttachName,
                 Description: "coreclr · attach",
-                Detail: "附加到正在运行的 .NET 进程 (netcoredbg)",
+                Detail: localizer.Text("core.debug.dotnetAttachDetail", "Attach to a running .NET process (netcoredbg)"),
                 Kind: DebugTemplateKind.DotnetCoreClrAttach,
-                ConfigName: ".NET 附加到进程",
+                ConfigName: dotnetAttachName,
                 AdapterType: "coreclr",
                 Request: "attach",
                 Program: null,
@@ -170,13 +173,14 @@ public static class LaunchConfigurationScaffolder
             (File.Exists(Path.Combine(normalizedRoot, "pyproject.toml")) ||
              File.Exists(Path.Combine(normalizedRoot, "requirements.txt")));
 
+        string pythonName = localizer.Text("core.debug.pythonCurrentFileName", "Python: Current File");
         var pythonTemplate = new DebugLaunchTemplate(
             Id: "python-current-file",
-            Label: "Python: 当前文件",
+            Label: pythonName,
             Description: "debugpy · launch",
-            Detail: "使用 debugpy 调试当前打开的 Python 文件 (${file})",
+            Detail: localizer.Text("core.debug.pythonCurrentFileDetail", "Debug the currently open Python file with debugpy (${file})"),
             Kind: DebugTemplateKind.PythonCurrentFile,
-            ConfigName: "Python: 当前文件",
+            ConfigName: pythonName,
             AdapterType: "debugpy",
             Request: "launch",
             Program: "${file}",
@@ -185,7 +189,7 @@ public static class LaunchConfigurationScaffolder
             CsprojRelativePath: null,
             EnvironmentVariables: null);
 
-        DebugLaunchTemplate? nodeTemplate = TryBuildNodeTemplate(normalizedRoot, activeFilePath, activeIsNode);
+        DebugLaunchTemplate? nodeTemplate = TryBuildNodeTemplate(normalizedRoot, activeFilePath, activeIsNode, localizer);
 
         // Assemble final prioritized order.
         var ordered = new List<DebugLaunchTemplate>(dotnetLaunchTemplates.Count + 3);
@@ -230,9 +234,10 @@ public static class LaunchConfigurationScaffolder
     public static DebugLaunchTemplate? TryGetRecommendedTemplate(
         string? workspaceRoot,
         string? activeFilePath = null,
-        IReadOnlyList<DebugLaunchTemplate>? precomputedTemplates = null)
+        IReadOnlyList<DebugLaunchTemplate>? precomputedTemplates = null,
+        UiLocalizer? localizer = null)
     {
-        var templates = precomputedTemplates ?? DetectTemplates(workspaceRoot, activeFilePath);
+        var templates = precomputedTemplates ?? DetectTemplates(workspaceRoot, activeFilePath, localizer);
         if (templates.Count == 0)
             return null;
 
@@ -273,7 +278,8 @@ public static class LaunchConfigurationScaffolder
     /// </summary>
     public static LaunchConfiguration? TryBuildZeroConfigLaunch(
         string? workspaceRoot,
-        string? activeFilePath)
+        string? activeFilePath,
+        UiLocalizer? localizer = null)
     {
         string? normalizedRoot = TryNormalizeExistingDirectory(workspaceRoot);
 
@@ -311,7 +317,7 @@ public static class LaunchConfigurationScaffolder
         bool activeIsDotnet = HasAnyExtension(activeFilePath, ".cs", ".csproj", ".slnx", ".sln");
         if (activeIsDotnet && normalizedRoot is not null)
         {
-            var dotnetLaunch = TryBuildZeroConfigDotnetLaunch(normalizedRoot, activeFilePath);
+            var dotnetLaunch = TryBuildZeroConfigDotnetLaunch(normalizedRoot, activeFilePath, localizer);
             if (dotnetLaunch is not null)
                 return dotnetLaunch;
         }
@@ -349,7 +355,7 @@ public static class LaunchConfigurationScaffolder
         // 4) Workspace contains an executable .csproj (and active file is not .py / .js).
         if (!activeIsDotnet && normalizedRoot is not null)
         {
-            return TryBuildZeroConfigDotnetLaunch(normalizedRoot, activeFilePath);
+            return TryBuildZeroConfigDotnetLaunch(normalizedRoot, activeFilePath, localizer);
         }
 
         return null;
@@ -364,7 +370,8 @@ public static class LaunchConfigurationScaffolder
     public static async Task<DebugScaffoldResult> ScaffoldAsync(
         string workspaceRoot,
         DebugLaunchTemplate template,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        UiLocalizer? localizer = null)
     {
         ArgumentNullException.ThrowIfNull(template);
         ct.ThrowIfCancellationRequested();
@@ -377,7 +384,7 @@ public static class LaunchConfigurationScaffolder
                 TasksJsonPath: null,
                 AddedConfigurationName: null,
                 CreatedNewLaunchJson: false,
-                ErrorMessage: "工作区目录为空，无法创建 .vscode/launch.json。");
+                ErrorMessage: localizer.Text("core.debug.workspaceFolderEmpty", "No workspace folder was specified; cannot create .vscode/launch.json."));
         }
 
         string fullWorkspaceRoot;
@@ -393,7 +400,7 @@ public static class LaunchConfigurationScaffolder
                 TasksJsonPath: null,
                 AddedConfigurationName: null,
                 CreatedNewLaunchJson: false,
-                ErrorMessage: $"无效的工作区路径: {ex.Message}");
+                ErrorMessage: localizer.Text("core.debug.invalidWorkspacePath", "Invalid workspace path: {0}", ex.Message));
         }
 
         if (!Directory.Exists(fullWorkspaceRoot))
@@ -404,7 +411,7 @@ public static class LaunchConfigurationScaffolder
                 TasksJsonPath: null,
                 AddedConfigurationName: null,
                 CreatedNewLaunchJson: false,
-                ErrorMessage: "工作区目录不存在，无法创建 .vscode/launch.json。");
+                ErrorMessage: localizer.Text("core.debug.workspaceFolderMissing", "The workspace folder does not exist; cannot create .vscode/launch.json."));
         }
 
         var vscodeDir = Path.Combine(fullWorkspaceRoot, ".vscode");
@@ -420,6 +427,7 @@ public static class LaunchConfigurationScaffolder
             (launchPayload, addedConfigName) = await BuildMergedLaunchJsonUtf8Async(
                 launchJsonPath,
                 template,
+                localizer,
                 ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -434,7 +442,7 @@ public static class LaunchConfigurationScaffolder
                 TasksJsonPath: null,
                 AddedConfigurationName: null,
                 CreatedNewLaunchJson: createdNewLaunchJson,
-                ErrorMessage: $"无法更新 .vscode/launch.json: {ex.Message}");
+                ErrorMessage: localizer.Text("core.debug.updateLaunchJsonFailed", "Could not update .vscode/launch.json: {0}", ex.Message));
         }
 
         string? tasksJsonPath = null;
@@ -450,6 +458,7 @@ public static class LaunchConfigurationScaffolder
                     tasksJsonPath,
                     template.PreLaunchTaskLabel!,
                     template.CsprojRelativePath!,
+                    localizer,
                     ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -464,7 +473,7 @@ public static class LaunchConfigurationScaffolder
                     TasksJsonPath: tasksJsonPath,
                     AddedConfigurationName: null,
                     CreatedNewLaunchJson: createdNewLaunchJson,
-                    ErrorMessage: $"无法更新 .vscode/tasks.json: {ex.Message}");
+                    ErrorMessage: localizer.Text("core.debug.updateTasksJsonFailed", "Could not update .vscode/tasks.json: {0}", ex.Message));
             }
         }
 
@@ -486,7 +495,7 @@ public static class LaunchConfigurationScaffolder
                 TasksJsonPath: tasksJsonPath,
                 AddedConfigurationName: null,
                 CreatedNewLaunchJson: createdNewLaunchJson,
-                ErrorMessage: $"写入调试配置文件失败: {ex.Message}");
+                ErrorMessage: localizer.Text("core.debug.writeConfigFilesFailed", "Failed to write the debug configuration files: {0}", ex.Message));
         }
 
         return new DebugScaffoldResult(
@@ -504,9 +513,10 @@ public static class LaunchConfigurationScaffolder
 
     private static LaunchConfiguration? TryBuildZeroConfigDotnetLaunch(
         string workspaceRoot,
-        string? activeFilePath)
+        string? activeFilePath,
+        UiLocalizer? localizer)
     {
-        var templates = DetectTemplates(workspaceRoot, activeFilePath);
+        var templates = DetectTemplates(workspaceRoot, activeFilePath, localizer);
         DebugLaunchTemplate? best = null;
         for (int i = 0; i < templates.Count; i++)
         {
@@ -900,7 +910,7 @@ public static class LaunchConfigurationScaffolder
         }
     }
 
-    private static DebugLaunchTemplate BuildDotnetLaunchTemplate(DetectedCsproj project)
+    private static DebugLaunchTemplate BuildDotnetLaunchTemplate(DetectedCsproj project, UiLocalizer? localizer)
     {
         var program = string.IsNullOrEmpty(project.RelativeProjectDir)
             ? $"${{workspaceFolder}}/bin/Debug/{project.TargetFramework}/{project.AssemblyName}.dll"
@@ -910,7 +920,7 @@ public static class LaunchConfigurationScaffolder
             ? "${workspaceFolder}"
             : $"${{workspaceFolder}}/{project.RelativeProjectDir}";
 
-        var configName = $".NET 启动: {project.ProjectName}";
+        var configName = localizer.Text("core.debug.dotnetLaunchName", ".NET: Launch {0}", project.ProjectName);
         var preLaunchTaskLabel = $"build:{project.ProjectName}";
 
         return new DebugLaunchTemplate(
@@ -932,7 +942,8 @@ public static class LaunchConfigurationScaffolder
     private static DebugLaunchTemplate? TryBuildNodeTemplate(
         string? normalizedRoot,
         string? activeFilePath,
-        bool activeIsNode)
+        bool activeIsNode,
+        UiLocalizer? localizer)
     {
         string? packageMainRel = null;
         bool hasPackageJson = false;
@@ -966,13 +977,14 @@ public static class LaunchConfigurationScaffolder
                 : "${file}";
         }
 
+        string nodeName = localizer.Text("core.debug.nodeLaunchProgramName", "Node.js: Launch Program");
         return new DebugLaunchTemplate(
             Id: "nodejs-launch",
-            Label: "Node.js: 启动程序",
+            Label: nodeName,
             Description: "pwa-node · launch",
             Detail: program,
             Kind: DebugTemplateKind.NodeJsLaunch,
-            ConfigName: "Node.js: 启动程序",
+            ConfigName: nodeName,
             AdapterType: "pwa-node",
             Request: "launch",
             Program: program,
@@ -1017,6 +1029,7 @@ public static class LaunchConfigurationScaffolder
     private static async Task<(byte[] Payload, string AddedName)> BuildMergedLaunchJsonUtf8Async(
         string launchJsonPath,
         DebugLaunchTemplate template,
+        UiLocalizer? localizer,
         CancellationToken ct)
     {
         JsonElement? existingRoot = null;
@@ -1030,14 +1043,14 @@ public static class LaunchConfigurationScaffolder
                 {
                     var first = parsed.Diagnostics.Count > 0 ? parsed.Diagnostics[0] : null;
                     throw new InvalidOperationException(first is not null
-                        ? $"现有 launch.json 存在语法错误（第 {first.Line} 行，第 {first.Column} 列）。"
-                        : "现有 launch.json 存在语法错误。");
+                        ? localizer.Text("core.debug.launchJsonSyntaxErrorAt", "The existing launch.json has a syntax error (line {0}, column {1}).", first.Line, first.Column)
+                        : localizer.Text("core.debug.launchJsonSyntaxError", "The existing launch.json has a syntax error."));
                 }
 
                 if (!parsed.IsEmpty)
                 {
                     if (parsed.RootElement is not { ValueKind: JsonValueKind.Object } root)
-                        throw new InvalidOperationException("现有 launch.json 根节点必须是 JSON 对象。");
+                        throw new InvalidOperationException(localizer.Text("core.debug.launchJsonRootNotObject", "The root of the existing launch.json must be a JSON object."));
                     existingRoot = root;
                 }
             }
@@ -1048,7 +1061,7 @@ public static class LaunchConfigurationScaffolder
             rootObj.TryGetProperty("configurations", out var existingConfigs))
         {
             if (existingConfigs.ValueKind != JsonValueKind.Array)
-                throw new InvalidOperationException("现有 launch.json 的 'configurations' 字段必须是数组。");
+                throw new InvalidOperationException(localizer.Text("core.debug.launchJsonConfigurationsNotArray", "The 'configurations' property of the existing launch.json must be an array."));
 
             foreach (var item in existingConfigs.EnumerateArray())
             {
@@ -1178,6 +1191,7 @@ public static class LaunchConfigurationScaffolder
         string tasksJsonPath,
         string taskLabel,
         string csprojRelativePath,
+        UiLocalizer? localizer,
         CancellationToken ct)
     {
         JsonElement? existingRoot = null;
@@ -1191,14 +1205,14 @@ public static class LaunchConfigurationScaffolder
                 {
                     var first = parsed.Diagnostics.Count > 0 ? parsed.Diagnostics[0] : null;
                     throw new InvalidOperationException(first is not null
-                        ? $"现有 tasks.json 存在语法错误（第 {first.Line} 行，第 {first.Column} 列）。"
-                        : "现有 tasks.json 存在语法错误。");
+                        ? localizer.Text("core.debug.tasksJsonSyntaxErrorAt", "The existing tasks.json has a syntax error (line {0}, column {1}).", first.Line, first.Column)
+                        : localizer.Text("core.debug.tasksJsonSyntaxError", "The existing tasks.json has a syntax error."));
                 }
 
                 if (!parsed.IsEmpty)
                 {
                     if (parsed.RootElement is not { ValueKind: JsonValueKind.Object } root)
-                        throw new InvalidOperationException("现有 tasks.json 根节点必须是 JSON 对象。");
+                        throw new InvalidOperationException(localizer.Text("core.debug.tasksJsonRootNotObject", "The root of the existing tasks.json must be a JSON object."));
                     existingRoot = root;
                 }
             }
@@ -1208,7 +1222,7 @@ public static class LaunchConfigurationScaffolder
             rootObj.TryGetProperty("tasks", out var existingTasks))
         {
             if (existingTasks.ValueKind != JsonValueKind.Array)
-                throw new InvalidOperationException("现有 tasks.json 的 'tasks' 字段必须是数组。");
+                throw new InvalidOperationException(localizer.Text("core.debug.tasksJsonTasksNotArray", "The 'tasks' property of the existing tasks.json must be an array."));
 
             foreach (var item in existingTasks.EnumerateArray())
             {

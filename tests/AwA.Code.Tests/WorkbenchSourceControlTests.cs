@@ -405,6 +405,83 @@ public sealed class WorkbenchSourceControlTests : IDisposable
         });
 
     [Fact]
+    public Task RecentCommits_ExpandToShowChangedFiles_AndOpenClickedCommitFileDiffWithoutUsingUnrelatedActiveTab() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var repoRoot = InitTempRepo("main");
+            var unrelatedPath = WriteRepoFile(repoRoot, "Active.cs", "int active = 1;\n");
+            RunGitRaw(repoRoot, "add", "Active.cs");
+            RunGitRaw(repoRoot, "commit", "-m", "Add Active.cs");
+
+            WriteRepoFile(repoRoot, "FeatureA.cs", "int a = 1;\n");
+            RunGitRaw(repoRoot, "add", "FeatureA.cs");
+            RunGitRaw(repoRoot, "commit", "-m", "Add FeatureA.cs");
+
+            WriteRepoFile(repoRoot, "FeatureB.cs", "int b = 1;\n");
+            RunGitRaw(repoRoot, "add", "FeatureB.cs");
+            RunGitRaw(repoRoot, "commit", "-m", "Add FeatureB.cs");
+
+            using var host = new ArcTestHost(1360, 840);
+            // Keep Active.cs open as the active editor tab while inspecting commits that touched FeatureA.cs / FeatureB.cs.
+            var shell = CreateTestWorkbench(unrelatedPath);
+            host.Mount(shell);
+            await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null);
+            await ui.PumpWhileWaitingAsync(host, shell.RefreshGitStatusAsync());
+            var commits = await ui.PumpWhileWaitingAsync(host, shell.LoadRecentGitCommitsAsync(10));
+            Assert.Equal(3, commits.Count);
+
+            // Issue #16: OpenTimelineCommitDiffAsync must not blindly diff Active.cs for a commit that only modified FeatureB.cs.
+            var commitB = commits[0];
+            Assert.Equal("Add FeatureB.cs", commitB.Subject);
+            var fallbackDiff = await ui.PumpWhileWaitingAsync(host, shell.OpenTimelineCommitDiffAsync(commitB));
+            Assert.NotNull(fallbackDiff);
+            Assert.Equal("FeatureB.cs", fallbackDiff!.RelativePath);
+            Assert.Equal("int b = 1;\n", fallbackDiff.RightText);
+
+            // Issue #17: Expanding a commit row in Recent Commits renders its changed files and clicking a file opens its diff.
+            host.Click(Assert.Single(host.FindAllBySlot("scm-section-commits")).FindFirstButton());
+            await ui.DrainUiAsync(host, shell);
+            for (int f = 0; f < 40; f++)
+                host.AdvanceClock(25);
+            host.Frame();
+
+            var commitButtons = host.FindAllBySlot("scm-commit-item");
+            Assert.Equal(3, commitButtons.Count);
+            Assert.Equal("false", commitButtons[1].GetAttribute("data-expanded"));
+
+            // Click second commit ("Add FeatureA.cs") to expand its changed files.
+            host.Click(commitButtons[1]);
+            await ui.WaitUntilAsync(host, () => host.FindAllBySlot("scm-commit-file-item").Count == 1);
+            await ui.DrainUiAsync(host, shell);
+            for (int f = 0; f < 20; f++)
+                host.AdvanceClock(25);
+            host.Frame();
+
+            var fileItems = host.FindAllBySlot("scm-commit-file-item");
+            Assert.Single(fileItems);
+            Assert.Equal("FeatureA.cs", fileItems[0].GetAttribute("data-path"));
+            Assert.Equal("A", fileItems[0].GetAttribute("data-status-letter"));
+
+            // Click the changed file row inside the expanded commit to open its commit diff.
+            host.Click(fileItems[0].FindFirstButton());
+            await ui.WaitUntilAsync(host, () => shell.ActiveGitDiff?.RelativePath == "FeatureA.cs");
+            Assert.Equal(GitDiffKind.Commit, shell.ActiveGitDiff!.Kind);
+            Assert.Equal("int a = 1;\n", shell.ActiveGitDiff.RightText);
+
+            // Clicking the commit row again collapses its changed files.
+            var updatedCommitButtons = host.FindAllBySlot("scm-commit-item");
+            Assert.Equal("true", updatedCommitButtons[1].GetAttribute("data-expanded"));
+            host.Click(updatedCommitButtons[1]);
+            await ui.DrainUiAsync(host, shell);
+            Assert.Empty(host.FindAllBySlot("scm-commit-file-item"));
+
+            Assert.Empty(host.Diagnostics);
+            shell.DetachSourceControlOnTeardown();
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
+    [Fact]
     public Task DiscardWorkingTreeChanges_RefusesUnconfirmedOrDirty_AndRestoresCleanBufferToIndex() =>
         RunOnSingleUiThreadAsync(async ui =>
         {

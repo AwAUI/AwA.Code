@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.Foundation;
 
@@ -168,7 +169,7 @@ public static class ShellEnvironmentBootstrap
     /// bare <c>"node"</c> / <c>"node.exe"</c> is resolved against <c>PATH</c> and standard
     /// platform installation locations (Homebrew, official installer, nvm, Volta, fnm, asdf, mise).
     /// </summary>
-    public static string ResolveNodeExecutable(string? configuredExecutable)
+    public static string ResolveNodeExecutable(string? configuredExecutable, UiLocalizer? localizer = null)
     {
         var requested = string.IsNullOrWhiteSpace(configuredExecutable) ? "node" : configuredExecutable.Trim();
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -192,7 +193,8 @@ public static class ShellEnvironmentBootstrap
         if (IsBareNodeName(requested))
         {
             throw new FileNotFoundException(
-                "未找到 Node.js 运行时（node），无法启动扩展宿主。请安装 Node.js（推荐 v20+），或通过 --node 参数 / 环境变量 AWACODE_NODE_EXECUTABLE 指定 node 路径。",
+                localizer.Text("core.shell.nodeNotFound",
+                    "Node.js runtime (node) not found, so the extension host cannot start. Install Node.js (v20+ recommended), or specify the node path with the --node argument or the AWACODE_NODE_EXECUTABLE environment variable."),
                 requested);
         }
 

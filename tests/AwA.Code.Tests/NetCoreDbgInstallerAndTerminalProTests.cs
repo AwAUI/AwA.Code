@@ -7,6 +7,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using AwA.Arc.Tests;
+using AwA.Code.Core.Configuration;
 using AwA.Code.Core.Debug;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.Terminal;
@@ -354,6 +355,85 @@ public sealed class NetCoreDbgInstallerAndTerminalProTests : IDisposable
             "Now listening on: http://localhost:5000/api and https://example.com:8443/v1",
             wsRoot);
         Assert.Empty(urlLinks);
+    }
+
+    [Fact]
+    public void TryParseTerminalWebLinks_ParsesViteUrlsAndTrimsTrailingPunctuation()
+    {
+        var viteLocal = Workbench.TryParseTerminalWebLinks("  ➜  Local:   http://localhost:5173/");
+        var local = Assert.Single(viteLocal);
+        Assert.Equal("http://localhost:5173/", local.Url);
+
+        var viteNet = Workbench.TryParseTerminalWebLinks("  ➜  Network: http://192.168.1.118:5173/    以太网");
+        var net = Assert.Single(viteNet);
+        Assert.Equal("http://192.168.1.118:5173/", net.Url);
+
+        var punctuated = Workbench.TryParseTerminalWebLinks(
+            "Docs: (https://example.com/path_(v1)), and http://127.0.0.1:8080/health.");
+        Assert.Equal(2, punctuated.Count);
+        Assert.Equal("https://example.com/path_(v1)", punctuated[0].Url);
+        Assert.Equal("http://127.0.0.1:8080/health", punctuated[1].Url);
+
+        Assert.Empty(Workbench.TryParseTerminalWebLinks("javascript:alert(1) file:///tmp/a.txt"));
+    }
+
+    [Fact]
+    public async Task ResolveConfiguredDefaultShell_HonorsWindowsDefaultProfileAndCustomProfiles()
+    {
+        var detected = new TerminalShellProfile[]
+        {
+            new("PowerShell:C:\\Program Files\\PowerShell\\7\\pwsh.exe", "PowerShell", @"C:\Program Files\PowerShell\7\pwsh.exe", IsDefault: true),
+            new("Windows PowerShell:C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "Windows PowerShell", @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            new("Command Prompt:C:\\Windows\\System32\\cmd.exe", "Command Prompt", @"C:\Windows\System32\cmd.exe"),
+        };
+
+        async Task<ConfigurationSnapshot> BuildSnapshotAsync(string name, string json)
+        {
+            var profileDir = Path.Combine(tempRoot.FullName, "shell-profile-cfg-" + name);
+            Directory.CreateDirectory(profileDir);
+            File.WriteAllText(Path.Combine(profileDir, "settings.json"), json);
+            await using var service = new ConfigurationService(new ConfigurationServiceOptions
+            {
+                ProfileDirectory = profileDir,
+                InitialWorkspaceEpoch = 1,
+                IsWorkspaceTrusted = true,
+                SchemaRegistry = new ConfigurationSchemaRegistry(includeBuiltIns: true),
+            });
+            await service.LoadAsync(startWatching: false);
+            return service.Snapshot;
+        }
+
+        // Default PowerShell 7 alias ("PowerShell 7" / "pwsh" / "PowerShell")
+        var ps7Snap = await BuildSnapshotAsync("ps7", """{ "terminal.integrated.defaultProfile.windows": "PowerShell 7" }""");
+        var (ps7Path, _) = Workbench.ResolveConfiguredDefaultShell(ps7Snap, detected, isWindows: true, isMacOS: false, _ => true);
+        Assert.Equal(@"C:\Program Files\PowerShell\7\pwsh.exe", ps7Path);
+
+        // Switching default profile to Command Prompt works
+        var cmdSnap = await BuildSnapshotAsync("cmd", """{ "terminal.integrated.defaultProfile.windows": "Command Prompt" }""");
+        var (cmdPath, _) = Workbench.ResolveConfiguredDefaultShell(cmdSnap, detected, isWindows: true, isMacOS: false, _ => true);
+        Assert.Equal(@"C:\Windows\System32\cmd.exe", cmdPath);
+
+        // Custom profile definition with args in terminal.integrated.profiles.windows
+        var customSnap = await BuildSnapshotAsync("custom", """
+            {
+              "terminal.integrated.defaultProfile.windows": "MyPwsh7",
+              "terminal.integrated.profiles.windows": {
+                "MyPwsh7": {
+                  "path": "D:\\Tools\\pwsh7\\pwsh.exe",
+                  "args": ["-NoLogo"]
+                }
+              }
+            }
+            """);
+        var (customPath, customArgs) = Workbench.ResolveConfiguredDefaultShell(
+            customSnap,
+            detected,
+            isWindows: true,
+            isMacOS: false,
+            p => string.Equals(p, @"D:\Tools\pwsh7\pwsh.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(@"D:\Tools\pwsh7\pwsh.exe", customPath);
+        Assert.NotNull(customArgs);
+        Assert.Equal(["-NoLogo"], customArgs!);
     }
 
     // -------------------------------------------------------------------------

@@ -324,7 +324,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
         var requiredCapabilities = ResolveRequiredCapabilities();
         var bridgeFullPath = Path.GetFullPath(options.BridgeScriptPath);
-        var resolvedNodeExecutable = ShellEnvironmentBootstrap.ResolveNodeExecutable(options.NodeExecutable);
+        var resolvedNodeExecutable = ShellEnvironmentBootstrap.ResolveNodeExecutable(options.NodeExecutable, options.Localizer);
         var workingDirectory = ResolveExtensionHostWorkingDirectory(options.WorkspaceFolder, bridgeFullPath);
 
         var startInfo = new ProcessStartInfo

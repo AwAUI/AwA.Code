@@ -1028,6 +1028,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
                 ChatStageBProbe = chatProbe,
                 DevelopmentExtensionPaths = chatProbe ? options.ChatStageBExtensions : [],
                 UiLocale = owner.DisplayLocale.EffectiveLanguage,
+                Localizer = owner.Localizer,
                 ManifestLocalizations = trustedNode.ToDictionary(static ext => Path.GetFullPath(ext.EntryDirectory), GetManifestLocalization, StringComparer.Ordinal),
                 WorkspaceFolder = owner.WorkspaceFolderPath,
                 IsWorkspaceTrusted = workspace.IsWorkspaceTrusted,

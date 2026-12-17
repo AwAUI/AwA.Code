@@ -811,7 +811,7 @@ public sealed partial class Workbench
         }
     }
 
-    private static IReadOnlyList<HierarchyEdge> ComputeHierarchyEdges(
+    private IReadOnlyList<HierarchyEdge> ComputeHierarchyEdges(
         string workspaceRoot,
         HierarchyKind kind,
         HierarchyDirection direction,
@@ -826,8 +826,8 @@ public sealed partial class Workbench
         }
 
         return direction == HierarchyDirection.Supertypes
-            ? LocalWorkspaceHierarchyAnalyzer.GetSupertypes(workspaceRoot, item, openDocuments)
-            : LocalWorkspaceHierarchyAnalyzer.GetSubtypes(workspaceRoot, item, openDocuments);
+            ? LocalWorkspaceHierarchyAnalyzer.GetSupertypes(workspaceRoot, item, openDocuments, Localizer)
+            : LocalWorkspaceHierarchyAnalyzer.GetSubtypes(workspaceRoot, item, openDocuments, Localizer);
     }
 
     private static HierarchyDirection NormalizeDirectionForKind(HierarchyKind kind, HierarchyDirection direction)

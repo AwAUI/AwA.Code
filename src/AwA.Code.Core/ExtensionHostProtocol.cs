@@ -1099,6 +1099,8 @@ public sealed record ExtensionHostLaunchOptions
     public string? DataDirectory { get; init; }
     /// <summary>Effective workbench locale, independent of OS regional formatting and terminal environment.</summary>
     public string UiLocale { get; init; } = UiLocaleResolver.English;
+    /// <summary>Optional workbench localizer for user-visible launch errors; <see langword="null"/> yields English.</summary>
+    public UiLocalizer? Localizer { get; init; }
     /// <summary>Optional presentation projections keyed by absolute extension directory, shared with the workbench.</summary>
     public IReadOnlyDictionary<string, ExtensionManifestLocalization>? ManifestLocalizations { get; init; }
     public string NodeExecutable { get; init; } = "node";

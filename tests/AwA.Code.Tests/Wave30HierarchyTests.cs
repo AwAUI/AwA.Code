@@ -368,7 +368,7 @@ public sealed class Wave30HierarchyTests : IDisposable
         Assert.Contains(csSupertypes, e => e.Target.Name == "BaseRepository" && Path.GetFullPath(e.Target.FilePath) == Path.GetFullPath(csContractsPath));
         Assert.Contains(csSupertypes, e => e.Target.Name == "IRepository" && e.Target.SymbolKind == "interface");
         var disposableEdge = Assert.Single(csSupertypes, static e => e.Target.Name == "IDisposable");
-        Assert.Equal("外部基类/接口", disposableEdge.RelationLabel);
+        Assert.Equal("External base/interface", disposableEdge.RelationLabel);
         Assert.Equal(string.Empty, disposableEdge.Target.FilePath);
 
         // --- C# Subtypes on IRepository<T> & BaseRepository ---
@@ -386,7 +386,7 @@ public sealed class Wave30HierarchyTests : IDisposable
         var repoSubtypes = LocalWorkspaceHierarchyAnalyzer.GetSubtypes(wsDir, repoInterface);
         var implEdge = Assert.Single(repoSubtypes);
         Assert.Equal("OrderRepository", implEdge.Target.Name);
-        Assert.Equal("继承/实现", implEdge.RelationLabel);
+        Assert.Equal("Extends/Implements", implEdge.RelationLabel);
         Assert.Equal(5, implEdge.CallSites[0].LineNumber);
 
         var baseRepo = LocalWorkspaceHierarchyAnalyzer.PrepareTypeHierarchy(
@@ -398,8 +398,8 @@ public sealed class Wave30HierarchyTests : IDisposable
         Assert.NotNull(baseRepo);
         var baseSubtypes = LocalWorkspaceHierarchyAnalyzer.GetSubtypes(wsDir, baseRepo);
         Assert.Equal(2, baseSubtypes.Count);
-        Assert.Contains(baseSubtypes, static e => e.Target.Name == "OrderRepository" && e.RelationLabel == "继承/实现");
-        Assert.Contains(baseSubtypes, static e => e.Target.Name == "AuditRepository" && e.RelationLabel == "继承/实现");
+        Assert.Contains(baseSubtypes, static e => e.Target.Name == "OrderRepository" && e.RelationLabel == "Extends/Implements");
+        Assert.Contains(baseSubtypes, static e => e.Target.Name == "AuditRepository" && e.RelationLabel == "Extends/Implements");
 
         // --- TypeScript Supertypes & Subtypes ---
         var httpTransport = LocalWorkspaceHierarchyAnalyzer.PrepareTypeHierarchy(
@@ -415,7 +415,7 @@ public sealed class Wave30HierarchyTests : IDisposable
         Assert.Equal(3, tsSupertypes.Count);
         Assert.Contains(tsSupertypes, static e => e.Target.Name == "BaseTransport");
         Assert.Contains(tsSupertypes, static e => e.Target.Name == "ITransport");
-        Assert.Contains(tsSupertypes, static e => e.Target.Name == "DisposableLike" && e.RelationLabel == "外部基类/接口");
+        Assert.Contains(tsSupertypes, static e => e.Target.Name == "DisposableLike" && e.RelationLabel == "External base/interface");
 
         var iTransport = LocalWorkspaceHierarchyAnalyzer.PrepareTypeHierarchy(
             wsDir,
@@ -426,8 +426,8 @@ public sealed class Wave30HierarchyTests : IDisposable
         Assert.NotNull(iTransport);
         var tsSubtypes = LocalWorkspaceHierarchyAnalyzer.GetSubtypes(wsDir, iTransport);
         Assert.Equal(2, tsSubtypes.Count);
-        Assert.Contains(tsSubtypes, static e => e.Target.Name == "BaseTransport" && e.RelationLabel == "继承/实现");
-        Assert.Contains(tsSubtypes, static e => e.Target.Name == "HttpTransport" && e.RelationLabel == "继承/实现");
+        Assert.Contains(tsSubtypes, static e => e.Target.Name == "BaseTransport" && e.RelationLabel == "Extends/Implements");
+        Assert.Contains(tsSubtypes, static e => e.Target.Name == "HttpTransport" && e.RelationLabel == "Extends/Implements");
     }
 
     // -------------------------------------------------------------------------

@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using AwA.Code.Core.Configuration;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.Workspace;
 
@@ -151,7 +152,8 @@ public static class VsCodeProfileImporter
     /// </summary>
     public static IReadOnlyList<DetectedEditorProfile> DetectInstalledEditorProfiles(
         string? customDirectory = null,
-        string? platformConfigRootOverride = null)
+        string? platformConfigRootOverride = null,
+        UiLocalizer? localizer = null)
     {
         List<DetectedEditorProfile> results = [with(capacity: KnownProducts.Length + 1)];
         var pathCmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
@@ -168,7 +170,7 @@ public static class VsCodeProfileImporter
                 results.Add(BuildDetectedProfile(
                     inferred?.Kind ?? EditorImportSourceKind.Custom,
                     inferred?.Id ?? "custom",
-                    inferred?.DisplayName ?? "自定义目录",
+                    inferred?.DisplayName ?? localizer.Text("core.workspace.import.customDirectory", "Custom Folder"),
                     inferred?.ShortBadge ?? "DIR",
                     inferred?.AccentHex ?? "#3794ff",
                     resolvedCustom));
@@ -260,7 +262,8 @@ public static class VsCodeProfileImporter
     public static async Task<VsCodeImportPreview> InspectAsync(
         string sourceUserDir,
         string targetProfileDir,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        UiLocalizer? localizer = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceUserDir);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetProfileDir);
@@ -272,7 +275,7 @@ public static class VsCodeProfileImporter
 
         if (!Directory.Exists(fullSource))
         {
-            warnings.Add($"未找到 VS Code 用户目录：{fullSource}");
+            warnings.Add(localizer.Text("core.workspace.import.userDirNotFound", "VS Code user folder not found: {0}", fullSource));
             return new VsCodeImportPreview(
                 SourceDirectory: fullSource,
                 HasSettingsFile: false,
@@ -295,22 +298,22 @@ public static class VsCodeProfileImporter
 
         if (hasSettingsFile)
         {
-            var sourceRead = await ReadObjectEntriesAsync(sourceSettingsPath, MaxSettingsBytes, "source settings.json", ct)
+            var sourceRead = await ReadObjectEntriesAsync(sourceSettingsPath, MaxSettingsBytes, "source settings.json", localizer, ct)
                 .ConfigureAwait(false);
             if (!sourceRead.Succeeded)
             {
-                warnings.Add(sourceRead.ErrorMessage ?? "无法解析 VS Code settings.json。");
+                warnings.Add(sourceRead.ErrorMessage ?? localizer.Text("core.workspace.import.sourceSettingsInvalid", "Unable to parse VS Code settings.json."));
             }
             else if (sourceRead.Entries.Count > 0)
             {
                 HashSet<string> existingTargetKeys = [with(StringComparer.Ordinal)];
                 if (File.Exists(targetSettingsPath))
                 {
-                    var targetRead = await ReadObjectEntriesAsync(targetSettingsPath, MaxSettingsBytes, "target settings.json", ct)
+                    var targetRead = await ReadObjectEntriesAsync(targetSettingsPath, MaxSettingsBytes, "target settings.json", localizer, ct)
                         .ConfigureAwait(false);
                     if (!targetRead.Succeeded)
                     {
-                        warnings.Add(targetRead.ErrorMessage ?? "目标 AwA.Code settings.json 格式异常。");
+                        warnings.Add(targetRead.ErrorMessage ?? localizer.Text("core.workspace.import.targetSettingsInvalid", "The target AwA.Code settings.json is malformed."));
                     }
                     else
                     {
@@ -340,22 +343,22 @@ public static class VsCodeProfileImporter
 
         if (hasKeybindingsFile)
         {
-            var sourceKbRead = await ReadArrayEntriesAsync(sourceKeybindingsPath, MaxKeybindingsBytes, "source keybindings.json", ct)
+            var sourceKbRead = await ReadArrayEntriesAsync(sourceKeybindingsPath, MaxKeybindingsBytes, "source keybindings.json", localizer, ct)
                 .ConfigureAwait(false);
             if (!sourceKbRead.Succeeded)
             {
-                warnings.Add(sourceKbRead.ErrorMessage ?? "无法解析 VS Code keybindings.json。");
+                warnings.Add(sourceKbRead.ErrorMessage ?? localizer.Text("core.workspace.import.sourceKeybindingsInvalid", "Unable to parse VS Code keybindings.json."));
             }
             else if (sourceKbRead.Entries.Count > 0)
             {
                 HashSet<KeybindingIdentity> seen = [with(KeybindingIdentityComparer.Instance)];
                 if (File.Exists(targetKeybindingsPath))
                 {
-                    var targetKbRead = await ReadArrayEntriesAsync(targetKeybindingsPath, MaxKeybindingsBytes, "target keybindings.json", ct)
+                    var targetKbRead = await ReadArrayEntriesAsync(targetKeybindingsPath, MaxKeybindingsBytes, "target keybindings.json", localizer, ct)
                         .ConfigureAwait(false);
                     if (!targetKbRead.Succeeded)
                     {
-                        warnings.Add(targetKbRead.ErrorMessage ?? "目标 AwA.Code keybindings.json 格式异常。");
+                        warnings.Add(targetKbRead.ErrorMessage ?? localizer.Text("core.workspace.import.targetKeybindingsInvalid", "The target AwA.Code keybindings.json is malformed."));
                     }
                     else
                     {
@@ -412,7 +415,8 @@ public static class VsCodeProfileImporter
         string sourceUserDir,
         string targetProfileDir,
         VsCodeImportOptions options,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        UiLocalizer? localizer = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceUserDir);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetProfileDir);
@@ -430,7 +434,7 @@ public static class VsCodeProfileImporter
                 SkippedSettingsCount: 0,
                 ImportedKeybindingsCount: 0,
                 SkippedKeybindingsCount: 0,
-                ErrorMessage: $"VS Code 用户目录不存在：{fullSource}");
+                ErrorMessage: localizer.Text("core.workspace.import.userDirMissing", "VS Code user folder does not exist: {0}", fullSource));
         }
 
         Directory.CreateDirectory(fullTarget);
@@ -446,7 +450,7 @@ public static class VsCodeProfileImporter
             var sourceSettingsPath = Path.Combine(fullSource, SettingsFileName);
             if (File.Exists(sourceSettingsPath))
             {
-                var sourceRead = await ReadObjectEntriesAsync(sourceSettingsPath, MaxSettingsBytes, "VS Code settings.json", ct)
+                var sourceRead = await ReadObjectEntriesAsync(sourceSettingsPath, MaxSettingsBytes, "VS Code settings.json", localizer, ct)
                     .ConfigureAwait(false);
                 if (!sourceRead.Succeeded)
                 {
@@ -465,7 +469,7 @@ public static class VsCodeProfileImporter
 
                 if (File.Exists(targetSettingsPath))
                 {
-                    var targetRead = await ReadObjectEntriesAsync(targetSettingsPath, MaxSettingsBytes, "AwA.Code settings.json", ct)
+                    var targetRead = await ReadObjectEntriesAsync(targetSettingsPath, MaxSettingsBytes, "AwA.Code settings.json", localizer, ct)
                         .ConfigureAwait(false);
                     if (!targetRead.Succeeded)
                     {
@@ -534,7 +538,7 @@ public static class VsCodeProfileImporter
             var sourceKbPath = Path.Combine(fullSource, KeybindingsFileName);
             if (File.Exists(sourceKbPath))
             {
-                var sourceKbRead = await ReadArrayEntriesAsync(sourceKbPath, MaxKeybindingsBytes, "VS Code keybindings.json", ct)
+                var sourceKbRead = await ReadArrayEntriesAsync(sourceKbPath, MaxKeybindingsBytes, "VS Code keybindings.json", localizer, ct)
                     .ConfigureAwait(false);
                 if (!sourceKbRead.Succeeded)
                 {
@@ -553,7 +557,7 @@ public static class VsCodeProfileImporter
 
                 if (File.Exists(targetKbPath))
                 {
-                    var targetKbRead = await ReadArrayEntriesAsync(targetKbPath, MaxKeybindingsBytes, "AwA.Code keybindings.json", ct)
+                    var targetKbRead = await ReadArrayEntriesAsync(targetKbPath, MaxKeybindingsBytes, "AwA.Code keybindings.json", localizer, ct)
                         .ConfigureAwait(false);
                     if (!targetKbRead.Succeeded)
                     {
@@ -955,7 +959,7 @@ public static class VsCodeProfileImporter
     }
 
     private static async Task<(bool Succeeded, List<KeyValuePair<string, JsonElement>> Entries, string? ErrorMessage)>
-        ReadObjectEntriesAsync(string filePath, int maxBytes, string label, CancellationToken ct)
+        ReadObjectEntriesAsync(string filePath, int maxBytes, string label, UiLocalizer? localizer, CancellationToken ct)
     {
         try
         {
@@ -963,23 +967,23 @@ public static class VsCodeProfileImporter
             if (!info.Exists)
                 return (true, [], null);
             if (info.Length > maxBytes)
-                return (false, [], $"{label} 超过最大允许大小（{maxBytes / (1024 * 1024)} MiB）。");
+                return (false, [], localizer.Text("core.workspace.import.fileTooLarge", "{0} exceeds the maximum allowed size ({1} MiB).", label, maxBytes / (1024 * 1024)));
 
             var bytes = await File.ReadAllBytesAsync(filePath, ct).ConfigureAwait(false);
             var parsed = JsoncParser.ParseBytes(bytes, anonymousSourceId: label);
             if (!parsed.Succeeded)
             {
                 var detail = parsed.Diagnostics.Count > 0
-                    ? $"第 {parsed.Diagnostics[0].Line} 行第 {parsed.Diagnostics[0].Column} 列（{parsed.Diagnostics[0].Code}）"
-                    : "语法错误";
-                return (false, [], $"解析 {label} 失败：{detail}。");
+                    ? localizer.Text("core.workspace.import.parseErrorLocation", "line {0}, column {1} ({2})", parsed.Diagnostics[0].Line, parsed.Diagnostics[0].Column, parsed.Diagnostics[0].Code)
+                    : localizer.Text("core.workspace.import.syntaxError", "syntax error");
+                return (false, [], localizer.Text("core.workspace.import.parseFailed", "Failed to parse {0}: {1}.", label, detail));
             }
 
             if (parsed.IsEmpty || parsed.RootElement is not { } root)
                 return (true, [], null);
 
             if (root.ValueKind != JsonValueKind.Object)
-                return (false, [], $"{label} 根节点必须为 JSON 对象（实际为 {root.ValueKind}）。");
+                return (false, [], localizer.Text("core.workspace.import.rootNotObject", "The root of {0} must be a JSON object (found {1}).", label, root.ValueKind));
 
             List<KeyValuePair<string, JsonElement>> entries = [];
             Dictionary<string, int> indexByKey = [with(StringComparer.Ordinal)];
@@ -1005,12 +1009,12 @@ public static class VsCodeProfileImporter
         }
         catch (Exception ex)
         {
-            return (false, [], $"读取 {label} 失败：{ex.Message}");
+            return (false, [], localizer.Text("core.workspace.import.readFailed", "Failed to read {0}: {1}", label, ex.Message));
         }
     }
 
     private static async Task<(bool Succeeded, List<JsonElement> Entries, string? ErrorMessage)>
-        ReadArrayEntriesAsync(string filePath, int maxBytes, string label, CancellationToken ct)
+        ReadArrayEntriesAsync(string filePath, int maxBytes, string label, UiLocalizer? localizer, CancellationToken ct)
     {
         try
         {
@@ -1018,23 +1022,23 @@ public static class VsCodeProfileImporter
             if (!info.Exists)
                 return (true, [], null);
             if (info.Length > maxBytes)
-                return (false, [], $"{label} 超过最大允许大小（{maxBytes / (1024 * 1024)} MiB）。");
+                return (false, [], localizer.Text("core.workspace.import.fileTooLarge", "{0} exceeds the maximum allowed size ({1} MiB).", label, maxBytes / (1024 * 1024)));
 
             var bytes = await File.ReadAllBytesAsync(filePath, ct).ConfigureAwait(false);
             var parsed = JsoncParser.ParseBytes(bytes, anonymousSourceId: label);
             if (!parsed.Succeeded)
             {
                 var detail = parsed.Diagnostics.Count > 0
-                    ? $"第 {parsed.Diagnostics[0].Line} 行第 {parsed.Diagnostics[0].Column} 列（{parsed.Diagnostics[0].Code}）"
-                    : "语法错误";
-                return (false, [], $"解析 {label} 失败：{detail}。");
+                    ? localizer.Text("core.workspace.import.parseErrorLocation", "line {0}, column {1} ({2})", parsed.Diagnostics[0].Line, parsed.Diagnostics[0].Column, parsed.Diagnostics[0].Code)
+                    : localizer.Text("core.workspace.import.syntaxError", "syntax error");
+                return (false, [], localizer.Text("core.workspace.import.parseFailed", "Failed to parse {0}: {1}.", label, detail));
             }
 
             if (parsed.IsEmpty || parsed.RootElement is not { } root)
                 return (true, [], null);
 
             if (root.ValueKind != JsonValueKind.Array)
-                return (false, [], $"{label} 根节点必须为 JSON 数组（实际为 {root.ValueKind}）。");
+                return (false, [], localizer.Text("core.workspace.import.rootNotArray", "The root of {0} must be a JSON array (found {1}).", label, root.ValueKind));
 
             List<JsonElement> entries = [with(capacity: root.GetArrayLength())];
             foreach (var item in root.EnumerateArray())
@@ -1048,7 +1052,7 @@ public static class VsCodeProfileImporter
         }
         catch (Exception ex)
         {
-            return (false, [], $"读取 {label} 失败：{ex.Message}");
+            return (false, [], localizer.Text("core.workspace.import.readFailed", "Failed to read {0}: {1}", label, ex.Message));
         }
     }
 

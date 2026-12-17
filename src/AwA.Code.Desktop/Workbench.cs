@@ -949,8 +949,9 @@ public sealed partial class Workbench : Component
     internal async Task<ShellCommandOperationResult> InstallShellCommandInPathAsync(CancellationToken ct = default)
     {
         var profileDir = ProfileDirectory;
+        var localizer = Localizer;
         var result = await Task.Run(
-            () => ShellCommandInstaller.Install(profileDirectory: profileDir),
+            () => ShellCommandInstaller.Install(profileDirectory: profileDir, localizer: localizer),
             ct).ConfigureAwait(false);
 
         UpdateOnUiOrInline(() => ShowNotificationOnUi(
@@ -963,8 +964,9 @@ public sealed partial class Workbench : Component
 
     internal async Task<ShellCommandOperationResult> UninstallShellCommandFromPathAsync(CancellationToken ct = default)
     {
+        var localizer = Localizer;
         var result = await Task.Run(
-            () => ShellCommandInstaller.Uninstall(),
+            () => ShellCommandInstaller.Uninstall(localizer: localizer),
             ct).ConfigureAwait(false);
 
         UpdateOnUiOrInline(() => ShowNotificationOnUi(

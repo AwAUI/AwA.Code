@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Collections.Frozen;
 using System.Text;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.LanguageServices;
 
@@ -551,12 +552,14 @@ public static class LocalWorkspaceHierarchyAnalyzer
     /// <summary>
     /// Parses base classes, interfaces, and traits for <paramref name="typeItem"/> across workspace declarations
     /// (including C# partial declarations and Rust <c>impl Trait for Type</c> blocks), resolving each base type
-    /// across the workspace or returning a synthetic external item with <c>RelationLabel = "外部基类/接口"</c>.
+    /// across the workspace or returning a synthetic external item whose <c>RelationLabel</c> is the localized
+    /// "External base/interface" text (<c>core.misc.hierarchy.*</c>).
     /// </summary>
     public static IReadOnlyList<HierarchyEdge> GetSupertypes(
         string workspaceRoot,
         HierarchyItem typeItem,
-        IReadOnlyDictionary<string, string>? openDocuments = null)
+        IReadOnlyDictionary<string, string>? openDocuments = null,
+        UiLocalizer? localizer = null)
     {
         if (typeItem is null || string.IsNullOrWhiteSpace(typeItem.Name))
             return [];
@@ -637,8 +640,8 @@ public static class LocalWorkspaceHierarchyAnalyzer
             {
                 var baseItem = ToTypeHierarchyItem(resolved, workspaceRoot);
                 var relation = string.Equals(resolved.SymbolKind, "interface", StringComparison.OrdinalIgnoreCase)
-                    ? "实现接口"
-                    : "继承基类";
+                    ? localizer.Text("core.misc.hierarchy.implementsInterface", "Implements")
+                    : localizer.Text("core.misc.hierarchy.extendsBaseClass", "Extends");
                 workspaceEdges.Add(new HierarchyEdge(baseItem, [loc], RelationLabel: relation));
             }
             else
@@ -647,14 +650,14 @@ public static class LocalWorkspaceHierarchyAnalyzer
                 var synthetic = new HierarchyItem(
                     Id: $"external:type:{baseName}",
                     Name: baseName,
-                    Detail: "外部类型",
+                    Detail: localizer.Text("core.misc.hierarchy.externalType", "External type"),
                     SymbolKind: inferredKind,
                     FilePath: string.Empty,
                     LineNumber: 1,
                     Column: 1,
                     SelectionEndColumn: 1 + baseName.Length,
                     ContainerName: "External");
-                externalEdges.Add(new HierarchyEdge(synthetic, [loc], RelationLabel: "外部基类/接口"));
+                externalEdges.Add(new HierarchyEdge(synthetic, [loc], RelationLabel: localizer.Text("core.misc.hierarchy.externalBase", "External base/interface")));
             }
         }
 
@@ -669,12 +672,13 @@ public static class LocalWorkspaceHierarchyAnalyzer
 
     /// <summary>
     /// Scans all workspace types whose base-type/interface/trait list contains <paramref name="typeItem"/>'s name
-    /// (with generic arguments stripped), returning <see cref="HierarchyEdge"/> entries labeled <c>"继承/实现"</c>.
+    /// (with generic arguments stripped), returning <see cref="HierarchyEdge"/> entries labeled with the localized "Extends/Implements" text.
     /// </summary>
     public static IReadOnlyList<HierarchyEdge> GetSubtypes(
         string workspaceRoot,
         HierarchyItem typeItem,
-        IReadOnlyDictionary<string, string>? openDocuments = null)
+        IReadOnlyDictionary<string, string>? openDocuments = null,
+        UiLocalizer? localizer = null)
     {
         if (typeItem is null || string.IsNullOrWhiteSpace(typeItem.Name))
             return [];
@@ -684,6 +688,7 @@ public static class LocalWorkspaceHierarchyAnalyzer
             return [];
 
         var targetName = typeItem.Name;
+        var subtypeRelation = localizer.Text("core.misc.hierarchy.extendsOrImplements", "Extends/Implements");
         Dictionary<string, HierarchyEdge> byDerivedId = [with(StringComparer.Ordinal)];
 
         for (int f = 0; f < files.Count; f++)
@@ -712,7 +717,7 @@ public static class LocalWorkspaceHierarchyAnalyzer
                 if (!byDerivedId.ContainsKey(derivedItem.Id))
                 {
                     var declLoc = new HierarchyLocation(decl.LineNumber, decl.Column);
-                    byDerivedId[derivedItem.Id] = new HierarchyEdge(derivedItem, [declLoc], RelationLabel: "继承/实现");
+                    byDerivedId[derivedItem.Id] = new HierarchyEdge(derivedItem, [declLoc], RelationLabel: subtypeRelation);
                 }
             }
 
@@ -751,7 +756,7 @@ public static class LocalWorkspaceHierarchyAnalyzer
                 }
 
                 if (!byDerivedId.ContainsKey(derivedItem.Id))
-                    byDerivedId[derivedItem.Id] = new HierarchyEdge(derivedItem, [declLoc], RelationLabel: "继承/实现");
+                    byDerivedId[derivedItem.Id] = new HierarchyEdge(derivedItem, [declLoc], RelationLabel: subtypeRelation);
             }
         }
 

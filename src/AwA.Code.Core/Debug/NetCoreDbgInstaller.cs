@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.Debug;
 
@@ -103,7 +104,8 @@ public static class NetCoreDbgInstaller
         Uri? archiveDownloadUriOverride = null,
         HttpMessageHandler? httpHandler = null,
         IProgress<string>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        UiLocalizer? localizer = null)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -117,13 +119,13 @@ public static class NetCoreDbgInstaller
         }
         catch (Exception ex)
         {
-            return new NetCoreDbgInstallResult(false, null, null, $"无效的 netcoredbg 安装目录: {ex.Message}");
+            return new NetCoreDbgInstallResult(false, null, null, localizer.Text("core.debug.netcoredbgInvalidInstallDir", "Invalid netcoredbg install directory: {0}", ex.Message));
         }
 
         var parentDir = Path.GetDirectoryName(targetDir);
         if (string.IsNullOrWhiteSpace(parentDir))
         {
-            return new NetCoreDbgInstallResult(false, null, null, "无效的 netcoredbg 安装父目录。");
+            return new NetCoreDbgInstallResult(false, null, null, localizer.Text("core.debug.netcoredbgInvalidParentDir", "Invalid netcoredbg install parent directory."));
         }
 
         Directory.CreateDirectory(parentDir);
@@ -136,7 +138,11 @@ public static class NetCoreDbgInstaller
                 false,
                 null,
                 null,
-                $"当前平台 ({RuntimeInformation.OSDescription} / {RuntimeInformation.OSArchitecture}) 暂不支持自动下载 netcoredbg，请手动安装并在 .vscode/launch.json 中配置 \"debuggerPath\"。");
+                localizer.Text(
+                    "core.debug.netcoredbgUnsupportedPlatform",
+                    "Automatic netcoredbg download is not supported on this platform ({0} / {1}). Install it manually and set \"debuggerPath\" in .vscode/launch.json.",
+                    RuntimeInformation.OSDescription,
+                    RuntimeInformation.OSArchitecture));
         }
 
         using var http = httpHandler is not null
@@ -155,7 +161,7 @@ public static class NetCoreDbgInstaller
         }
         else
         {
-            progress?.Report("正在查询 Samsung netcoredbg 最新版本…");
+            progress?.Report(localizer.Text("core.debug.netcoredbgCheckingLatest", "Checking for the latest Samsung netcoredbg release…"));
             var resolved = await TryResolveLatestReleaseAssetAsync(http, assetName!, ct).ConfigureAwait(false);
             if (resolved is { } hit)
             {
@@ -179,12 +185,12 @@ public static class NetCoreDbgInstaller
                 guessedFileName = assetName ?? "netcoredbg.zip";
 
             var archivePath = Path.Combine(stagingRoot, guessedFileName);
-            progress?.Report($"正在下载 {guessedFileName}…");
-            await DownloadArchiveAsync(http, downloadUri, archivePath, progress, ct).ConfigureAwait(false);
+            progress?.Report(localizer.Text("core.debug.netcoredbgDownloadingFile", "Downloading {0}…", guessedFileName));
+            await DownloadArchiveAsync(http, downloadUri, archivePath, progress, localizer, ct).ConfigureAwait(false);
 
             var extractDir = Path.Combine(stagingRoot, "extracted");
             Directory.CreateDirectory(extractDir);
-            progress?.Report("正在解压并校验 netcoredbg…");
+            progress?.Report(localizer.Text("core.debug.netcoredbgExtracting", "Extracting and verifying netcoredbg…"));
 
             bool isTarGz = IsTarGzArchive(archivePath, guessedFileName);
             if (isTarGz)
@@ -200,7 +206,7 @@ public static class NetCoreDbgInstaller
                     false,
                     null,
                     versionTag,
-                    $"解压完成但未在压缩包中找到 {exeName} 可执行文件。");
+                    localizer.Text("core.debug.netcoredbgExeNotInArchive", "Extraction finished, but the {0} executable was not found in the archive.", exeName));
             }
 
             if (!OperatingSystem.IsWindows())
@@ -210,7 +216,7 @@ public static class NetCoreDbgInstaller
                     await TryClearMacOsQuarantineAsync(payloadDir, ct).ConfigureAwait(false);
             }
 
-            progress?.Report("正在安装到 ~/.awacode/tools/netcoredbg…");
+            progress?.Report(localizer.Text("core.debug.netcoredbgInstalling", "Installing to ~/.awacode/tools/netcoredbg…"));
             AtomicReplaceDirectory(payloadDir, targetDir, parentDir);
 
             var installedExePath = Path.Combine(targetDir, exeName);
@@ -220,7 +226,7 @@ public static class NetCoreDbgInstaller
                     false,
                     null,
                     versionTag,
-                    $"安装完成但未找到目标文件: {installedExePath}");
+                    localizer.Text("core.debug.netcoredbgInstalledFileMissing", "Installation finished, but the target file was not found: {0}", installedExePath));
             }
 
             if (!OperatingSystem.IsWindows())
@@ -229,7 +235,7 @@ public static class NetCoreDbgInstaller
             if (archiveDownloadUriOverride is null && string.IsNullOrWhiteSpace(versionTag))
                 versionTag = await TryProbeInstalledVersionAsync(installedExePath, ct).ConfigureAwait(false);
 
-            progress?.Report($"netcoredbg 安装完成: {installedExePath}");
+            progress?.Report(localizer.Text("core.debug.netcoredbgInstalledAt", "netcoredbg installed: {0}", installedExePath));
             return new NetCoreDbgInstallResult(
                 Succeeded: true,
                 ExecutablePath: installedExePath,
@@ -246,7 +252,7 @@ public static class NetCoreDbgInstaller
                 Succeeded: false,
                 ExecutablePath: null,
                 VersionTag: versionTag,
-                ErrorMessage: $"下载安装 netcoredbg 失败: {ex.Message}");
+                ErrorMessage: localizer.Text("core.debug.netcoredbgInstallFailed", "Failed to download and install netcoredbg: {0}", ex.Message));
         }
         finally
         {
@@ -332,6 +338,7 @@ public static class NetCoreDbgInstaller
         Uri downloadUri,
         string destinationPath,
         IProgress<string>? progress,
+        UiLocalizer? localizer,
         CancellationToken ct)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -374,15 +381,19 @@ public static class NetCoreDbgInstaller
             if (progress is not null && downloaded >= nextProgressReportBytes)
             {
                 nextProgressReportBytes = downloaded + 1024 * 1024;
-                var mb = downloaded / (1024.0 * 1024.0);
+                var mbText = (downloaded / (1024.0 * 1024.0)).ToString("F1", CultureInfo.InvariantCulture);
                 if (totalBytes is > 0)
                 {
                     var pct = Math.Clamp((int)Math.Round(downloaded * 100.0 / totalBytes.Value), 0, 100);
-                    progress.Report(string.Create(CultureInfo.InvariantCulture, $"正在下载 netcoredbg ({pct}%, {mb:F1} MB)…"));
+                    progress.Report(localizer.Text(
+                        "core.debug.netcoredbgDownloadingPercent",
+                        "Downloading netcoredbg ({0}%, {1} MB)…",
+                        pct.ToString(CultureInfo.InvariantCulture),
+                        mbText));
                 }
                 else
                 {
-                    progress.Report(string.Create(CultureInfo.InvariantCulture, $"正在下载 netcoredbg ({mb:F1} MB)…"));
+                    progress.Report(localizer.Text("core.debug.netcoredbgDownloadingSize", "Downloading netcoredbg ({0} MB)…", mbText));
                 }
             }
         }

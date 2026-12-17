@@ -76,7 +76,9 @@ internal sealed partial class WorkbenchCatalog
         map.Add("settings.description.files.trimTrailingWhitespace", ("Removes trailing whitespace from each line when saving a file.", "启用后在保存文件时自动删除每行末尾多余的空白字符。"));
         map.Add("settings.description.files.insertFinalNewline", ("Ensures that a file ends with a newline when saving.", "启用后在保存文件时确保文件以换行符结尾。"));
         map.Add("settings.description.files.encoding", ("Default character encoding for reading and writing files.", "读取和写入文件时使用的默认字符集编码。"));
+        map.Add("settings.description.window.menuBarVisibility", ("Controls how the top menu bar is shown (classic = inline menus, compact = a single collapsed menu button, hidden = not shown).", "控制顶部菜单栏的显示方式（classic = 经典内联菜单，compact = 单按钮折叠菜单，hidden = 隐藏）。"));
         map.Add("settings.description.workbench.colorTheme", ("Color theme used by the workbench.", "指定工作台使用的配色主题名称。"));
+        map.Add("settings.description.workbench.secondarySideBar.defaultVisibility", ("Controls the default initial visibility of the secondary side bar.", "控制工作台辅助侧栏的默认初始可见性。"));
         map.Add("settings.description.zenMode.centerLayout", ("Centers the editor when entering Zen Mode.", "进入禅模式时自动启用居中编辑器布局。"));
         map.Add("settings.description.zenMode.hideStatusBar", ("Hides the status bar when entering Zen Mode.", "进入禅模式时自动隐藏底部状态栏。"));
         map.Add("settings.description.workbench.layoutDensity", ("Controls workbench spacing and layout density: compact, default, or comfortable.", "控制工作台界面的控件间距与布局密度（紧凑 / 默认 / 宽松）。"));
@@ -94,6 +96,12 @@ internal sealed partial class WorkbenchCatalog
         map.Add("settings.description.terminal.integrated.cursorStyle", ("Controls the shape of the integrated terminal cursor.", "控制集成终端的光标样式。"));
         map.Add("settings.description.terminal.integrated.cursorBlinking", ("Controls whether the integrated terminal cursor blinks.", "控制集成终端光标是否闪烁。"));
         map.Add("settings.description.terminal.integrated.scrollback", ("Maximum number of lines kept in the terminal scrollback buffer.", "控制集成终端在其缓冲区中保留的最大行数。"));
+        map.Add("settings.description.terminal.integrated.defaultProfile.windows", ("The default terminal profile used on Windows (e.g., PowerShell, Windows PowerShell, Command Prompt, or a full executable path).", "控制在 Windows 上使用的默认集成终端配置文件（如 PowerShell、Windows PowerShell、Command Prompt 或可执行文件完整路径）。"));
+        map.Add("settings.description.terminal.integrated.defaultProfile.osx", ("The default terminal profile used on macOS (e.g., zsh, bash, pwsh, or a full executable path).", "控制在 macOS 上使用的默认集成终端配置文件（如 zsh、bash、pwsh 或可执行文件完整路径）。"));
+        map.Add("settings.description.terminal.integrated.defaultProfile.linux", ("The default terminal profile used on Linux (e.g., bash, zsh, fish, or a full executable path).", "控制在 Linux 上使用的默认集成终端配置文件（如 bash、zsh、fish 或可执行文件完整路径）。"));
+        map.Add("settings.description.terminal.integrated.profiles.windows", ("Custom terminal profiles available on Windows.", "配置 Windows 上可用的自定义集成终端配置文件。"));
+        map.Add("settings.description.terminal.integrated.profiles.osx", ("Custom terminal profiles available on macOS.", "配置 macOS 上可用的自定义集成终端配置文件。"));
+        map.Add("settings.description.terminal.integrated.profiles.linux", ("Custom terminal profiles available on Linux.", "配置 Linux 上可用的自定义集成终端配置文件。"));
         map.Add("settings.description.debug.saveBeforeStart", ("Controls which editors are saved before a debug session starts.", "控制在启动调试会话之前要保存哪些编辑器。"));
         map.Add("settings.description.debug.inlineValues", ("Displays variable values inline while debugging.", "在调试期间在编辑器中内联显示变量值。"));
         map.Add("settings.description.search.followSymlinks", ("Follows symbolic links when searching the workspace.", "控制在工作区搜索时是否跟踪符号链接。"));

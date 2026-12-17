@@ -86,6 +86,7 @@ internal static class SourceControlView
         var pendingDiscard = owner.GitPendingDiscardState.Value;
         var commits = owner.RecentGitCommitsState.Value;
         var commitsLoaded = owner.GitCommitsLoadedState.Value;
+        _ = owner.RecentCommitExpansionRevisionState.Value;
         var conflictsExpanded = owner.GitConflictsExpandedState.Value;
         var stagedExpanded = owner.GitStagedExpandedState.Value;
         var changesExpanded = owner.GitChangesExpandedState.Value;
@@ -1288,11 +1289,19 @@ internal static class SourceControlView
             ? commit.AuthorName
             : $"{commit.AuthorName} · {timeText}";
 
+        bool isExpanded = owner.IsRecentCommitExpandedOnUi(commit.Oid);
+        bool isLoading = owner.IsRecentCommitLoadingOnUi(commit.Oid);
+        bool hasFiles = owner.TryGetRecentCommitFilesOnUi(commit.Oid, out var commitFiles);
+
+        var chevron = Workbench.Glyph(isExpanded ? ArcIcons.ChevronDown : ArcIcons.ChevronRight, 12);
+        chevron.Style = "width:12px;height:12px;flex-shrink:0;color:#9d9d9d;";
+
         var topLine = new Div
         {
-            Style = "display:flex;flex-direction:row;align-items:center;gap:6px;min-width:0;",
+            Style = "display:flex;flex-direction:row;align-items:center;gap:5px;min-width:0;",
             Children =
             [
+                chevron,
                 new Text(commit.ShortOid) { Style = "font-family:monospace;font-size:11px;color:#75beff;flex-shrink:0;" },
                 new Text(commit.Subject) { Class = "wb-truncate", Style = "font-size:12px;color:#dcdcdc;" },
             ],
@@ -1301,25 +1310,122 @@ internal static class SourceControlView
         var bottomLine = new Text(metaText)
         {
             Class = "wb-truncate",
-            Style = "font-size:11px;color:#929292;padding-left:2px;",
+            Style = "font-size:11px;color:#929292;padding-left:17px;",
         };
 
         var capturedCommit = commit;
         var row = new Button
         {
-            Key = "commit:" + commit.Oid,
+            Key = "commit-btn:" + commit.Oid,
             Class = "wb-button wb-scm-commit-row",
-            Style = "display:flex;flex-direction:column;align-items:stretch;text-align:left;gap:1px;padding:4px 10px 4px 20px;border-bottom:1px solid #232323;min-width:0;width:100%;",
-            OnClick = _ => owner.TriggerOpenTimelineCommitDiffFromUi(capturedCommit),
+            Style = "display:flex;flex-direction:column;align-items:stretch;text-align:left;gap:1px;padding:4px 10px 4px 10px;border-bottom:1px solid #232323;min-width:0;width:100%;",
+            OnClick = _ => owner.TriggerToggleRecentCommitExpandedFromUi(capturedCommit),
             Children = [topLine, bottomLine],
         };
         row.Attributes["type"] = "button";
         row.Attributes["title"] = owner.L("scm.commitRowTooltip", commit.Oid, commit.Subject, commit.AuthorName, commit.AuthorEmail, timeText);
+        row.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
         row.Attributes["data-slot"] = "scm-commit-item";
         row.Attributes["data-oid"] = commit.Oid;
         row.Attributes["data-short-oid"] = commit.ShortOid;
+        row.Attributes["data-expanded"] = isExpanded ? "true" : "false";
+
+        var rowChildren = new NodeList(isExpanded ? 2 : 1) { row };
+        if (isExpanded)
+        {
+            var fileNodes = new NodeList(Math.Max(1, hasFiles ? commitFiles.Count : 1));
+            if (isLoading)
+            {
+                fileNodes.Add(new Text(owner.L("scm.loadingCommitFiles"))
+                {
+                    Class = "wb-hint",
+                    Style = "padding:3px 10px 4px 28px;font-size:11px;",
+                });
+            }
+            else if (!hasFiles || commitFiles.Count == 0)
+            {
+                fileNodes.Add(new Text(owner.L("scm.noCommitFiles"))
+                {
+                    Class = "wb-hint",
+                    Style = "padding:3px 10px 4px 28px;font-size:11px;",
+                });
+            }
+            else
+            {
+                for (int i = 0; i < commitFiles.Count; i++)
+                    fileNodes.Add(BuildCommitFileRow(owner, commit, commitFiles[i]));
+            }
+
+            var filesContainer = new Div
+            {
+                Key = "commit-files:" + commit.Oid,
+                Style = "display:flex;flex-direction:column;border-bottom:1px solid #232323;padding:2px 0;",
+                Children = fileNodes,
+            };
+            filesContainer.Attributes["data-slot"] = "scm-commit-files";
+            filesContainer.Attributes["data-oid"] = commit.Oid;
+            rowChildren.Add(filesContainer);
+        }
+
+        return new Div
+        {
+            Key = "commit:" + commit.Oid,
+            Style = "display:flex;flex-direction:column;min-width:0;width:100%;",
+            Children = rowChildren,
+        };
+    }
+
+    private static Node BuildCommitFileRow(Workbench owner, GitCommitSummary commit, GitCommitFileChange file)
+    {
+        var (fileName, dirPath) = SplitDisplayPath(file.RelativePath);
+        var letter = FormatCommitFileLetter(file.Kind);
+        var capturedCommit = commit;
+        var capturedFile = file;
+
+        var labelChildren = new NodeList
+        {
+            Workbench.FileIcon(fileName),
+            new Text(fileName) { Class = "wb-truncate" },
+        };
+        if (!string.IsNullOrEmpty(dirPath))
+            labelChildren.Add(new Text(dirPath) { Class = "wb-truncate", Style = "font-size:11px;color:#9d9d9d;" });
+
+        var tooltip = string.IsNullOrWhiteSpace(file.PreviousPath)
+            ? $"{file.RelativePath} ({commit.ShortOid})"
+            : $"{file.PreviousPath} → {file.RelativePath} ({commit.ShortOid})";
+
+        var mainBtn = Workbench.ActionButton(
+            tooltip,
+            "wb-scm-row-main",
+            () => owner.TriggerOpenRecentCommitFileDiffFromUi(capturedCommit, capturedFile),
+            [.. labelChildren]);
+        mainBtn.Style = "flex:1;min-width:0;height:22px;padding:0 4px 0 26px;gap:5px;";
+
+        var statusNode = BuildStatusLetterNode(letter, file.Kind);
+        var row = new Div
+        {
+            Key = $"commit-file:{commit.Oid}:{file.RelativePath}",
+            Class = "wb-scm-row",
+            Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding-right:8px;gap:3px;min-width:0;",
+            Children = [mainBtn, statusNode],
+        };
+        row.Attributes["data-slot"] = "scm-commit-file-item";
+        row.Attributes["data-oid"] = commit.Oid;
+        row.Attributes["data-path"] = file.RelativePath;
+        row.Attributes["data-status-letter"] = letter;
         return row;
     }
+
+    private static string FormatCommitFileLetter(GitFileChangeKind kind) => kind switch
+    {
+        GitFileChangeKind.Added => "A",
+        GitFileChangeKind.Deleted => "D",
+        GitFileChangeKind.Renamed => "R",
+        GitFileChangeKind.Copied => "C",
+        GitFileChangeKind.Untracked => "U",
+        GitFileChangeKind.Unmerged => "U",
+        _ => "M",
+    };
 
     private static Node BuildGroupHeader(
         string slot,

@@ -1,17 +1,20 @@
+using AwA.Code.Core.Localization;
+
 namespace AwA.Code.Core.Foundation;
 
 /// <summary>Registers the bundled CLI once for an installed macOS app, without elevation.</summary>
 public static class MacShellCommandFirstRun
 {
-    public static ShellCommandOperationResult? TryInstall(string profileDirectory, string? terminalPath) =>
+    public static ShellCommandOperationResult? TryInstall(string profileDirectory, string? terminalPath, UiLocalizer? localizer = null) =>
         OperatingSystem.IsMacOS()
             ? TryInstall(Environment.ProcessPath,
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                "/Applications", profileDirectory, terminalPath)
+                "/Applications", profileDirectory, terminalPath, localizer)
             : null;
 
     internal static ShellCommandOperationResult? TryInstall(
-        string? executable, string home, string systemApplications, string profileDirectory, string? terminalPath)
+        string? executable, string home, string systemApplications, string profileDirectory, string? terminalPath,
+        UiLocalizer? localizer = null)
     {
         if (string.IsNullOrEmpty(executable) || string.IsNullOrEmpty(home))
             return null;
@@ -59,12 +62,14 @@ public static class MacShellCommandFirstRun
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new(false, "未能在 ~/.local/bin 注册 awacode（目标可能已存在或不可写）。可通过命令面板手动安装。");
+            return new(false, localizer.Text("core.shell.firstRunRegisterFailed",
+                "Could not register awacode in ~/.local/bin (the target may already exist or is not writable). You can install it manually from the Command Palette."));
         }
 
         return localBinOnPath
-            ? new(true, "已为当前用户安装 awacode。", link)
-            : new(true, "已安装 awacode 到 ~/.local/bin。要在终端使用，请将该目录加入 PATH 后重新打开终端。",
+            ? new(true, localizer.Text("core.shell.firstRunInstalled", "Installed awacode for the current user."), link)
+            : new(true, localizer.Text("core.shell.firstRunInstalledAddToPath",
+                    "Installed awacode to ~/.local/bin. To use it in a terminal, add that directory to PATH and reopen the terminal."),
                 link, RequiresShellRestart: true);
     }
 

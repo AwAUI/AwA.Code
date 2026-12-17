@@ -122,6 +122,10 @@ public sealed partial class Workbench
     private readonly State<bool> gitCommitsExpanded = new(false);
     private readonly State<bool> gitUnsavedExpanded = new(true);
     private readonly State<bool> gitCommitsLoaded = new(false);
+    private readonly State<int> recentCommitExpansionRevision = new(0);
+    private readonly HashSet<string> expandedRecentCommitOids = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IReadOnlyList<GitCommitFileChange>> recentCommitFilesByOid = new(StringComparer.Ordinal);
+    private readonly HashSet<string> loadingRecentCommitOids = new(StringComparer.Ordinal);
     private readonly State<bool> gitDiffHideUnchangedRegions = new(false);
     private readonly State<int> gitDiffCurrentHunkIndex = new(0);
     private readonly State<string?> gitDiffModifiedDraft = new((string?)null);
@@ -184,6 +188,7 @@ public sealed partial class Workbench
     internal State<bool> GitCommitsExpandedState => gitCommitsExpanded;
     internal State<bool> GitUnsavedExpandedState => gitUnsavedExpanded;
     internal State<bool> GitCommitsLoadedState => gitCommitsLoaded;
+    internal State<int> RecentCommitExpansionRevisionState => recentCommitExpansionRevision;
     internal State<bool> GitDiffHideUnchangedRegionsState => gitDiffHideUnchangedRegions;
     internal State<int> GitDiffCurrentHunkIndexState => gitDiffCurrentHunkIndex;
     internal State<string?> GitDiffModifiedDraftState => gitDiffModifiedDraft;
@@ -360,6 +365,7 @@ public sealed partial class Workbench
             ResetGitDiffDraftStateOnUi();
             recentGitCommits.Value = Array.Empty<GitCommitSummary>();
             gitCommitsLoaded.Value = false;
+            ResetRecentCommitExpansionStateOnUi();
             gitFeedback.Value = null;
             gitPendingDiscard.Value = null;
             gitBusy.Value = false;
@@ -1303,6 +1309,7 @@ public sealed partial class Workbench
 
             recentGitCommits.Value = commits;
             gitCommitsLoaded.Value = true;
+            PruneRecentCommitExpansionStateOnUi(commits);
         }, ct).ConfigureAwait(false);
 
         return commits;
@@ -2251,6 +2258,7 @@ public sealed partial class Workbench
                 if (recentGitCommits.Peek().Count > 0)
                     recentGitCommits.Value = Array.Empty<GitCommitSummary>();
                 gitCommitsLoaded.Value = false;
+                ResetRecentCommitExpansionStateOnUi();
                 gitPendingDiscard.Value = null;
             }
             NotifyGitStatusUpdatedForGitProOnUi(snapshot);

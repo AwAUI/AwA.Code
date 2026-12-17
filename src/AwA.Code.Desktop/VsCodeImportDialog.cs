@@ -198,7 +198,8 @@ public sealed partial class Workbench
             {
                 var explicitList = VsCodeProfileImporter.DetectInstalledEditorProfiles(
                     customDirectory: resolvedExplicit,
-                    platformConfigRootOverride: options.FirstRunImportConfigRootOverrideForTesting);
+                    platformConfigRootOverride: options.FirstRunImportConfigRootOverrideForTesting,
+                    localizer: CreateImportLocalizer(isFirstRun));
                 sources = explicitList;
                 initialSelected = explicitList.Count > 0 ? explicitList[0] : null;
                 initialDir = initialSelected?.UserDirectory ?? resolvedExplicit;
@@ -307,7 +308,8 @@ public sealed partial class Workbench
 
                 var customDetected = VsCodeProfileImporter.DetectInstalledEditorProfiles(
                     customDirectory: resolved,
-                    platformConfigRootOverride: "\0");
+                    platformConfigRootOverride: "\0",
+                    localizer: CreateImportLocalizer(vsCodeImportIsFirstRun.Peek()));
                 var pickedProfile = customDetected.Count > 0
                     ? customDetected[0]
                     : new DetectedEditorProfile(
@@ -352,6 +354,15 @@ public sealed partial class Workbench
             });
     }
 
+    // Core importer warnings/errors follow the same language as ImportText (first-run preview language or the display
+    // locale) and, like ImportText, resolve only against the shipped catalog.
+    private static UiLocalizer CreateBuiltInImportLocalizer(string language) =>
+        new(new UiLocaleSnapshot(language, language, language, UiLocaleSource.Profile, UiLocaleFallback.None),
+            WorkbenchCatalog.Instance);
+
+    private UiLocalizer CreateImportLocalizer(bool isFirstRun) =>
+        CreateBuiltInImportLocalizer(isFirstRun ? FirstRunPreviewLanguage : DisplayLocale.EffectiveLanguage);
+
     private void StartInspectSelectedImportSourceOnUi(string sourceDirectory, string displayName)
     {
         vsCodeImportSettingsChecked.Value = true;
@@ -363,6 +374,7 @@ public sealed partial class Workbench
         var inspectSeq = Interlocked.Increment(ref vsCodeImportInspectSequence);
         var capturedUiEpoch = uiDispatcher.CurrentEpoch;
         var targetProfileDir = ProfileDirectory;
+        var importLocalizer = CreateImportLocalizer(vsCodeImportIsFirstRun.Peek());
 
         Tasks.Run(
             DiagnosticCategories.Workspace,
@@ -373,7 +385,7 @@ public sealed partial class Workbench
                 string? errorMsg = null;
                 try
                 {
-                    preview = await VsCodeProfileImporter.InspectAsync(sourceDirectory, targetProfileDir, ct)
+                    preview = await VsCodeProfileImporter.InspectAsync(sourceDirectory, targetProfileDir, ct, importLocalizer)
                         .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
@@ -409,7 +421,7 @@ public sealed partial class Workbench
                         vsCodeImportKeybindingsChecked.Value = preview.HasKeybindingsFile && preview.ImportableKeybindingsCount > 0;
                         vsCodeImportSnippetsChecked.Value = preview.ImportableSnippetFilesCount > 0;
                         vsCodeImportStatus.Value = preview.Warnings.Count > 0
-                            ? string.Join("；", preview.Warnings)
+                            ? string.Join(ImportText("import.warningSeparator"), preview.Warnings)
                             : null;
                     },
                     DiagnosticCategories.Workspace,
@@ -540,7 +552,8 @@ public sealed partial class Workbench
         VsCodeImportResult result;
         try
         {
-            result = await VsCodeProfileImporter.ImportAsync(sourceDir, ProfileDirectory, importOptions, ct)
+            result = await VsCodeProfileImporter.ImportAsync(
+                    sourceDir, ProfileDirectory, importOptions, ct, CreateImportLocalizer(vsCodeImportIsFirstRun.Peek()))
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)

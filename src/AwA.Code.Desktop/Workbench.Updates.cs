@@ -39,7 +39,7 @@ public sealed partial class Workbench
         }
         else
         {
-            appUpdateService = new AppUpdateService(ProfileDirectory, diagnostics: Diagnostics);
+            appUpdateService = new AppUpdateService(ProfileDirectory, diagnostics: Diagnostics, localizer: Localizer);
             WindowScope.RegisterAsyncDisposable(appUpdateService, "app_update_service");
         }
 

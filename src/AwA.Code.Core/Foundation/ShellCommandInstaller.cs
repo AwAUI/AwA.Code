@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.Foundation;
 
@@ -22,36 +23,38 @@ public static class ShellCommandInstaller
     public static ShellCommandOperationResult Install(
         string? processPathOverride = null,
         string? profileDirectory = null,
-        string? targetDirectoryOverride = null)
+        string? targetDirectoryOverride = null,
+        UiLocalizer? localizer = null)
     {
         var processPath = string.IsNullOrWhiteSpace(processPathOverride)
             ? Environment.ProcessPath
             : processPathOverride;
 
         if (string.IsNullOrWhiteSpace(processPath))
-            return new ShellCommandOperationResult(false, "无法定位 AwA Code 可执行文件路径。");
+            return new ShellCommandOperationResult(false, localizer.Text("core.shell.executableNotFound", "Unable to locate the AwA Code executable."));
 
         if (OperatingSystem.IsWindows())
-            return InstallOnWindows(processPath, targetDirectoryOverride);
+            return InstallOnWindows(processPath, targetDirectoryOverride, localizer);
 
         if (OperatingSystem.IsMacOS())
-            return InstallOnMacOS(processPath, profileDirectory, targetDirectoryOverride);
+            return InstallOnMacOS(processPath, profileDirectory, targetDirectoryOverride, localizer);
 
-        return InstallOnLinux(processPath, targetDirectoryOverride);
+        return InstallOnLinux(processPath, targetDirectoryOverride, localizer);
     }
 
     public static ShellCommandOperationResult Uninstall(
         string? processPathOverride = null,
-        string? targetDirectoryOverride = null)
+        string? targetDirectoryOverride = null,
+        UiLocalizer? localizer = null)
     {
         var processPath = string.IsNullOrWhiteSpace(processPathOverride)
             ? Environment.ProcessPath
             : processPathOverride;
 
         if (OperatingSystem.IsWindows())
-            return UninstallOnWindows(processPath, targetDirectoryOverride);
+            return UninstallOnWindows(processPath, targetDirectoryOverride, localizer);
 
-        return UninstallOnUnix(targetDirectoryOverride);
+        return UninstallOnUnix(targetDirectoryOverride, localizer);
     }
 
     public static string BuildPosixLauncherScript(string executablePath)
@@ -167,15 +170,16 @@ public static class ShellCommandInstaller
     private static ShellCommandOperationResult InstallOnMacOS(
         string processPath,
         string? profileDirectory,
-        string? targetDirectoryOverride)
+        string? targetDirectoryOverride,
+        UiLocalizer? localizer)
     {
         var launcherSource = ResolveOrCreateMacLauncherSource(processPath, profileDirectory);
         if (string.IsNullOrWhiteSpace(launcherSource))
-            return new ShellCommandOperationResult(false, "无法准备 macOS 'awacode' 启动脚本。");
+            return new ShellCommandOperationResult(false, localizer.Text("core.shell.macLauncherPrepareFailed", "Unable to prepare the macOS 'awacode' launcher script."));
 
         if (!string.IsNullOrWhiteSpace(targetDirectoryOverride))
         {
-            return InstallSymlinkIntoDirectory(launcherSource, targetDirectoryOverride);
+            return InstallSymlinkIntoDirectory(launcherSource, targetDirectoryOverride, localizer);
         }
 
         // Prefer user-writable standard macOS PATH directories first so no admin prompt is needed
@@ -185,7 +189,7 @@ public static class ShellCommandInstaller
         {
             if (Directory.Exists(dir) && IsDirectoryWritable(dir))
             {
-                var result = InstallSymlinkIntoDirectory(launcherSource, dir);
+                var result = InstallSymlinkIntoDirectory(launcherSource, dir, localizer);
                 if (result.Success)
                     return result;
             }
@@ -198,7 +202,7 @@ public static class ShellCommandInstaller
         {
             return new ShellCommandOperationResult(
                 true,
-                $"已在 PATH 中安装 '{CommandName}' 命令：{systemLinkPath}",
+                localizer.Text("core.shell.installedInPath", "Installed the '{0}' command in PATH: {1}", CommandName, systemLinkPath),
                 InstalledPath: systemLinkPath);
         }
 
@@ -207,28 +211,28 @@ public static class ShellCommandInstaller
         if (!string.IsNullOrWhiteSpace(home))
         {
             var localBin = Path.Combine(home, ".local", "bin");
-            var fallback = InstallSymlinkIntoDirectory(launcherSource, localBin);
+            var fallback = InstallSymlinkIntoDirectory(launcherSource, localBin, localizer);
             if (fallback.Success)
             {
                 bool onPath = IsDirectoryInCurrentPath(localBin);
                 var msg = onPath
-                    ? $"已在 PATH 中安装 '{CommandName}' 命令：{fallback.InstalledPath}"
-                    : $"已安装 '{CommandName}' 命令到 {fallback.InstalledPath}。请将 ~/.local/bin 加入 shell PATH 后重启终端。";
+                    ? localizer.Text("core.shell.installedInPath", "Installed the '{0}' command in PATH: {1}", CommandName, fallback.InstalledPath)
+                    : localizer.Text("core.shell.installedAddLocalBinToPath", "Installed the '{0}' command to {1}. Add ~/.local/bin to your shell PATH, then restart the terminal.", CommandName, fallback.InstalledPath);
                 return fallback with { Message = msg, RequiresShellRestart = !onPath };
             }
         }
 
-        return new ShellCommandOperationResult(false, $"安装 '{CommandName}' 命令失败（权限被取消或目标目录不可写）。");
+        return new ShellCommandOperationResult(false, localizer.Text("core.shell.installFailedPermission", "Failed to install the '{0}' command (permission was denied or the target directory is not writable).", CommandName));
     }
 
-    private static ShellCommandOperationResult InstallOnLinux(string processPath, string? targetDirectoryOverride)
+    private static ShellCommandOperationResult InstallOnLinux(string processPath, string? targetDirectoryOverride, UiLocalizer? localizer)
     {
         var targetDir = !string.IsNullOrWhiteSpace(targetDirectoryOverride)
             ? targetDirectoryOverride
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin");
 
         if (string.IsNullOrWhiteSpace(targetDir))
-            return new ShellCommandOperationResult(false, "无法确定用户本地 bin 目录。");
+            return new ShellCommandOperationResult(false, localizer.Text("core.shell.localBinNotFound", "Unable to determine the user's local bin directory."));
 
         try
         {
@@ -238,7 +242,7 @@ public static class ShellCommandInstaller
             {
                 return new ShellCommandOperationResult(
                     false,
-                    $"目标路径已存在非 AwA Code 的文件，已跳过覆盖：{targetPath}");
+                    localizer.Text("core.shell.foreignFileExists", "A file not created by AwA Code already exists at the target path; skipped overwriting it: {0}", targetPath));
             }
 
             if (PathExistsOrSymlink(targetPath))
@@ -250,17 +254,17 @@ public static class ShellCommandInstaller
 
             bool onPath = IsDirectoryInCurrentPath(targetDir);
             var message = onPath
-                ? $"已在 PATH 中安装 '{CommandName}' 命令：{targetPath}"
-                : $"已安装 '{CommandName}' 命令到 {targetPath}。如果终端尚无法识别，请将 {targetDir} 加入 PATH。";
+                ? localizer.Text("core.shell.installedInPath", "Installed the '{0}' command in PATH: {1}", CommandName, targetPath)
+                : localizer.Text("core.shell.installedAddDirToPath", "Installed the '{0}' command to {1}. If your terminal does not recognize it yet, add {2} to PATH.", CommandName, targetPath, targetDir);
             return new ShellCommandOperationResult(true, message, InstalledPath: targetPath, RequiresShellRestart: !onPath);
         }
         catch (Exception ex)
         {
-            return new ShellCommandOperationResult(false, $"安装 '{CommandName}' 命令失败：{ex.Message}");
+            return new ShellCommandOperationResult(false, localizer.Text("core.shell.installFailed", "Failed to install the '{0}' command: {1}", CommandName, ex.Message));
         }
     }
 
-    private static ShellCommandOperationResult InstallOnWindows(string processPath, string? targetDirectoryOverride)
+    private static ShellCommandOperationResult InstallOnWindows(string processPath, string? targetDirectoryOverride, UiLocalizer? localizer)
     {
         try
         {
@@ -272,7 +276,7 @@ public static class ShellCommandInstaller
                     : null;
 
             if (string.IsNullOrWhiteSpace(binDir))
-                return new ShellCommandOperationResult(false, "无法确定 AwA Code 安装目录。");
+                return new ShellCommandOperationResult(false, localizer.Text("core.shell.installDirNotFound", "Unable to determine the AwA Code installation directory."));
 
             Directory.CreateDirectory(binDir);
             var cmdPath = Path.Combine(binDir, $"{CommandName}.cmd");
@@ -293,17 +297,17 @@ public static class ShellCommandInstaller
             }
 
             var message = pathChanged
-                ? $"已在用户 PATH 中安装 '{CommandName}' 命令（{cmdPath}），重新打开终端后生效。"
-                : $"'{CommandName}' 命令已就绪：{cmdPath}";
+                ? localizer.Text("core.shell.installedInUserPath", "Installed the '{0}' command in the user PATH ({1}). Reopen your terminal for the change to take effect.", CommandName, cmdPath)
+                : localizer.Text("core.shell.commandReady", "The '{0}' command is ready: {1}", CommandName, cmdPath);
             return new ShellCommandOperationResult(true, message, InstalledPath: cmdPath, RequiresShellRestart: pathChanged);
         }
         catch (Exception ex)
         {
-            return new ShellCommandOperationResult(false, $"安装 '{CommandName}' 命令失败：{ex.Message}");
+            return new ShellCommandOperationResult(false, localizer.Text("core.shell.installFailed", "Failed to install the '{0}' command: {1}", CommandName, ex.Message));
         }
     }
 
-    private static ShellCommandOperationResult UninstallOnWindows(string? processPath, string? targetDirectoryOverride)
+    private static ShellCommandOperationResult UninstallOnWindows(string? processPath, string? targetDirectoryOverride, UiLocalizer? localizer)
     {
         try
         {
@@ -315,7 +319,7 @@ public static class ShellCommandInstaller
                     : null;
 
             if (string.IsNullOrWhiteSpace(binDir))
-                return new ShellCommandOperationResult(false, "无法确定 AwA Code bin 目录。");
+                return new ShellCommandOperationResult(false, localizer.Text("core.shell.binDirNotFound", "Unable to determine the AwA Code bin directory."));
 
             bool removedAny = false;
             if (string.IsNullOrWhiteSpace(targetDirectoryOverride))
@@ -345,16 +349,16 @@ public static class ShellCommandInstaller
             }
 
             return removedAny
-                ? new ShellCommandOperationResult(true, $"已从 PATH 中卸载 '{CommandName}' 命令。", RequiresShellRestart: true)
-                : new ShellCommandOperationResult(true, $"PATH 中未检测到已安装的 '{CommandName}' 命令。");
+                ? new ShellCommandOperationResult(true, localizer.Text("core.shell.uninstalledFromPath", "Uninstalled the '{0}' command from PATH.", CommandName), RequiresShellRestart: true)
+                : new ShellCommandOperationResult(true, localizer.Text("core.shell.notInstalledInPath", "No installed '{0}' command was found in PATH.", CommandName));
         }
         catch (Exception ex)
         {
-            return new ShellCommandOperationResult(false, $"卸载 '{CommandName}' 命令失败：{ex.Message}");
+            return new ShellCommandOperationResult(false, localizer.Text("core.shell.uninstallFailed", "Failed to uninstall the '{0}' command: {1}", CommandName, ex.Message));
         }
     }
 
-    private static ShellCommandOperationResult UninstallOnUnix(string? targetDirectoryOverride)
+    private static ShellCommandOperationResult UninstallOnUnix(string? targetDirectoryOverride, UiLocalizer? localizer)
     {
         var candidates = new List<string>();
         if (!string.IsNullOrWhiteSpace(targetDirectoryOverride))
@@ -400,8 +404,8 @@ public static class ShellCommandInstaller
         }
 
         return removed.Count > 0
-            ? new ShellCommandOperationResult(true, $"已卸载 '{CommandName}' 命令：{string.Join(", ", removed)}", InstalledPath: removed[0])
-            : new ShellCommandOperationResult(true, $"未检测到由 AwA Code 安装的 '{CommandName}' 命令。");
+            ? new ShellCommandOperationResult(true, localizer.Text("core.shell.uninstalled", "Uninstalled the '{0}' command: {1}", CommandName, string.Join(", ", removed)), InstalledPath: removed[0])
+            : new ShellCommandOperationResult(true, localizer.Text("core.shell.notInstalledByAwACode", "No '{0}' command installed by AwA Code was found.", CommandName));
     }
 
     private static string? ResolveOrCreateMacLauncherSource(string processPath, string? profileDirectory)
@@ -444,7 +448,7 @@ public static class ShellCommandInstaller
         }
     }
 
-    private static ShellCommandOperationResult InstallSymlinkIntoDirectory(string launcherSource, string targetDirectory)
+    private static ShellCommandOperationResult InstallSymlinkIntoDirectory(string launcherSource, string targetDirectory, UiLocalizer? localizer)
     {
         try
         {
@@ -456,7 +460,7 @@ public static class ShellCommandInstaller
                 {
                     return new ShellCommandOperationResult(
                         false,
-                        $"目标路径已存在非 AwA Code 的命令，已跳过覆盖：{linkPath}");
+                        localizer.Text("core.shell.foreignCommandExists", "A command not created by AwA Code already exists at the target path; skipped overwriting it: {0}", linkPath));
                 }
                 File.Delete(linkPath);
             }
@@ -464,12 +468,12 @@ public static class ShellCommandInstaller
             File.CreateSymbolicLink(linkPath, launcherSource);
             return new ShellCommandOperationResult(
                 true,
-                $"已在 PATH 中安装 '{CommandName}' 命令：{linkPath}",
+                localizer.Text("core.shell.installedInPath", "Installed the '{0}' command in PATH: {1}", CommandName, linkPath),
                 InstalledPath: linkPath);
         }
         catch (Exception ex)
         {
-            return new ShellCommandOperationResult(false, $"创建符号链接失败：{ex.Message}");
+            return new ShellCommandOperationResult(false, localizer.Text("core.shell.symlinkFailed", "Failed to create the symbolic link: {0}", ex.Message));
         }
     }
 

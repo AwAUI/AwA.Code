@@ -1589,6 +1589,214 @@ public sealed partial class Workbench
         TrackSourceControlUiOperation("scm.timeline_commit_diff", ct => OpenTimelineCommitDiffAsync(commit, ct));
     }
 
+    internal bool IsRecentCommitExpandedOnUi(string oid) =>
+        !string.IsNullOrWhiteSpace(oid) && expandedRecentCommitOids.Contains(oid);
+
+    internal bool IsRecentCommitLoadingOnUi(string oid) =>
+        !string.IsNullOrWhiteSpace(oid) && loadingRecentCommitOids.Contains(oid);
+
+    internal bool TryGetRecentCommitFilesOnUi(string oid, out IReadOnlyList<GitCommitFileChange> files)
+    {
+        if (!string.IsNullOrWhiteSpace(oid) && recentCommitFilesByOid.TryGetValue(oid, out var cached))
+        {
+            files = cached;
+            return true;
+        }
+        files = Array.Empty<GitCommitFileChange>();
+        return false;
+    }
+
+    private void ResetRecentCommitExpansionStateOnUi()
+    {
+        if (expandedRecentCommitOids.Count == 0 && recentCommitFilesByOid.Count == 0 && loadingRecentCommitOids.Count == 0)
+            return;
+
+        expandedRecentCommitOids.Clear();
+        recentCommitFilesByOid.Clear();
+        loadingRecentCommitOids.Clear();
+        recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+    }
+
+    private void PruneRecentCommitExpansionStateOnUi(IReadOnlyList<GitCommitSummary> commits)
+    {
+        if (expandedRecentCommitOids.Count == 0 && recentCommitFilesByOid.Count == 0 && loadingRecentCommitOids.Count == 0)
+            return;
+
+        var valid = new HashSet<string>(commits.Count, StringComparer.Ordinal);
+        for (int i = 0; i < commits.Count; i++)
+            valid.Add(commits[i].Oid);
+
+        bool changed = false;
+        changed |= expandedRecentCommitOids.RemoveWhere(oid => !valid.Contains(oid)) > 0;
+        changed |= loadingRecentCommitOids.RemoveWhere(oid => !valid.Contains(oid)) > 0;
+        if (recentCommitFilesByOid.Count > 0)
+        {
+            List<string>? stale = null;
+            foreach (var key in recentCommitFilesByOid.Keys)
+            {
+                if (!valid.Contains(key))
+                    (stale ??= []).Add(key);
+            }
+            if (stale is not null)
+            {
+                for (int i = 0; i < stale.Count; i++)
+                    recentCommitFilesByOid.Remove(stale[i]);
+                changed = true;
+            }
+        }
+
+        if (changed)
+            recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+    }
+
+    internal void TriggerToggleRecentCommitExpandedFromUi(GitCommitSummary commit)
+    {
+        if (!CurrentGitEnabled || commit is null || string.IsNullOrWhiteSpace(commit.Oid))
+            return;
+
+        var oid = commit.Oid;
+        if (expandedRecentCommitOids.Remove(oid))
+        {
+            recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+            return;
+        }
+
+        expandedRecentCommitOids.Add(oid);
+        if (recentCommitFilesByOid.ContainsKey(oid) || loadingRecentCommitOids.Contains(oid))
+        {
+            recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+            return;
+        }
+
+        loadingRecentCommitOids.Add(oid);
+        recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+        TrackSourceControlUiOperation("scm.recent_commit_files", ct => LoadRecentCommitFilesCoreAsync(oid, ct));
+    }
+
+    public async Task<IReadOnlyList<GitCommitFileChange>> ToggleRecentCommitExpandedAsync(
+        GitCommitSummary commit,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(commit);
+        ct.ThrowIfCancellationRequested();
+
+        if (!CurrentGitEnabled || string.IsNullOrWhiteSpace(commit.Oid))
+            return Array.Empty<GitCommitFileChange>();
+
+        var oid = commit.Oid;
+        bool shouldLoad = false;
+        IReadOnlyList<GitCommitFileChange>? cached = null;
+
+        await InvokeOnUiSoftAsync(() =>
+        {
+            if (expandedRecentCommitOids.Remove(oid))
+            {
+                recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+                return;
+            }
+
+            expandedRecentCommitOids.Add(oid);
+            if (recentCommitFilesByOid.TryGetValue(oid, out var existing))
+            {
+                cached = existing;
+                recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+                return;
+            }
+
+            loadingRecentCommitOids.Add(oid);
+            shouldLoad = true;
+            recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+        }, ct).ConfigureAwait(false);
+
+        if (!shouldLoad)
+            return cached ?? Array.Empty<GitCommitFileChange>();
+
+        return await LoadRecentCommitFilesCoreAsync(oid, ct).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<GitCommitFileChange>> LoadRecentCommitFilesCoreAsync(
+        string commitOid,
+        CancellationToken ct)
+    {
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        IReadOnlyList<GitCommitFileChange> files = Array.Empty<GitCommitFileChange>();
+
+        try
+        {
+            files = await GetGitCommitFilesAsync(commitOid, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            await InvokeOnUiSoftAsync(() =>
+            {
+                if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                    return;
+
+                loadingRecentCommitOids.Remove(commitOid);
+                if (!ct.IsCancellationRequested)
+                    recentCommitFilesByOid[commitOid] = files;
+                recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+            }, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        return files;
+    }
+
+    internal void TriggerOpenRecentCommitFileDiffFromUi(GitCommitSummary commit, GitCommitFileChange file)
+    {
+        if (!CurrentGitEnabled || commit is null || file is null)
+            return;
+
+        TrackSourceControlUiOperation("scm.recent_commit_file_diff", ct => OpenRecentCommitFileDiffAsync(commit, file, ct));
+    }
+
+    public async Task<GitDiffSnapshot?> OpenRecentCommitFileDiffAsync(
+        GitCommitSummary commit,
+        GitCommitFileChange file,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(commit);
+        ArgumentNullException.ThrowIfNull(file);
+        ct.ThrowIfCancellationRequested();
+
+        if (!CurrentGitEnabled || Volatile.Read(ref sourceControlDetached) != 0 || !WindowScope.IsActive)
+            return null;
+
+        var service = GetGitService();
+        if (!service.IsGitAvailable)
+            return null;
+
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var repoRoot = await ResolveActiveRepositoryRootAsync(service, linked.Token).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(repoRoot))
+            return null;
+
+        if (!TryResolveRepoRelativePath(repoRoot, file.RelativePath, out var normalizedRel, out _, out var pathError))
+        {
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? L("git.diff.invalidPath"), WorkspaceScope?.Id, WorkspaceEpoch, ct)
+                .ConfigureAwait(false);
+            return null;
+        }
+
+        string parentRel = normalizedRel;
+        if (!string.IsNullOrWhiteSpace(file.PreviousPath) &&
+            TryResolveRepoRelativePath(repoRoot, file.PreviousPath, out var normalizedPrev, out _, out _))
+        {
+            parentRel = normalizedPrev;
+        }
+
+        return await OpenGitCommitFileDiffCoreAsync(
+            service,
+            repoRoot,
+            commit.Oid,
+            commit.ShortOid,
+            commit.Subject,
+            normalizedRel,
+            parentRel,
+            ct).ConfigureAwait(false);
+    }
+
     internal void TriggerOpenLocalHistoryDiffFromUi(LocalHistoryEntry entry)
     {
         if (entry is null || IsTeardownStarted || !WindowScope.IsActive)
@@ -1672,7 +1880,7 @@ public sealed partial class Workbench
             localEntries = Array.Empty<LocalHistoryEntry>();
         }
 
-        var merged = UnifiedTimelineMerger.Merge(gitCommits, localEntries);
+        var merged = UnifiedTimelineMerger.Merge(gitCommits, localEntries, Localizer);
         return (gitCommits, merged);
     }
 
@@ -2034,18 +2242,27 @@ public sealed partial class Workbench
         if (!string.IsNullOrWhiteSpace(activePath) &&
             TryResolveRepoRelativePath(repoRoot, activePath, out var activeRel, out _, out _))
         {
-            targetRelPath = activeRel;
             var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             for (int i = 0; i < commitFiles.Count; i++)
             {
-                if (string.Equals(commitFiles[i].RelativePath, activeRel, cmp))
+                if (string.Equals(commitFiles[i].RelativePath, activeRel, cmp) ||
+                    (!string.IsNullOrWhiteSpace(commitFiles[i].PreviousPath) &&
+                     string.Equals(commitFiles[i].PreviousPath, activeRel, cmp)))
                 {
-                    parentRelPath = commitFiles[i].PreviousPath ?? activeRel;
+                    targetRelPath = commitFiles[i].RelativePath;
+                    parentRelPath = commitFiles[i].PreviousPath ?? targetRelPath;
                     break;
                 }
             }
+
+            if (targetRelPath is null && commitFiles.Count == 0)
+            {
+                targetRelPath = activeRel;
+                parentRelPath = activeRel;
+            }
         }
-        else if (commitFiles.Count > 0)
+
+        if (targetRelPath is null && commitFiles.Count > 0)
         {
             targetRelPath = commitFiles[0].RelativePath;
             parentRelPath = commitFiles[0].PreviousPath ?? targetRelPath;

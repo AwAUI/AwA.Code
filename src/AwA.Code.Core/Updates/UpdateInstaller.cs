@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.Updates;
 
@@ -14,7 +15,8 @@ public static class UpdateInstaller
     public static UpdateInstallTarget EvaluateInstallTarget(
         string? processPathOverride = null,
         string? baseDirectoryOverride = null,
-        OSPlatform? osOverride = null)
+        OSPlatform? osOverride = null,
+        UiLocalizer? localizer = null)
     {
         bool isMac = osOverride.HasValue ? osOverride.Value == OSPlatform.OSX : OperatingSystem.IsMacOS();
         bool isWindows = osOverride.HasValue ? osOverride.Value == OSPlatform.Windows : OperatingSystem.IsWindows();
@@ -32,7 +34,7 @@ public static class UpdateInstaller
                 UpdateInstallTargetKind.Unknown,
                 string.Empty,
                 string.Empty,
-                "无法确定当前应用程序的安装路径。");
+                localizer.Text("core.update.installPathUnknown", "Unable to determine the installation path of the current application."));
         }
 
         var processPath = !string.IsNullOrWhiteSpace(rawProcessPath)
@@ -55,7 +57,9 @@ public static class UpdateInstaller
                 UpdateInstallTargetKind.DevelopmentBuild,
                 baseDir,
                 processPath,
-                "当前运行的是开发环境构建产物，自动更新不会覆盖源码输出目录；更新包已下载并校验，可手动安装。");
+                localizer.Text(
+                    "core.update.developmentBuild",
+                    "This is a development build, so automatic updates won't overwrite the build output directory. The update package has been downloaded and verified and can be installed manually."));
         }
 
         // macOS .app bundle detection: <parent>/AwA Code.app/Contents/MacOS/<exe>
@@ -68,7 +72,10 @@ public static class UpdateInstaller
                     UpdateInstallTargetKind.ReadOnlyLocation,
                     appBundlePath,
                     processPath,
-                    $"没有写入目录 '{bundleParent}' 的权限，请手动替换应用或从发布页安装。");
+                    localizer.Text(
+                        "core.update.bundleParentNotWritable",
+                        "No permission to write to '{0}'. Replace the app manually or install it from the releases page.",
+                        bundleParent));
             }
 
             return new UpdateInstallTarget(
@@ -88,7 +95,7 @@ public static class UpdateInstaller
                 UpdateInstallTargetKind.Unknown,
                 string.Empty,
                 processPath,
-                "无法解析安装目录。");
+                localizer.Text("core.update.installDirUnresolved", "Unable to resolve the installation directory."));
         }
 
         var parentDir = Path.GetDirectoryName(targetDir);
@@ -101,7 +108,10 @@ public static class UpdateInstaller
                 UpdateInstallTargetKind.ReadOnlyLocation,
                 targetDir,
                 processPath,
-                $"安装目录 '{targetDir}' 不可写，请从发布页下载新版安装包进行升级。");
+                localizer.Text(
+                    "core.update.installDirNotWritable",
+                    "The installation directory '{0}' is not writable. Download the new installer from the releases page to upgrade.",
+                    targetDir));
         }
 
         var effectiveExe = !string.IsNullOrWhiteSpace(processPath)
@@ -121,7 +131,8 @@ public static class UpdateInstaller
         int currentProcessId,
         string? relaunchWorkspacePath = null,
         OSPlatform? osOverride = null,
-        Func<ProcessStartInfo, bool>? processStarter = null)
+        Func<ProcessStartInfo, bool>? processStarter = null,
+        UiLocalizer? localizer = null)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentException.ThrowIfNullOrWhiteSpace(stagedPayloadDirectory);
@@ -133,7 +144,9 @@ public static class UpdateInstaller
                 Succeeded: false,
                 ShouldExitApplication: false,
                 HelperScriptPath: null,
-                Message: target.Reason ?? "当前安装方式不支持原地自动更新。",
+                Message: target.Reason ?? localizer.Text(
+                    "core.update.inPlaceUpdateUnsupported",
+                    "The current installation method does not support automatic in-place updates."),
                 TargetKind: target.Kind);
         }
 
@@ -143,7 +156,10 @@ public static class UpdateInstaller
                 Succeeded: false,
                 ShouldExitApplication: false,
                 HelperScriptPath: null,
-                Message: $"找不到已解压的更新目录: {stagedPayloadDirectory}",
+                Message: localizer.Text(
+                    "core.update.stagedPayloadMissing",
+                    "The extracted update directory could not be found: {0}",
+                    stagedPayloadDirectory),
                 TargetKind: target.Kind);
         }
 
@@ -235,7 +251,7 @@ public static class UpdateInstaller
                 Succeeded: false,
                 ShouldExitApplication: false,
                 HelperScriptPath: scriptPath,
-                Message: "无法启动更新安装辅助进程。",
+                Message: localizer.Text("core.update.helperStartFailed", "Unable to start the update installer helper process."),
                 TargetKind: target.Kind);
         }
 
@@ -243,7 +259,7 @@ public static class UpdateInstaller
             Succeeded: true,
             ShouldExitApplication: true,
             HelperScriptPath: scriptPath,
-            Message: "已启动更新安装程序，正在退出并重启应用…",
+            Message: "Update installer started; exiting and restarting the app…",
             TargetKind: target.Kind);
     }
 

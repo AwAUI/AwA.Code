@@ -180,7 +180,8 @@ public sealed class CodeApplication : Application
         {
             sharedUpdateService = new AppUpdateService(
                 effectiveProfileDir,
-                diagnostics: applicationScope.Diagnostics);
+                diagnostics: applicationScope.Diagnostics,
+                localizer: applicationScope.Localizer);
             applicationScope.RegisterAsyncDisposable(sharedUpdateService, "app_update_service");
         }
 
@@ -217,7 +218,7 @@ public sealed class CodeApplication : Application
 
         if (OperatingSystem.IsMacOS() &&
             string.Equals(effectiveProfileDir, WorkbenchOptions.DefaultApplicationProfileDirectory, StringComparison.Ordinal) &&
-            MacShellCommandFirstRun.TryInstall(effectiveProfileDir, startupTerminalPath) is { } cliResult &&
+            MacShellCommandFirstRun.TryInstall(effectiveProfileDir, startupTerminalPath, mainWorkbench.Localizer) is { } cliResult &&
             (!cliResult.Success || cliResult.RequiresShellRestart))
         {
             mainWorkbench.ShowNotificationOnUi(

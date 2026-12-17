@@ -36,8 +36,8 @@ public sealed record AppVersionInfo(
 
     public string ChannelDisplayName => Channel.ToLowerInvariant() switch
     {
-        "stable" => "稳定版",
-        "prerelease" or "pre-release" or "preview" or "beta" or "insiders" => "预览版",
+        "stable" => "Stable",
+        "prerelease" or "pre-release" or "preview" or "beta" or "insiders" => "Preview",
         _ => Channel,
     };
 
@@ -104,7 +104,7 @@ public sealed record AppVersionInfo(
             $"Channel: {Channel}",
             $"Runtime: {RuntimeInformation.FrameworkDescription} ({RuntimeIdentifier})",
             $"OS: {RuntimeInformation.OSDescription}",
-            $"VS Code 兼容基准: {VsCodeCompatBaseline}",
+            $"VS Code compatibility baseline: {VsCodeCompatBaseline}",
         };
         if (!string.IsNullOrWhiteSpace(BuildTimeUtc))
             lines.Insert(2, $"Built: {BuildTimeUtc}");

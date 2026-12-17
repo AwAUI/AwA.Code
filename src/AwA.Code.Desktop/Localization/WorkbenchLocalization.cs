@@ -38,6 +38,7 @@ internal sealed partial class WorkbenchCatalog : IUiLanguageCatalog
             ExtensionMessages.TryGetValue(key, out entry) || MiscAMessages.TryGetValue(key, out entry) ||
             MiscBMessages.TryGetValue(key, out entry) ||
             OnboardingMessages.TryGetValue(key, out entry) || TopMenuMessages.TryGetValue(key, out entry) ||
+            CoreMessages.TryGetValue(key, out entry) ||
             (key.StartsWith("command.", StringComparison.Ordinal) && CommandLookup.TryGetValue(key.AsSpan("command.".Length), out entry)))
             message = isChinese ? entry.Zh : entry.En;
         return !string.IsNullOrEmpty(message);

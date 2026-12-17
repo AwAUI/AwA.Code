@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Formats.Tar;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.Updates;
 
@@ -20,14 +21,17 @@ public static class UpdateArchiveExtractor
         UpdateArchiveFormat format,
         string extractRootDirectory,
         OSPlatform? targetOsOverride = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        UiLocalizer? localizer = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(extractRootDirectory);
         ct.ThrowIfCancellationRequested();
 
         if (!File.Exists(archivePath))
-            throw new FileNotFoundException("找不到已下载的更新压缩包。", archivePath);
+            throw new FileNotFoundException(
+                localizer.Text("core.update.archiveNotFound", "The downloaded update archive could not be found."),
+                archivePath);
 
         var fullExtractRoot = Path.GetFullPath(extractRootDirectory);
         if (Directory.Exists(fullExtractRoot))
@@ -39,16 +43,19 @@ public static class UpdateArchiveExtractor
             switch (format)
             {
                 case UpdateArchiveFormat.Zip:
-                    await ExtractZipAsync(archivePath, fullExtractRoot, ct).ConfigureAwait(false);
+                    await ExtractZipAsync(archivePath, fullExtractRoot, localizer, ct).ConfigureAwait(false);
                     break;
                 case UpdateArchiveFormat.TarGz:
-                    await ExtractTarGzAsync(archivePath, fullExtractRoot, ct).ConfigureAwait(false);
+                    await ExtractTarGzAsync(archivePath, fullExtractRoot, localizer, ct).ConfigureAwait(false);
                     break;
                 default:
-                    throw new NotSupportedException($"不支持的更新包格式: {format}。");
+                    throw new NotSupportedException(localizer.Text(
+                        "core.update.unsupportedArchiveFormat",
+                        "Unsupported update package format: {0}.",
+                        format));
             }
 
-            return ResolveNormalizedPayloadDirectory(fullExtractRoot, targetOsOverride);
+            return ResolveNormalizedPayloadDirectory(fullExtractRoot, targetOsOverride, localizer);
         }
         catch
         {
@@ -59,7 +66,8 @@ public static class UpdateArchiveExtractor
 
     internal static string ResolveNormalizedPayloadDirectory(
         string extractRoot,
-        OSPlatform? targetOsOverride = null)
+        OSPlatform? targetOsOverride = null,
+        UiLocalizer? localizer = null)
     {
         bool isMac = targetOsOverride.HasValue ? targetOsOverride.Value == OSPlatform.OSX : OperatingSystem.IsMacOS();
         bool isWindows = targetOsOverride.HasValue ? targetOsOverride.Value == OSPlatform.Windows : OperatingSystem.IsWindows();
@@ -75,7 +83,7 @@ public static class UpdateArchiveExtractor
             {
                 if (Directory.Exists(entry) && entry.EndsWith(".app", StringComparison.OrdinalIgnoreCase))
                 {
-                    ValidatePayloadExecutableExists(entry, isMac: true, isWindows: false);
+                    ValidatePayloadExecutableExists(entry, isMac: true, isWindows: false, localizer);
                     return entry;
                 }
             }
@@ -91,18 +99,18 @@ public static class UpdateArchiveExtractor
                 var nestedApps = Directory.GetDirectories(singleDir, "*.app", SearchOption.TopDirectoryOnly);
                 if (nestedApps.Length == 1)
                 {
-                    ValidatePayloadExecutableExists(nestedApps[0], isMac: true, isWindows: false);
+                    ValidatePayloadExecutableExists(nestedApps[0], isMac: true, isWindows: false, localizer);
                     return nestedApps[0];
                 }
             }
             candidate = singleDir;
         }
 
-        ValidatePayloadExecutableExists(candidate, isMac, isWindows);
+        ValidatePayloadExecutableExists(candidate, isMac, isWindows, localizer);
         return candidate;
     }
 
-    private static void ValidatePayloadExecutableExists(string payloadRoot, bool isMac, bool isWindows)
+    private static void ValidatePayloadExecutableExists(string payloadRoot, bool isMac, bool isWindows, UiLocalizer? localizer)
     {
         if (isMac && payloadRoot.EndsWith(".app", StringComparison.OrdinalIgnoreCase))
         {
@@ -111,7 +119,9 @@ public static class UpdateArchiveExtractor
                 (!File.Exists(Path.Combine(macOsDir, "AwA Code")) &&
                  !File.Exists(Path.Combine(macOsDir, "AwA.Code.Desktop"))))
             {
-                throw new InvalidDataException("更新包中的 macOS 应用包 (.app) 缺少可执行文件。");
+                throw new InvalidDataException(localizer.Text(
+                    "core.update.macAppMissingExecutable",
+                    "The macOS app bundle (.app) in the update package is missing its executable."));
             }
             return;
         }
@@ -121,7 +131,9 @@ public static class UpdateArchiveExtractor
             if (!File.Exists(Path.Combine(payloadRoot, "AwA Code.exe")) &&
                 !File.Exists(Path.Combine(payloadRoot, "AwA.Code.Desktop.exe")))
             {
-                throw new InvalidDataException("更新包中缺少 Windows 可执行文件 (AwA Code.exe)。");
+                throw new InvalidDataException(localizer.Text(
+                    "core.update.windowsExecutableMissing",
+                    "The update package is missing the Windows executable (AwA Code.exe)."));
             }
             return;
         }
@@ -129,11 +141,13 @@ public static class UpdateArchiveExtractor
         if (!File.Exists(Path.Combine(payloadRoot, "AwA Code")) &&
             !File.Exists(Path.Combine(payloadRoot, "AwA.Code.Desktop")))
         {
-            throw new InvalidDataException("更新包中缺少可执行文件 (AwA Code)。");
+            throw new InvalidDataException(localizer.Text(
+                "core.update.executableMissing",
+                "The update package is missing the executable (AwA Code)."));
         }
     }
 
-    private static async Task ExtractZipAsync(string archivePath, string destinationRoot, CancellationToken ct)
+    private static async Task ExtractZipAsync(string archivePath, string destinationRoot, UiLocalizer? localizer, CancellationToken ct)
     {
         var rootWithSep = EnsureTrailingSeparator(Path.GetFullPath(destinationRoot));
         await using var archive = await ZipFile.OpenReadAsync(archivePath, ct).ConfigureAwait(false);
@@ -147,7 +161,10 @@ public static class UpdateArchiveExtractor
             {
                 ct.ThrowIfCancellationRequested();
                 if (++entryCount > MaxEntryCount)
-                    throw new InvalidDataException($"更新包条目数超出安全上限 ({MaxEntryCount})。");
+                    throw new InvalidDataException(localizer.Text(
+                        "core.update.tooManyEntries",
+                        "The update package has more entries than the safety limit ({0}).",
+                        MaxEntryCount));
 
                 var entryName = entry.FullName.Replace('\\', '/');
                 if (string.IsNullOrWhiteSpace(entryName) ||
@@ -161,10 +178,13 @@ public static class UpdateArchiveExtractor
                 int unixFileType = unixMode & 0xF000;
                 if (unixFileType is 0xA000 or 0x1000 or 0x2000 or 0x6000 or 0xC000)
                 {
-                    throw new InvalidDataException($"更新包包含不允许的链接或特殊文件条目: '{entry.FullName}'。");
+                    throw new InvalidDataException(localizer.Text(
+                        "core.update.linkOrSpecialFileEntry",
+                        "The update package contains a disallowed link or special file entry: '{0}'.",
+                        entry.FullName));
                 }
 
-                var targetPath = ResolveSafeEntryPath(rootWithSep, entryName);
+                var targetPath = ResolveSafeEntryPath(rootWithSep, entryName, localizer);
                 bool isDirectory = entryName.EndsWith('/') || unixFileType == 0x4000;
                 if (isDirectory)
                 {
@@ -186,7 +206,10 @@ public static class UpdateArchiveExtractor
                         break;
                     totalBytes += read;
                     if (totalBytes > MaxTotalExtractedBytes)
-                        throw new InvalidDataException($"更新包解压总大小超出安全上限 ({MaxTotalExtractedBytes} 字节)。");
+                        throw new InvalidDataException(localizer.Text(
+                            "core.update.extractedSizeExceeded",
+                            "The total extracted size of the update package exceeds the safety limit ({0} bytes).",
+                            MaxTotalExtractedBytes));
                     await outStream.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                 }
 
@@ -205,7 +228,7 @@ public static class UpdateArchiveExtractor
         }
     }
 
-    private static async Task ExtractTarGzAsync(string archivePath, string destinationRoot, CancellationToken ct)
+    private static async Task ExtractTarGzAsync(string archivePath, string destinationRoot, UiLocalizer? localizer, CancellationToken ct)
     {
         var rootWithSep = EnsureTrailingSeparator(Path.GetFullPath(destinationRoot));
         await using var fileStream = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
@@ -221,7 +244,10 @@ public static class UpdateArchiveExtractor
             {
                 ct.ThrowIfCancellationRequested();
                 if (++entryCount > MaxEntryCount)
-                    throw new InvalidDataException($"更新包条目数超出安全上限 ({MaxEntryCount})。");
+                    throw new InvalidDataException(localizer.Text(
+                        "core.update.tooManyEntries",
+                        "The update package has more entries than the safety limit ({0}).",
+                        MaxEntryCount));
 
                 var entryName = entry.Name.Replace('\\', '/');
                 while (entryName.StartsWith("./", StringComparison.Ordinal))
@@ -230,7 +256,7 @@ public static class UpdateArchiveExtractor
                 if (string.IsNullOrWhiteSpace(entryName) || entryName == ".")
                     continue;
 
-                var targetPath = ResolveSafeEntryPath(rootWithSep, entryName);
+                var targetPath = ResolveSafeEntryPath(rootWithSep, entryName, localizer);
 
                 switch (entry.EntryType)
                 {
@@ -255,7 +281,10 @@ public static class UpdateArchiveExtractor
                                     break;
                                 totalBytes += read;
                                 if (totalBytes > MaxTotalExtractedBytes)
-                                    throw new InvalidDataException($"更新包解压总大小超出安全上限 ({MaxTotalExtractedBytes} 字节)。");
+                                    throw new InvalidDataException(localizer.Text(
+                                        "core.update.extractedSizeExceeded",
+                                        "The total extracted size of the update package exceeds the safety limit ({0} bytes).",
+                                        MaxTotalExtractedBytes));
                                 await outStream.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                             }
                         }
@@ -275,7 +304,10 @@ public static class UpdateArchiveExtractor
 
                     case TarEntryType.SymbolicLink:
                     case TarEntryType.HardLink:
-                        throw new InvalidDataException($"更新包包含不允许的链接条目: '{entry.Name}'。");
+                        throw new InvalidDataException(localizer.Text(
+                            "core.update.linkEntry",
+                            "The update package contains a disallowed link entry: '{0}'.",
+                            entry.Name));
 
                     default:
                         // Ignore extended POSIX/PAX metadata headers.
@@ -289,21 +321,27 @@ public static class UpdateArchiveExtractor
         }
     }
 
-    private static string ResolveSafeEntryPath(string rootWithSeparator, string rawEntryName)
+    private static string ResolveSafeEntryPath(string rootWithSeparator, string rawEntryName, UiLocalizer? localizer)
     {
         if (rawEntryName.StartsWith('/') ||
             rawEntryName.StartsWith('\\') ||
             rawEntryName.Contains('\0') ||
             (rawEntryName.Length >= 2 && rawEntryName[1] == ':'))
         {
-            throw new InvalidDataException($"更新包包含不安全的绝对路径条目: '{rawEntryName}'。");
+            throw new InvalidDataException(localizer.Text(
+                "core.update.absolutePathEntry",
+                "The update package contains an unsafe absolute path entry: '{0}'.",
+                rawEntryName));
         }
 
         var segments = rawEntryName.Split('/', StringSplitOptions.RemoveEmptyEntries);
         for (int i = 0; i < segments.Length; i++)
         {
             if (segments[i] == "..")
-                throw new InvalidDataException($"更新包包含路径穿越条目: '{rawEntryName}'。");
+                throw new InvalidDataException(localizer.Text(
+                    "core.update.pathTraversalEntry",
+                    "The update package contains a path traversal entry: '{0}'.",
+                    rawEntryName));
         }
 
         var combined = Path.GetFullPath(Path.Combine(rootWithSeparator, rawEntryName.TrimEnd('/')));
@@ -311,7 +349,10 @@ public static class UpdateArchiveExtractor
         if (!combined.StartsWith(rootWithSeparator, comparison) &&
             !string.Equals(combined + Path.DirectorySeparatorChar, rootWithSeparator, comparison))
         {
-            throw new InvalidDataException($"更新包条目超出解压根目录边界: '{rawEntryName}'。");
+            throw new InvalidDataException(localizer.Text(
+                "core.update.entryOutsideRoot",
+                "An update package entry escapes the extraction root: '{0}'.",
+                rawEntryName));
         }
 
         return combined;

@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Text;
 using AwA.Code.Core;
+using AwA.Code.Core.Localization;
 using AwA.Code.Core.Workspace;
+using AwA.Code.Desktop.Localization;
 
 namespace AwA.Code.Tests;
 
@@ -426,7 +428,7 @@ public sealed class WorkspaceWatcherAndEncodingTests : IDisposable
         Assert.Equal("binary", ClassifyPayloadExhaustive(binPayload));
         var binary = Assert.IsType<BinaryPayload>(binPayload);
         Assert.Equal(4, binary.ByteLength);
-        Assert.Equal("此文件为二进制文件，无法在文本编辑器中显示。", binary.Reason);
+        Assert.Equal("This file is binary and cannot be displayed in the text editor.", binary.Reason);
 
         var lateNulPath = PathIn("late-nul.dat");
         byte[] lateNulBytes = new byte[16 * 1024];
@@ -434,7 +436,7 @@ public sealed class WorkspaceWatcherAndEncodingTests : IDisposable
         lateNulBytes[12000] = 0;
         await File.WriteAllBytesAsync(lateNulPath, lateNulBytes);
         var lateNulPayload = Assert.IsType<BinaryPayload>(await files.InspectAndReadAsync(lateNulPath));
-        Assert.Equal("此文件为二进制文件，无法在文本编辑器中显示。", lateNulPayload.Reason);
+        Assert.Equal("This file is binary and cannot be displayed in the text editor.", lateNulPayload.Reason);
 
         // 4. UTF-16 LE BOM is NOT rejected as binary despite 0x00 bytes
         var utf16Path = PathIn("utf16.txt");
@@ -453,7 +455,9 @@ public sealed class WorkspaceWatcherAndEncodingTests : IDisposable
 
         var largePayload = Assert.IsType<TextPayload>(await files.InspectAndReadAsync(largePath));
         Assert.True(largePayload.IsLargeFileReadOnly);
-        Assert.Equal("大文件只读模式（超过 4 MiB），已禁用语法高亮与自动保存以保持流畅。", largePayload.Notice);
+        Assert.Equal(
+            "Large-file read-only mode (over 4 MiB); syntax highlighting, minimap, and auto save are disabled for responsiveness.",
+            largePayload.Notice);
         Assert.Equal(largeSize, largePayload.File.Text.Length);
 
         // 6. Oversize file (> 32 MiB) returns BinaryPayload without reading file contents
@@ -463,7 +467,7 @@ public sealed class WorkspaceWatcherAndEncodingTests : IDisposable
 
         var oversizePayload = Assert.IsType<BinaryPayload>(await files.InspectAndReadAsync(oversizePath));
         Assert.Equal(LocalTextFiles.MaxLargeReadOnlyBytes + 1, oversizePayload.ByteLength);
-        Assert.Equal("文件超过 32 MiB，暂不支持直接预览。", oversizePayload.Reason);
+        Assert.Equal("The file exceeds 32 MiB and cannot be previewed directly.", oversizePayload.Reason);
     }
 
     [Fact]
@@ -483,6 +487,45 @@ public sealed class WorkspaceWatcherAndEncodingTests : IDisposable
         var remainingFiles = Directory.GetFiles(PathIn("nested"));
         Assert.Single(remainingFiles);
         Assert.Equal(newPath, remainingFiles[0]);
+    }
+
+    [Fact]
+    public async Task LocalTextFiles_UsesInjectedUiCatalogForMessages_AndFallsBackToEnglish()
+    {
+        var catalog = WorkbenchCatalog.Instance;
+        var zh = new LocalTextFiles(new UiLocalizer(UiLocaleResolver.Resolve("zh-CN", default, [], catalog.Languages), catalog));
+
+        var binaryPath = PathIn("blob.dat");
+        await File.WriteAllBytesAsync(binaryPath, [(byte)'a', 0, (byte)'b']);
+        var zhBinary = await Assert.ThrowsAsync<InvalidDataException>(() => zh.ReadAsync(binaryPath));
+        Assert.Equal("不能以文本方式编辑二进制文件。", zhBinary.Message);
+        var enBinary = await Assert.ThrowsAsync<InvalidDataException>(() => files.ReadAsync(binaryPath));
+        Assert.Equal("Binary files cannot be edited as text.", enBinary.Message);
+
+        var utf32Path = PathIn("utf32.txt");
+        await File.WriteAllBytesAsync(utf32Path, [0xFF, 0xFE, 0x00, 0x00, (byte)'a', 0, 0, 0]);
+        var utf32 = await Assert.ThrowsAsync<InvalidDataException>(() => zh.ReadAsync(utf32Path));
+        Assert.Equal("暂不支持 UTF-32 文件。", utf32.Message);
+
+        var invalidUtf8Path = PathIn("invalid.txt");
+        await File.WriteAllBytesAsync(invalidUtf8Path, [0xC3, 0x28]);
+        var decode = await Assert.ThrowsAsync<InvalidDataException>(
+            () => zh.ReadWithEncodingAsync(invalidUtf8Path, TextFileEncodings.Utf8));
+        Assert.Equal($"无法使用 {TextFileEncodings.GetLabel(TextFileEncodings.Utf8)} 解码文件。", decode.Message);
+
+        var textPath = PathIn("plain.txt");
+        await File.WriteAllTextAsync(textPath, "hello\n");
+        var baseline = await zh.ReadAsync(textPath);
+        var nul = await Assert.ThrowsAsync<InvalidDataException>(() => zh.WriteAsync(textPath, baseline, "a\0b"));
+        Assert.Equal("文本含有空字符，未写入文件。", nul.Message);
+
+        var largePath = PathIn("large-zh.log");
+        byte[] largeBytes = new byte[LocalTextFiles.MaxBytes + 1];
+        Array.Fill(largeBytes, (byte)'x');
+        await File.WriteAllBytesAsync(largePath, largeBytes);
+        var large = Assert.IsType<TextPayload>(await zh.InspectAndReadAsync(largePath));
+        Assert.True(catalog.TryGetMessage(UiLocaleResolver.SimplifiedChinese, "file.largeReadOnly", out var zhNotice));
+        Assert.Equal(zhNotice, large.Notice);
     }
 
     [Fact]

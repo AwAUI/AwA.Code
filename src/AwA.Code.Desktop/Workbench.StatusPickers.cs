@@ -1136,7 +1136,9 @@ public sealed partial class Workbench
                         : extHint;
                     items.Add(new ExtensionQuickPickItem(
                         Handle: itemHandle,
-                        Label: d.DisplayName,
+                        Label: string.Equals(d.Id, LanguageRegistry.PlaintextId, StringComparison.Ordinal)
+                            ? L("status.plainText")
+                            : d.DisplayName,
                         Description: string.IsNullOrEmpty(desc) ? null : desc,
                         Detail: d.Id));
                 }

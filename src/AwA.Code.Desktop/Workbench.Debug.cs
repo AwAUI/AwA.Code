@@ -2516,7 +2516,7 @@ public sealed partial class Workbench
         var capturedEpoch = WorkspaceEpoch;
         var capturedWorkspaceId = WorkspaceScope?.Id;
 
-        var result = await LaunchConfigurationScaffolder.ScaffoldAsync(workspaceRoot, template, ct).ConfigureAwait(false);
+        var result = await LaunchConfigurationScaffolder.ScaffoldAsync(workspaceRoot, template, ct, Localizer).ConfigureAwait(false);
         if (!result.Succeeded)
         {
             if (!string.IsNullOrWhiteSpace(result.ErrorMessage))
@@ -2590,7 +2590,7 @@ public sealed partial class Workbench
             return cached.Templates;
         }
 
-        var detected = LaunchConfigurationScaffolder.DetectTemplates(workspaceRoot, activeFile);
+        var detected = LaunchConfigurationScaffolder.DetectTemplates(workspaceRoot, activeFile, Localizer);
         cachedDetectedLaunchTemplates = (epoch, workspaceRoot, activeFile, revision, detected);
         return detected;
     }
@@ -2601,7 +2601,8 @@ public sealed partial class Workbench
         return LaunchConfigurationScaffolder.TryGetRecommendedTemplate(
             ResolveDebugWorkspaceFolder(),
             ResolveActiveDocumentPathForDebug(),
-            templates);
+            templates,
+            Localizer);
     }
 
     internal void TriggerOpenExistingLaunchJsonFromUi()
@@ -2671,7 +2672,7 @@ public sealed partial class Workbench
         try
         {
             var activeFile = ResolveActiveDocumentPathForDebug();
-            var templates = LaunchConfigurationScaffolder.DetectTemplates(workspaceRoot, activeFile);
+            var templates = LaunchConfigurationScaffolder.DetectTemplates(workspaceRoot, activeFile, Localizer);
             if (templates.Count == 0)
                 return;
 
@@ -2782,7 +2783,8 @@ public sealed partial class Workbench
                         archiveDownloadUriOverride: null,
                         httpHandler: null,
                         progress: progress,
-                        ct: ct).ConfigureAwait(false);
+                        ct: ct,
+                        localizer: Localizer).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -3527,7 +3529,8 @@ public sealed partial class Workbench
         // C#/.NET (coreclr executable .csproj), or Node.js (.js/.mjs/.cjs) when no launch.json exists.
         return LaunchConfigurationScaffolder.TryBuildZeroConfigLaunch(
             ResolveDebugWorkspaceFolder(),
-            ResolveActiveDocumentPathForDebug());
+            ResolveActiveDocumentPathForDebug(),
+            Localizer);
     }
 
     private DebugAdapterLaunchSpec? ResolveDebugAdapterSpec(LaunchConfiguration config) =>

@@ -3,6 +3,7 @@ using System.Collections.Frozen;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core;
 
@@ -205,8 +206,8 @@ public interface ITextFiles
     Task<TextFile> WriteAsync(string path, TextFile baseline, string text, CancellationToken cancellation = default);
 }
 
-public sealed class FileConflictException(string path, TextFile disk)
-    : IOException($"磁盘上的 {Path.GetFileName(path)} 已更改，未覆盖文件。")
+public sealed class FileConflictException(string path, TextFile disk, string? message = null)
+    : IOException(message ?? $"{Path.GetFileName(path)} changed on disk; the file was not overwritten.")
 {
     public TextFile Disk { get; } = disk;
 }
@@ -219,9 +220,18 @@ public sealed class LocalTextFiles : ITextFiles
 
     private const int BinaryProbeBytes = 8 * 1024;
     private const int StreamingWriteBufferBytes = 64 * 1024;
-    private const string OversizePreviewReason = "文件超过 32 MiB，暂不支持直接预览。";
-    private const string BinaryFileReason = "此文件为二进制文件，无法在文本编辑器中显示。";
-    private const string LargeFileReadOnlyNotice = "大文件只读模式（超过 4 MiB），已禁用语法高亮与自动保存以保持流畅。";
+    // English fallbacks for user-facing payload text; the injected UI catalog supplies the localized form.
+    private const string OversizePreviewReason = "The file exceeds 32 MiB and cannot be previewed directly.";
+    private const string BinaryFileReason = "This file is binary and cannot be displayed in the text editor.";
+    private const string LargeFileReadOnlyNotice = "Large-file read-only mode (over 4 MiB); syntax highlighting, minimap, and auto save are disabled for responsiveness.";
+
+    private readonly UiLocalizer? localizer;
+
+    /// <param name="localizer">
+    /// UI catalog used for user-facing exception messages and payload notices. Without one (tests, headless
+    /// callers) or when the catalog lacks a key, the built-in English text is used.
+    /// </param>
+    public LocalTextFiles(UiLocalizer? localizer = null) => this.localizer = localizer;
 
     private static ReadOnlySpan<byte> Utf32BePreamble => [0x00, 0x00, 0xFE, 0xFF];
     private static readonly SearchValues<byte> NulByteSearch = SearchValues.Create([(byte)0]);
@@ -271,7 +281,7 @@ public sealed class LocalTextFiles : ITextFiles
             if (rented is not null)
                 await input.ReadExactlyAsync(rented.AsMemory(0, length), cancellation).ConfigureAwait(false);
             if (input.Length != length)
-                throw new IOException("读取时文件发生变化，请重试。");
+                throw new IOException(ChangedDuringReadMessage());
 
             ReadOnlySpan<byte> data = rented is null ? ReadOnlySpan<byte>.Empty : rented.AsSpan(0, length);
             return DecodeStrictUtf(data);
@@ -318,7 +328,7 @@ public sealed class LocalTextFiles : ITextFiles
             {
                 await input.ReadExactlyAsync(svgRented.AsMemory(0, svgLength), cancellation).ConfigureAwait(false);
                 if (input.Length != svgLength)
-                    throw new IOException("读取时文件发生变化，请重试。");
+                    throw new IOException(ChangedDuringReadMessage());
 
                 ReadOnlySpan<byte> svgData = svgRented.AsSpan(0, svgLength);
                 string? svgSource = TryDecodeTextPayload(svgData, explicitEncoding, out var decoded)
@@ -333,7 +343,7 @@ public sealed class LocalTextFiles : ITextFiles
         }
 
         if (fileLength > MaxLargeReadOnlyBytes)
-            return new BinaryPayload(path, fileLength, OversizePreviewReason, BinaryPayloadKind.Oversize);
+            return new BinaryPayload(path, fileLength, Message("file.oversizePreview", OversizePreviewReason), BinaryPayloadKind.Oversize);
 
         int length = (int)fileLength;
         if (length == 0)
@@ -355,7 +365,7 @@ public sealed class LocalTextFiles : ITextFiles
                 rented = ArrayPool<byte>.Shared.Rent(length);
                 await input.ReadExactlyAsync(rented.AsMemory(0, length), cancellation).ConfigureAwait(false);
                 if (input.Length != length)
-                    throw new IOException("读取时文件发生变化，请重试。");
+                    throw new IOException(ChangedDuringReadMessage());
 
                 data = rented.AsSpan(0, length);
             }
@@ -366,7 +376,7 @@ public sealed class LocalTextFiles : ITextFiles
                 ReadOnlySpan<byte> probeSpan = probeRented.AsSpan(0, probeLength);
 
                 if (IsUnsupportedUtf32(probeSpan, explicitEncoding) || HasBinaryNul(probeSpan, explicitEncoding))
-                    return new BinaryPayload(path, length, BinaryFileReason);
+                    return new BinaryPayload(path, length, Message("file.binaryPreview", BinaryFileReason));
 
                 rented = ArrayPool<byte>.Shared.Rent(length);
                 probeSpan.CopyTo(rented);
@@ -375,13 +385,13 @@ public sealed class LocalTextFiles : ITextFiles
 
                 await input.ReadExactlyAsync(rented.AsMemory(probeLength, length - probeLength), cancellation).ConfigureAwait(false);
                 if (input.Length != length)
-                    throw new IOException("读取时文件发生变化，请重试。");
+                    throw new IOException(ChangedDuringReadMessage());
 
                 data = rented.AsSpan(0, length);
             }
 
             if (IsUnsupportedUtf32(data, explicitEncoding) || HasBinaryNul(data, explicitEncoding))
-                return new BinaryPayload(path, length, BinaryFileReason);
+                return new BinaryPayload(path, length, Message("file.binaryPreview", BinaryFileReason));
 
             TextFile textFile;
             if (explicitEncoding is not null)
@@ -391,14 +401,14 @@ public sealed class LocalTextFiles : ITextFiles
             else
             {
                 if (!TryDecodeTextPayload(data, explicitEncoding: null, out textFile))
-                    return new BinaryPayload(path, length, BinaryFileReason);
+                    return new BinaryPayload(path, length, Message("file.binaryPreview", BinaryFileReason));
             }
 
             bool isLargeReadOnly = length > MaxBytes;
             return new TextPayload(
                 textFile,
                 IsLargeFileReadOnly: isLargeReadOnly,
-                Notice: isLargeReadOnly ? LargeFileReadOnlyNotice : null);
+                Notice: isLargeReadOnly ? Message("file.largeReadOnly", LargeFileReadOnlyNotice) : null);
         }
         finally
         {
@@ -420,7 +430,7 @@ public sealed class LocalTextFiles : ITextFiles
         await using var input = new FileStream(path, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
         if (input.Length > MaxLargeReadOnlyBytes)
-            throw new InvalidDataException("当前仅支持不超过 32 MiB 的文本文件。");
+            throw new InvalidDataException(EncodingSizeLimitMessage());
 
         int length = (int)input.Length;
         byte[]? rented = length > 0 ? ArrayPool<byte>.Shared.Rent(length) : null;
@@ -429,7 +439,7 @@ public sealed class LocalTextFiles : ITextFiles
             if (rented is not null)
                 await input.ReadExactlyAsync(rented.AsMemory(0, length), cancellation).ConfigureAwait(false);
             if (input.Length != length)
-                throw new IOException("读取时文件发生变化，请重试。");
+                throw new IOException(ChangedDuringReadMessage());
 
             ReadOnlySpan<byte> data = rented is null ? ReadOnlySpan<byte>.Empty : rented.AsSpan(0, length);
             return DecodeWithExplicitEncoding(data, encoding);
@@ -447,10 +457,10 @@ public sealed class LocalTextFiles : ITextFiles
     public Task<TextFile> WriteNewFileAsync(string path, TextFile baseline, string text, CancellationToken cancellation = default) =>
         Task.Run(() => WriteNewFileCoreAsync(path, baseline, text, cancellation), cancellation);
 
-    private static TextFile DecodeStrictUtf(ReadOnlySpan<byte> data)
+    private TextFile DecodeStrictUtf(ReadOnlySpan<byte> data)
     {
         if (data.StartsWith(Encoding.UTF32.Preamble) || data.StartsWith(Utf32BePreamble))
-            throw new InvalidDataException("暂不支持 UTF-32 文件。");
+            throw new InvalidDataException(Message("file.utf32Unsupported", "UTF-32 files are not supported yet."));
 
         var encoding = data.StartsWith(TextFileEncodings.Utf8Bom.Preamble) ? TextFileEncodings.Utf8Bom
             : data.StartsWith(TextFileEncodings.Utf16Le.Preamble) ? TextFileEncodings.Utf16Le
@@ -461,9 +471,9 @@ public sealed class LocalTextFiles : ITextFiles
         bool isUtf16 = encoding.CodePage is 1200 or 1201;
 
         if (!isUtf16 && payload.IndexOfAny(NulByteSearch) >= 0)
-            throw new InvalidDataException("不能以文本方式编辑二进制文件。");
+            throw new InvalidDataException(BinaryNotEditableMessage());
         if (isUtf16 && ContainsUtf16Nul(payload))
-            throw new InvalidDataException("不能以文本方式编辑二进制文件。");
+            throw new InvalidDataException(BinaryNotEditableMessage());
 
         string text;
         try
@@ -472,11 +482,12 @@ public sealed class LocalTextFiles : ITextFiles
         }
         catch (DecoderFallbackException ex)
         {
-            throw new InvalidDataException("无法按 UTF-8 或带 BOM 的 UTF-16 解码。", ex);
+            throw new InvalidDataException(
+                Message("file.utfDecodeFailed", "The file could not be decoded as UTF-8 or as UTF-16 with a BOM."), ex);
         }
 
         if (text.AsSpan().IndexOf('\0') >= 0)
-            throw new InvalidDataException("不能以文本方式编辑二进制文件。");
+            throw new InvalidDataException(BinaryNotEditableMessage());
 
         // Match VS Code: open mixed-EOL (CRLF + LF) and CR-only files cleanly by normalizing
         // line breaks to LF in the editor buffer while selecting the predominant EOL (never modifying disk on open).
@@ -484,7 +495,7 @@ public sealed class LocalTextFiles : ITextFiles
         return new TextFile(lf, encoding, eol, Fingerprint(data));
     }
 
-    private static TextFile DecodeWithExplicitEncoding(ReadOnlySpan<byte> data, Encoding encoding)
+    private TextFile DecodeWithExplicitEncoding(ReadOnlySpan<byte> data, Encoding encoding)
     {
         ReadOnlySpan<byte> preamble = encoding.Preamble;
         ReadOnlySpan<byte> payload = !preamble.IsEmpty && data.StartsWith(preamble)
@@ -493,9 +504,9 @@ public sealed class LocalTextFiles : ITextFiles
 
         bool isUtf16 = encoding.CodePage is 1200 or 1201;
         if (!isUtf16 && payload.IndexOfAny(NulByteSearch) >= 0)
-            throw new InvalidDataException("不能以文本方式编辑二进制文件。");
+            throw new InvalidDataException(BinaryNotEditableMessage());
         if (isUtf16 && ContainsUtf16Nul(payload))
-            throw new InvalidDataException("不能以文本方式编辑二进制文件。");
+            throw new InvalidDataException(BinaryNotEditableMessage());
 
         string text;
         try
@@ -504,17 +515,18 @@ public sealed class LocalTextFiles : ITextFiles
         }
         catch (DecoderFallbackException ex)
         {
-            throw new InvalidDataException($"无法使用 {TextFileEncodings.GetLabel(encoding)} 解码文件。", ex);
+            throw new InvalidDataException(
+                Message("file.encodingDecodeFailed", "Could not decode the file using {0}.", TextFileEncodings.GetLabel(encoding)), ex);
         }
 
         if (text.AsSpan().IndexOf('\0') >= 0)
-            throw new InvalidDataException("不能以文本方式编辑二进制文件。");
+            throw new InvalidDataException(BinaryNotEditableMessage());
 
         var (lf, eol) = NormalizeLineEndings(text);
         return new TextFile(lf, encoding, eol, Fingerprint(data));
     }
 
-    private static bool TryDecodeTextPayload(ReadOnlySpan<byte> data, Encoding? explicitEncoding, out TextFile textFile)
+    private bool TryDecodeTextPayload(ReadOnlySpan<byte> data, Encoding? explicitEncoding, out TextFile textFile)
     {
         textFile = default!;
         if (IsUnsupportedUtf32(data, explicitEncoding) || HasBinaryNul(data, explicitEncoding))
@@ -810,7 +822,7 @@ public sealed class LocalTextFiles : ITextFiles
     private async Task<TextFile> ReplaceAsync(string path, TextFile baseline, string text, CancellationToken cancellation)
     {
         if (text.AsSpan().IndexOf('\0') >= 0)
-            throw new InvalidDataException("文本含有空字符，未写入文件。");
+            throw new InvalidDataException(NullCharsMessage());
 
         Encoding encoding = baseline.Encoding;
         string eol = baseline.Eol;
@@ -833,11 +845,12 @@ public sealed class LocalTextFiles : ITextFiles
                     ? await ReadAsync(path, cancellation).ConfigureAwait(false)
                     : await ReadWithEncodingAsync(path, encoding, cancellation).ConfigureAwait(false);
                 if (!string.Equals(disk.Fingerprint, baseline.Fingerprint, StringComparison.Ordinal))
-                    throw new FileConflictException(path, disk);
+                    throw new FileConflictException(path, disk,
+                        Message("file.diskChanged", "{0} changed on disk; the file was not overwritten.", Path.GetFileName(path)));
             }
 
             if ((File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
-                throw new UnauthorizedAccessException("文件是只读的。");
+                throw new UnauthorizedAccessException(ReadOnlyFileMessage());
             if (!OperatingSystem.IsWindows())
                 File.SetUnixFileMode(temp, File.GetUnixFileMode(path));
             cancellation.ThrowIfCancellationRequested();
@@ -859,11 +872,11 @@ public sealed class LocalTextFiles : ITextFiles
         ArgumentNullException.ThrowIfNull(text);
 
         if (text.AsSpan().IndexOf('\0') >= 0)
-            throw new InvalidDataException("文本含有空字符，未写入文件。");
+            throw new InvalidDataException(NullCharsMessage());
 
         string fullPath = Path.GetFullPath(path);
         string dir = Path.GetDirectoryName(fullPath)
-            ?? throw new IOException("无法确定目标目录。");
+            ?? throw new IOException(Message("file.targetDirectoryUnknown", "Could not determine the target directory."));
         Directory.CreateDirectory(dir);
 
         Encoding encoding = baseline.Encoding;
@@ -882,9 +895,9 @@ public sealed class LocalTextFiles : ITextFiles
             {
                 FileAttributes attrs = File.GetAttributes(fullPath);
                 if ((attrs & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException("请直接打开链接指向的原文件。");
+                    throw new IOException(OpenLinkTargetMessage());
                 if ((attrs & FileAttributes.ReadOnly) != 0)
-                    throw new UnauthorizedAccessException("文件是只读的。");
+                    throw new UnauthorizedAccessException(ReadOnlyFileMessage());
                 if (!OperatingSystem.IsWindows())
                     File.SetUnixFileMode(temp, File.GetUnixFileMode(fullPath));
 
@@ -905,7 +918,7 @@ public sealed class LocalTextFiles : ITextFiles
         }
     }
 
-    private static async Task<string> ComputeDiskFingerprintAsync(
+    private async Task<string> ComputeDiskFingerprintAsync(
         string path,
         Encoding baselineEncoding,
         CancellationToken cancellation)
@@ -923,7 +936,7 @@ public sealed class LocalTextFiles : ITextFiles
         if (baselineEncoding.CodePage is 65001 or 1200 or 1201)
             CheckLength(input.Length);
         else if (input.Length > MaxLargeReadOnlyBytes)
-            throw new InvalidDataException("当前仅支持不超过 32 MiB 的文本文件。");
+            throw new InvalidDataException(EncodingSizeLimitMessage());
 
         byte[] hash = await SHA256.HashDataAsync(input, cancellation).ConfigureAwait(false);
         return Convert.ToHexString(hash);
@@ -1157,10 +1170,32 @@ public sealed class LocalTextFiles : ITextFiles
         return options;
     }
 
-    private static void EnsureNotReparsePoint(string path)
+    private string Message(string key, string english) => localizer.Text(key, english);
+
+    private string Message(string key, string englishFormat, params ReadOnlySpan<object?> args) =>
+        localizer.Text(key, englishFormat, args);
+
+    private string ChangedDuringReadMessage() =>
+        Message("file.changedDuringRead", "The file changed while it was being read. Try again.");
+
+    private string BinaryNotEditableMessage() =>
+        Message("file.binaryNotEditable", "Binary files cannot be edited as text.");
+
+    private string NullCharsMessage() =>
+        Message("encoding.nullChars", "Text contains null characters and was not written.");
+
+    private string ReadOnlyFileMessage() => Message("encoding.fileReadOnly", "The file is read-only.");
+
+    private string OpenLinkTargetMessage() =>
+        Message("file.openLinkTarget", "Open the file the link points to directly.");
+
+    private string EncodingSizeLimitMessage() =>
+        Message("file.encodingTooLarge", "Only text files up to 32 MiB are currently supported.");
+
+    private void EnsureNotReparsePoint(string path)
     {
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-            throw new IOException("请直接打开链接指向的原文件。");
+            throw new IOException(OpenLinkTargetMessage());
     }
 
     private static void TryDeleteFile(string path)
@@ -1175,10 +1210,10 @@ public sealed class LocalTextFiles : ITextFiles
         }
     }
 
-    private static void CheckLength(long size)
+    private void CheckLength(long size)
     {
         if (size > MaxBytes)
-            throw new InvalidDataException("当前仅支持不超过 4 MiB 的文本文件。");
+            throw new InvalidDataException(Message("encoding.tooLarge", "Only text files up to 4 MiB are currently supported."));
     }
 
     private static string Fingerprint(ReadOnlySpan<byte> bytes)

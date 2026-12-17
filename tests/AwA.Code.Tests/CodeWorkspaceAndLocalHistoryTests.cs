@@ -533,7 +533,7 @@ public sealed class CodeWorkspaceAndLocalHistoryTests : IDisposable
     }
 
     [Fact]
-    public void UnifiedTimelineMerger_InterleavesGitCommitsAndLocalHistoryNewestFirstWithChineseLabels()
+    public void UnifiedTimelineMerger_InterleavesGitCommitsAndLocalHistoryNewestFirstWithEnglishFallbackLabels()
     {
         var t1 = new DateTimeOffset(2026, 12, 14, 9, 0, 0, TimeSpan.Zero);
         var t2 = new DateTimeOffset(2026, 12, 14, 17, 30, 0, TimeSpan.FromHours(8)); // 09:30 UTC
@@ -575,7 +575,7 @@ public sealed class CodeWorkspaceAndLocalHistoryTests : IDisposable
         // Expected newest-first chronological order: t5 (restore), t4 (rename), t3 (git 2222222), t2 (save), t1 (git 1111111).
         Assert.Equal(UnifiedTimelineEntryKind.LocalHistory, merged[0].Kind);
         Assert.Equal("local:snap-restore", merged[0].Id);
-        Assert.Contains("还原", merged[0].Title, StringComparison.Ordinal);
+        Assert.Contains("Restored", merged[0].Title, StringComparison.Ordinal);
         Assert.Contains("还原至稳定版本", merged[0].Title, StringComparison.Ordinal);
         Assert.Null(merged[0].CommitHash);
         Assert.Equal(localEntries[2], merged[0].LocalHistory);
@@ -583,8 +583,8 @@ public sealed class CodeWorkspaceAndLocalHistoryTests : IDisposable
 
         Assert.Equal(UnifiedTimelineEntryKind.LocalHistory, merged[1].Kind);
         Assert.Equal("local:snap-rename", merged[1].Id);
-        Assert.Equal("重命名", merged[1].Title);
-        Assert.Contains("本地历史", merged[1].Subtitle, StringComparison.Ordinal);
+        Assert.Equal("Renamed", merged[1].Title);
+        Assert.Contains("Local History", merged[1].Subtitle, StringComparison.Ordinal);
         Assert.Equal(t4.ToUniversalTime(), merged[1].TimestampUtc);
 
         Assert.Equal(UnifiedTimelineEntryKind.GitCommit, merged[2].Kind);
@@ -597,7 +597,7 @@ public sealed class CodeWorkspaceAndLocalHistoryTests : IDisposable
         Assert.Equal(t3.ToUniversalTime(), merged[2].TimestampUtc);
 
         Assert.Equal(UnifiedTimelineEntryKind.LocalHistory, merged[3].Kind);
-        Assert.Equal("已保存", merged[3].Title);
+        Assert.Equal("Saved", merged[3].Title);
         Assert.Equal(t2.ToUniversalTime(), merged[3].TimestampUtc);
 
         Assert.Equal(UnifiedTimelineEntryKind.GitCommit, merged[4].Kind);

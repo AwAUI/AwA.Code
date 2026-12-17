@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using AwA.Code.Core.Git;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.Workspace;
 
@@ -740,7 +741,8 @@ public static class UnifiedTimelineMerger
 {
     public static IReadOnlyList<UnifiedTimelineEntry> Merge(
         IReadOnlyList<GitCommitSummary>? gitCommits,
-        IReadOnlyList<LocalHistoryEntry>? localEntries)
+        IReadOnlyList<LocalHistoryEntry>? localEntries,
+        UiLocalizer? localizer = null)
     {
         int gitCount = gitCommits?.Count ?? 0;
         int localCount = localEntries?.Count ?? 0;
@@ -758,13 +760,13 @@ public static class UnifiedTimelineMerger
                 if (local is null)
                     continue;
 
-                var sourceLabel = FormatLocalHistorySourceLabel(local.Source);
+                var sourceLabel = FormatLocalHistorySourceLabel(local.Source, localizer);
                 var title = !string.IsNullOrWhiteSpace(local.Label) &&
                     !string.Equals(local.Label.Trim(), sourceLabel, StringComparison.Ordinal)
                     ? $"{sourceLabel} · {local.Label.Trim()}"
                     : sourceLabel;
 
-                var subtitle = $"本地历史 · {FormatByteSize(local.ByteLength)}";
+                var subtitle = localizer.Text("core.workspace.timeline.localHistorySubtitle", "Local History · {0}", FormatByteSize(local.ByteLength));
                 merged.Add((new UnifiedTimelineEntry(
                     Kind: UnifiedTimelineEntryKind.LocalHistory,
                     Id: $"local:{local.Id}",
@@ -788,15 +790,15 @@ public static class UnifiedTimelineMerger
                     ? commit.ShortOid.Trim()
                     : (commit.Oid.Length > 7 ? commit.Oid[..7] : commit.Oid);
                 var subject = string.IsNullOrWhiteSpace(commit.Subject)
-                    ? "(无提交说明)"
+                    ? localizer.Text("core.workspace.timeline.noCommitMessage", "(no commit message)")
                     : commit.Subject.Trim();
                 var title = string.IsNullOrEmpty(shortHash)
                     ? subject
                     : $"{shortHash} · {subject}";
 
                 var subtitle = !string.IsNullOrWhiteSpace(commit.AuthorName)
-                    ? $"Git 提交 · {commit.AuthorName.Trim()}"
-                    : "Git 提交";
+                    ? localizer.Text("core.workspace.timeline.gitCommitByAuthor", "Git Commit · {0}", commit.AuthorName.Trim())
+                    : localizer.Text("core.workspace.timeline.gitCommit", "Git Commit");
 
                 var commitId = !string.IsNullOrWhiteSpace(commit.Oid) ? commit.Oid : shortHash;
                 merged.Add((new UnifiedTimelineEntry(
@@ -823,20 +825,20 @@ public static class UnifiedTimelineMerger
         return result;
     }
 
-    internal static string FormatLocalHistorySourceLabel(string? source)
+    internal static string FormatLocalHistorySourceLabel(string? source, UiLocalizer? localizer = null)
     {
         if (string.IsNullOrWhiteSpace(source))
-            return "已保存";
+            return localizer.Text("core.workspace.timeline.source.saved", "Saved");
 
         return source.Trim().ToLowerInvariant() switch
         {
-            "save" or "saved" => "已保存",
-            "rename" or "renamed" or "move" or "moved" => "重命名",
-            "restore" or "restored" or "revert" or "reverted" => "还原",
-            "delete" or "deleted" => "已删除",
-            "create" or "created" => "已创建",
-            "refactor" or "refactored" => "重构",
-            "format" or "formatted" => "格式化",
+            "save" or "saved" => localizer.Text("core.workspace.timeline.source.saved", "Saved"),
+            "rename" or "renamed" or "move" or "moved" => localizer.Text("core.workspace.timeline.source.renamed", "Renamed"),
+            "restore" or "restored" or "revert" or "reverted" => localizer.Text("core.workspace.timeline.source.restored", "Restored"),
+            "delete" or "deleted" => localizer.Text("core.workspace.timeline.source.deleted", "Deleted"),
+            "create" or "created" => localizer.Text("core.workspace.timeline.source.created", "Created"),
+            "refactor" or "refactored" => localizer.Text("core.workspace.timeline.source.refactored", "Refactored"),
+            "format" or "formatted" => localizer.Text("core.workspace.timeline.source.formatted", "Formatted"),
             _ => source.Trim(),
         };
     }

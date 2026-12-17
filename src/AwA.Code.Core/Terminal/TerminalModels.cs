@@ -163,14 +163,14 @@ public static class TerminalShellResolver
 
         if (OperatingSystem.IsWindows())
         {
-            var comSpec = Environment.GetEnvironmentVariable("COMSPEC");
-            if (TryValidateCandidateShell(comSpec, out var comSpecPath))
-                return comSpecPath;
+            if (TryFindWindowsShellExecutable("pwsh.exe", out var pwshPath))
+                return pwshPath;
 
             var systemDir = Environment.SystemDirectory;
             string[] winCandidates =
             [
                 Path.Combine(systemDir, "WindowsPowerShell", "v1.0", "powershell.exe"),
+                Environment.GetEnvironmentVariable("COMSPEC") ?? string.Empty,
                 Path.Combine(systemDir, "cmd.exe"),
             ];
             foreach (var candidate in winCandidates)
@@ -179,10 +179,63 @@ public static class TerminalShellResolver
                     return valid;
             }
 
+            if (TryFindWindowsShellExecutable("powershell.exe", out var psPath))
+                return psPath;
+            if (TryFindWindowsShellExecutable("cmd.exe", out var cmdPath))
+                return cmdPath;
+
             throw new InvalidOperationException("No usable Windows shell executable was found.");
         }
 
         throw new PlatformNotSupportedException("Unsupported operating system for default shell resolution.");
+    }
+
+    internal static bool TryFindWindowsShellExecutable(string executableName, out string resolvedPath)
+    {
+        resolvedPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(executableName))
+            return false;
+
+        if (string.Equals(executableName, "pwsh.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string[] knownPwshPaths =
+            [
+                !string.IsNullOrWhiteSpace(programFiles) ? Path.Combine(programFiles, "PowerShell", "7", "pwsh.exe") : string.Empty,
+                !string.IsNullOrWhiteSpace(programFiles) ? Path.Combine(programFiles, "PowerShell", "7-preview", "pwsh.exe") : string.Empty,
+                !string.IsNullOrWhiteSpace(localAppData) ? Path.Combine(localAppData, "Microsoft", "WindowsApps", "pwsh.exe") : string.Empty,
+            ];
+            for (int i = 0; i < knownPwshPaths.Length; i++)
+            {
+                if (TryValidateCandidateShell(knownPwshPaths[i], out resolvedPath))
+                    return true;
+            }
+        }
+
+        var pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(pathEnv))
+        {
+            var dirs = pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                var dir = dirs[i].Trim().Trim('"');
+                if (string.IsNullOrWhiteSpace(dir))
+                    continue;
+                try
+                {
+                    var candidate = Path.Combine(dir, executableName);
+                    if (TryValidateCandidateShell(candidate, out resolvedPath))
+                        return true;
+                }
+                catch
+                {
+                    // Ignore malformed PATH entries.
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

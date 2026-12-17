@@ -95,7 +95,7 @@ public sealed class DebugLaunchScaffolderTests : IDisposable
         Assert.DoesNotContain(dotnetLaunches, static t => t.ConfigName.Contains("MyTests", StringComparison.Ordinal));
         Assert.DoesNotContain(dotnetLaunches, static t => t.ConfigName.Contains("Ignored", StringComparison.Ordinal));
 
-        var rootApp = Assert.Single(dotnetLaunches, static t => t.ConfigName == ".NET 启动: RootApp");
+        var rootApp = Assert.Single(dotnetLaunches, static t => t.ConfigName == ".NET: Launch RootApp");
         Assert.Equal("coreclr", rootApp.AdapterType);
         Assert.Equal("launch", rootApp.Request);
         Assert.Equal("${workspaceFolder}/bin/Debug/net10.0/MyCustomRoot.dll", rootApp.Program);
@@ -103,13 +103,13 @@ public sealed class DebugLaunchScaffolderTests : IDisposable
         Assert.Equal("build:RootApp", rootApp.PreLaunchTaskLabel);
         Assert.Equal("RootApp.csproj", rootApp.CsprojRelativePath);
 
-        var desktopApp = Assert.Single(dotnetLaunches, static t => t.ConfigName == ".NET 启动: DesktopGui");
+        var desktopApp = Assert.Single(dotnetLaunches, static t => t.ConfigName == ".NET: Launch DesktopGui");
         Assert.Equal("${workspaceFolder}/src/DesktopGui/bin/Debug/net11.0/DesktopGui.dll", desktopApp.Program);
         Assert.Equal("${workspaceFolder}/src/DesktopGui", desktopApp.Cwd);
         Assert.Equal("build:DesktopGui", desktopApp.PreLaunchTaskLabel);
         Assert.Equal("src/DesktopGui/DesktopGui.csproj", desktopApp.CsprojRelativePath);
 
-        var webApp = Assert.Single(dotnetLaunches, static t => t.ConfigName == ".NET 启动: WebApi");
+        var webApp = Assert.Single(dotnetLaunches, static t => t.ConfigName == ".NET: Launch WebApi");
         Assert.Equal("${workspaceFolder}/src/WebApi/bin/Debug/net11.0/WebApi.dll", webApp.Program);
         Assert.Equal("${workspaceFolder}/src/WebApi", webApp.Cwd);
 
@@ -164,7 +164,7 @@ public sealed class DebugLaunchScaffolderTests : IDisposable
         // When active file is inside src/AppBeta, AppBeta MUST be prioritized FIRST!
         var betaTemplates = LaunchConfigurationScaffolder.DetectTemplates(ws, betaController);
         Assert.NotEmpty(betaTemplates);
-        Assert.Equal(".NET 启动: AppBeta", betaTemplates[0].ConfigName);
+        Assert.Equal(".NET: Launch AppBeta", betaTemplates[0].ConfigName);
         Assert.NotNull(betaTemplates[0].EnvironmentVariables);
         Assert.Equal("Development", betaTemplates[0].EnvironmentVariables!["ASPNETCORE_ENVIRONMENT"]);
         Assert.Equal("on", betaTemplates[0].EnvironmentVariables!["FEATURE_FLAG"]);
@@ -235,7 +235,7 @@ public sealed class DebugLaunchScaffolderTests : IDisposable
         var first = await LaunchConfigurationScaffolder.ScaffoldAsync(ws, dotnetTemplate);
         Assert.True(first.Succeeded, first.ErrorMessage);
         Assert.True(first.CreatedNewLaunchJson);
-        Assert.Equal(".NET 启动: DemoApp", first.AddedConfigurationName);
+        Assert.Equal(".NET: Launch DemoApp", first.AddedConfigurationName);
         Assert.NotNull(first.LaunchJsonPath);
         Assert.NotNull(first.TasksJsonPath);
         Assert.True(File.Exists(first.LaunchJsonPath!));
@@ -248,7 +248,7 @@ public sealed class DebugLaunchScaffolderTests : IDisposable
         Assert.True(launchParsed1.Succeeded);
         Assert.Empty(launchParsed1.Diagnostics);
         var cfg1 = Assert.Single(launchParsed1.Configurations);
-        Assert.Equal(".NET 启动: DemoApp", cfg1.Name);
+        Assert.Equal(".NET: Launch DemoApp", cfg1.Name);
         Assert.Equal("coreclr", cfg1.Type);
         Assert.Equal("launch", cfg1.Request);
         Assert.Equal("build:DemoApp", cfg1.PreLaunchTask);
@@ -280,7 +280,7 @@ public sealed class DebugLaunchScaffolderTests : IDisposable
               "version": "0.2.0",
               "configurations": [
                 {
-                  "name": ".NET 启动: DemoApp",
+                  "name": ".NET: Launch DemoApp",
                   "type": "coreclr",
                   "request": "launch",
                   "preLaunchTask": "build:DemoApp",
@@ -292,34 +292,34 @@ public sealed class DebugLaunchScaffolderTests : IDisposable
               "compounds": [
                 {
                   "name": "Demo Compound",
-                  "configurations": [".NET 启动: DemoApp"],
+                  "configurations": [".NET: Launch DemoApp"],
                 }
               ],
             }
             """);
 
         // Second scaffold with the SAME .NET template:
-        // - Appends deduplicated config name ".NET 启动: DemoApp (2)"
+        // - Appends deduplicated config name ".NET: Launch DemoApp (2)"
         // - Preserves existing config and compounds
         // - Does NOT duplicate "build:DemoApp" in tasks.json!
         var second = await LaunchConfigurationScaffolder.ScaffoldAsync(ws, dotnetTemplate);
         Assert.True(second.Succeeded, second.ErrorMessage);
         Assert.False(second.CreatedNewLaunchJson);
-        Assert.Equal(".NET 启动: DemoApp (2)", second.AddedConfigurationName);
+        Assert.Equal(".NET: Launch DemoApp (2)", second.AddedConfigurationName);
 
         // Third scaffold with Python template appends cleanly as well.
         var third = await LaunchConfigurationScaffolder.ScaffoldAsync(ws, pythonTemplate);
         Assert.True(third.Succeeded, third.ErrorMessage);
-        Assert.Equal("Python: 当前文件", third.AddedConfigurationName);
+        Assert.Equal("Python: Current File", third.AddedConfigurationName);
 
         var launchParsedFinal = LaunchJsonParser.ParseFile(
             first.LaunchJsonPath!,
             new LaunchJsonVariableContext(WorkspaceFolder: ws, ActiveFilePath: Path.Combine(ws, "app.py")));
         Assert.True(launchParsedFinal.Succeeded);
         Assert.Equal(3, launchParsedFinal.Configurations.Count);
-        Assert.Equal(".NET 启动: DemoApp", launchParsedFinal.Configurations[0].Name);
-        Assert.Equal(".NET 启动: DemoApp (2)", launchParsedFinal.Configurations[1].Name);
-        Assert.Equal("Python: 当前文件", launchParsedFinal.Configurations[2].Name);
+        Assert.Equal(".NET: Launch DemoApp", launchParsedFinal.Configurations[0].Name);
+        Assert.Equal(".NET: Launch DemoApp (2)", launchParsedFinal.Configurations[1].Name);
+        Assert.Equal("Python: Current File", launchParsedFinal.Configurations[2].Name);
         Assert.Single(launchParsedFinal.Compounds);
         Assert.Equal("Demo Compound", launchParsedFinal.Compounds[0].Name);
 
@@ -433,7 +433,7 @@ public sealed class DebugLaunchScaffolderTests : IDisposable
             var quickBtn = Assert.Single(host.FindAllBySlot("debug-quick-generate-btn"));
 
             // Click one-click recommended button -> creates .vscode/launch.json + .vscode/tasks.json,
-            // reloads LaunchConfigs, selects ".NET 启动: SampleApp", hides empty CTA, and opens launch.json!
+            // reloads LaunchConfigs, selects the localized ".NET: Launch SampleApp", hides empty CTA, and opens launch.json!
             host.Click(quickBtn);
 
             var expectedLaunchPath = Path.GetFullPath(Path.Combine(wsDir, ".vscode", "launch.json"));
@@ -443,13 +443,13 @@ public sealed class DebugLaunchScaffolderTests : IDisposable
                 File.Exists(expectedLaunchPath) &&
                 File.Exists(expectedTasksPath) &&
                 shell.LaunchConfigurations.Count == 1 &&
-                shell.SelectedLaunchConfigName.Peek() == ".NET 启动: SampleApp" &&
+                shell.SelectedLaunchConfigName.Peek() == shell.L("core.debug.dotnetLaunchName", "SampleApp") &&
                 host.FindAllBySlot("debug-empty-config-cta").Count == 0 &&
                 shell.ActiveDocument is { } activeDoc &&
                 string.Equals(Path.GetFullPath(activeDoc.Path), expectedLaunchPath, StringComparison.OrdinalIgnoreCase));
             await ui.DrainUiAsync(host, shell);
 
-            Assert.Equal(".NET 启动: SampleApp", shell.LaunchConfigurations[0].Name);
+            Assert.Equal(shell.L("core.debug.dotnetLaunchName", "SampleApp"), shell.LaunchConfigurations[0].Name);
             Assert.Equal("coreclr", shell.LaunchConfigurations[0].Type);
             Assert.Equal("build:SampleApp", shell.LaunchConfigurations[0].PreLaunchTask);
             Assert.Single(shell.WorkspaceTasks, static t => t.Label == "build:SampleApp");
@@ -467,7 +467,7 @@ public sealed class DebugLaunchScaffolderTests : IDisposable
             await ui.DrainUiAsync(host, shell);
 
             var quickPickItems = host.FindAllBySlot("quickpick-item");
-            host.Click(quickPickItems[^1]); // Select last template (Python: 当前文件) to append to launch.json
+            host.Click(quickPickItems[^1]); // Select last template (Python: Current File) to append to launch.json
             await ui.WaitUntilAsync(host, () =>
                 host.FindAllBySlot("quickpick").Count == 0 &&
                 shell.LaunchConfigurations.Count == 2);

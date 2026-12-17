@@ -223,6 +223,8 @@ internal sealed partial class WorkbenchCatalog
         map.Add("scm.recentCommits", ("Recent Commits", "最近提交"));
         map.Add("scm.noHistory", ("No commit history", "暂无提交历史"));
         map.Add("scm.loadingHistory", ("Loading commit history…", "正在加载提交历史…"));
+        map.Add("scm.loadingCommitFiles", ("Loading changed files…", "正在加载变更文件…"));
+        map.Add("scm.noCommitFiles", ("No changed files in this commit", "此提交无变更文件"));
         map.Add("scm.stagedChanges", ("Staged Changes", "暂存的更改"));
         map.Add("scm.commitSucceeded", ("Committed staged changes.", "已提交暂存的更改。"));
         map.Add("scm.emptyMessage", ("Commit message cannot be empty.", "提交信息不能为空。"));
@@ -928,6 +930,16 @@ internal sealed partial class WorkbenchCatalog
         map.Add("file.oversizePreview", ("The file exceeds 32 MiB and cannot be previewed directly.", "文件超过 32 MiB，暂不支持直接预览。"));
         map.Add("file.binaryPreview", ("This file is binary and cannot be displayed in the text editor.", "此文件为二进制文件，无法在文本编辑器中显示。"));
         map.Add("file.largeReadOnly", ("Large-file read-only mode (over 4 MiB); syntax highlighting, minimap, and auto save are disabled for responsiveness.", "大文件只读模式（超过 4 MiB），已禁用语法高亮、缩略图与自动保存以保持流畅。"));
+        // LocalTextFiles (AwA.Code.Core) exception messages.
+        map.Add("file.changedDuringRead", ("The file changed while it was being read. Try again.", "读取时文件发生变化，请重试。"));
+        map.Add("file.binaryNotEditable", ("Binary files cannot be edited as text.", "不能以文本方式编辑二进制文件。"));
+        map.Add("file.utf32Unsupported", ("UTF-32 files are not supported yet.", "暂不支持 UTF-32 文件。"));
+        map.Add("file.utfDecodeFailed", ("The file could not be decoded as UTF-8 or as UTF-16 with a BOM.", "无法按 UTF-8 或带 BOM 的 UTF-16 解码。"));
+        map.Add("file.encodingDecodeFailed", ("Could not decode the file using {0}.", "无法使用 {0} 解码文件。"));
+        map.Add("file.encodingTooLarge", ("Only text files up to 32 MiB are currently supported.", "当前仅支持不超过 32 MiB 的文本文件。"));
+        map.Add("file.targetDirectoryUnknown", ("Could not determine the target directory.", "无法确定目标目录。"));
+        map.Add("file.openLinkTarget", ("Open the file the link points to directly.", "请直接打开链接指向的原文件。"));
+        map.Add("file.diskChanged", ("{0} changed on disk; the file was not overwritten.", "磁盘上的 {0} 已更改，未覆盖文件。"));
         map.Add("file.reloaded", ("Reloaded {0} from disk.", "已从磁盘重新加载 {0}。"));
         map.Add("file.openSystemFailed", ("Could not open the file in the system: {0}", "无法在系统中打开文件：{0}"));
         map.Add("file.saveAs", ("Save As", "另存为"));

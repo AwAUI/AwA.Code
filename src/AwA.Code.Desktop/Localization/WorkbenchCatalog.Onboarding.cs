@@ -118,6 +118,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("import.sourceProgress", ("Importing configuration from {0}…", "正在从 {0} 导入配置..."));
         map.Add("import.preview.loading", ("Checking {0} for importable configuration…", "正在检查 {0} 中可导入的配置..."));
         map.Add("import.preview.error", ("Could not inspect the selected folder: {0}", "无法检查所选目录：{0}"));
+        map.Add("import.warningSeparator", ("; ", "；"));
         map.Add("import.error.title", ("Import failed", "配置导入失败"));
         map.Add("import.error.folder", ("Choose a valid editor profile folder.", "未选择有效的配置目录。"));
         map.Add("import.error.selection", ("Select at least one type of configuration to import.", "请至少选择一项要导入的配置（设置、快捷键或代码片段）。"));

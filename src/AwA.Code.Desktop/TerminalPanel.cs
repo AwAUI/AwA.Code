@@ -1101,6 +1101,36 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         if (string.IsNullOrWhiteSpace(lineText))
             return false;
 
+        int colIndex = metrics.CellWidth > 0f
+            ? (int)Math.Floor(Math.Max(0.0, pointerPosition.X - rect.X - 10.0) / metrics.CellWidth)
+            : -1;
+
+        var webLinks = Workbench.TryParseTerminalWebLinks(lineText);
+        if (webLinks.Count > 0)
+        {
+            TerminalWebLink? matchedWebLink = null;
+            if (colIndex >= 0)
+            {
+                for (int i = 0; i < webLinks.Count; i++)
+                {
+                    var candidate = webLinks[i];
+                    if (colIndex >= candidate.StartIndex && colIndex < candidate.StartIndex + candidate.Length)
+                    {
+                        matchedWebLink = candidate;
+                        break;
+                    }
+                }
+            }
+
+            // Fallback when the row has a single URL (handles wide characters / leading glyphs like "➜  Local: http://...").
+            matchedWebLink ??= webLinks.Count == 1 ? webLinks[0] : null;
+            if (matchedWebLink is not null)
+            {
+                owner.OpenExternalUrlOnUi(matchedWebLink.Url);
+                return true;
+            }
+        }
+
         var wsRoot = !string.IsNullOrWhiteSpace(instance.WorkingDirectory)
             ? instance.WorkingDirectory
             : owner.WorkspaceFolderPath;

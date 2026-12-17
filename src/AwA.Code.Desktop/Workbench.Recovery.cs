@@ -1016,7 +1016,7 @@ public sealed partial class Workbench
             return DiskFileSnapshot.Missing();
 
         var fullPath = Path.GetFullPath(record.ResourcePath);
-        var textFiles = options.Files ?? new LocalTextFiles();
+        var textFiles = options.Files ?? new LocalTextFiles(Localizer);
         if (options.Files is null && !File.Exists(fullPath))
             return DiskFileSnapshot.Missing();
 

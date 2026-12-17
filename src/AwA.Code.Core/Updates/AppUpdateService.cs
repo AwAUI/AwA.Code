@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using AwA.Code.Core.Extensions;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Localization;
 
 namespace AwA.Code.Core.Updates;
 
@@ -22,6 +23,7 @@ public sealed class AppUpdateService : IAsyncDisposable
     private readonly Func<UpdateInstallTarget> installTargetResolver;
     private readonly Func<ProcessStartInfo, bool>? processStarterOverride;
     private readonly OSPlatform? targetOsOverride;
+    private readonly UiLocalizer? localizer;
     private readonly SemaphoreSlim operationGate = new(1, 1);
     private readonly Lock stateGate = new();
     private readonly CancellationTokenSource lifetimeCts = new();
@@ -39,7 +41,8 @@ public sealed class AppUpdateService : IAsyncDisposable
         IDiagnosticSink? diagnostics = null,
         Func<UpdateInstallTarget>? installTargetResolver = null,
         Func<ProcessStartInfo, bool>? processStarterOverride = null,
-        OSPlatform? targetOsOverride = null)
+        OSPlatform? targetOsOverride = null,
+        UiLocalizer? localizer = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profileDirectory);
 
@@ -49,10 +52,11 @@ public sealed class AppUpdateService : IAsyncDisposable
             : Path.Combine(Path.GetFullPath(profileDirectory), "updates");
         stateFilePath = Path.Combine(stagingRoot, "state.json");
 
-        this.client = client ?? new GitHubReleaseUpdateClient();
+        this.localizer = localizer;
+        this.client = client ?? new GitHubReleaseUpdateClient { Localizer = localizer };
         ownsClient = client is null;
         this.diagnostics = diagnostics ?? NullDiagnosticSink.Instance;
-        this.installTargetResolver = installTargetResolver ?? (() => UpdateInstaller.EvaluateInstallTarget());
+        this.installTargetResolver = installTargetResolver ?? (() => UpdateInstaller.EvaluateInstallTarget(localizer: localizer));
         this.processStarterOverride = processStarterOverride;
         this.targetOsOverride = targetOsOverride;
 
@@ -194,7 +198,7 @@ public sealed class AppUpdateService : IAsyncDisposable
                 return TransitionState(previousReady);
 
             return TransitionState(new UpdateState.Error(
-                Message: $"检查更新失败：{ex.Message}",
+                Message: localizer.Text("core.update.checkFailed", "Checking for updates failed: {0}", ex.Message),
                 Detail: ex.GetType().Name,
                 IsManual: isManual,
                 OccurredAt: DateTimeOffset.UtcNow));
@@ -227,7 +231,7 @@ public sealed class AppUpdateService : IAsyncDisposable
             if (targetRelease is null)
             {
                 return TransitionState(new UpdateState.Error(
-                    Message: "当前没有可下载的新版本，请先检查更新。",
+                    Message: localizer.Text("core.update.noDownloadableRelease", "There is no new version to download. Check for updates first."),
                     Detail: null,
                     IsManual: true,
                     OccurredAt: DateTimeOffset.UtcNow));
@@ -236,7 +240,11 @@ public sealed class AppUpdateService : IAsyncDisposable
             if (targetRelease.Asset is null)
             {
                 return TransitionState(new UpdateState.Error(
-                    Message: $"版本 v{targetRelease.Version} 暂无适配当前平台 ({baseOptions.RuntimeIdentifier}) 的安装包。",
+                    Message: localizer.Text(
+                        "core.update.noAssetForPlatform",
+                        "Version v{0} has no installation package for the current platform ({1}).",
+                        targetRelease.Version,
+                        baseOptions.RuntimeIdentifier),
                     Detail: targetRelease.HtmlUrl,
                     IsManual: true,
                     OccurredAt: DateTimeOffset.UtcNow));
@@ -256,7 +264,7 @@ public sealed class AppUpdateService : IAsyncDisposable
         {
             diagnostics.RecordException(DiagnosticCategories.Updates, "update.download_failed", ex);
             return TransitionState(new UpdateState.Error(
-                Message: $"下载更新失败：{ex.Message}",
+                Message: localizer.Text("core.update.downloadFailed", "Downloading the update failed: {0}", ex.Message),
                 Detail: ex.GetType().Name,
                 IsManual: true,
                 OccurredAt: DateTimeOffset.UtcNow));
@@ -278,7 +286,12 @@ public sealed class AppUpdateService : IAsyncDisposable
     {
         if (Volatile.Read(ref disposed) != 0)
         {
-            return new UpdateApplyResult(false, false, null, "更新服务已关闭。", UpdateInstallTargetKind.Unknown);
+            return new UpdateApplyResult(
+                false,
+                false,
+                null,
+                localizer.Text("core.update.serviceClosed", "The update service has been shut down."),
+                UpdateInstallTargetKind.Unknown);
         }
 
         await operationGate.WaitAsync(ct).ConfigureAwait(false);
@@ -290,7 +303,7 @@ public sealed class AppUpdateService : IAsyncDisposable
                     false,
                     false,
                     null,
-                    "尚无已就绪的更新包，请先下载更新。",
+                    localizer.Text("core.update.noStagedUpdate", "No update package is ready yet. Download the update first."),
                     UpdateInstallTargetKind.Unknown);
             }
 
@@ -301,7 +314,9 @@ public sealed class AppUpdateService : IAsyncDisposable
                     Succeeded: false,
                     ShouldExitApplication: false,
                     HelperScriptPath: null,
-                    Message: target.Reason ?? "当前环境不支持原地重启更新。",
+                    Message: target.Reason ?? localizer.Text(
+                        "core.update.restartUpdateUnsupported",
+                        "The current environment does not support restart-to-update in place."),
                     TargetKind: target.Kind);
             }
 
@@ -319,7 +334,8 @@ public sealed class AppUpdateService : IAsyncDisposable
                 Environment.ProcessId,
                 relaunchWorkspacePath,
                 targetOsOverride,
-                processStarterOverride);
+                processStarterOverride,
+                localizer);
 
             if (!result.Succeeded)
             {
@@ -415,7 +431,8 @@ public sealed class AppUpdateService : IAsyncDisposable
             asset.Format,
             extractRoot,
             targetOsOverride,
-            ct).ConfigureAwait(false);
+            ct,
+            localizer).ConfigureAwait(false);
 
         var installTarget = installTargetResolver();
 

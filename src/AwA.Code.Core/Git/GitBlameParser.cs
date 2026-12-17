@@ -10,7 +10,9 @@ namespace AwA.Code.Core.Git;
 /// </summary>
 public static class GitBlameParser
 {
-    public const string UncommittedLabel = "未提交的更改";
+    // Stable parser value for Author/Summary of all-zero (uncommitted) blame lines; the desktop UI renders
+    // uncommitted lines from GitBlameLine.IsUncommitted with localized text, never from this label.
+    public const string UncommittedLabel = "Uncommitted Changes";
 
     private static readonly SearchValues<char> HexChars = SearchValues.Create("0123456789abcdefABCDEF");
 

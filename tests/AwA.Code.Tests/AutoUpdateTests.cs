@@ -119,7 +119,7 @@ public sealed class AutoUpdateTests : IDisposable
 
         var summary = AppVersionInfo.Current.FormatAboutSummary();
         Assert.Contains("AwA Code", summary);
-        Assert.Contains("VS Code 兼容基准", summary);
+        Assert.Contains("VS Code compatibility baseline", summary);
 
         Assert.Equal("Windows 11 (Build 26300)", AppVersionInfo.FormatFriendlyOsDescription("Microsoft Windows 10.0.26300"));
         Assert.Equal("Windows 10 (Build 19045)", AppVersionInfo.FormatFriendlyOsDescription("Microsoft Windows 10.0.19045"));
