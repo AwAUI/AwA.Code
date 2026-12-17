@@ -70,8 +70,8 @@ Name: "addcontextmenufolders"; Description: "Add ""Open with AwA Code"" action t
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\AwA Code"; Filename: "{app}\AwA Code.exe"
-Name: "{autodesktop}\AwA Code"; Filename: "{app}\AwA Code.exe"; Tasks: desktopicon
+Name: "{autoprograms}\AwA Code"; Filename: "{app}\AwA Code.exe"; AppUserModelID: "com.awa.code"
+Name: "{autodesktop}\AwA Code"; Filename: "{app}\AwA Code.exe"; AppUserModelID: "com.awa.code"; Tasks: desktopicon
 
 [Registry]
 ; File context menu (HKCU - no elevation required)

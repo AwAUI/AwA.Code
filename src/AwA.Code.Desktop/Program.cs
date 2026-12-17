@@ -64,6 +64,8 @@ public sealed class CodeApplication : Application
             return 2;
         }
 
+        WindowsJumpListService.InitializeProcessAppUserModelId();
+
         string profile = opts.ProfileDirectory ?? WorkbenchOptions.DefaultApplicationProfileDirectory;
         int ignoredMessages = 0;
         var localizer = WorkbenchLocalization.Create(profile, opts.DisplayLocaleOverride,

@@ -1,6 +1,8 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using AwA.Code.Core;
 using AwAUI;
+using AwAUI.Platform;
 using AwAUI.UI;
 using AwAUI.WebView;
 using Text = AwAUI.UI.Text;
@@ -8,7 +10,7 @@ using Text = AwAUI.UI.Text;
 namespace AwA.Code.Desktop;
 
 /// <summary>UI-thread state for one Code OSS handle. A tab can outlive its native surface.</summary>
-internal sealed class ExtensionWebview(ExtensionHostClient client, string handle, string title, Func<string, string> localize) : IDisposable
+internal sealed class ExtensionWebview(ExtensionHostClient client, string handle, string title, Func<string, string> localize, Action? onPointerDown = null) : IDisposable
 {
     private const int MaxQueuedBytes = 4 * 1024 * 1024;
     private readonly Queue<(long Sequence, string Packet)> pending = new();
@@ -122,13 +124,21 @@ internal sealed class ExtensionWebview(ExtensionHostClient client, string handle
             surface.PermissionRequested += e => e.Decision = WebPermissionDecision.Deny;
             surface.InitializationFailed += _ => Fail(surface, localize("webview.initFailed"));
             surface.NavigationCompleted += e => { if (!e.IsSuccess) Fail(surface, localize("webview.loadFailed")); };
+            surface.StateChanged += e =>
+            {
+                if (controller == surface && e.CurrentState == WebViewState.Ready && theme is { } t)
+                    MacWebviewSurfaceOptimizer.ApplyOpaqueBackground(surface.CurrentHandle, sidebar ? t.SidebarBackground : t.EditorBackground);
+            };
             surface.WebMessageReceived += e => { if (controller == surface) Receive(e.Message); };
             surface.Navigate(resources.Document);
         }
         else if (theme != currentTheme)
         {
             theme = currentTheme;
-            controller.SetBackgroundColor(sidebar ? theme.SidebarBackground : theme.EditorBackground);
+            var bg = sidebar ? theme.SidebarBackground : theme.EditorBackground;
+            controller.SetBackgroundColor(bg);
+            if (controller.State == WebViewState.Ready)
+                MacWebviewSurfaceOptimizer.ApplyOpaqueBackground(controller.CurrentHandle, bg);
             if (ready) SendTheme();
         }
         return new AwAUI.WebView.WebView
@@ -279,6 +289,9 @@ internal sealed class ExtensionWebview(ExtensionHostClient client, string handle
                     while (pending.TryDequeue(out var item)) Deliver(item.Sequence, item.Packet);
                     queuedBytes = 0;
                     break;
+                case "pointerDown":
+                    onPointerDown?.Invoke();
+                    break;
                 case "state":
                     state = data.TryGetProperty("value", out var value) ? value.GetRawText() : null;
                     break;
@@ -383,4 +396,80 @@ internal sealed class WebviewPane(Workbench owner, ExtensionWebview view) : Comp
     }
 
     protected override void OnUnmount() => session.Unmount();
+}
+
+/// <summary>
+/// On macOS 12+, switches opaque <c>WKWebView</c> surfaces from transparent <c>drawsBackground=NO</c>
+/// to native <c>underPageBackgroundColor</c> + <c>drawsBackground=YES</c> so WebKit stays on its opaque
+/// GPU compositing fast path during scrolling instead of alpha-blending the entire surface each frame.
+/// </summary>
+internal static unsafe partial class MacWebviewSurfaceOptimizer
+{
+    public static void ApplyOpaqueBackground(NativeViewHandle handle, Color color)
+    {
+#if AWAUI_WEBVIEW_MACOS
+        if (!OperatingSystem.IsMacOS()
+            || handle.IsEmpty
+            || handle.Tag is not null
+            || color.A < 0.999f
+            || !string.Equals(WebViewRegistry.DefaultBackend?.Name, "macOS WKWebView", StringComparison.Ordinal))
+            return;
+        IntPtr wkWebView = handle.Handle;
+        IntPtr pool = objc_autoreleasePoolPush();
+        try
+        {
+            IntPtr selUnderPage = Sel("setUnderPageBackgroundColor:\0"u8);
+            if (SendByte(wkWebView, Sel("respondsToSelector:\0"u8), selUnderPage) == 0)
+                return;
+            IntPtr nsColorCls = Class("NSColor\0"u8);
+            if (nsColorCls != IntPtr.Zero)
+            {
+                IntPtr nsColor = SendRgba(nsColorCls, Sel("colorWithSRGBRed:green:blue:alpha:\0"u8), color.R, color.G, color.B, color.A);
+                if (nsColor != IntPtr.Zero)
+                    SendVoid(wkWebView, selUnderPage, nsColor);
+            }
+            IntPtr nsNumberCls = Class("NSNumber\0"u8);
+            IntPtr nsStringCls = Class("NSString\0"u8);
+            if (nsNumberCls != IntPtr.Zero && nsStringCls != IntPtr.Zero)
+            {
+                IntPtr yesNum = SendBoolObj(nsNumberCls, Sel("numberWithBool:\0"u8), 1);
+                fixed (byte* keyBytes = "drawsBackground\0"u8)
+                {
+                    IntPtr key = SendUtf8(nsStringCls, Sel("stringWithUTF8String:\0"u8), keyBytes);
+                    if (yesNum != IntPtr.Zero && key != IntPtr.Zero)
+                        SendVoid2(wkWebView, Sel("setValue:forKey:\0"u8), yesNum, key);
+                }
+            }
+        }
+        finally
+        {
+            objc_autoreleasePoolPop(pool);
+        }
+#endif
+    }
+
+#if AWAUI_WEBVIEW_MACOS
+    private const string LibObjC = "/usr/lib/libobjc.A.dylib";
+
+    [LibraryImport(LibObjC)] private static partial IntPtr objc_getClass(byte* name);
+    [LibraryImport(LibObjC)] private static partial IntPtr sel_registerName(byte* name);
+    [LibraryImport(LibObjC)] private static partial IntPtr objc_autoreleasePoolPush();
+    [LibraryImport(LibObjC)] private static partial void objc_autoreleasePoolPop(IntPtr pool);
+    [LibraryImport(LibObjC, EntryPoint = "objc_msgSend")] private static partial byte SendByte(IntPtr self, IntPtr sel, IntPtr a);
+    [LibraryImport(LibObjC, EntryPoint = "objc_msgSend")] private static partial IntPtr SendBoolObj(IntPtr self, IntPtr sel, byte value);
+    [LibraryImport(LibObjC, EntryPoint = "objc_msgSend")] private static partial IntPtr SendUtf8(IntPtr self, IntPtr sel, byte* utf8);
+    [LibraryImport(LibObjC, EntryPoint = "objc_msgSend")] private static partial IntPtr SendRgba(IntPtr self, IntPtr sel, double r, double g, double b, double a);
+    [LibraryImport(LibObjC, EntryPoint = "objc_msgSend")] private static partial void SendVoid(IntPtr self, IntPtr sel, IntPtr a);
+    [LibraryImport(LibObjC, EntryPoint = "objc_msgSend")] private static partial void SendVoid2(IntPtr self, IntPtr sel, IntPtr a, IntPtr b);
+
+    private static IntPtr Class(ReadOnlySpan<byte> name)
+    {
+        fixed (byte* p = name) return objc_getClass(p);
+    }
+
+    private static IntPtr Sel(ReadOnlySpan<byte> name)
+    {
+        fixed (byte* p = name) return sel_registerName(p);
+    }
+#endif
 }

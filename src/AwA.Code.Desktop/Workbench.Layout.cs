@@ -175,6 +175,15 @@ public sealed partial class Workbench
         Children = [ActionButton(label, "wb-tool", click, Glyph(icon, iconSize))],
     };
 
+    private static readonly SvgDocument VueFileIcon = SvgDocument.Parse(
+        """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#41B883" d="M1.2 2.2h3.1L8 8.6l3.7-6.4h3.1L8 14.1 1.2 2.2z"/><path fill="#35495E" d="M4.3 2.2h2.2L8 4.9l1.5-2.7h2.2L8 8.6 4.3 2.2z"/></svg>""");
+
+    internal static Svg BuildVueIcon(int size = 14) => new(VueFileIcon)
+    {
+        Class = "wb-fi-vue",
+        Style = $"width:{size}px;height:{size}px;flex-shrink:0;pointer-events:none;",
+    };
+
     internal static Node FileIcon(string name)
     {
         var fileName = Path.GetFileName(name);
@@ -240,6 +249,7 @@ public sealed partial class Workbench
         var language = EditorTab.LanguageFor(name);
         return language switch
         {
+            "vue" => BuildVueIcon(14),
             "csharp" => new Text("C#") { Class = "wb-filetype wb-csharp wb-fi-csharp" },
             "markdown" => new Text("M↓") { Class = "wb-filetype wb-fi-md" },
             "typescript" or "typescriptreact" => new Text("TS") { Class = "wb-filetype wb-fi-ts" },
@@ -815,13 +825,39 @@ public sealed partial class Workbench
         return dirtyCount;
     }
 
+    internal string GetTabDisplayTitleOnUi(EditorTab tab)
+    {
+        if (TryGetNonTextTabPayloadOnUi(tab, out var payload))
+        {
+            if (payload.Value is ExtensionWebview webview)
+                return webview.Title.Value;
+            if (payload.Value is ExtensionDiff diff)
+                return diff.Label;
+        }
+        return tab.Document.Name;
+    }
+
+    internal Node GetTabIconOnUi(EditorTab tab, string fallbackName)
+    {
+        if (GetInPlaceMarkdownPreviewOnUi(tab) is not null)
+            return Glyph(ArcIcons.BookOpen, 14);
+        if (TryGetNonTextTabPayloadOnUi(tab, out var payload) && payload.Value is ExtensionWebview webview)
+        {
+            if (webview.ViewType is { } vt && vt.StartsWith("vue.", StringComparison.OrdinalIgnoreCase))
+                return BuildVueIcon(14);
+            return Glyph(ArcIcons.Globe, 14);
+        }
+        return FileIcon(fallbackName);
+    }
+
     private Node Tab(EditorTab tab)
     {
         _ = FileLifecycleRevisionState.Value;
         var reorderTarget = TabReorderDropState.Value;
 
         var webview = TryGetNonTextTabPayloadOnUi(tab, out var payload) ? payload.Value as ExtensionWebview : null;
-        var name = webview?.Title.Value ?? GetExtensionDiff(tab)?.Label ?? tab.Document.Name;
+        var diffPayload = payload.Value as ExtensionDiff;
+        var name = webview?.Title.Value ?? diffPayload?.Label ?? tab.Document.Name;
         var allTabs = tabs.Value;
         bool hasDuplicateName = false;
         for (int i = 0; i < allTabs.Length; i++)
@@ -834,10 +870,10 @@ public sealed partial class Workbench
                 break;
             }
         }
-        var title = webview is null && GetExtensionDiff(tab) is null && hasDuplicateName && !tab.Document.IsUntitled && !string.IsNullOrWhiteSpace(folder.Value)
+        var title = webview is null && diffPayload is null && hasDuplicateName && !tab.Document.IsUntitled && !string.IsNullOrWhiteSpace(folder.Value)
             ? Path.GetRelativePath(folder.Value, tab.Document.Path)
             : name;
-        var visual = tab.Document.IsUntitled
+        var visual = tab.Document.IsUntitled || webview is not null || diffPayload is not null
             ? default
             : GetFileVisualStatusOnUi(tab.Document.Path, tab);
         bool isPinned = IsTabPinnedOnUi(tab);
@@ -858,7 +894,7 @@ public sealed partial class Workbench
 
         var tabLabelChildren = new NodeList(4)
         {
-            GetInPlaceMarkdownPreviewOnUi(tab) is not null ? Glyph(ArcIcons.BookOpen, 14) : FileIcon(name),
+            GetTabIconOnUi(tab, name),
             new Text(title) { Class = titleClass },
         };
 
@@ -1174,7 +1210,7 @@ public sealed partial class Workbench
         var caption = comparison.Value is { } diff && diff.Tab == tab ? (diff.Conflict ? L("layout.diffDiskCurrent") : L("layout.diffSavedCurrent")) : "";
         bool showBreadcrumbs = CurrentBreadcrumbsEnabled &&
             !(tab is not null && TryGetNonTextTabPayloadOnUi(tab, out var payload) &&
-              payload.Value is ExtensionWebview { CustomResource: not null });
+              payload.Value is ExtensionWebview);
         var showTabs = CurrentShowTabs;
         var inPlacePreview = GetInPlaceMarkdownPreviewOnUi(tab);
         bool hideTabStrip = string.Equals(showTabs, "none", StringComparison.OrdinalIgnoreCase);
@@ -1415,7 +1451,7 @@ public sealed partial class Workbench
         for (int i = 0; i < openTabs.Length; i++)
         {
             var openTab = openTabs[i];
-            var name = openTab.Document.Name;
+            var name = GetTabDisplayTitleOnUi(openTab);
             var btn = ActionButton(
                 name,
                 "wb-tab-name",
@@ -1424,7 +1460,7 @@ public sealed partial class Workbench
                     CloseSettingsEditorTabOnUi();
                     Activate(openTab);
                 },
-                FileIcon(name),
+                GetTabIconOnUi(openTab, name),
                 new Text(name) { Class = "wb-truncate" });
             tabItems.Add(new Div
             {
@@ -1771,6 +1807,7 @@ public sealed partial class Workbench
             Class = rootClass,
             Style = rootStyle,
             OnKeyDownCapture = onboarding ? null : KeyDown,
+            OnPointerDownCapture = onboarding ? null : HandleWorkbenchRootPointerDownCaptureOnUi,
             OnPointerMove = onboarding ? null : MoveExplorerViewDragOnUi,
             OnPointerUp = onboarding ? null : e => EndExplorerViewDragOnUi(e, cancel: false),
             OnPointerCancel = onboarding ? null : e => EndExplorerViewDragOnUi(e, cancel: true),
@@ -1792,6 +1829,40 @@ public sealed partial class Workbench
         rootDiv.Attributes["data-zoom-level"] = effectiveZoom.ToString("0.##", CultureInfo.InvariantCulture);
         rootDiv.Attributes["data-zoom-scale"] = zoomScale.ToString("0.###", CultureInfo.InvariantCulture);
         return rootDiv;
+    }
+
+    internal bool DismissTransientPopupMenusOnUi(bool restoreFocus)
+    {
+        bool dismissed = false;
+        if (IsExplorerOrTabContextMenuOpen)
+        {
+            CloseExplorerOrTabContextMenuCoreOnUi(restoreFocus);
+            dismissed = true;
+        }
+        if (contextMenu.Peek() is not null)
+        {
+            CloseEditorContextMenu(restoreFocus);
+            dismissed = true;
+        }
+        if (IsTopMenuOpenOnUi)
+        {
+            CloseTopMenuOnUi();
+            dismissed = true;
+        }
+        if (manageMenuOpen.Peek())
+        {
+            CloseManageMenuOnUi();
+            dismissed = true;
+        }
+        return dismissed;
+    }
+
+    private void HandleWorkbenchRootPointerDownCaptureOnUi(PointerEvent e)
+    {
+        if (!DismissTransientPopupMenusOnUi(restoreFocus: true))
+            return;
+        e.PreventDefault();
+        e.StopPropagation();
     }
 
     partial void AppendCodeActionAndRenameOverlays(NodeList children);

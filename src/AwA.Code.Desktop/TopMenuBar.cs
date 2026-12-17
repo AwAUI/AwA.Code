@@ -1247,16 +1247,7 @@ internal sealed class TopMenuDropdownOverlay(Workbench owner) : Component
         var backdrop = new Div
         {
             Class = "wb-top-menu-backdrop",
-            Style = "position:fixed;inset:0;z-index:70;background:transparent;",
-            OnPointerMove = e =>
-            {
-                if (owner.OpenTopMenuIdState.Peek() is not null &&
-                    owner.TryHitTestTopMenuTriggerOnUi(e.Position) is { } hoveredId)
-                {
-                    owner.SwitchTopMenuOnHoverOnUi(hoveredId);
-                }
-            },
-            OnClick = _ => owner.CloseTopMenuOnUi(),
+            Style = "position:fixed;inset:0;z-index:70;background:transparent;pointer-events:none;",
             OnKeyDownCapture = OnKeyDownCapture,
             Children = overlayChildren,
         };
@@ -1329,7 +1320,7 @@ internal sealed class TopMenuDropdownOverlay(Workbench owner) : Component
             Class = "wb-menu-dropdown wb-top-menu-compact wb-popover-enter",
             Style = string.Create(
                 CultureInfo.InvariantCulture,
-                $"position:fixed;left:{leftPx:0}px;top:{topPx:0}px;z-index:71;min-width:196px;padding:4px;background:{panelBg};border:1px solid {panelBorder};color:{panelText};border-radius:6px;display:flex;flex-direction:column;gap:1px;outline:none;"),
+                $"position:fixed;left:{leftPx:0}px;top:{topPx:0}px;z-index:71;min-width:196px;padding:4px;background:{panelBg};border:1px solid {panelBorder};color:{panelText};border-radius:6px;display:flex;flex-direction:column;gap:1px;outline:none;pointer-events:auto;"),
             OnClick = e => e.StopPropagation(),
             OnPointerDown = e => e.StopPropagation(),
             Children = rows,
@@ -1374,7 +1365,7 @@ internal sealed class TopMenuDropdownOverlay(Workbench owner) : Component
             Class = "wb-menu-dropdown wb-popover-enter",
             Style = string.Create(
                 CultureInfo.InvariantCulture,
-                $"position:fixed;left:{leftPx:0}px;top:{topPx:0}px;z-index:72;min-width:256px;max-width:340px;padding:4px;background:{panelBg};border:1px solid {panelBorder};color:{panelText};border-radius:6px;display:flex;flex-direction:column;gap:1px;outline:none;"),
+                $"position:fixed;left:{leftPx:0}px;top:{topPx:0}px;z-index:72;min-width:256px;max-width:340px;padding:4px;background:{panelBg};border:1px solid {panelBorder};color:{panelText};border-radius:6px;display:flex;flex-direction:column;gap:1px;outline:none;pointer-events:auto;"),
             OnClick = e => e.StopPropagation(),
             OnPointerDown = e => e.StopPropagation(),
             Children = itemNodes,

@@ -106,4 +106,23 @@ public sealed class WebviewResourceTests
         }
         finally { root.Delete(true); }
     }
+
+    [Fact]
+    public void VueFilesGetDedicatedSvgIcon()
+    {
+        var vueIcon = Assert.IsType<AwAUI.UI.Svg>(Workbench.FileIcon("Hello.vue"));
+        Assert.Contains("wb-fi-vue", vueIcon.Class.ToString(), StringComparison.Ordinal);
+
+        var genericIcon = Assert.IsType<AwAUI.UI.Svg>(Workbench.FileIcon("notes.txt"));
+        Assert.DoesNotContain("wb-fi-vue", genericIcon.Class.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WebviewBootstrapIncludesWebKitScrollFixAndPointerDownDismissal()
+    {
+        var script = WebviewBootstrap.Create(null, WebviewTheme.Resolve("Default Dark Modern"), binary: false, sidebar: false);
+        Assert.Contains("optimizeWebKitScrolling", script, StringComparison.Ordinal);
+        Assert.Contains("background-attachment", script, StringComparison.Ordinal);
+        Assert.Contains("pointerDown", script, StringComparison.Ordinal);
+    }
 }

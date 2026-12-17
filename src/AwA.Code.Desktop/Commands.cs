@@ -1846,6 +1846,11 @@ public sealed partial class Workbench
             "update.showCurrentReleaseNotes" or
             "workbench.action.showAboutDialog" or
             "git.checkout" or
+            "git.mergeBranch" or
+            "git.abortMerge" or
+            "git.toggleViewMode" or
+            "git.toggleInlineBlame" or
+            "git.viewFileHistory" or
             "git.stash" or
             "git.fetch" or
             "git.pull" or

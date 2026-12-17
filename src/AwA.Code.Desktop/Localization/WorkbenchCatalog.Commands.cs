@@ -127,6 +127,11 @@ internal sealed partial class WorkbenchCatalog
         map.Add("workbench.action.openGlobalKeybindings", ("Preferences: Open Keyboard Shortcuts", "首选项: 打开键盘快捷方式"));
         map.Add("workbench.action.openRecent", ("File: Open Recent...", "文件: 打开最近的文件..."));
         map.Add("git.checkout", ("Git: Switch Branch...", "Git: 签出到 / 切换分支..."));
+        map.Add("git.mergeBranch", ("Git: Merge Branch...", "Git: 合并分支..."));
+        map.Add("git.abortMerge", ("Git: Abort Merge", "Git: 中止合并 (Abort Merge)"));
+        map.Add("git.toggleViewMode", ("Git: Toggle Changes Tree / List View", "Git: 切换更改树形 / 列表视图"));
+        map.Add("git.toggleInlineBlame", ("Git: Toggle Inline Blame", "Git: 切换行内 Git Blame 注释"));
+        map.Add("git.viewFileHistory", ("Git: View File History", "Git: 查看文件历史记录"));
         map.Add("git.stash", ("Git: Stash...", "Git: 储藏 (Stash)..."));
         map.Add("git.fetch", ("Git: Fetch", "Git: 获取 (Fetch)"));
         map.Add("git.pull", ("Git: Pull", "Git: 拉取 (Pull)"));

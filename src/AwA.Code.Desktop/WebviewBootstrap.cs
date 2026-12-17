@@ -78,7 +78,17 @@ internal static class WebviewBootstrap
             }
           }
           applyTheme();
-          document.addEventListener('DOMContentLoaded', applyTheme, { once: true });
+          function optimizeWebKitScrolling() {
+            if (!window.webkit?.messageHandlers?.awaui) return;
+            for (const el of [document.documentElement, document.body]) {
+              if (!el) continue;
+              const att = getComputedStyle(el).backgroundAttachment;
+              if (att && att.includes('fixed'))
+                el.style.setProperty('background-attachment', att.replace(/\bfixed\b/g, 'scroll'), 'important');
+            }
+          }
+          document.addEventListener('DOMContentLoaded', () => { applyTheme(); optimizeWebKitScrolling(); }, { once: true });
+          window.addEventListener('pointerdown', () => send({ action: 'pointerDown' }), { capture: true, passive: true });
           port.addEventListener(raw => {
             const packet = JSON.parse(raw);
             if (packet.action === 'theme') {
@@ -100,7 +110,7 @@ internal static class WebviewBootstrap
             window.postMessage(data, '*');
             send({ action: 'receipt', sequence: packet.sequence });
           });
-          window.addEventListener('load', () => send({ action: 'ready' }), { once: true });
+          window.addEventListener('load', () => { optimizeWebKitScrolling(); send({ action: 'ready' }); }, { once: true });
         })
         """;
 }

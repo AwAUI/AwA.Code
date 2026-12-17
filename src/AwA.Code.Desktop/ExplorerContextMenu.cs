@@ -352,6 +352,10 @@ public sealed partial class Workbench
                 }
 
                 items.Add(new ExplorerContextMenuItem(
+                    "explorer.viewFileHistory",
+                    L("explorer.viewFileHistory"),
+                    Invoke: () => OpenFileHistoryForPathOnUi(targetPath)));
+                items.Add(new ExplorerContextMenuItem(
                     "explorer.openInTerminal",
                     L("explorer.openTerminal"),
                     IsDisabled: !hasWorkspace,
@@ -732,7 +736,7 @@ internal sealed class ExplorerAndTabContextMenuOverlay(
             Class = "wb-ctx-menu wb-popover-enter",
             Style = string.Create(
                 CultureInfo.InvariantCulture,
-                $"position:fixed;left:{left:0.#}px;top:{top:0.#}px;z-index:69;min-width:220px;max-height:460px;"),
+                $"position:fixed;left:{left:0.#}px;top:{top:0.#}px;z-index:69;min-width:220px;max-height:460px;pointer-events:auto;"),
             OnClick = e => e.StopPropagation(),
             OnPointerDown = e => e.StopPropagation(),
             Children = rows,
@@ -746,17 +750,7 @@ internal sealed class ExplorerAndTabContextMenuOverlay(
         var backdrop = new Div
         {
             Class = "wb-ctx-overlay wb-ctx-backdrop",
-            Style = "position:fixed;inset:0;z-index:68;background:transparent;",
-            OnClick = _ => owner.CloseExplorerOrTabContextMenuCoreOnUi(restoreFocus: true),
-            OnPointerDown = e =>
-            {
-                if (e.Button == PointerButtons.Right)
-                {
-                    e.PreventDefault();
-                    e.StopPropagation();
-                    owner.CloseExplorerOrTabContextMenuCoreOnUi(restoreFocus: true);
-                }
-            },
+            Style = "position:fixed;inset:0;z-index:68;background:transparent;pointer-events:none;",
             OnKeyDownCapture = OnKeyDown,
             Children = [menu],
         };

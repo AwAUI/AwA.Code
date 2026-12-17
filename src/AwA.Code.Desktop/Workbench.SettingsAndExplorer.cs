@@ -5163,6 +5163,15 @@ public sealed partial class Workbench
             CategoryId: "features.git", EnglishTitle: "Autofetch", CategoryPrefix: "Git"),
 
         new(
+            Key: "git.inlineBlame.enabled",
+            Title: "启用行内 Git Blame 注释",
+            Description: "在当前光标所在行的行尾内联显示 Git 提交作者、时间与摘要信息。",
+            Category: "功能 › 源代码管理",
+            ControlKind: SettingControlKind.Boolean,
+            FallbackDefaultValue: AotJson.Element(true),
+            CategoryId: "features.git", EnglishTitle: "Inline Blame", CategoryPrefix: "Git"),
+
+        new(
             Key: "problems.autoReveal",
             Title: "自动定位当前文件问题",
             Description: "控制打开文件时问题视图是否自动显示该文件的问题。",

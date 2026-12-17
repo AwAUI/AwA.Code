@@ -451,7 +451,6 @@ internal sealed class ManageMenuOverlay(Workbench owner) : Component
         var backdrop = new Div
         {
             Class = "wb-manage-backdrop",
-            OnClick = _ => owner.CloseManageMenuOnUi(),
             OnKeyDownCapture = OnKeyDownCapture,
             Children = overlayChildren,
         };

@@ -2288,6 +2288,40 @@ internal sealed class WorkbenchCommandService :
             _ => owner.OpenGitBranchQuickPickOnUi());
 
         RegisterUi(
+            "git.mergeBranch",
+            "Git: 合并分支...",
+            _ => owner.OpenGitMergeBranchQuickPickOnUi());
+
+        Commands.Register(
+            new CoreCommandDescriptor
+            {
+                Id = "git.abortMerge",
+                Owner = builtinOwner,
+                Title = CmdTitle("git.abortMerge", "Git: 中止合并 (Abort Merge)"),
+            },
+            async ctx =>
+            {
+                if (!ctx.IsStillValid(out _))
+                    return null;
+                return await owner.AbortGitMergeAsync(ctx.CancellationToken).ConfigureAwait(false);
+            });
+
+        RegisterUi(
+            "git.toggleViewMode",
+            "Git: 切换更改树形 / 列表视图",
+            _ => owner.ToggleGitScmTreeViewOnUi());
+
+        RegisterUi(
+            "git.toggleInlineBlame",
+            "Git: 切换行内 Git Blame 注释",
+            _ => owner.ToggleGitInlineBlameOnUi());
+
+        RegisterUi(
+            "git.viewFileHistory",
+            "Git: 查看文件历史记录",
+            _ => owner.OpenFileHistoryForPathOnUi());
+
+        RegisterUi(
             "git.stash",
             "Git: 储藏 (Stash)...",
             _ => owner.OpenGitStashQuickPickOnUi());
@@ -3018,6 +3052,9 @@ internal sealed class WorkbenchCommandService :
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "workbench.action.splitEditorRight",
             group: "8_file@2", when: "editorTextFocus && activeEditorCanSplit", labelOverride: owner.L("editor.context.splitRight")));
+        Menus.RegisterItem(MenuContribution.ForCommand(
+            builtinOwner, MenuIds.EditorContext, "git.viewFileHistory",
+            group: "8_file@3", when: "editorTextFocus", labelOverride: owner.L("editor.context.viewFileHistory")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "workbench.action.showCommands",
             group: "z_commands@1", when: "editorTextFocus", labelOverride: owner.L("editor.context.showCommands")));

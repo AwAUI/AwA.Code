@@ -415,16 +415,6 @@ public sealed partial class Workbench
             var overlay = new Div
             {
                 Class = "wb-ctx-overlay",
-                OnClick = _ => owner.CloseEditorContextMenu(restoreFocus: true),
-                OnPointerDown = e =>
-                {
-                    if (e.Button == PointerButtons.Right)
-                    {
-                        e.PreventDefault();
-                        e.StopPropagation();
-                        owner.CloseEditorContextMenu(restoreFocus: true);
-                    }
-                },
                 OnKeyDownCapture = OnKeyDown,
                 Children = overlayChildren,
             };

@@ -5,6 +5,7 @@ using AwA.Code.Core.Editing;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.Git;
 using AwA.Code.Core.LanguageServices;
+using AwAUI.Platform;
 using AwAUI.UI;
 using Text = AwAUI.UI.Text;
 
@@ -87,7 +88,12 @@ internal sealed record GitPendingDiscardTarget(
     string RelativePath,
     string FullPath,
     bool IsUntracked,
-    bool HasDirtyBuffer);
+    bool HasDirtyBuffer,
+    IReadOnlyList<GitFileChange>? BatchItems = null,
+    string? SummaryLabel = null)
+{
+    public bool IsBatch => BatchItems is { Count: > 0 };
+}
 
 /// <summary>
 /// Phase 3 / Track P4-GIT-UI Source Control integration for <see cref="Workbench"/>.
@@ -130,6 +136,14 @@ public sealed partial class Workbench
     private readonly State<int> gitDiffCurrentHunkIndex = new(0);
     private readonly State<string?> gitDiffModifiedDraft = new((string?)null);
     private readonly State<bool> gitDiffDirty = new(false);
+    private readonly State<bool> gitScmTreeView = new(false);
+    private readonly State<int> gitScmTreeRevision = new(0);
+    private readonly HashSet<string> collapsedScmFolders = new(StringComparer.Ordinal);
+    private readonly State<int> gitScmSelectionRevision = new(0);
+    private readonly HashSet<string> selectedStagedPaths = new(StringComparer.Ordinal);
+    private readonly HashSet<string> selectedWorkingPaths = new(StringComparer.Ordinal);
+    private string? lastSelectedStagedPath;
+    private string? lastSelectedWorkingPath;
 
     private readonly Lock sourceControlSync = new();
     private IGitRepositoryService? gitServiceOverride;
@@ -193,10 +207,19 @@ public sealed partial class Workbench
     internal State<int> GitDiffCurrentHunkIndexState => gitDiffCurrentHunkIndex;
     internal State<string?> GitDiffModifiedDraftState => gitDiffModifiedDraft;
     internal State<bool> GitDiffDirtyState => gitDiffDirty;
+    internal State<bool> GitScmTreeViewState => gitScmTreeView;
+    internal State<int> GitScmTreeRevisionState => gitScmTreeRevision;
+    internal State<int> GitScmSelectionRevisionState => gitScmSelectionRevision;
 
     // ---- Public reflection-free properties ----
 
     public GitRepositorySnapshot GitStatus => gitStatus.Peek();
+
+    public bool IsGitScmTreeView => gitScmTreeView.Peek();
+
+    public int SelectedStagedGitPathCount => selectedStagedPaths.Count;
+
+    public int SelectedWorkingGitPathCount => selectedWorkingPaths.Count;
 
     public GitDiffSnapshot? ActiveGitDiff => gitDiff.Peek();
 
@@ -369,6 +392,8 @@ public sealed partial class Workbench
             gitFeedback.Value = null;
             gitPendingDiscard.Value = null;
             gitBusy.Value = false;
+            collapsedScmFolders.Clear();
+            ClearScmSelectionInternalOnUi(stagedOnly: null);
             OnGitProWorkspaceChangedOnUi();
         });
 
@@ -1423,6 +1448,269 @@ public sealed partial class Workbench
     internal void TriggerUnstageGitFile(string relativePath) =>
         TrackSourceControlUiOperation("scm.ui_unstage_file", ct => UnstageGitFilesAsync([relativePath], ct));
 
+    internal void TriggerStageGitPaths(IReadOnlyList<string> relativePaths)
+    {
+        if (relativePaths.Count == 0)
+            return;
+        TrackSourceControlUiOperation("scm.ui_stage_batch", ct => StageGitFilesAsync(relativePaths, ct));
+    }
+
+    internal void TriggerUnstageGitPaths(IReadOnlyList<string> relativePaths)
+    {
+        if (relativePaths.Count == 0)
+            return;
+        TrackSourceControlUiOperation("scm.ui_unstage_batch", ct => UnstageGitFilesAsync(relativePaths, ct));
+    }
+
+    public void ToggleGitScmTreeViewOnUi() => RunSourceControlUiMutation(() =>
+    {
+        gitScmTreeView.Value = !gitScmTreeView.Peek();
+    });
+
+    public void SetGitScmTreeViewOnUi(bool enabled) => RunSourceControlUiMutation(() =>
+    {
+        if (gitScmTreeView.Peek() != enabled)
+            gitScmTreeView.Value = enabled;
+    });
+
+    internal bool IsScmFolderCollapsedOnUi(string folderKey) =>
+        collapsedScmFolders.Contains(folderKey);
+
+    internal void ToggleScmFolderCollapsedOnUi(string folderKey) => RunSourceControlUiMutation(() =>
+    {
+        if (!collapsedScmFolders.Add(folderKey))
+            collapsedScmFolders.Remove(folderKey);
+        gitScmTreeRevision.Value = gitScmTreeRevision.Peek() + 1;
+    });
+
+    internal bool IsScmPathSelectedOnUi(bool staged, string relativePath) =>
+        (staged ? selectedStagedPaths : selectedWorkingPaths).Contains(relativePath);
+
+    internal IReadOnlyList<string> GetSelectedScmPathsOnUi(bool staged)
+    {
+        var set = staged ? selectedStagedPaths : selectedWorkingPaths;
+        if (set.Count == 0)
+            return Array.Empty<string>();
+        var list = new List<string>(set.Count);
+        foreach (var path in set)
+            list.Add(path);
+        return list;
+    }
+
+    public void ToggleScmSelectionOnUi(bool staged, string relativePath) => RunSourceControlUiMutation(() =>
+    {
+        if (string.IsNullOrWhiteSpace(relativePath))
+            return;
+        var set = staged ? selectedStagedPaths : selectedWorkingPaths;
+        if (!set.Add(relativePath))
+            set.Remove(relativePath);
+        if (staged)
+            lastSelectedStagedPath = relativePath;
+        else
+            lastSelectedWorkingPath = relativePath;
+        gitScmSelectionRevision.Value = gitScmSelectionRevision.Peek() + 1;
+    });
+
+    public void SelectScmRangeOnUi(bool staged, string targetRelativePath, IReadOnlyList<string> orderedVisiblePaths) => RunSourceControlUiMutation(() =>
+    {
+        if (string.IsNullOrWhiteSpace(targetRelativePath))
+            return;
+
+        var set = staged ? selectedStagedPaths : selectedWorkingPaths;
+        var anchor = staged ? lastSelectedStagedPath : lastSelectedWorkingPath;
+        int anchorIndex = -1;
+        int targetIndex = -1;
+
+        for (int i = 0; i < orderedVisiblePaths.Count; i++)
+        {
+            if (anchor is not null && string.Equals(orderedVisiblePaths[i], anchor, StringComparison.Ordinal))
+                anchorIndex = i;
+            if (string.Equals(orderedVisiblePaths[i], targetRelativePath, StringComparison.Ordinal))
+                targetIndex = i;
+        }
+
+        if (anchorIndex >= 0 && targetIndex >= 0)
+        {
+            int start = Math.Min(anchorIndex, targetIndex);
+            int end = Math.Max(anchorIndex, targetIndex);
+            for (int i = start; i <= end; i++)
+                set.Add(orderedVisiblePaths[i]);
+        }
+        else
+        {
+            set.Add(targetRelativePath);
+        }
+
+        if (staged)
+            lastSelectedStagedPath = targetRelativePath;
+        else
+            lastSelectedWorkingPath = targetRelativePath;
+        gitScmSelectionRevision.Value = gitScmSelectionRevision.Peek() + 1;
+    });
+
+    public void ClearScmSelectionOnUi(bool? stagedOnly = null) => RunSourceControlUiMutation(() =>
+    {
+        ClearScmSelectionInternalOnUi(stagedOnly);
+    });
+
+    private void ClearScmSelectionInternalOnUi(bool? stagedOnly)
+    {
+        bool changed = false;
+        if (stagedOnly != false && selectedStagedPaths.Count > 0)
+        {
+            selectedStagedPaths.Clear();
+            lastSelectedStagedPath = null;
+            changed = true;
+        }
+        if (stagedOnly != true && selectedWorkingPaths.Count > 0)
+        {
+            selectedWorkingPaths.Clear();
+            lastSelectedWorkingPath = null;
+            changed = true;
+        }
+        if (changed)
+            gitScmSelectionRevision.Value = gitScmSelectionRevision.Peek() + 1;
+    }
+
+    private void PruneScmSelectionOnUi(GitRepositorySnapshot snapshot)
+    {
+        bool changed = false;
+        if (selectedStagedPaths.Count > 0)
+        {
+            var validStaged = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < snapshot.StagedChanges.Count; i++)
+                validStaged.Add(snapshot.StagedChanges[i].RelativePath);
+            int removed = selectedStagedPaths.RemoveWhere(p => !validStaged.Contains(p));
+            if (removed > 0)
+            {
+                if (lastSelectedStagedPath is not null && !validStaged.Contains(lastSelectedStagedPath))
+                    lastSelectedStagedPath = null;
+                changed = true;
+            }
+        }
+
+        if (selectedWorkingPaths.Count > 0)
+        {
+            var validWorking = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < snapshot.WorkingTreeChanges.Count; i++)
+                validWorking.Add(snapshot.WorkingTreeChanges[i].RelativePath);
+            for (int i = 0; i < snapshot.UntrackedFiles.Count; i++)
+                validWorking.Add(snapshot.UntrackedFiles[i].RelativePath);
+            int removed = selectedWorkingPaths.RemoveWhere(p => !validWorking.Contains(p));
+            if (removed > 0)
+            {
+                if (lastSelectedWorkingPath is not null && !validWorking.Contains(lastSelectedWorkingPath))
+                    lastSelectedWorkingPath = null;
+                changed = true;
+            }
+        }
+
+        if (changed)
+            gitScmSelectionRevision.Value = gitScmSelectionRevision.Peek() + 1;
+    }
+
+    internal void HandleScmFileRowClickOnUi(
+        bool staged,
+        GitFileChange change,
+        IReadOnlyList<string> orderedVisiblePaths,
+        KeyModifiers modifiers)
+    {
+        if ((modifiers & KeyModifiers.Shift) != 0)
+        {
+            SelectScmRangeOnUi(staged, change.RelativePath, orderedVisiblePaths);
+            return;
+        }
+
+        if ((modifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0)
+        {
+            ToggleScmSelectionOnUi(staged, change.RelativePath);
+            return;
+        }
+
+        if (staged)
+            TriggerOpenGitStagedDiff(change.RelativePath);
+        else
+            TriggerOpenGitWorkingTreeDiff(change.RelativePath);
+    }
+
+    internal void TriggerStageSelectedGitChangesOnUi()
+    {
+        var paths = GetSelectedScmPathsOnUi(staged: false);
+        if (paths.Count == 0)
+            return;
+        ClearScmSelectionOnUi(stagedOnly: false);
+        TriggerStageGitPaths(paths);
+    }
+
+    internal void TriggerUnstageSelectedGitChangesOnUi()
+    {
+        var paths = GetSelectedScmPathsOnUi(staged: true);
+        if (paths.Count == 0)
+            return;
+        ClearScmSelectionOnUi(stagedOnly: true);
+        TriggerUnstageGitPaths(paths);
+    }
+
+    internal void ArmSelectedGitDiscardConfirmationOnUi()
+    {
+        if (selectedWorkingPaths.Count == 0)
+            return;
+
+        var status = gitStatus.Peek();
+        var items = new List<GitFileChange>(selectedWorkingPaths.Count);
+        for (int i = 0; i < status.WorkingTreeChanges.Count; i++)
+        {
+            if (selectedWorkingPaths.Contains(status.WorkingTreeChanges[i].RelativePath))
+                items.Add(status.WorkingTreeChanges[i]);
+        }
+        for (int i = 0; i < status.UntrackedFiles.Count; i++)
+        {
+            if (selectedWorkingPaths.Contains(status.UntrackedFiles[i].RelativePath))
+                items.Add(status.UntrackedFiles[i]);
+        }
+
+        if (items.Count == 0)
+            return;
+
+        ArmBatchGitDiscardConfirmation(items, L("scm.selectedScope", items.Count));
+    }
+
+    internal void ArmDiscardAllGitChangesConfirmationOnUi()
+    {
+        var status = gitStatus.Peek();
+        int total = status.WorkingTreeChanges.Count + status.UntrackedFiles.Count;
+        if (total == 0)
+            return;
+
+        var items = new List<GitFileChange>(total);
+        for (int i = 0; i < status.WorkingTreeChanges.Count; i++)
+            items.Add(status.WorkingTreeChanges[i]);
+        for (int i = 0; i < status.UntrackedFiles.Count; i++)
+            items.Add(status.UntrackedFiles[i]);
+
+        ArmBatchGitDiscardConfirmation(items, L("scm.discardAllLabel", items.Count));
+    }
+
+    internal void OpenFileHistoryForPathOnUi(string? fullPath = null) => RunSourceControlUiMutation(() =>
+    {
+        if (!string.IsNullOrWhiteSpace(fullPath) && File.Exists(fullPath))
+        {
+            var activePath = current.Peek()?.Document.Path;
+            if (string.IsNullOrWhiteSpace(activePath) ||
+                !Documents.PathComparer.Equals(Path.GetFullPath(activePath), Path.GetFullPath(fullPath)))
+            {
+                Open(fullPath);
+            }
+        }
+
+        if (activeCustomActivityContainerId.Peek() is not null)
+            activeCustomActivityContainerId.Value = null;
+        if (sidebar.Peek() != View.Files)
+            sidebar.Value = View.Files;
+
+        TriggerRefreshTimelineFromUi();
+    });
+
     internal void TriggerOpenGitWorkingTreeDiff(string relativePath) =>
         TrackSourceControlUiOperation("scm.ui_diff_worktree", ct => OpenGitWorkingTreeDiffAsync(relativePath, ct));
 
@@ -1779,6 +2067,37 @@ public sealed partial class Workbench
             HasDirtyBuffer: hasDirty);
     });
 
+    internal void ArmBatchGitDiscardConfirmation(IReadOnlyList<GitFileChange> items, string summaryLabel) => RunSourceControlUiMutation(() =>
+    {
+        if (items.Count == 0)
+            return;
+
+        if (items.Count == 1)
+        {
+            ArmGitDiscardConfirmation(items[0]);
+            return;
+        }
+
+        var dirtyKeys = CaptureDirtyRealPathKeysOnUi();
+        bool anyDirty = false;
+        bool allUntracked = true;
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i].Kind != GitFileChangeKind.Untracked)
+                allUntracked = false;
+            if (!anyDirty && dirtyKeys.Contains(NormalizeRealPathKey(items[i].FullPath)))
+                anyDirty = true;
+        }
+
+        gitPendingDiscard.Value = new GitPendingDiscardTarget(
+            RelativePath: items[0].RelativePath,
+            FullPath: items[0].FullPath,
+            IsUntracked: allUntracked,
+            HasDirtyBuffer: anyDirty,
+            BatchItems: items,
+            SummaryLabel: summaryLabel);
+    });
+
     internal void CancelGitDiscardConfirmation() => RunSourceControlUiMutation(() =>
     {
         gitPendingDiscard.Value = null;
@@ -1792,10 +2111,139 @@ public sealed partial class Workbench
 
         RunSourceControlUiMutation(() => gitPendingDiscard.Value = null);
 
-        if (target.IsUntracked)
+        if (target.BatchItems is { Count: > 0 } batchItems)
+        {
+            ClearScmSelectionOnUi(stagedOnly: false);
+            TrackSourceControlUiOperation("scm.ui_discard_batch", ct => DiscardMultipleGitChangesAsync(batchItems, confirmDiscard: true, ct));
+        }
+        else if (target.IsUntracked)
+        {
             TrackSourceControlUiOperation("scm.ui_delete_untracked", ct => DeleteUntrackedGitFileAsync(target.RelativePath, confirmDelete: true, ct));
+        }
         else
+        {
             TrackSourceControlUiOperation("scm.ui_discard_worktree", ct => DiscardGitWorkingTreeChangesAsync([target.RelativePath], confirmDiscard: true, ct));
+        }
+    }
+
+    /// <summary>
+    /// Discards a mixed batch of tracked working-tree changes and/or untracked files in one guarded operation.
+    /// Enforces explicit confirmation and rejects the entire batch if any target has unsaved in-memory edits.
+    /// </summary>
+    public async Task<GitScmOperationResult> DiscardMultipleGitChangesAsync(
+        IReadOnlyList<GitFileChange> items,
+        bool confirmDiscard = false,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        ct.ThrowIfCancellationRequested();
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+
+        if (items.Count == 0)
+            return new GitScmOperationResult(false, L("scmOp.noFilesDiscard"), gitStatus.Peek());
+
+        if (!confirmDiscard)
+        {
+            var confirmMsg = L("scmOp.discardConfirm");
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, confirmMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, confirmMsg, gitStatus.Peek(), RequiresConfirmation: true);
+        }
+
+        var service = GetGitService();
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var token = linked.Token;
+
+        var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(repoRoot))
+        {
+            var notRepo = GitRepositorySnapshot.NotARepository(service.IsGitAvailable);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, L("scmOp.notRepo"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(false, L("scmOp.notRepo"), notRepo);
+        }
+
+        var trackedPaths = new List<string>(items.Count);
+        var untrackedPaths = new List<string>();
+        var allPaths = new List<string>(items.Count);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (!TryResolveRepoRelativePath(repoRoot, items[i].RelativePath, out var normalizedRelative, out _, out var pathError))
+            {
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, pathError ?? L("scmOp.invalidPath"), capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(false, pathError ?? L("scmOp.invalidPath"), gitStatus.Peek());
+            }
+
+            if (!seen.Add(normalizedRelative))
+                continue;
+
+            allPaths.Add(normalizedRelative);
+            if (items[i].Kind == GitFileChangeKind.Untracked)
+                untrackedPaths.Add(normalizedRelative);
+            else
+                trackedPaths.Add(normalizedRelative);
+        }
+
+        var dirtyPaths = await FindDirtyOrSavingOpenPathsOnUiAsync(repoRoot, allPaths, ct).ConfigureAwait(false);
+        if (dirtyPaths.Count > 0)
+        {
+            var dirtyMsg = L("scmOp.discardProtectedDirty", string.Join("、", dirtyPaths));
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Warning, dirtyMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(
+                Succeeded: false,
+                Message: dirtyMsg,
+                Snapshot: gitStatus.Peek(),
+                HasUnsavedDirtyWarning: true,
+                DirtyRelativePaths: dirtyPaths);
+        }
+
+        await SetGitBusyOnUiAsync(true, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+        try
+        {
+            string? firstError = null;
+            if (trackedPaths.Count > 0)
+            {
+                var trackedResult = await service.DiscardWorkingTreeChangesAsync(repoRoot, trackedPaths, token).ConfigureAwait(false);
+                if (!trackedResult.Succeeded)
+                    firstError = trackedResult.ErrorMessage ?? L("scmOp.discardFailed");
+            }
+
+            for (int i = 0; i < untrackedPaths.Count; i++)
+            {
+                var delResult = await service.DeleteUntrackedFileAsync(repoRoot, untrackedPaths[i], token).ConfigureAwait(false);
+                if (!delResult.Succeeded && firstError is null)
+                    firstError = delResult.ErrorMessage ?? L("scmOp.deleteFailed");
+            }
+
+            var updated = await service.GetStatusAsync(repoRoot, token).ConfigureAwait(false);
+            var updateSeq = Interlocked.Increment(ref gitStatusRequestSequence);
+            await TryApplyGitStatusSnapshotOnUiAsync(updated, capturedWorkspaceId, capturedEpoch, updateSeq, ct).ConfigureAwait(false);
+
+            if (trackedPaths.Count > 0)
+            {
+                await ReloadCleanOpenSessionsAfterDiscardAsync(repoRoot, trackedPaths, capturedWorkspaceId, capturedEpoch, ct)
+                    .ConfigureAwait(false);
+            }
+
+            await CloseStaleGitDiffIfMatchingOnUiAsync(GitDiffKind.WorkingTree, allPaths, capturedWorkspaceId, capturedEpoch, ct)
+                .ConfigureAwait(false);
+
+            if (firstError is not null)
+            {
+                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, firstError, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                return new GitScmOperationResult(false, firstError, updated);
+            }
+
+            var doneMsg = L("scmOp.batchDiscardDone", allPaths.Count);
+            await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Info, doneMsg, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+            return new GitScmOperationResult(true, doneMsg, updated);
+        }
+        finally
+        {
+            await SetGitBusyOnUiAsync(false, capturedWorkspaceId, capturedEpoch, CancellationToken.None).ConfigureAwait(false);
+        }
     }
 
     internal void OpenFileFromGitDiff(string fullPath) => RunSourceControlUiMutation(() =>
@@ -2253,6 +2701,7 @@ public sealed partial class Workbench
 
             Volatile.Write(ref gitStatusAppliedSequence, requestSeq);
             gitStatus.Value = snapshot;
+            PruneScmSelectionOnUi(snapshot);
             if (!snapshot.IsRepository)
             {
                 if (recentGitCommits.Peek().Count > 0)
@@ -2260,6 +2709,7 @@ public sealed partial class Workbench
                 gitCommitsLoaded.Value = false;
                 ResetRecentCommitExpansionStateOnUi();
                 gitPendingDiscard.Value = null;
+                collapsedScmFolders.Clear();
             }
             NotifyGitStatusUpdatedForGitProOnUi(snapshot);
         }, ct).ConfigureAwait(false);

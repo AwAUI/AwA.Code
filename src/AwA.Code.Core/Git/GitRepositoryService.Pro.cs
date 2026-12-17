@@ -222,6 +222,118 @@ public sealed partial class GitRepositoryService
             },
             ct);
 
+    public Task<GitOperationResult> MergeBranchAsync(
+        string repoRoot,
+        string branchName,
+        CancellationToken ct = default) =>
+        ExecuteSerializedWriteAsync(
+            repoRoot,
+            "git.branch.merge",
+            async (effectiveRoot, token) =>
+            {
+                var before = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                if (!before.IsGitAvailable || !before.IsRepository)
+                    return GitOperationResult.Failure(before.ErrorMessage ?? "Target is not a Git repository.", before);
+
+                if (before.HasConflicts || IsMergeInProgress(effectiveRoot))
+                    return GitOperationResult.Failure("A merge is already in progress. Resolve conflicts or abort the current merge first.", before);
+
+                if (!TryValidateBranchRefName(branchName, out var validName, out var nameError))
+                    return GitOperationResult.Failure(nameError!, before);
+
+                if (validName.StartsWith("refs/heads/", StringComparison.Ordinal))
+                    validName = validName["refs/heads/".Length..];
+
+                if (!before.IsDetachedHead &&
+                    string.Equals(before.BranchName, validName, StringComparison.Ordinal))
+                {
+                    return GitOperationResult.Failure(
+                        $"Cannot merge branch '{validName}' into itself.",
+                        before);
+                }
+
+                var result = await RunGitAsync(
+                    effectiveRoot,
+                    ["merge", "--no-edit", "--", validName],
+                    isReadOnly: false,
+                    timeout: options.WriteTimeout,
+                    maxStdoutBytes: options.MaxCommandOutputBytes,
+                    stdinBytes: null,
+                    token).ConfigureAwait(false);
+
+                var updated = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                if (result.Succeeded)
+                    return GitOperationResult.Success(updated);
+
+                if (updated.HasConflicts)
+                {
+                    return GitOperationResult.Failure(
+                        $"Merge of '{validName}' produced {updated.MergeConflicts.Count} conflict(s). Resolve conflicts and commit, or abort the merge.",
+                        updated);
+                }
+
+                return GitOperationResult.Failure(FormatGitFailure($"Failed to merge branch '{validName}'.", result), updated);
+            },
+            ct);
+
+    public Task<GitOperationResult> AbortMergeAsync(
+        string repoRoot,
+        CancellationToken ct = default) =>
+        ExecuteSerializedWriteAsync(
+            repoRoot,
+            "git.merge.abort",
+            async (effectiveRoot, token) =>
+            {
+                var before = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                if (!before.IsGitAvailable || !before.IsRepository)
+                    return GitOperationResult.Failure(before.ErrorMessage ?? "Target is not a Git repository.", before);
+
+                var result = await RunGitAsync(
+                    effectiveRoot,
+                    ["merge", "--abort"],
+                    isReadOnly: false,
+                    timeout: options.WriteTimeout,
+                    maxStdoutBytes: options.MaxCommandOutputBytes,
+                    stdinBytes: null,
+                    token).ConfigureAwait(false);
+
+                var updated = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                return result.Succeeded
+                    ? GitOperationResult.Success(updated)
+                    : GitOperationResult.Failure(FormatGitFailure("Failed to abort merge.", result), updated);
+            },
+            ct);
+
+    public bool IsMergeInProgress(string repoRoot)
+    {
+        if (string.IsNullOrWhiteSpace(repoRoot))
+            return false;
+
+        try
+        {
+            var dotGit = Path.Combine(repoRoot, ".git");
+            if (Directory.Exists(dotGit))
+                return File.Exists(Path.Combine(dotGit, "MERGE_HEAD"));
+
+            if (File.Exists(dotGit))
+            {
+                var line = File.ReadLines(dotGit).FirstOrDefault()?.Trim();
+                if (line is not null && line.StartsWith("gitdir:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var rawDir = line["gitdir:".Length..].Trim();
+                    var resolved = Path.IsPathRooted(rawDir) ? rawDir : Path.GetFullPath(Path.Combine(repoRoot, rawDir));
+                    return File.Exists(Path.Combine(resolved, "MERGE_HEAD"));
+                }
+            }
+        }
+        catch
+        {
+            // Best-effort filesystem probe.
+        }
+
+        return false;
+    }
+
     // -------------------------------------------------------------------------
     // Stash
     // -------------------------------------------------------------------------

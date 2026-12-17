@@ -1340,7 +1340,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         {
             Key = "terminal-ctx-overlay",
             Class = "wb-ctx-overlay wb-terminal-ctx-overlay",
-            Style = "position:fixed;inset:0;z-index:80;background:transparent;",
+            Style = "position:fixed;inset:0;z-index:80;background:transparent;pointer-events:auto;",
             OnClick = _ => owner.CloseTerminalContextMenuOnUi(),
             OnPointerDown = e =>
             {

@@ -695,6 +695,8 @@ public static class BuiltInConfigurationDefinitions
             Description: "Enables the built-in Git integration."),
         new("git.autofetch", ConfigurationValueType.Boolean, JsonValue(false), ConfigurationScopeKind.Resource,
             Description: "Periodically fetches changes from the current Git repository's remote."),
+        new("git.inlineBlame.enabled", ConfigurationValueType.Boolean, JsonValue(true), ConfigurationScopeKind.Resource,
+            Description: "Shows inline Git blame annotations at the end of the active editor line."),
         new("problems.autoReveal", ConfigurationValueType.Boolean, JsonValue(true), ConfigurationScopeKind.Window,
             Description: "Automatically reveals the current file's problems when the file is opened."),
         new("task.allowAutomaticTasks", ConfigurationValueType.String, JsonValue("off"), ConfigurationScopeKind.Window, RequiresTrust: true,

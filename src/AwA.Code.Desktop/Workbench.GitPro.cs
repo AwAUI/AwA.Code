@@ -331,6 +331,51 @@ public sealed partial class Workbench
         }
     }
 
+    private sealed class SessionInlineBlameAttachment : IDisposable
+    {
+        private readonly IDisposable? registration;
+        private bool disposed;
+
+        public HashSet<EditorPane> AttachedPanes { get; } = new(ReferenceEqualityComparer.Instance);
+        public GitInlineBlameInlayHintsProvider Provider { get; }
+
+        public SessionInlineBlameAttachment(Workbench owner, EditorSession session)
+        {
+            Provider = new GitInlineBlameInlayHintsProvider(owner, session);
+            if (!session.IsDisposed && !session.Buffer.IsDisposed)
+                registration = session.Buffer.RegisterInlayHintsProvider(Provider);
+        }
+
+        public void Dispose()
+        {
+            if (disposed)
+                return;
+            disposed = true;
+            try { registration?.Dispose(); }
+            catch { }
+            AttachedPanes.Clear();
+        }
+    }
+
+    private sealed class GitInlineBlameInlayHintsProvider(Workbench owner, EditorSession session) : ICodeEditorInlayHintsProvider
+    {
+        public event Action? Changed;
+
+        public void NotifyChanged() => Changed?.Invoke();
+
+        public ValueTask<IReadOnlyList<CodeEditorInlayHint>?> ProvideInlayHintsAsync(
+            EditorDocument document,
+            EditorTextRange range,
+            CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested || document.IsDisposed || session.IsDisposed)
+                return ValueTask.FromResult<IReadOnlyList<CodeEditorInlayHint>?>(Array.Empty<CodeEditorInlayHint>());
+
+            var hints = owner.ComputeInlineBlameHintsForDocument(session, document, range);
+            return ValueTask.FromResult<IReadOnlyList<CodeEditorInlayHint>?>(hints);
+        }
+    }
+
     private readonly State<GitBlameLine?> activeGitBlameLine = new((GitBlameLine?)null);
     private readonly State<int> gitProConflictsRevision = new(0);
 
@@ -338,14 +383,26 @@ public sealed partial class Workbench
     private readonly List<GitBlameCacheEntry> gitBlameCache = [];
     private readonly Dictionary<string, long> gitGutterSeqByEditorId = new(StringComparer.Ordinal);
     private readonly Dictionary<long, SessionConflictAttachment> conflictAttachments = new();
+    private readonly Dictionary<long, SessionInlineBlameAttachment> inlineBlameAttachments = new();
     private readonly Dictionary<long, (string RawPath, string NormalizedKey)> gitBlamePathKeyBySessionId = new();
     private (long SessionId, int LineNumber) lastRenderedBlameTarget = (-1, -1);
     private long gitBlameRequestSequence;
+    private bool? gitInlineBlameOverride;
+    private bool gitMergeInProgressCached;
 
     internal State<GitBlameLine?> ActiveGitBlameLineState => activeGitBlameLine;
     internal State<int> GitProConflictsRevisionState => gitProConflictsRevision;
 
     public GitBlameLine? ActiveGitBlameLine => activeGitBlameLine.Peek();
+
+    internal bool CurrentGitInlineBlameEnabled =>
+        gitInlineBlameOverride ?? ConfigurationSnapshot.Get<bool>("git.inlineBlame.enabled", fallback: true);
+
+    public bool IsGitInlineBlameEnabled => CurrentGitInlineBlameEnabled;
+
+    internal bool IsGitMergeInProgressOnUi => gitMergeInProgressCached;
+
+    public bool IsGitMergeInProgress => gitMergeInProgressCached;
 
     internal Node BuildStatusBarGitBlameOnUi() => new StatusBarGitBlameLabel(this);
 
@@ -359,6 +416,7 @@ public sealed partial class Workbench
             return;
 
         AttachConflictCodeLensOnUi(tab.Session, pane);
+        AttachInlineBlameOnUi(tab.Session, pane);
         RefreshEditorGitGutterTrackedOnUi(tab);
 
         if (ReferenceEquals(current.Peek(), tab) || current.Peek() is null)
@@ -392,6 +450,16 @@ public sealed partial class Workbench
             }
         }
 
+        if (inlineBlameAttachments.TryGetValue(tab.Session.SessionId, out var blameAttachment))
+        {
+            blameAttachment.AttachedPanes.Remove(pane);
+            if (blameAttachment.AttachedPanes.Count == 0)
+            {
+                inlineBlameAttachments.Remove(tab.Session.SessionId);
+                blameAttachment.Dispose();
+            }
+        }
+
         if (lastRenderedBlameTarget.SessionId == tab.Session.SessionId)
             lastRenderedBlameTarget = (-1, -1);
 
@@ -409,6 +477,7 @@ public sealed partial class Workbench
             lastRenderedBlameTarget = (-1, -1);
             if (activeGitBlameLine.Peek() is not null)
                 activeGitBlameLine.Value = null;
+            NotifyInlineBlameChangedOnUi();
             return;
         }
 
@@ -430,10 +499,12 @@ public sealed partial class Workbench
             lastRenderedBlameTarget = (sessionId, targetLine);
             if (activeGitBlameLine.Peek() != cachedLine)
                 activeGitBlameLine.Value = cachedLine;
+            NotifyInlineBlameChangedOnUi();
             return;
         }
 
         lastRenderedBlameTarget = (sessionId, targetLine);
+        NotifyInlineBlameChangedOnUi();
         RefreshEditorGitBlameTrackedOnUi(tab, targetLine, invalidateCache: false);
     }
 
@@ -471,6 +542,12 @@ public sealed partial class Workbench
         if (Volatile.Read(ref sourceControlDetached) != 0)
             return;
 
+        gitMergeInProgressCached = CurrentGitEnabled &&
+            snapshot.IsGitAvailable &&
+            snapshot.IsRepository &&
+            !string.IsNullOrWhiteSpace(snapshot.RepositoryRoot) &&
+            GetGitService().IsMergeInProgress(snapshot.RepositoryRoot);
+
         if (!CurrentGitEnabled || !snapshot.IsGitAvailable || !snapshot.IsRepository)
         {
             ClearAllEditorsGitGutterAndBlameOnUi();
@@ -499,6 +576,7 @@ public sealed partial class Workbench
 
     internal void OnGitProWorkspaceChangedOnUi()
     {
+        gitMergeInProgressCached = false;
         ClearGitBlameCache();
         lastRenderedBlameTarget = (-1, -1);
         lock (gitProSync)
@@ -509,6 +587,7 @@ public sealed partial class Workbench
 
     internal void DetachGitProOnTeardown()
     {
+        gitMergeInProgressCached = false;
         ClearGitBlameCache();
         lastRenderedBlameTarget = (-1, -1);
         Interlocked.Increment(ref gitBlameRequestSequence);
@@ -521,6 +600,10 @@ public sealed partial class Workbench
         foreach (var attachment in conflictAttachments.Values)
             attachment.Dispose();
         conflictAttachments.Clear();
+
+        foreach (var blameAttachment in inlineBlameAttachments.Values)
+            blameAttachment.Dispose();
+        inlineBlameAttachments.Clear();
     }
 
     internal void ClearAllEditorsGitGutterAndBlameOnUi() => RunSourceControlUiMutation(() =>
@@ -530,6 +613,7 @@ public sealed partial class Workbench
         Interlocked.Increment(ref gitBlameRequestSequence);
         if (activeGitBlameLine.Peek() is not null)
             activeGitBlameLine.Value = null;
+        NotifyInlineBlameChangedOnUi();
 
         var openTabs = tabs.Peek();
         for (int i = 0; i < openTabs.Length; i++)
@@ -814,7 +898,93 @@ public sealed partial class Workbench
             var effective = CurrentGitEnabled ? line : null;
             if (activeGitBlameLine.Peek() != effective)
                 activeGitBlameLine.Value = effective;
+            NotifyInlineBlameChangedOnUi();
         }, ct).ConfigureAwait(false);
+    }
+
+    public void ToggleGitInlineBlameOnUi() => RunSourceControlUiMutation(() =>
+    {
+        bool next = !CurrentGitInlineBlameEnabled;
+        gitInlineBlameOverride = next;
+        NotifyInlineBlameChangedOnUi();
+        if (uiDispatcher.IsAlive && WindowScope.IsActive)
+            TriggerUpdateSettingFromUi("git.inlineBlame.enabled", AotJson.Element(next), SettingsScope.User);
+        ShowGitProNotificationOnUi(
+            NotificationSeverity.Info,
+            next ? L("scm.inlineBlameEnabled") : L("scm.inlineBlameDisabled"));
+    });
+
+    internal void OnGitInlineBlameSettingChangedOnUi() => RunSourceControlUiMutation(() =>
+    {
+        gitInlineBlameOverride = null;
+        NotifyInlineBlameChangedOnUi();
+    });
+
+    private void AttachInlineBlameOnUi(EditorSession session, EditorPane pane)
+    {
+        if (session.IsDisposed || session.Buffer.IsDisposed)
+            return;
+
+        if (!inlineBlameAttachments.TryGetValue(session.SessionId, out var attachment))
+        {
+            attachment = new SessionInlineBlameAttachment(this, session);
+            inlineBlameAttachments[session.SessionId] = attachment;
+        }
+
+        attachment.AttachedPanes.Add(pane);
+    }
+
+    private void NotifyInlineBlameChangedOnUi()
+    {
+        foreach (var attachment in inlineBlameAttachments.Values)
+            attachment.Provider.NotifyChanged();
+    }
+
+    internal IReadOnlyList<CodeEditorInlayHint> ComputeInlineBlameHintsForDocument(
+        EditorSession session,
+        EditorDocument document,
+        EditorTextRange range)
+    {
+        if (!CurrentGitEnabled || !CurrentGitInlineBlameEnabled || document.IsDisposed || session.IsDisposed)
+            return Array.Empty<CodeEditorInlayHint>();
+
+        var status = gitStatus.Peek();
+        if (!status.IsGitAvailable || !status.IsRepository)
+            return Array.Empty<CodeEditorInlayHint>();
+
+        var activeTab = current.Peek();
+        if (activeTab is not null && activeTab.Session.SessionId != session.SessionId)
+            return Array.Empty<CodeEditorInlayHint>();
+
+        if (lastRenderedBlameTarget.SessionId != session.SessionId)
+            return Array.Empty<CodeEditorInlayHint>();
+
+        var blame = activeGitBlameLine.Peek();
+        if (blame is null)
+            return Array.Empty<CodeEditorInlayHint>();
+
+        int line = lastRenderedBlameTarget.LineNumber;
+        if (line < 1 || line > document.LineCount)
+            return Array.Empty<CodeEditorInlayHint>();
+        if (line < range.StartLineNumber || line > range.EndLineNumber)
+            return Array.Empty<CodeEditorInlayHint>();
+
+        int endColumn = document.GetLineContent(line).Length + 1;
+        var label = FormatStatusBarBlameText(blame);
+        var tooltip = blame.IsUncommitted
+            ? L("git.blame.uncommittedLine", blame.LineNumber)
+            : $"{blame.Author} ({blame.ShortHash}) · {blame.AuthorTime.ToLocalTime():yyyy-MM-dd HH:mm}\n{blame.Summary}";
+
+        return
+        [
+            new CodeEditorInlayHint(
+                Position: new TextPosition(line, endColumn),
+                Label: label,
+                Kind: CodeEditorInlayHintKind.Other,
+                PaddingLeft: true,
+                PaddingRight: false,
+                Tooltip: tooltip),
+        ];
     }
 
     private string GetOrCacheSessionBlamePathKey(EditorSession session, string filePath)
@@ -1291,16 +1461,34 @@ public sealed partial class Workbench
         }
 
         var branches = await service.GetBranchesAsync(repoRoot, ct).ConfigureAwait(false);
-        var items = new List<ExtensionQuickPickItem>(branches.Count + 4);
+        bool mergeInProgress = service.IsMergeInProgress(repoRoot);
+        var items = new List<ExtensionQuickPickItem>(branches.Count + 6);
         var branchByHandle = new Dictionary<int, GitBranchInfo>();
         const int createBranchHandle = 1;
-        int nextHandle = 2;
+        const int mergeBranchHandle = 2;
+        const int abortMergeHandle = 3;
+        int nextHandle = 4;
 
         items.Add(new ExtensionQuickPickItem(
             Handle: createBranchHandle,
             Label: L("git.branch.createNew"),
             Description: L("git.branch.createNewDesc"),
             AlwaysShow: true));
+
+        items.Add(new ExtensionQuickPickItem(
+            Handle: mergeBranchHandle,
+            Label: L("git.branch.mergeAction"),
+            Description: L("git.branch.mergeActionDesc"),
+            AlwaysShow: true));
+
+        if (mergeInProgress)
+        {
+            items.Add(new ExtensionQuickPickItem(
+                Handle: abortMergeHandle,
+                Label: L("git.branch.abortMergeAction"),
+                Description: L("git.branch.abortMergeActionDesc"),
+                AlwaysShow: true));
+        }
 
         var localBranches = new List<GitBranchInfo>();
         var remoteBranches = new List<GitBranchInfo>();
@@ -1386,12 +1574,130 @@ public sealed partial class Workbench
             return;
         }
 
+        if (selectedHandle == mergeBranchHandle)
+        {
+            await OpenGitMergeBranchQuickPickCoreAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (selectedHandle == abortMergeHandle)
+        {
+            await AbortGitMergeAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
         if (branchByHandle.TryGetValue(selectedHandle, out var chosen))
         {
             if (chosen.IsCurrent)
                 return;
             await CheckoutGitBranchAsync(chosen.Name, ct).ConfigureAwait(false);
         }
+    }
+
+    internal void OpenGitMergeBranchQuickPickOnUi()
+    {
+        if (!CurrentGitEnabled)
+        {
+            ShowGitProNotificationOnUi(NotificationSeverity.Warning, L("git.disabledNotification"));
+            return;
+        }
+
+        TrackSourceControlUiOperation("scm.merge_quickpick", OpenGitMergeBranchQuickPickCoreAsync);
+    }
+
+    internal void TriggerAbortGitMergeOnUi()
+    {
+        if (!CurrentGitEnabled)
+            return;
+
+        TrackSourceControlUiOperation("scm.abort_merge", ct => AbortGitMergeAsync(ct));
+    }
+
+    private async Task OpenGitMergeBranchQuickPickCoreAsync(CancellationToken ct)
+    {
+        var service = GetGitService();
+        if (!service.IsGitAvailable)
+        {
+            ShowGitProNotificationOnUi(NotificationSeverity.Warning, L("git.noGitExecutable"));
+            return;
+        }
+
+        var repoRoot = await ResolveActiveRepositoryRootAsync(service, ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(repoRoot))
+        {
+            ShowGitProNotificationOnUi(NotificationSeverity.Warning, L("git.notARepository"));
+            return;
+        }
+
+        var branches = await service.GetBranchesAsync(repoRoot, ct).ConfigureAwait(false);
+        var items = new List<ExtensionQuickPickItem>(branches.Count + 2);
+        var branchByHandle = new Dictionary<int, GitBranchInfo>();
+        int nextHandle = 1;
+
+        var localCandidates = new List<GitBranchInfo>();
+        var remoteCandidates = new List<GitBranchInfo>();
+        for (int i = 0; i < branches.Count; i++)
+        {
+            if (branches[i].IsCurrent)
+                continue;
+            if (branches[i].IsRemote)
+                remoteCandidates.Add(branches[i]);
+            else
+                localCandidates.Add(branches[i]);
+        }
+
+        if (localCandidates.Count == 0 && remoteCandidates.Count == 0)
+        {
+            ShowGitProNotificationOnUi(NotificationSeverity.Info, L("git.merge.noBranches"));
+            return;
+        }
+
+        if (localCandidates.Count > 0)
+        {
+            items.Add(new ExtensionQuickPickItem(null, L("git.branch.localBranches"), IsSeparator: true));
+            for (int i = 0; i < localCandidates.Count; i++)
+            {
+                var branch = localCandidates[i];
+                int handle = nextHandle++;
+                branchByHandle[handle] = branch;
+                items.Add(new ExtensionQuickPickItem(
+                    Handle: handle,
+                    Label: branch.Name,
+                    Description: FormatBranchQuickPickDescription(branch),
+                    Detail: FormatBranchQuickPickDetail(branch)));
+            }
+        }
+
+        if (remoteCandidates.Count > 0)
+        {
+            items.Add(new ExtensionQuickPickItem(null, L("git.branch.remoteBranches"), IsSeparator: true));
+            for (int i = 0; i < remoteCandidates.Count; i++)
+            {
+                var branch = remoteCandidates[i];
+                int handle = nextHandle++;
+                branchByHandle[handle] = branch;
+                items.Add(new ExtensionQuickPickItem(
+                    Handle: handle,
+                    Label: branch.Name,
+                    Description: L("git.branch.remoteTrackingDesc"),
+                    Detail: FormatBranchQuickPickDetail(branch)));
+            }
+        }
+
+        var pick = await ShowQuickPickAsync(
+            new ExtensionQuickPickOptions(
+                Title: L("git.merge.title"),
+                PlaceHolder: L("git.merge.placeholder"),
+                MatchOnDescription: true,
+                MatchOnDetail: true),
+            Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(items),
+            ct).ConfigureAwait(false);
+
+        if (!pick.Accepted || pick.SelectedHandle is not { } selectedHandle)
+            return;
+
+        if (branchByHandle.TryGetValue(selectedHandle, out var chosen))
+            await MergeGitBranchAsync(chosen.Name, ct).ConfigureAwait(false);
     }
 
     internal void OpenGitStashQuickPickOnUi()
@@ -2075,6 +2381,26 @@ public sealed partial class Workbench
             refreshRecentCommits: false,
             ct: ct);
 
+    public Task<GitScmOperationResult> MergeGitBranchAsync(
+        string branchName,
+        CancellationToken ct = default) =>
+        RunProGitWriteOperationAsync(
+            operationLabel: L("git.op.mergeBranch", branchName),
+            successMessage: L("git.op.mergedBranch", branchName),
+            execute: (service, repoRoot, token) => service.MergeBranchAsync(repoRoot, branchName, token),
+            reloadChangedCleanSessions: true,
+            refreshRecentCommits: true,
+            ct: ct);
+
+    public Task<GitScmOperationResult> AbortGitMergeAsync(CancellationToken ct = default) =>
+        RunProGitWriteOperationAsync(
+            operationLabel: L("git.op.abortMerge"),
+            successMessage: L("git.op.abortedMerge"),
+            execute: (service, repoRoot, token) => service.AbortMergeAsync(repoRoot, token),
+            reloadChangedCleanSessions: true,
+            refreshRecentCommits: false,
+            ct: ct);
+
     public async Task<IReadOnlyList<GitStashEntry>> GetGitStashesAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
@@ -2414,9 +2740,21 @@ public sealed partial class Workbench
 
             if (!opResult.Succeeded)
             {
+                if (updated.HasConflicts && reloadChangedCleanSessions)
+                {
+                    var changedCleanRelPaths = await FindCleanOpenRepoPathsDifferingFromDiskOnUiAsync(repoRoot, ct).ConfigureAwait(false);
+                    if (changedCleanRelPaths.Count > 0)
+                    {
+                        await ReloadCleanOpenSessionsAfterDiscardAsync(repoRoot, changedCleanRelPaths, capturedWorkspaceId, capturedEpoch, ct)
+                            .ConfigureAwait(false);
+                    }
+                }
+
                 var err = opResult.ErrorMessage ?? L("git.op.failed", operationLabel);
-                await SetGitFeedbackOnUiAsync(GitFeedbackSeverity.Error, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
-                ShowGitProNotificationOnUi(NotificationSeverity.Error, err);
+                var severity = updated.HasConflicts ? GitFeedbackSeverity.Warning : GitFeedbackSeverity.Error;
+                var notifySeverity = updated.HasConflicts ? NotificationSeverity.Warning : NotificationSeverity.Error;
+                await SetGitFeedbackOnUiAsync(severity, err, capturedWorkspaceId, capturedEpoch, ct).ConfigureAwait(false);
+                ShowGitProNotificationOnUi(notifySeverity, err);
                 return new GitScmOperationResult(false, err, updated);
             }
 

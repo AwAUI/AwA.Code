@@ -109,7 +109,7 @@ public sealed partial class Workbench
         {
             if (webviews.ContainsKey(handle)) return;
             var title = ExtensionWebview.String(change, "title") ?? ExtensionWebview.String(change, "viewType") ?? "Webview";
-            var created = new ExtensionWebview(client, handle, title, key => L(key));
+            var created = new ExtensionWebview(client, handle, title, key => L(key), () => DismissTransientPopupMenusOnUi(restoreFocus: false));
             if (!IsWorkspaceTrusted || (action == "view" && !sidebarRequests.ContainsKey(handle)))
             {
                 created.Dispose();

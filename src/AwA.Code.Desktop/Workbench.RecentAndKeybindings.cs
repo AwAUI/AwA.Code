@@ -2,6 +2,7 @@ using AwA.Arc;
 using AwA.Code.Core;
 using AwA.Code.Core.Commands;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Desktop.Foundation;
 using AwAUI.UI;
 using Text = AwAUI.UI.Text;
 
@@ -91,6 +92,7 @@ public sealed partial class Workbench
         if (created)
         {
             WindowScope.RegisterCleanup(DisposeRecentWorkspacesOnTeardown, "recent_workspaces_store");
+            SyncWindowsJumpList(existing.LoadSnapshot());
         }
 
         return existing;
@@ -101,11 +103,25 @@ public sealed partial class Workbench
         if (Volatile.Read(ref recentWorkspacesDisposed) != 0)
             return;
 
+        SyncWindowsJumpList(snapshot);
         UpdateOnUiOrInline(() =>
         {
             if (Volatile.Read(ref recentWorkspacesDisposed) == 0 && recentWorkspacesState is { } state)
                 state.Value = snapshot;
         });
+    }
+
+    private void SyncWindowsJumpList(IReadOnlyList<RecentWorkspaceEntry> snapshot)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        if (!string.Equals(ProfileDirectory, WorkbenchOptions.DefaultApplicationProfileDirectory, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        WindowsJumpListService.ScheduleSync(
+            snapshot,
+            recentCategoryTitle: L("welcome.recent"),
+            newWindowTitle: L("topMenu.file.newWindow"));
     }
 
     private void DisposeRecentWorkspacesOnTeardown()

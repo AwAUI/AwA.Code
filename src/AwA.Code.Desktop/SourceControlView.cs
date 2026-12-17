@@ -3,6 +3,7 @@ using AwA.Arc;
 using AwA.Arc.Motion;
 using AwA.Code.Core.Git;
 using AwAUI;
+using AwAUI.Platform;
 using AwAUI.Svg;
 using AwAUI.UI;
 using Button = AwAUI.UI.Button;
@@ -70,6 +71,114 @@ internal sealed class StatusBarGitBranchButton(Workbench owner) : Component
 /// </summary>
 internal static class SourceControlView
 {
+    private static readonly SvgDocument GitMergeIcon = SvgDocument.Parse(
+        """
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="18" cy="18" r="3"/>
+          <circle cx="6" cy="6" r="3"/>
+          <path d="M6 21V9a9 9 0 0 0 9 9"/>
+        </svg>
+        """);
+
+    private static readonly SvgDocument FolderTreeIcon = SvgDocument.Parse(
+        """
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"/>
+          <path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"/>
+          <path d="M3 5a2 2 0 0 0 2 2h3"/>
+          <path d="M3 3v13a2 2 0 0 0 2 2h3"/>
+        </svg>
+        """);
+
+    internal sealed class ScmTreeFolder(string name, string fullPath)
+    {
+        public string Name { get; set; } = name;
+        public string FullPath { get; set; } = fullPath;
+        public List<ScmTreeFolder> Subfolders { get; } = [];
+        public List<GitFileChange> Files { get; } = [];
+
+        public void CollectAllChanges(List<GitFileChange> destination)
+        {
+            for (int i = 0; i < Files.Count; i++)
+                destination.Add(Files[i]);
+            for (int i = 0; i < Subfolders.Count; i++)
+                Subfolders[i].CollectAllChanges(destination);
+        }
+
+        public void CollectVisiblePaths(bool isRoot, string groupPrefix, Workbench owner, List<string> destination)
+        {
+            if (!isRoot && owner.IsScmFolderCollapsedOnUi(groupPrefix + FullPath))
+                return;
+            for (int i = 0; i < Subfolders.Count; i++)
+                Subfolders[i].CollectVisiblePaths(false, groupPrefix, owner, destination);
+            for (int i = 0; i < Files.Count; i++)
+                destination.Add(Files[i].RelativePath);
+        }
+    }
+
+    internal static ScmTreeFolder BuildCompactChangeTree(IReadOnlyList<GitFileChange> changes)
+    {
+        var root = new ScmTreeFolder(string.Empty, string.Empty);
+        for (int i = 0; i < changes.Count; i++)
+        {
+            var change = changes[i];
+            var normalized = change.RelativePath.Replace('\\', '/');
+            var parts = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length <= 1)
+            {
+                root.Files.Add(change);
+                continue;
+            }
+
+            var cursor = root;
+            string accPath = string.Empty;
+            for (int p = 0; p < parts.Length - 1; p++)
+            {
+                var segment = parts[p];
+                accPath = accPath.Length == 0 ? segment : $"{accPath}/{segment}";
+                ScmTreeFolder? next = null;
+                for (int s = 0; s < cursor.Subfolders.Count; s++)
+                {
+                    if (string.Equals(cursor.Subfolders[s].Name, segment, StringComparison.Ordinal))
+                    {
+                        next = cursor.Subfolders[s];
+                        break;
+                    }
+                }
+                if (next is null)
+                {
+                    next = new ScmTreeFolder(segment, accPath);
+                    cursor.Subfolders.Add(next);
+                }
+                cursor = next;
+            }
+
+            cursor.Files.Add(change);
+        }
+
+        SortAndCompactFolder(root, isRoot: true);
+        return root;
+    }
+
+    private static void SortAndCompactFolder(ScmTreeFolder folder, bool isRoot)
+    {
+        for (int i = 0; i < folder.Subfolders.Count; i++)
+            SortAndCompactFolder(folder.Subfolders[i], isRoot: false);
+
+        folder.Subfolders.Sort(static (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name));
+        folder.Files.Sort(static (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.RelativePath, b.RelativePath));
+
+        if (!isRoot && folder.Files.Count == 0 && folder.Subfolders.Count == 1)
+        {
+            var onlyChild = folder.Subfolders[0];
+            folder.Name = $"{folder.Name}/{onlyChild.Name}";
+            folder.FullPath = onlyChild.FullPath;
+            folder.Subfolders.Clear();
+            folder.Subfolders.AddRange(onlyChild.Subfolders);
+            folder.Files.AddRange(onlyChild.Files);
+        }
+    }
+
     internal static void RenderSidebar(Workbench owner, NodeList heading, NodeList body)
     {
         ArgumentNullException.ThrowIfNull(owner);
@@ -87,6 +196,9 @@ internal static class SourceControlView
         var commits = owner.RecentGitCommitsState.Value;
         var commitsLoaded = owner.GitCommitsLoadedState.Value;
         _ = owner.RecentCommitExpansionRevisionState.Value;
+        bool isTreeView = owner.GitScmTreeViewState.Value;
+        _ = owner.GitScmTreeRevisionState.Value;
+        _ = owner.GitScmSelectionRevisionState.Value;
         var conflictsExpanded = owner.GitConflictsExpandedState.Value;
         var stagedExpanded = owner.GitStagedExpandedState.Value;
         var changesExpanded = owner.GitChangesExpandedState.Value;
@@ -96,7 +208,7 @@ internal static class SourceControlView
         var dirtyRealPathKeys = owner.CaptureDirtyRealPathKeysOnUi();
         var unsavedTabs = owner.GetUnsavedDirtyTabsOnUi();
 
-        // Heading bar toolbar actions: Refresh, Stage All, Unstage All.
+        // Heading bar toolbar actions: Refresh, View Mode (Tree/List), Git Graph, Stage All, Unstage All.
         heading.Add(ScmTool(
             owner.L("scm.refreshStatus"),
             ArcIcons.RefreshCw,
@@ -106,6 +218,14 @@ internal static class SourceControlView
 
         if (gitEnabled && status.IsGitAvailable && status.IsRepository)
         {
+            var viewModeTool = ScmTool(
+                isTreeView ? owner.L("scm.viewAsList") : owner.L("scm.viewAsTree"),
+                isTreeView ? ArcIcons.List : FolderTreeIcon,
+                owner.ToggleGitScmTreeViewOnUi,
+                "scm-action-toggle-view-mode",
+                disabled: false);
+            heading.Add(viewModeTool);
+
             heading.Add(ScmTool(
                 owner.L("scm.openGraph"),
                 ArcIcons.GitBranch,
@@ -173,6 +293,7 @@ internal static class SourceControlView
                 status,
                 commitMessage,
                 isBusy,
+                isTreeView,
                 feedback,
                 pendingDiscard,
                 commits,
@@ -799,6 +920,7 @@ internal static class SourceControlView
         GitRepositorySnapshot status,
         string commitMessage,
         bool isBusy,
+        bool isTreeView,
         GitFeedbackBanner? feedback,
         GitPendingDiscardTarget? pendingDiscard,
         IReadOnlyList<GitCommitSummary> commits,
@@ -809,6 +931,8 @@ internal static class SourceControlView
         bool commitsExpanded,
         HashSet<string> dirtyRealPathKeys)
     {
+        bool mergeInProgress = owner.IsGitMergeInProgressOnUi;
+
         // Compact repository branch picker row + Pro Git quick action bar.
         var branchText = Workbench.FormatStatusBarBranchText(status);
         if (!string.IsNullOrEmpty(branchText))
@@ -840,33 +964,50 @@ internal static class SourceControlView
                 Children = repoChildren,
             };
             repoHeader.Attributes["data-slot"] = "scm-repo-header";
+            repoHeader.Attributes["data-view-mode"] = isTreeView ? "tree" : "list";
             body.Add(repoHeader);
         }
 
-        // Pro Git quick actions bar: Pull, Push, Fetch, Stash, Amend, Undo Last Commit.
+        // Pro Git quick actions bar: Pull, Push, Fetch, Stash, Merge Branch, Amend, Undo Last Commit (+ Abort Merge when active).
+        var proActionChildren = new NodeList
+        {
+            ScmMiniButton(owner.L("scm.pull"), ArcIcons.ArrowDown, owner.TriggerGitPullFromUi, "scm-action-pull", disabled: isBusy),
+            ScmMiniButton(owner.L("scm.push"), ArcIcons.ArrowUp, owner.TriggerGitPushFromUi, "scm-action-push", disabled: isBusy),
+            ScmMiniButton(owner.L("scm.fetch"), ArcIcons.Download, owner.TriggerGitFetchFromUi, "scm-action-fetch", disabled: isBusy),
+            ScmMiniButton(owner.L("scm.stash"), ArcIcons.Archive, owner.OpenGitStashQuickPickOnUi, "scm-action-stash", disabled: isBusy),
+            ScmMiniButton(owner.L("scm.mergeBranch"), GitMergeIcon, owner.OpenGitMergeBranchQuickPickOnUi, "scm-action-merge-branch", disabled: isBusy || status.HasConflicts),
+            ScmMiniButton(
+                owner.L("scm.amend"),
+                ArcIcons.Pencil,
+                owner.TriggerGitAmendCommitFromUi,
+                "scm-action-amend",
+                disabled: isBusy || !status.HasHead || status.HasConflicts),
+            ScmMiniButton(
+                owner.L("scm.undoCommit"),
+                ArcIcons.Undo2,
+                owner.TriggerGitUndoLastCommitFromUi,
+                "scm-action-undo-commit",
+                disabled: isBusy || !status.HasHead),
+        };
+        if (mergeInProgress)
+        {
+            var abortBtn = CreateActionButton(
+                label: owner.L("scm.abortMerge"),
+                cls: "wb-ext-btn wb-ext-btn-danger",
+                onClick: owner.TriggerAbortGitMergeOnUi,
+                disabled: isBusy,
+                Workbench.Glyph(ArcIcons.X, 12),
+                new Text(owner.L("scm.abortMerge")));
+            abortBtn.Style = "height:20px;padding:0 6px;gap:3px;font-size:11px;";
+            abortBtn.Attributes["data-slot"] = "scm-action-abort-merge";
+            proActionChildren.Add(abortBtn);
+        }
+
         var proActions = new Div
         {
             Class = "wb-scm-pro-actions",
             Style = "display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:3px;padding:2px 10px 4px;",
-            Children =
-            [
-                ScmMiniButton(owner.L("scm.pull"), ArcIcons.ArrowDown, owner.TriggerGitPullFromUi, "scm-action-pull", disabled: isBusy),
-                ScmMiniButton(owner.L("scm.push"), ArcIcons.ArrowUp, owner.TriggerGitPushFromUi, "scm-action-push", disabled: isBusy),
-                ScmMiniButton(owner.L("scm.fetch"), ArcIcons.Download, owner.TriggerGitFetchFromUi, "scm-action-fetch", disabled: isBusy),
-                ScmMiniButton(owner.L("scm.stash"), ArcIcons.Archive, owner.OpenGitStashQuickPickOnUi, "scm-action-stash", disabled: isBusy),
-                ScmMiniButton(
-                    owner.L("scm.amend"),
-                    ArcIcons.Pencil,
-                    owner.TriggerGitAmendCommitFromUi,
-                    "scm-action-amend",
-                    disabled: isBusy || !status.HasHead || status.HasConflicts),
-                ScmMiniButton(
-                    owner.L("scm.undoCommit"),
-                    ArcIcons.Undo2,
-                    owner.TriggerGitUndoLastCommitFromUi,
-                    "scm-action-undo-commit",
-                    disabled: isBusy || !status.HasHead),
-            ],
+            Children = proActionChildren,
         };
         proActions.Attributes["data-slot"] = "scm-pro-actions";
         body.Add(proActions);
@@ -938,9 +1079,29 @@ internal static class SourceControlView
             body.Add(BuildDiscardConfirmationBar(owner, pendingDiscard, isBusy));
         }
 
+        // Inline Batch Action Bar when one or more files are multi-selected (Ctrl/Cmd+Click or Shift+Click).
+        int selectedStagedCount = owner.SelectedStagedGitPathCount;
+        int selectedWorkingCount = owner.SelectedWorkingGitPathCount;
+        if (selectedStagedCount > 0 || selectedWorkingCount > 0)
+        {
+            body.Add(BuildBatchSelectionBar(owner, selectedStagedCount, selectedWorkingCount, isBusy, status.HasConflicts));
+        }
+
         // Group 1: Merge Changes / Conflicts (shown when present, red badge, read-only diff + quick jump to editor).
         if (status.MergeConflicts.Count > 0)
         {
+            var conflictHeaderActions = mergeInProgress
+                ? new Node[]
+                {
+                    ScmMiniButton(
+                        owner.L("scm.abortMerge"),
+                        ArcIcons.X,
+                        owner.TriggerAbortGitMergeOnUi,
+                        "scm-group-abort-merge",
+                        disabled: isBusy),
+                }
+                : Array.Empty<Node>();
+
             body.Add(BuildGroupHeader(
                 slot: "scm-section-conflicts",
                 title: owner.L("scm.mergeChanges"),
@@ -948,7 +1109,8 @@ internal static class SourceControlView
                 expanded: conflictsExpanded,
                 badgeClass: "wb-ext-badge wb-ext-badge-err",
                 badgeSlot: "scm-conflicts-badge",
-                onToggle: () => owner.ToggleGitSectionExpanded("conflicts")));
+                onToggle: () => owner.ToggleGitSectionExpanded("conflicts"),
+                conflictHeaderActions));
 
             if (conflictsExpanded)
             {
@@ -977,8 +1139,35 @@ internal static class SourceControlView
                 groupUnstageBtn));
 
             var stagedRows = new NodeList(status.StagedChanges.Count);
-            for (int i = 0; i < status.StagedChanges.Count; i++)
-                stagedRows.Add(BuildStagedRow(owner, status.StagedChanges[i], isBusy));
+            if (isTreeView)
+            {
+                var tree = BuildCompactChangeTree(status.StagedChanges);
+                var visiblePaths = new List<string>(status.StagedChanges.Count);
+                tree.CollectVisiblePaths(isRoot: true, "staged:", owner, visiblePaths);
+                RenderChangeTreeNodes(
+                    owner,
+                    tree,
+                    depth: 0,
+                    staged: true,
+                    groupPrefix: "staged:",
+                    dirtyRealPathKeys,
+                    orderedVisiblePaths: visiblePaths,
+                    isBusy: isBusy,
+                    hasConflicts: status.HasConflicts,
+                    destination: stagedRows);
+            }
+            else
+            {
+                var orderedPaths = new List<string>(status.StagedChanges.Count);
+                for (int i = 0; i < status.StagedChanges.Count; i++)
+                    orderedPaths.Add(status.StagedChanges[i].RelativePath);
+                for (int i = 0; i < status.StagedChanges.Count; i++)
+                {
+                    var item = status.StagedChanges[i];
+                    bool isSelected = owner.IsScmPathSelectedOnUi(staged: true, item.RelativePath);
+                    stagedRows.Add(BuildStagedRow(owner, item, isBusy, indentDepth: 0, isTreeView: false, isSelected, orderedPaths));
+                }
+            }
 
             body.Add(new ArcSpringDisclosure
             {
@@ -991,6 +1180,12 @@ internal static class SourceControlView
 
         // Group 3: Working Tree Changes + Untracked Files (Index ↔ Working Tree).
         int changesTotal = status.WorkingTreeChanges.Count + status.UntrackedFiles.Count;
+        var groupDiscardAllBtn = ScmMiniButton(
+            owner.L("scm.discardAll"),
+            ArcIcons.Undo2,
+            owner.ArmDiscardAllGitChangesConfirmationOnUi,
+            "scm-group-discard-all",
+            disabled: isBusy || changesTotal == 0);
         var groupStageBtn = ScmMiniButton(
             status.HasConflicts ? owner.L("scm.stageAllConflicts") : owner.L("scm.stageAll"),
             ArcIcons.Plus,
@@ -1005,6 +1200,7 @@ internal static class SourceControlView
             badgeClass: "wb-ext-badge wb-ext-badge-muted",
             badgeSlot: "scm-changes-badge",
             onToggle: () => owner.ToggleGitSectionExpanded("changes"),
+            groupDiscardAllBtn,
             groupStageBtn));
 
         var changeRows = new NodeList(Math.Max(1, changesTotal));
@@ -1013,21 +1209,52 @@ internal static class SourceControlView
             if (status.StagedChanges.Count == 0 && !status.HasConflicts)
                 changeRows.Add(new Text(owner.L("scm.noChanges")) { Class = "wb-hint" });
         }
+        else if (isTreeView)
+        {
+            var combined = new List<GitFileChange>(changesTotal);
+            for (int i = 0; i < status.WorkingTreeChanges.Count; i++)
+                combined.Add(status.WorkingTreeChanges[i]);
+            for (int i = 0; i < status.UntrackedFiles.Count; i++)
+                combined.Add(status.UntrackedFiles[i]);
+
+            var tree = BuildCompactChangeTree(combined);
+            var visiblePaths = new List<string>(changesTotal);
+            tree.CollectVisiblePaths(isRoot: true, "working:", owner, visiblePaths);
+            RenderChangeTreeNodes(
+                owner,
+                tree,
+                depth: 0,
+                staged: false,
+                groupPrefix: "working:",
+                dirtyRealPathKeys,
+                orderedVisiblePaths: visiblePaths,
+                isBusy: isBusy,
+                hasConflicts: status.HasConflicts,
+                destination: changeRows);
+        }
         else
         {
             bool hasDirtyTabs = dirtyRealPathKeys.Count > 0;
+            var orderedPaths = new List<string>(changesTotal);
+            for (int i = 0; i < status.WorkingTreeChanges.Count; i++)
+                orderedPaths.Add(status.WorkingTreeChanges[i].RelativePath);
+            for (int i = 0; i < status.UntrackedFiles.Count; i++)
+                orderedPaths.Add(status.UntrackedFiles[i].RelativePath);
+
             for (int i = 0; i < status.WorkingTreeChanges.Count; i++)
             {
                 var item = status.WorkingTreeChanges[i];
                 bool isDirty = hasDirtyTabs && dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
-                changeRows.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy));
+                bool isSelected = owner.IsScmPathSelectedOnUi(staged: false, item.RelativePath);
+                changeRows.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy, indentDepth: 0, isTreeView: false, isSelected, orderedPaths));
             }
 
             for (int i = 0; i < status.UntrackedFiles.Count; i++)
             {
                 var item = status.UntrackedFiles[i];
                 bool isDirty = hasDirtyTabs && dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
-                changeRows.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy));
+                bool isSelected = owner.IsScmPathSelectedOnUi(staged: false, item.RelativePath);
+                changeRows.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy, indentDepth: 0, isTreeView: false, isSelected, orderedPaths));
             }
         }
         body.Add(new ArcSpringDisclosure
@@ -1158,14 +1385,249 @@ internal static class SourceControlView
         return row;
     }
 
-    private static Node BuildStagedRow(Workbench owner, GitFileChange change, bool isBusy)
+    private static Node BuildBatchSelectionBar(
+        Workbench owner,
+        int selectedStagedCount,
+        int selectedWorkingCount,
+        bool isBusy,
+        bool hasConflicts)
+    {
+        int totalSelected = selectedStagedCount + selectedWorkingCount;
+        var actions = new NodeList
+        {
+            new Text(owner.L("scm.selectedCount", totalSelected))
+            {
+                Style = "font-size:11px;font-weight:600;color:#b7dcff;flex-shrink:0;",
+            },
+            new Div { Class = "wb-fill" },
+        };
+
+        if (selectedWorkingCount > 0)
+        {
+            var stageSelectedBtn = CreateActionButton(
+                label: owner.L("scm.stageSelected"),
+                cls: "wb-ext-btn",
+                onClick: owner.TriggerStageSelectedGitChangesOnUi,
+                disabled: isBusy || hasConflicts,
+                Workbench.Glyph(ArcIcons.Plus, 12),
+                new Text(owner.L("scm.stageSelected")));
+            stageSelectedBtn.Style = "height:20px;padding:0 6px;gap:3px;font-size:11px;";
+            stageSelectedBtn.Attributes["data-slot"] = "scm-batch-stage";
+            actions.Add(stageSelectedBtn);
+
+            var discardSelectedBtn = CreateActionButton(
+                label: owner.L("scm.discardSelected"),
+                cls: "wb-ext-btn wb-ext-btn-danger",
+                onClick: owner.ArmSelectedGitDiscardConfirmationOnUi,
+                disabled: isBusy,
+                Workbench.Glyph(ArcIcons.Undo2, 12),
+                new Text(owner.L("scm.discardSelected")));
+            discardSelectedBtn.Style = "height:20px;padding:0 6px;gap:3px;font-size:11px;";
+            discardSelectedBtn.Attributes["data-slot"] = "scm-batch-discard";
+            actions.Add(discardSelectedBtn);
+        }
+
+        if (selectedStagedCount > 0)
+        {
+            var unstageSelectedBtn = CreateActionButton(
+                label: owner.L("scm.unstageSelected"),
+                cls: "wb-ext-btn",
+                onClick: owner.TriggerUnstageSelectedGitChangesOnUi,
+                disabled: isBusy,
+                Workbench.Glyph(ArcIcons.Minus, 12),
+                new Text(owner.L("scm.unstageSelected")));
+            unstageSelectedBtn.Style = "height:20px;padding:0 6px;gap:3px;font-size:11px;";
+            unstageSelectedBtn.Attributes["data-slot"] = "scm-batch-unstage";
+            actions.Add(unstageSelectedBtn);
+        }
+
+        var clearBtn = ScmMiniButton(
+            owner.L("scm.clearSelection"),
+            ArcIcons.X,
+            () => owner.ClearScmSelectionOnUi(stagedOnly: null),
+            "scm-batch-clear",
+            disabled: false);
+        actions.Add(clearBtn);
+
+        var bar = new Div
+        {
+            Class = "wb-scm-batch-bar",
+            Style = "display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:4px;margin:0 10px 6px;padding:5px 7px;border-radius:4px;background:#1c2b3a;border:1px solid #2b4c6b;",
+            Children = actions,
+        };
+        bar.Attributes["data-slot"] = "scm-batch-bar";
+        bar.Attributes["data-selected-count"] = totalSelected.ToString(CultureInfo.InvariantCulture);
+        bar.Attributes["data-selected-staged"] = selectedStagedCount.ToString(CultureInfo.InvariantCulture);
+        bar.Attributes["data-selected-working"] = selectedWorkingCount.ToString(CultureInfo.InvariantCulture);
+        return bar;
+    }
+
+    private static void RenderChangeTreeNodes(
+        Workbench owner,
+        ScmTreeFolder folder,
+        int depth,
+        bool staged,
+        string groupPrefix,
+        HashSet<string> dirtyRealPathKeys,
+        IReadOnlyList<string> orderedVisiblePaths,
+        bool isBusy,
+        bool hasConflicts,
+        NodeList destination)
+    {
+        for (int i = 0; i < folder.Subfolders.Count; i++)
+        {
+            var sub = folder.Subfolders[i];
+            var folderKey = groupPrefix + sub.FullPath;
+            bool expanded = !owner.IsScmFolderCollapsedOnUi(folderKey);
+            var subtreeChanges = new List<GitFileChange>();
+            sub.CollectAllChanges(subtreeChanges);
+
+            destination.Add(BuildScmFolderRow(owner, sub, depth, staged, folderKey, expanded, subtreeChanges, isBusy, hasConflicts));
+            if (expanded)
+            {
+                RenderChangeTreeNodes(
+                    owner,
+                    sub,
+                    depth + 1,
+                    staged,
+                    groupPrefix,
+                    dirtyRealPathKeys,
+                    orderedVisiblePaths,
+                    isBusy,
+                    hasConflicts,
+                    destination);
+            }
+        }
+
+        bool hasDirtyTabs = dirtyRealPathKeys.Count > 0;
+        for (int i = 0; i < folder.Files.Count; i++)
+        {
+            var item = folder.Files[i];
+            bool isSelected = owner.IsScmPathSelectedOnUi(staged, item.RelativePath);
+            if (staged)
+            {
+                destination.Add(BuildStagedRow(owner, item, isBusy, depth, isTreeView: true, isSelected, orderedVisiblePaths));
+            }
+            else
+            {
+                bool isDirty = hasDirtyTabs && dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
+                destination.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy, depth, isTreeView: true, isSelected, orderedVisiblePaths));
+            }
+        }
+    }
+
+    private static Node BuildScmFolderRow(
+        Workbench owner,
+        ScmTreeFolder folder,
+        int depth,
+        bool staged,
+        string folderKey,
+        bool expanded,
+        List<GitFileChange> subtreeChanges,
+        bool isBusy,
+        bool hasConflicts)
+    {
+        int padLeft = 10 + depth * 12;
+        var chevron = Workbench.Glyph(expanded ? ArcIcons.ChevronDown : ArcIcons.ChevronRight, 12);
+        chevron.Style = "width:12px;height:12px;flex-shrink:0;color:#9d9d9d;";
+        var folderIcon = Workbench.Glyph(expanded ? ArcIcons.FolderOpen : ArcIcons.Folder, 13);
+        folderIcon.Style = "width:13px;height:13px;flex-shrink:0;color:#dcb67a;";
+
+        var capturedFolderKey = folderKey;
+        var toggleBtn = Workbench.ActionButton(
+            folder.FullPath,
+            "wb-scm-row-main",
+            () => owner.ToggleScmFolderCollapsedOnUi(capturedFolderKey),
+            chevron,
+            folderIcon,
+            new Text(folder.Name) { Class = "wb-truncate", Style = "font-size:12px;color:#d8d8d8;" },
+            new Text(subtreeChanges.Count.ToString(CultureInfo.InvariantCulture))
+            {
+                Style = "font-size:10px;color:#8e8e8e;flex-shrink:0;margin-left:2px;",
+            });
+        toggleBtn.Style = $"flex:1;min-width:0;height:22px;padding:0 4px 0 {padLeft}px;gap:4px;";
+        toggleBtn.Attributes["aria-expanded"] = expanded ? "true" : "false";
+
+        var rowChildren = new NodeList { toggleBtn };
+        var capturedChanges = subtreeChanges;
+        var capturedFolderName = folder.FullPath;
+
+        if (staged)
+        {
+            var paths = new string[capturedChanges.Count];
+            for (int i = 0; i < capturedChanges.Count; i++)
+                paths[i] = capturedChanges[i].RelativePath;
+
+            var unstageFolderBtn = ScmMiniButton(
+                owner.L("scm.unstageFolder", capturedFolderName),
+                ArcIcons.Minus,
+                () => owner.TriggerUnstageGitPaths(paths),
+                "scm-folder-unstage",
+                disabled: isBusy);
+            unstageFolderBtn.Attributes["data-folder-path"] = folder.FullPath;
+            rowChildren.Add(unstageFolderBtn);
+        }
+        else
+        {
+            var paths = new string[capturedChanges.Count];
+            for (int i = 0; i < capturedChanges.Count; i++)
+                paths[i] = capturedChanges[i].RelativePath;
+
+            var discardFolderBtn = ScmMiniButton(
+                owner.L("scm.discardFolder", capturedFolderName),
+                ArcIcons.Undo2,
+                () => owner.ArmBatchGitDiscardConfirmation(
+                    capturedChanges,
+                    owner.L("scm.folderScope", capturedFolderName, capturedChanges.Count)),
+                "scm-folder-discard",
+                disabled: isBusy);
+            discardFolderBtn.Attributes["data-folder-path"] = folder.FullPath;
+            rowChildren.Add(discardFolderBtn);
+
+            var stageFolderBtn = ScmMiniButton(
+                owner.L("scm.stageFolder", capturedFolderName),
+                ArcIcons.Plus,
+                () => owner.TriggerStageGitPaths(paths),
+                "scm-folder-stage",
+                disabled: isBusy || hasConflicts);
+            stageFolderBtn.Attributes["data-folder-path"] = folder.FullPath;
+            rowChildren.Add(stageFolderBtn);
+        }
+
+        var row = new Div
+        {
+            Key = "folder:" + folderKey,
+            Class = "wb-scm-row wb-scm-folder-row",
+            Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding-right:8px;gap:3px;min-width:0;",
+            Children = rowChildren,
+        };
+        row.Attributes["data-slot"] = "scm-tree-folder";
+        row.Attributes["data-group"] = staged ? "staged" : "changes";
+        row.Attributes["data-folder-path"] = folder.FullPath;
+        row.Attributes["data-folder-label"] = folder.Name;
+        row.Attributes["data-expanded"] = expanded ? "true" : "false";
+        row.Attributes["data-file-count"] = subtreeChanges.Count.ToString(CultureInfo.InvariantCulture);
+        return row;
+    }
+
+    private static Node BuildStagedRow(
+        Workbench owner,
+        GitFileChange change,
+        bool isBusy,
+        int indentDepth,
+        bool isTreeView,
+        bool isSelected,
+        IReadOnlyList<string> orderedVisiblePaths)
     {
         var (fileName, dirPath) = SplitDisplayPath(change.RelativePath);
         var secondary = !string.IsNullOrWhiteSpace(change.OriginalRelativePath)
             ? $"← {change.OriginalRelativePath}"
-            : dirPath;
+            : isTreeView ? string.Empty : dirPath;
         var letter = FormatStagedLetter(change);
         var capturedPath = change.RelativePath;
+        var capturedFullPath = change.FullPath;
+        var capturedChange = change;
+        int padLeft = isTreeView ? 18 + indentDepth * 12 : 18;
 
         var labelChildren = new NodeList
         {
@@ -1175,12 +1637,24 @@ internal static class SourceControlView
         if (!string.IsNullOrEmpty(secondary))
             labelChildren.Add(new Text(secondary) { Class = "wb-truncate", Style = "font-size:11px;color:#9d9d9d;" });
 
-        var mainBtn = Workbench.ActionButton(
-            owner.L("scm.viewStaged", change.RelativePath),
-            "wb-scm-row-main",
-            () => owner.TriggerOpenGitStagedDiff(capturedPath),
-            [.. labelChildren]);
-        mainBtn.Style = "flex:1;min-width:0;height:22px;padding:0 4px 0 18px;gap:5px;";
+        var mainBtn = new Button
+        {
+            Class = "wb-button wb-scm-row-main",
+            Style = $"flex:1;min-width:0;height:22px;padding:0 4px 0 {padLeft}px;gap:5px;",
+            OnClick = e => owner.HandleScmFileRowClickOnUi(staged: true, capturedChange, orderedVisiblePaths, e.Modifiers),
+            Children = labelChildren,
+        };
+        mainBtn.Attributes["type"] = "button";
+        mainBtn.Attributes["title"] = owner.L("scm.viewStaged", change.RelativePath);
+        mainBtn.Attributes["aria-label"] = owner.L("scm.viewStaged", change.RelativePath);
+
+        var historyBtn = ScmMiniButton(
+            owner.L("scm.fileHistory", fileName),
+            ArcIcons.Clock,
+            () => owner.OpenFileHistoryForPathOnUi(capturedFullPath),
+            "scm-row-history",
+            disabled: string.IsNullOrWhiteSpace(capturedFullPath));
+        historyBtn.Attributes["data-path"] = change.RelativePath;
 
         var unstageBtn = ScmMiniButton(
             owner.L("scm.unstageFile", fileName),
@@ -1195,42 +1669,57 @@ internal static class SourceControlView
         var row = new Div
         {
             Key = "staged:" + change.RelativePath,
-            Class = "wb-scm-row",
+            Class = isSelected ? "wb-scm-row wb-scm-row-selected" : "wb-scm-row",
             Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding-right:8px;gap:3px;min-width:0;",
-            Children = [mainBtn, unstageBtn, statusGlyph],
+            Children = [mainBtn, historyBtn, unstageBtn, statusGlyph],
         };
         row.Attributes["data-slot"] = "scm-item-staged";
         row.Attributes["data-path"] = change.RelativePath;
         row.Attributes["data-status-letter"] = letter;
+        row.Attributes["data-selected"] = isSelected ? "true" : "false";
         return row;
     }
 
-    private static Node BuildWorkingTreeRow(Workbench owner, GitFileChange change, bool isDirtyInMemory, bool isBusy)
+    private static Node BuildWorkingTreeRow(
+        Workbench owner,
+        GitFileChange change,
+        bool isDirtyInMemory,
+        bool isBusy,
+        int indentDepth,
+        bool isTreeView,
+        bool isSelected,
+        IReadOnlyList<string> orderedVisiblePaths)
     {
         var (fileName, dirPath) = SplitDisplayPath(change.RelativePath);
         bool isUntracked = change.Kind == GitFileChangeKind.Untracked;
         var letter = isUntracked ? "U" : FormatWorkingTreeLetter(change);
         var capturedPath = change.RelativePath;
+        var capturedFullPath = change.FullPath;
         var capturedChange = change;
+        int padLeft = isTreeView ? 18 + indentDepth * 12 : 18;
 
         var labelChildren = new NodeList
         {
             Workbench.FileIcon(fileName),
             new Text(fileName) { Class = "wb-truncate" },
         };
-        if (!string.IsNullOrEmpty(dirPath))
+        if (!isTreeView && !string.IsNullOrEmpty(dirPath))
             labelChildren.Add(new Text(dirPath) { Class = "wb-truncate", Style = "font-size:11px;color:#9d9d9d;" });
 
         var tooltip = isDirtyInMemory
             ? owner.L("scm.viewWorkingDirty", change.RelativePath)
             : owner.L("scm.viewWorking", change.RelativePath);
 
-        var mainBtn = Workbench.ActionButton(
-            tooltip,
-            "wb-scm-row-main",
-            () => owner.TriggerOpenGitWorkingTreeDiff(capturedPath),
-            [.. labelChildren]);
-        mainBtn.Style = "flex:1;min-width:0;height:22px;padding:0 4px 0 18px;gap:5px;";
+        var mainBtn = new Button
+        {
+            Class = "wb-button wb-scm-row-main",
+            Style = $"flex:1;min-width:0;height:22px;padding:0 4px 0 {padLeft}px;gap:5px;",
+            OnClick = e => owner.HandleScmFileRowClickOnUi(staged: false, capturedChange, orderedVisiblePaths, e.Modifiers),
+            Children = labelChildren,
+        };
+        mainBtn.Attributes["type"] = "button";
+        mainBtn.Attributes["title"] = tooltip;
+        mainBtn.Attributes["aria-label"] = tooltip;
 
         var rowChildren = new NodeList { mainBtn };
 
@@ -1244,6 +1733,18 @@ internal static class SourceControlView
             dirtyBadge.Attributes["title"] = owner.L("scm.unsavedStageHint");
             dirtyBadge.Attributes["data-slot"] = "scm-item-dirty-badge";
             rowChildren.Add(dirtyBadge);
+        }
+
+        if (!isUntracked && !string.IsNullOrWhiteSpace(capturedFullPath))
+        {
+            var historyBtn = ScmMiniButton(
+                owner.L("scm.fileHistory", fileName),
+                ArcIcons.Clock,
+                () => owner.OpenFileHistoryForPathOnUi(capturedFullPath),
+                "scm-row-history",
+                disabled: false);
+            historyBtn.Attributes["data-path"] = change.RelativePath;
+            rowChildren.Add(historyBtn);
         }
 
         var discardBtn = ScmMiniButton(
@@ -1269,7 +1770,7 @@ internal static class SourceControlView
         var row = new Div
         {
             Key = (isUntracked ? "untracked:" : "worktree:") + change.RelativePath,
-            Class = "wb-scm-row",
+            Class = isSelected ? "wb-scm-row wb-scm-row-selected" : "wb-scm-row",
             Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding-right:8px;gap:3px;min-width:0;",
             Children = rowChildren,
         };
@@ -1277,6 +1778,7 @@ internal static class SourceControlView
         row.Attributes["data-path"] = change.RelativePath;
         row.Attributes["data-status-letter"] = letter;
         row.Attributes["data-dirty"] = isDirtyInMemory ? "true" : "false";
+        row.Attributes["data-selected"] = isSelected ? "true" : "false";
         return row;
     }
 
@@ -1536,9 +2038,33 @@ internal static class SourceControlView
 
     private static Node BuildDiscardConfirmationBar(Workbench owner, GitPendingDiscardTarget target, bool isBusy)
     {
-        var promptText = target.IsUntracked
-            ? owner.L("scm.confirmDeleteUntracked", target.RelativePath)
-            : owner.L("scm.confirmDiscardWorking", target.RelativePath);
+        string promptText;
+        if (target.IsBatch)
+        {
+            int trackedCount = 0;
+            int untrackedCount = 0;
+            var batch = target.BatchItems!;
+            for (int i = 0; i < batch.Count; i++)
+            {
+                if (batch[i].Kind == GitFileChangeKind.Untracked)
+                    untrackedCount++;
+                else
+                    trackedCount++;
+            }
+
+            var scope = target.SummaryLabel ?? owner.L("scm.selectedScope", batch.Count);
+            promptText = trackedCount > 0 && untrackedCount > 0
+                ? owner.L("scm.confirmDiscardBatch", scope, trackedCount, untrackedCount)
+                : untrackedCount > 0
+                    ? owner.L("scm.confirmDiscardBatchUntrackedOnly", scope)
+                    : owner.L("scm.confirmDiscardBatchTrackedOnly", scope);
+        }
+        else
+        {
+            promptText = target.IsUntracked
+                ? owner.L("scm.confirmDeleteUntracked", target.RelativePath)
+                : owner.L("scm.confirmDiscardWorking", target.RelativePath);
+        }
 
         var children = new NodeList
         {
@@ -1547,7 +2073,7 @@ internal static class SourceControlView
 
         if (target.HasDirtyBuffer)
         {
-            children.Add(new Text(owner.L("scm.discardBlockedDirty"))
+            children.Add(new Text(target.IsBatch ? owner.L("scm.discardBatchBlockedDirty") : owner.L("scm.discardBlockedDirty"))
             {
                 Style = "font-size:11px;color:#f2c97d;line-height:1.35;",
             });
@@ -1583,6 +2109,8 @@ internal static class SourceControlView
         };
         box.Attributes["data-slot"] = "scm-discard-confirm";
         box.Attributes["data-path"] = target.RelativePath;
+        if (target.IsBatch)
+            box.Attributes["data-batch-count"] = target.BatchItems!.Count.ToString(CultureInfo.InvariantCulture);
         return box;
     }
 

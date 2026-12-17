@@ -2098,7 +2098,8 @@ public sealed partial class Workbench
         var nameCounts = new Dictionary<string, int>(orderedTabs.Count, StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < orderedTabs.Count; i++)
         {
-            ref int countRef = ref CollectionsMarshal.GetValueRefOrAddDefault(nameCounts, orderedTabs[i].Document.Name, out _);
+            var displayName = GetTabDisplayTitleOnUi(orderedTabs[i]);
+            ref int countRef = ref CollectionsMarshal.GetValueRefOrAddDefault(nameCounts, displayName, out _);
             countRef++;
         }
 
@@ -2180,10 +2181,12 @@ public sealed partial class Workbench
                     var tab = orderedTabs[i];
                     var capturedTab = tab;
                     var path = tab.Document.Path;
-                    var fileName = tab.Document.Name;
+                    bool isVirtualExtensionTab = TryGetNonTextTabPayloadOnUi(tab, out var nonTextPayload) &&
+                        nonTextPayload.Value is ExtensionWebview or ExtensionDiff;
+                    var fileName = GetTabDisplayTitleOnUi(tab);
                     bool isActive = ReferenceEquals(activeTab, tab);
                     bool isDirty = tab.Dirty.Value;
-                    var visual = GetFileVisualStatusOnUi(path, tab);
+                    var visual = isVirtualExtensionTab ? default : GetFileVisualStatusOnUi(path, tab);
 
                     var labelClass = "wb-truncate";
                     if (visual.ErrorCount > 0)
@@ -2199,11 +2202,11 @@ public sealed partial class Workbench
 
                     var contentNodes = new NodeList
                     {
-                        FileIcon(fileName),
+                        GetTabIconOnUi(tab, fileName),
                         new Text(fileName) { Class = labelClass, Style = "flex-shrink:1;" },
                     };
 
-                    if (nameCounts.GetValueOrDefault(fileName) > 1)
+                    if (!isVirtualExtensionTab && nameCounts.GetValueOrDefault(fileName) > 1)
                     {
                         var folderHint = FormatOpenEditorFolderHint(wsRoot, path);
                         if (!string.IsNullOrEmpty(folderHint))
@@ -2267,7 +2270,7 @@ public sealed partial class Workbench
                     row.Attributes["data-path"] = path;
                     row.Attributes["data-editor-id"] = tab.EditorId;
                     row.Attributes["data-active"] = isActive ? "true" : "false";
-                    row.Attributes["title"] = path;
+                    row.Attributes["title"] = isVirtualExtensionTab ? fileName : path;
                     listChildren.Add(row);
                 }
             }

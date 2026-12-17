@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json;
 using AwA.Arc;
 using AwA.Arc.Editor;
 using AwA.Arc.Tests;
@@ -11,6 +12,7 @@ using AwAUI;
 using AwAUI.Platform;
 using AwAUI.Threading;
 using AwAUI.UI;
+using AwAUI.WebView;
 
 namespace AwA.Code.Tests;
 
@@ -707,6 +709,119 @@ public sealed class ExplorerAndTabContextMenuTests : IDisposable
             host.Dispose();
             await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
         });
+
+    [Fact]
+    public Task ExplorerContextMenu_OutsideWebview_DoesNotOccludeWebview_AndWebviewShowsTitleWithoutGuidBreadcrumbs() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var prevBackend = WebViewRegistry.DefaultBackend;
+            var headlessBackend = new HeadlessWebViewBackend();
+            WebViewRegistry.RegisterDefault(headlessBackend);
+            try
+            {
+                var (profileDir, wsDir) = CreateWorkspace("webview-right-click");
+                var vueFile = WriteFile(wsDir, "Hello.vue", "<template><div>Hi</div></template>\n");
+                using var host = new ArcTestHost(1360, 840);
+                var shell = CreateWorkbench(profileDir, wsDir, initialPath: wsDir, isTrusted: true);
+                host.Mount(shell);
+                await ui.DrainUiAsync(host, shell);
+
+                // Mount a simulated Vue Welcome webview panel.
+                var handle = Guid.NewGuid().ToString("D");
+                await using var dummyClient = new ExtensionHostClient(new ExtensionHostLaunchOptions
+                {
+                    BridgeScriptPath = Path.Combine(wsDir, "bridge.mjs"),
+                    ExtHostScriptPath = Path.Combine(wsDir, "extHost.mjs"),
+                    ExtensionPaths = [],
+                    WorkspaceFolder = wsDir,
+                    DataDirectory = profileDir,
+                });
+                using (var createDoc = JsonDocument.Parse($$"""{"handle":"{{handle}}","action":"create","viewType":"vue.welcome","title":"Welcome to Vue","scripts":true,"viewColumn":0}"""))
+                    shell.ApplyWebviewChangeOnUi(dummyClient, createDoc.RootElement);
+                using (var htmlDoc = JsonDocument.Parse($$"""{"handle":"{{handle}}","action":"html","html":"<html><body>Hello Vue</body></html>"}"""))
+                    shell.ApplyWebviewChangeOnUi(dummyClient, htmlDoc.RootElement);
+
+                await ui.WaitUntilAsync(host, () => host.FindAll(e => e is NativeViewHostElement).Any());
+                await ui.DrainUiAsync(host, shell);
+
+                // 1. Open Editors displays "Welcome to Vue" (not the raw GUID) and breadcrumbs are hidden for extension webviews.
+                var openEditorRow = Assert.Single(host.FindAllBySlot("explorer-open-editor-row"));
+                Assert.Contains("Welcome to Vue", CollectElementText(openEditorRow), StringComparison.Ordinal);
+                Assert.DoesNotContain(handle, CollectElementText(openEditorRow), StringComparison.Ordinal);
+                Assert.Empty(host.FindAllBySlot("editor-breadcrumbs"));
+
+                // 2. .vue file in Explorer renders the dedicated Vue icon class.
+                var vueRow = FindExplorerRowByPath(host, "explorer-file-row", vueFile);
+                Assert.Contains(vueRow.Children, child => child.HasClass("wb-fi-vue"));
+
+                // 3. Right-clicking on the left side of Explorer produces a transparent pointer-events:none
+                //    backdrop plus a menu card that stays completely clear of the WebView (no Airspace freeze).
+                var nativeHost = Assert.IsType<NativeViewHostElement>(Assert.Single(host.FindAll(e => e is NativeViewHostElement)));
+                var webviewRect = nativeHost.GetBoundingClientRect();
+
+                var vueRect = vueRow.GetBoundingClientRect();
+                var leftSidePoint = new Point(vueRect.X + 8, vueRect.Y + vueRect.Height / 2);
+                host.PointerDown(leftSidePoint, PointerButtons.Right);
+                host.PointerUp(leftSidePoint, PointerButtons.Right);
+                await ui.DrainUiAsync(host, shell);
+                Assert.True(shell.IsExplorerOrTabContextMenuOpen);
+                var backdrop = Assert.Single(host.FindAllBySlot("explorer-context-menu-backdrop"));
+                var menuEl = Assert.Single(host.FindAllBySlot("explorer-context-menu"));
+                Assert.True(menuEl.GetBoundingClientRect().Intersect(webviewRect).IsEmpty,
+                    $"Expected menu {menuEl.GetBoundingClientRect()} to be outside webview {webviewRect}.");
+                // Hit-testing over the WebView must pass through the transparent pointer-events:none backdrop to the WebView itself.
+                Assert.Same(nativeHost, host.Pipeline.HitTest(webviewRect.Center));
+                Assert.NotSame(backdrop, host.Pipeline.HitTest(webviewRect.Center));
+                // Hit-testing over the menu card itself still hits the menu (pointer-events:auto).
+                var menuHit = host.Pipeline.HitTest(menuEl.GetBoundingClientRect().Center);
+                Assert.NotNull(menuHit);
+                Assert.NotSame(nativeHost, menuHit);
+
+                // 4. Clicking outside in the workbench still dismisses the context menu cleanly via root capture.
+                host.PointerDown(new Point(15, 15), PointerButtons.Left);
+                host.PointerUp(new Point(15, 15), PointerButtons.Left);
+                await ui.DrainUiAsync(host, shell);
+                Assert.False(shell.IsExplorerOrTabContextMenuOpen);
+
+                // 5. Right-clicking near the right edge of Explorer positions the menu card over the WebView
+                //    so Airspace occlusion activates only when the visible menu actually overlaps the WebView.
+                var rightSidePoint = new Point(vueRect.Right - 10, vueRect.Y + vueRect.Height / 2);
+                host.PointerDown(rightSidePoint, PointerButtons.Right);
+                host.PointerUp(rightSidePoint, PointerButtons.Right);
+                await ui.DrainUiAsync(host, shell);
+                Assert.True(shell.IsExplorerOrTabContextMenuOpen);
+                var overlappingMenuRect = Assert.Single(host.FindAllBySlot("explorer-context-menu")).GetBoundingClientRect();
+                Assert.False(overlappingMenuRect.Intersect(webviewRect).IsEmpty);
+
+                host.PointerDown(new Point(15, 15), PointerButtons.Left);
+                host.PointerUp(new Point(15, 15), PointerButtons.Left);
+                await ui.DrainUiAsync(host, shell);
+                Assert.False(shell.IsExplorerOrTabContextMenuOpen);
+
+                Assert.Empty(host.Diagnostics);
+                host.Dispose();
+                await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                if (prevBackend is not null) WebViewRegistry.RegisterDefault(prevBackend);
+                else WebViewRegistry.Reset();
+            }
+        });
+
+    private static string CollectElementText(Element root)
+    {
+        var sb = new StringBuilder();
+        void Visit(Element e)
+        {
+            if (!string.IsNullOrEmpty(e.TextContent))
+                sb.Append(e.TextContent);
+            for (int i = 0; i < e.Children.Count; i++)
+                Visit(e.Children[i]);
+        }
+        Visit(root);
+        return sb.ToString();
+    }
 
     public void Dispose()
     {

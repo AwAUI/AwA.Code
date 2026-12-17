@@ -101,6 +101,14 @@ public interface IGitRepositoryService
 
     Task<GitOperationResult> RevertHunkAsync(string repositoryRoot, string relativePath, GitDiffHunk hunk, CancellationToken ct = default) =>
         Task.FromResult(GitOperationResult.Failure("Per-hunk revert is not supported by this Git service."));
+
+    Task<GitOperationResult> MergeBranchAsync(string repoRoot, string branchName, CancellationToken ct = default) =>
+        Task.FromResult(GitOperationResult.Failure("Branch merge is not supported by this Git service."));
+
+    Task<GitOperationResult> AbortMergeAsync(string repoRoot, CancellationToken ct = default) =>
+        Task.FromResult(GitOperationResult.Failure("Aborting merge is not supported by this Git service."));
+
+    bool IsMergeInProgress(string repoRoot) => false;
 }
 
 /// <summary>
