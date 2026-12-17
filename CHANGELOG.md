@@ -5,6 +5,14 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.10] - 2026-12-18
+
+### Added
+
+- **Official Extensions section in Extensions sidebar:** Added a collapsible **Official Extensions** (`@official`) section between **Installed** and **Recommended**, powered directly by official [AwAUI/AwA.Extensions](https://github.com/AwAUI/AwA.Extensions) GitHub Releases (`catalog.json`, `SHA256SUMS.txt`, and deterministic `.vsix` packages).
+- **Native AOT-safe official release client (`OfficialExtensionCatalogClient`):** Fetches the latest official extensions catalog from GitHub Releases (with HTTPS/loopback protocol enforcement, bounded responses, safe redirect validation, and constant-time SHA-256 verification on downloaded VSIX packages), falling back to a local `AwA.Extensions/artifacts/catalog.json` checkout during local development.
+- **One-click official install, detail view, and updates:** Clicking any official extension opens the full Extension Detail tab with its icon, verified publisher badge, metadata, and README; supports one-click install/update from GitHub Releases, unified extension update checks across official releases and Open VSX, `@official` search/filter menu presets, and a user-scoped `awacode.extensions.officialFeedUrl` setting.
+
 ## [v0.1.9] - 2026-12-17
 
 ### Changed
