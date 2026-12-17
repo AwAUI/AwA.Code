@@ -4,8 +4,10 @@ namespace AwA.Code.Desktop.Localization;
 
 internal sealed partial class WorkbenchCatalog
 {
-    // Keys are command IDs; changing a title does not affect command routing.
-    private static readonly FrozenDictionary<string, (string En, string Zh)> CommandMessages = Build(static map =>
+    private static class CommandsHolder
+    {
+        // Keys are command IDs; changing a title does not affect command routing.
+        private static readonly FrozenDictionary<string, (string En, string Zh)> CommandMessages = Build(224, static map =>
     {
         map.Add("awacode.codelens.showReferences", ("CodeLens: Show References", "CodeLens: 显示引用"));
         map.Add("workbench.action.configureLocale", ("Configure Display Language", "配置显示语言"));
@@ -218,8 +220,9 @@ internal sealed partial class WorkbenchCatalog
         map.Add("workbench.extensions.action.showOutdatedExtensions", ("Extensions: Show Outdated Extensions (@outdated)", "扩展: 显示过时的扩展 (@outdated)"));
     });
 
-    // Declared after CommandMessages in the same file so static initialization order is guaranteed.
-    // Lets "command.<id>" lookups use a span slice instead of allocating a substring per call.
-    private static readonly FrozenDictionary<string, (string En, string Zh)>.AlternateLookup<ReadOnlySpan<char>> CommandLookup =
-        CommandMessages.GetAlternateLookup<ReadOnlySpan<char>>();
+        // Declared after CommandMessages in the same holder so static initialization order is guaranteed.
+        // Lets "command.<id>" lookups use a span slice instead of allocating a substring per call.
+        internal static readonly FrozenDictionary<string, (string En, string Zh)>.AlternateLookup<ReadOnlySpan<char>> Lookup =
+            CommandMessages.GetAlternateLookup<ReadOnlySpan<char>>();
+    }
 }

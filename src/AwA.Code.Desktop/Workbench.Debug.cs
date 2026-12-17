@@ -2081,16 +2081,16 @@ public sealed partial class Workbench
         if (uiDispatcher.IsAlive && WindowScope.IsActive)
         {
             var epoch = WorkspaceEpoch;
-            Tasks.Track(
+            DispatchBackgroundUiWork(
                 DebugDiagnosticCategory,
                 "debug.initial_launch_json_load",
-                ReloadLaunchConfigurationsSafeBackgroundAsync(epoch),
-                epoch);
-            Tasks.Track(
+                _ => ReloadLaunchConfigurationsSafeBackgroundAsync(epoch),
+                epoch: epoch);
+            DispatchBackgroundUiWork(
                 DebugDiagnosticCategory,
                 "debug.initial_breakpoints_load",
-                LoadWorkspaceBreakpointsSafeBackgroundAsync(epoch),
-                epoch);
+                _ => LoadWorkspaceBreakpointsSafeBackgroundAsync(epoch),
+                epoch: epoch);
         }
     }
 

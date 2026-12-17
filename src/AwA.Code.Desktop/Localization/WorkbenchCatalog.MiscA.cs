@@ -5,7 +5,9 @@ namespace AwA.Code.Desktop.Localization;
 internal sealed partial class WorkbenchCatalog
 {
     // Hierarchy, command MRU/compare, code actions, workspace, snippets and misc editor surfaces.
-    private static readonly FrozenDictionary<string, (string En, string Zh)> MiscAMessages = Build(static map =>
+    private static class MiscAHolder
+    {
+        internal static readonly FrozenDictionary<string, (string En, string Zh)> Map = Build(64, static map =>
     {
         // Call / type hierarchy status messages.
         map.Add("hierarchy.cycleDetected", ("Cycle detected at {0}; stopped expanding further.", "检测到循环引用：{0}，已停止继续展开。"));
@@ -84,5 +86,6 @@ internal sealed partial class WorkbenchCatalog
         map.Add("chord.waiting", ("Waiting for second key of chord: {0}", "等待组合键第二个按键: {0}"));
         map.Add("chord.clickToRun", ("Click an item to run it", "点击条目立即执行"));
         map.Add("chord.escToCancel", ("Esc to cancel", "Esc 取消"));
-    });
+        });
+    }
 }

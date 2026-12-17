@@ -2252,7 +2252,7 @@ public sealed partial class Workbench
         private Workbench owner = owner;
         private UIRoot? mountedRoot;
 
-        protected override string? GlobalStyleSheet => owner.IsMounted ? null : Styles();
+        protected override string? GlobalStyleSheet => (owner.IsMounted || Workbench.IsGlobalAppStyleSheetRegistered) ? null : Styles();
 
         protected override bool CanAdoptProps(Component other) =>
             other is NestedEditorGridHost host && ReferenceEquals(owner, host.owner);

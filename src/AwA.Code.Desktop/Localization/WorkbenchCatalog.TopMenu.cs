@@ -4,7 +4,9 @@ namespace AwA.Code.Desktop.Localization;
 
 internal sealed partial class WorkbenchCatalog
 {
-    private static readonly FrozenDictionary<string, (string En, string Zh)> TopMenuMessages = Build(static map =>
+    private static class TopMenuHolder
+    {
+        internal static readonly FrozenDictionary<string, (string En, string Zh)> Map = Build(144, static map =>
     {
         map.Add("topMenu.file", ("File", "文件"));
         map.Add("topMenu.file.newFile", ("New File", "新建文件"));
@@ -130,5 +132,6 @@ internal sealed partial class WorkbenchCatalog
         map.Add("topMenu.help.about", ("About AwA.Code", "关于 AwA Code"));
         map.Add("topMenu.appMenu", ("Application Menu", "应用程序菜单"));
         map.Add("topMenu.help.displayLanguage", ("Configure Display Language…", "配置显示语言..."));
-    });
+        });
+    }
 }

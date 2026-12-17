@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -619,7 +620,11 @@ public sealed class RecentWorkspacesStore : IDisposable
     {
         if (obj.TryGetProperty("lastOpenedUtc", out var tsProp) &&
             tsProp.ValueKind == JsonValueKind.String &&
-            DateTimeOffset.TryParse(tsProp.GetString(), out var parsed))
+            DateTimeOffset.TryParse(
+                tsProp.GetString(),
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind,
+                out var parsed))
         {
             return parsed.ToUniversalTime();
         }

@@ -327,16 +327,8 @@ public sealed partial class Workbench
         _ = GetGitService();
         EnsureSourceControlCts();
         WindowScope.RegisterCleanup(DetachSourceControlOnTeardown, "source_control");
-
-        if (uiDispatcher.IsAlive && WindowScope.IsActive)
-        {
-            var epoch = WorkspaceEpoch;
-            Tasks.Track(
-                GitRepositoryService.DiagnosticCategory,
-                "scm.initial_refresh",
-                RefreshGitStatusSafeBackgroundAsync(epoch),
-                epoch);
-        }
+        // Initial Git repository discovery is triggered from StartLanguageServicesOnMount() once
+        // uiDispatcher is attached, avoiding both a duplicate pre-mount git spawn and pre-attach races.
     }
 
     internal void DetachSourceControlOnTeardown()
@@ -399,11 +391,11 @@ public sealed partial class Workbench
 
         if (uiDispatcher.IsAlive && WindowScope.IsActive)
         {
-            Tasks.Track(
+            DispatchBackgroundUiWork(
                 GitRepositoryService.DiagnosticCategory,
                 "scm.workspace_refresh",
-                RefreshGitStatusSafeBackgroundAsync(capturedEpoch),
-                capturedEpoch);
+                _ => RefreshGitStatusSafeBackgroundAsync(capturedEpoch),
+                epoch: capturedEpoch);
         }
     }
 
@@ -1429,11 +1421,11 @@ public sealed partial class Workbench
         }
 
         var epoch = WorkspaceEpoch;
-        Tasks.Track(
+        DispatchBackgroundUiWork(
             GitRepositoryService.DiagnosticCategory,
             "scm.ui_refresh",
-            RefreshGitStatusSafeBackgroundAsync(epoch),
-            epoch);
+            _ => RefreshGitStatusSafeBackgroundAsync(epoch),
+            epoch: epoch);
     }
 
     internal void TriggerStageAllGitChanges() =>

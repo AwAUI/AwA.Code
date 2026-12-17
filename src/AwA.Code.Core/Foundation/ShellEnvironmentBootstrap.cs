@@ -56,6 +56,78 @@ public static class ShellEnvironmentBootstrap
     private static int bootstrapped;
     private static string? terminalSearchPath;
     private static Dictionary<string, string>? extensionShellDefaults;
+    private static Task<string?>? backgroundLoadTask;
+
+    /// <summary>
+    /// Starts desktop environment bootstrapping on a background thread so GUI window creation
+    /// and first-frame presentation never block on login shell initialization (<c>zsh -i -l</c>).
+    /// Consumers that require the enriched environment (<see cref="ResolveNodeExecutable"/>,
+    /// <see cref="BuildEnrichedPathForChildProcess"/>, <see cref="PrepareExtensionHostEnvironment"/>)
+    /// await completion on demand.
+    /// </summary>
+    public static Task<string?> StartDesktopEnvironmentLoadInBackground()
+    {
+        if (Volatile.Read(ref bootstrapped) != 0)
+            return Volatile.Read(ref backgroundLoadTask) ?? Task.FromResult(terminalSearchPath);
+
+        terminalSearchPath ??= Environment.GetEnvironmentVariable("PATH");
+        var existing = Volatile.Read(ref backgroundLoadTask);
+        if (existing is not null)
+            return existing;
+
+        var created = Task.Run(EnsureDesktopEnvironmentLoaded);
+        var raced = Interlocked.CompareExchange(ref backgroundLoadTask, created, null);
+        return raced ?? created;
+    }
+
+    /// <summary>
+    /// Waits for any in-flight background environment load started by
+    /// <see cref="StartDesktopEnvironmentLoadInBackground"/> (up to <paramref name="timeout"/>).
+    /// Returns immediately if no background load is active or it has already completed.
+    /// </summary>
+    public static string? WaitForDesktopEnvironment(TimeSpan? timeout = null)
+    {
+        var task = Volatile.Read(ref backgroundLoadTask);
+        if (task is null)
+            return terminalSearchPath;
+        if (task.IsCompleted)
+            return task.IsCompletedSuccessfully ? task.Result : terminalSearchPath;
+
+        try
+        {
+            var effectiveTimeout = timeout ?? TimeSpan.FromMilliseconds(DefaultShellProbeTimeoutMs + 250);
+            if (task.Wait(effectiveTimeout))
+                return task.Result;
+        }
+        catch
+        {
+            // Environment bootstrap is strictly best-effort.
+        }
+
+        return terminalSearchPath;
+    }
+
+    /// <summary>
+    /// Asynchronously waits for any in-flight background environment load started by
+    /// <see cref="StartDesktopEnvironmentLoadInBackground"/>.
+    /// </summary>
+    public static async Task<string?> WaitForDesktopEnvironmentAsync(CancellationToken cancellation = default)
+    {
+        var task = Volatile.Read(ref backgroundLoadTask);
+        if (task is null)
+            return terminalSearchPath;
+        if (task.IsCompleted)
+            return task.IsCompletedSuccessfully ? task.Result : terminalSearchPath;
+
+        try
+        {
+            return await task.WaitAsync(cancellation).ConfigureAwait(false);
+        }
+        catch
+        {
+            return terminalSearchPath;
+        }
+    }
 
     /// <summary>
     /// Idempotently enriches the current process <c>PATH</c> and key developer runtime
@@ -147,6 +219,9 @@ public static class ShellEnvironmentBootstrap
 
     internal static void PrepareExtensionHostEnvironment(IDictionary<string, string?> environment, bool isolated)
     {
+        if (!isolated)
+            _ = WaitForDesktopEnvironment();
+
         if (!isolated && extensionShellDefaults is { } defaults)
         {
             foreach (var (key, value) in defaults)
@@ -155,13 +230,27 @@ public static class ShellEnvironmentBootstrap
 
         // The bridge is itself a Node process. Apply Code OSS removeDangerousEnvVariables
         // before Node starts, and don't let it attach to a parent Node IPC channel.
-        foreach (var key in environment.Keys.ToArray())
+        List<string>? keysToRemove = null;
+        foreach (var key in environment.Keys)
         {
-            if (key.ToUpperInvariant() is "DEBUG" or "NODE_OPTIONS" or "VSCODE_NODE_OPTIONS" or
-                "LD_PRELOAD" or "DYLD_INSERT_LIBRARIES" or "NODE_CHANNEL_FD" or "NODE_CHANNEL_SERIALIZATION_MODE")
-                environment.Remove(key);
+            if (IsDangerousNodeEnvKey(key.AsSpan()))
+                (keysToRemove ??= [with(capacity: 4)]).Add(key);
+        }
+        if (keysToRemove is not null)
+        {
+            for (int i = 0; i < keysToRemove.Count; i++)
+                environment.Remove(keysToRemove[i]);
         }
     }
+
+    private static bool IsDangerousNodeEnvKey(ReadOnlySpan<char> key) =>
+        key.Equals("DEBUG", StringComparison.OrdinalIgnoreCase) ||
+        key.Equals("NODE_OPTIONS", StringComparison.OrdinalIgnoreCase) ||
+        key.Equals("VSCODE_NODE_OPTIONS", StringComparison.OrdinalIgnoreCase) ||
+        key.Equals("LD_PRELOAD", StringComparison.OrdinalIgnoreCase) ||
+        key.Equals("DYLD_INSERT_LIBRARIES", StringComparison.OrdinalIgnoreCase) ||
+        key.Equals("NODE_CHANNEL_FD", StringComparison.OrdinalIgnoreCase) ||
+        key.Equals("NODE_CHANNEL_SERIALIZATION_MODE", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Resolves the Node.js executable path for starting the Extension Host.
@@ -171,6 +260,7 @@ public static class ShellEnvironmentBootstrap
     /// </summary>
     public static string ResolveNodeExecutable(string? configuredExecutable, UiLocalizer? localizer = null)
     {
+        _ = WaitForDesktopEnvironment();
         var requested = string.IsNullOrWhiteSpace(configuredExecutable) ? "node" : configuredExecutable.Trim();
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var pathEnv = Environment.GetEnvironmentVariable("PATH");
@@ -207,6 +297,7 @@ public static class ShellEnvironmentBootstrap
     /// </summary>
     public static string BuildEnrichedPathForChildProcess(string? resolvedNodeExecutable = null)
     {
+        _ = WaitForDesktopEnvironment();
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var currentPath = Environment.GetEnvironmentVariable("PATH");
         string? nodeDir = null;
@@ -319,8 +410,8 @@ public static class ShellEnvironmentBootstrap
         bool isMacOS,
         Func<string, bool> directoryExists)
     {
-        var dirs = new List<string>(24);
-        var seen = new HashSet<string>(isWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        List<string> dirs = [with(capacity: 24)];
+        HashSet<string> seen = [with(capacity: 24, comparer: isWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)];
 
         void AddIfExists(string? dir)
         {
@@ -458,15 +549,16 @@ public static class ShellEnvironmentBootstrap
         char pathSeparator,
         bool isWindows)
     {
-        var result = new List<string>(32);
-        var seen = new HashSet<string>(isWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        List<string> result = [with(capacity: 32)];
+        HashSet<string> seen = [with(capacity: 32, comparer: isWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)];
 
-        void AddSegment(string? raw)
+        void AddSegment(ReadOnlySpan<char> raw)
         {
-            if (string.IsNullOrWhiteSpace(raw))
+            var trimmed = raw.Trim();
+            if (trimmed.IsEmpty)
                 return;
 
-            var expanded = ExpandLeadingTilde(raw.Trim(), homeDirectory);
+            var expanded = ExpandLeadingTilde(trimmed.ToString(), homeDirectory);
             if (string.IsNullOrWhiteSpace(expanded))
                 return;
 
@@ -483,14 +575,15 @@ public static class ShellEnvironmentBootstrap
         {
             if (string.IsNullOrWhiteSpace(pathString))
                 return;
-            foreach (var part in pathString.Split(pathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                AddSegment(part);
+            var span = pathString.AsSpan();
+            foreach (var range in span.Split(pathSeparator))
+                AddSegment(span[range]);
         }
 
         AddPathString(primaryPath);
         AddPathString(secondaryPath);
         for (int i = 0; i < fallbackDirectories.Count; i++)
-            AddSegment(fallbackDirectories[i]);
+            AddSegment(fallbackDirectories[i].AsSpan());
 
         return string.Join(pathSeparator, result);
     }
@@ -509,21 +602,24 @@ public static class ShellEnvironmentBootstrap
         if (endIdx < 0)
             return null;
 
-        var payload = rawOutput[startIdx..endIdx];
-        if (payload.Length == 0)
+        var payload = rawOutput.AsSpan(startIdx, endIdx - startIdx);
+        if (payload.IsEmpty)
             return null;
 
-        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string> map = [with(capacity: 48, comparer: StringComparer.Ordinal)];
         char delimiter = payload.Contains('\0') ? '\0' : '\n';
-        foreach (var entry in payload.Split(delimiter, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var range in payload.Split(delimiter))
         {
+            var entry = payload[range];
+            if (entry.IsEmpty)
+                continue;
             var trimmed = delimiter == '\n' ? entry.TrimEnd('\r') : entry;
             int eq = trimmed.IndexOf('=');
             if (eq <= 0)
                 continue;
 
-            var key = trimmed[..eq];
-            var value = trimmed[(eq + 1)..];
+            var key = trimmed[..eq].ToString();
+            var value = trimmed[(eq + 1)..].ToString();
             map[key] = value;
         }
 

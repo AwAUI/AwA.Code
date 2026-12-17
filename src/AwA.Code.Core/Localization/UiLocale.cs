@@ -201,10 +201,26 @@ public sealed class UiLocalizer
             if (!catalog.TryGetMessage(language, key, out var value) || string.IsNullOrEmpty(value) ||
                 formats.GetOrAdd(value, ParseTemplate) is not { } format)
                 continue;
-            try { return string.Format(CultureInfo.CurrentCulture, format, args); }
+            try
+            {
+                // Avoid triggering lazy CultureInfo.CurrentCulture / ICU table initialization on startup
+                // when all interpolation arguments are plain strings (or null) that do not use culture formatting.
+                var provider = AllArgsArePlainStrings(args) ? CultureInfo.InvariantCulture : CultureInfo.CurrentCulture;
+                return string.Format(provider, format, args);
+            }
             catch (FormatException) { /* A bad template must not break rendering or hide the English source. */ }
         }
         return key;
+    }
+
+    private static bool AllArgsArePlainStrings(ReadOnlySpan<object?> args)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] is not (null or string))
+                return false;
+        }
+        return true;
     }
 
     private static CompositeFormat? ParseTemplate(string template)

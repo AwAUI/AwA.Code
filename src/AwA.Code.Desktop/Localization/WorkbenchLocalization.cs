@@ -32,21 +32,40 @@ internal sealed partial class WorkbenchCatalog : IUiLanguageCatalog
         message = null;
         if (!isChinese && locale != UiLocaleResolver.English)
             return false;
-        if (Messages.TryGetValue(key, out var entry) || SurfaceMessages.TryGetValue(key, out entry) ||
-            SettingsMessages.TryGetValue(key, out entry) ||
-            PanelMessages.TryGetValue(key, out entry) || DebugTaskMessages.TryGetValue(key, out entry) ||
-            ExtensionMessages.TryGetValue(key, out entry) || MiscAMessages.TryGetValue(key, out entry) ||
-            MiscBMessages.TryGetValue(key, out entry) ||
-            OnboardingMessages.TryGetValue(key, out entry) || TopMenuMessages.TryGetValue(key, out entry) ||
-            CoreMessages.TryGetValue(key, out entry) ||
-            (key.StartsWith("command.", StringComparison.Ordinal) && CommandLookup.TryGetValue(key.AsSpan("command.".Length), out entry)))
+        if (TryLookupEntry(key, out var entry))
             message = isChinese ? entry.Zh : entry.En;
         return !string.IsNullOrEmpty(message);
     }
 
-    private static FrozenDictionary<string, (string En, string Zh)> Build(Action<Dictionary<string, (string, string)>> fill)
+    private static bool TryLookupEntry(string key, out (string En, string Zh) entry)
     {
-        var messages = new Dictionary<string, (string, string)>(StringComparer.Ordinal);
+        int dot = key.IndexOf('.');
+        ReadOnlySpan<char> prefix = dot > 0 ? key.AsSpan(0, dot) : key.AsSpan();
+        return prefix switch
+        {
+            "command" => CommandsHolder.Lookup.TryGetValue(key.AsSpan("command.".Length), out entry),
+            "core" => CoreHolder.Map.TryGetValue(key, out entry),
+            "settings" => SettingsHolder.Map.TryGetValue(key, out entry) || MessagesHolder.Map.TryGetValue(key, out entry),
+            "topMenu" => TopMenuHolder.Map.TryGetValue(key, out entry) || SurfacesHolder.Map.TryGetValue(key, out entry),
+            "welcome" or "onboarding" or "trust" or "import" => OnboardingHolder.Map.TryGetValue(key, out entry),
+            "taskRun" => DebugTasksHolder.Map.TryGetValue(key, out entry),
+            "debug" => DebugTasksHolder.Map.TryGetValue(key, out entry) || SurfacesHolder.Map.TryGetValue(key, out entry),
+            "cmdAuth" or "ext" or "extrt" or "extui" or "openvsx" or "webview" => ExtensionsHolder.Map.TryGetValue(key, out entry),
+            "chord" or "cmds" or "compare" or "emmet" or "multiRoot" or "renameSym" or "snippets" or "vscodeImport" => MiscAHolder.Map.TryGetValue(key, out entry),
+            "hierarchy" => MiscAHolder.Map.TryGetValue(key, out entry) || SurfacesHolder.Map.TryGetValue(key, out entry),
+            "lifetime" or "mdPreview" or "memory" or "misc" or "multiWindow" or "quickInput" or "recovery" or "textTransform" or "window" => MiscBHolder.Map.TryGetValue(key, out entry),
+            "gitGraph" or "output" => MiscBHolder.Map.TryGetValue(key, out entry) || SurfacesHolder.Map.TryGetValue(key, out entry),
+            "editorPane" or "gutterPeek" or "merge" or "peek" or "recent" or "themes" => PanelsHolder.Map.TryGetValue(key, out entry),
+            "manage" or "keybindings" => PanelsHolder.Map.TryGetValue(key, out entry) || SurfacesHolder.Map.TryGetValue(key, out entry),
+            "languagePack" or "locale" or "outline" or "palette" or "timeline" => MessagesHolder.Map.TryGetValue(key, out entry),
+            "explorer" or "workbench" or "quickPick" => MessagesHolder.Map.TryGetValue(key, out entry) || SurfacesHolder.Map.TryGetValue(key, out entry),
+            _ => SurfacesHolder.Map.TryGetValue(key, out entry) || MessagesHolder.Map.TryGetValue(key, out entry),
+        };
+    }
+
+    private static FrozenDictionary<string, (string En, string Zh)> Build(int capacity, Action<Dictionary<string, (string, string)>> fill)
+    {
+        Dictionary<string, (string, string)> messages = [with(capacity: capacity, comparer: StringComparer.Ordinal)];
         fill(messages);
         return messages.ToFrozenDictionary(StringComparer.Ordinal);
     }

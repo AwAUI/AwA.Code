@@ -6,7 +6,9 @@ internal sealed partial class WorkbenchCatalog
 {
     // User-visible workbench surfaces that previously embedded Chinese component copy directly.
     // Keys stay semantic so a command/menu label can differ from its command-palette title.
-    private static readonly FrozenDictionary<string, (string En, string Zh)> SurfaceMessages = Build(static map =>
+    private static class SurfacesHolder
+    {
+        internal static readonly FrozenDictionary<string, (string En, string Zh)> Map = Build(1472, static map =>
     {
         map.Add("editor.context.undo", ("Undo", "撤销"));
         map.Add("editor.context.redo", ("Redo", "重做"));
@@ -1432,5 +1434,6 @@ internal sealed partial class WorkbenchCatalog
         map.Add("update.status.openDirTip", ("Click to open the downloaded update package folder", "点击打开已下载的更新包目录"));
         map.Add("update.status.applying", ("Applying v{0}…", "正在应用 v{0}…"));
         map.Add("update.status.applyingTip", ("Applying the update and preparing to restart", "正在应用更新并准备重启"));
-    });
+        });
+    }
 }

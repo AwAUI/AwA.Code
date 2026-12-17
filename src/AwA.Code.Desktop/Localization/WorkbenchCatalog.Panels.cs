@@ -5,7 +5,9 @@ namespace AwA.Code.Desktop.Localization;
 internal sealed partial class WorkbenchCatalog
 {
     // Editor pane, manage menu, peek views, themes, recent/keybindings surfaces.
-    private static readonly FrozenDictionary<string, (string En, string Zh)> PanelMessages = Build(static map =>
+    private static class PanelsHolder
+    {
+        internal static readonly FrozenDictionary<string, (string En, string Zh)> Map = Build(64, static map =>
     {
         // Editor pane: merge conflict + external change banners.
         map.Add("merge.acceptCurrent", ("Accept Current", "接受当前"));
@@ -72,5 +74,6 @@ internal sealed partial class WorkbenchCatalog
         map.Add("keybindings.resetFailed", ("Failed to reset keybinding.", "重置键绑定失败。"));
         map.Add("keybindings.resetDone", ("Reset {0} to its default keybinding", "已将 {0} 重置为默认键绑定"));
         map.Add("keybindings.pressFirst", ("Press or type a valid keybinding first (for example primary+shift+y).", "请先按下或输入有效的键绑定组合（例如 primary+shift+y）。"));
-    });
+        });
+    }
 }

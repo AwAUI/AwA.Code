@@ -9,40 +9,52 @@ internal sealed class CommunityWorkbenchCatalog : IUiLanguageCatalog
 {
     // Never use namespace wildcards here. In particular, keep trust, credentials, install,
     // destructive operations, and the language picker/recovery controls built-in.
-    private static readonly FrozenSet<string> PublicKeys = ((string[])
-    [
-        "command.workbench.action.openSettings", "command.workbench.action.openSettings2",
-        "command.workbench.action.showCommands",
-        "explorer.title", "explorer.refresh", "explorer.refreshExplorer", "explorer.collapseAll",
-        "explorer.collapseFolders", "explorer.filter", "explorer.filterPlaceholder", "explorer.clearFilter",
-        "explorer.toggleFilter", "explorer.closeFilter", "explorer.noFolder", "explorer.noMatch",
-        "explorer.openEditors", "explorer.collapseOpenEditors", "explorer.expandOpenEditors", "explorer.noOpenEditors",
-        "outline.title", "outline.collapse", "outline.expand", "outline.refresh", "outline.collapseAll",
-        "outline.noEditor", "outline.loading", "outline.empty", "outline.expandSymbol", "outline.collapseSymbol",
-        "outline.location", "outline.line",
-        "palette.title", "palette.open", "palette.recentlyUsed", "palette.search", "palette.noMatch",
-        "settings.title", "settings.search", "settings.searchHint", "settings.clearSearch", "settings.clearQuery",
-        "settings.clearSearchFilter", "settings.filters", "settings.filter.modified", "settings.categoryEmpty",
-        "settings.results", "settings.noResults", "settings.description.editor.lineNumbers",
-        "settings.description.editor.renderWhitespace", "settings.description.editor.wordWrap",
-        "timeline.title", "timeline.collapse", "timeline.expand", "timeline.refresh", "timeline.empty", "timeline.loading",
-        "workbench.search", "workbench.scm", "workbench.testing", "workbench.theme", "workbench.density",
-    ]).ToFrozenSet(StringComparer.Ordinal);
+    private static class PublicKeysHolder
+    {
+        internal static readonly FrozenSet<string> Keys = ((string[])
+        [
+            "command.workbench.action.openSettings", "command.workbench.action.openSettings2",
+            "command.workbench.action.showCommands",
+            "explorer.title", "explorer.refresh", "explorer.refreshExplorer", "explorer.collapseAll",
+            "explorer.collapseFolders", "explorer.filter", "explorer.filterPlaceholder", "explorer.clearFilter",
+            "explorer.toggleFilter", "explorer.closeFilter", "explorer.noFolder", "explorer.noMatch",
+            "explorer.openEditors", "explorer.collapseOpenEditors", "explorer.expandOpenEditors", "explorer.noOpenEditors",
+            "outline.title", "outline.collapse", "outline.expand", "outline.refresh", "outline.collapseAll",
+            "outline.noEditor", "outline.loading", "outline.empty", "outline.expandSymbol", "outline.collapseSymbol",
+            "outline.location", "outline.line",
+            "palette.title", "palette.open", "palette.recentlyUsed", "palette.search", "palette.noMatch",
+            "settings.title", "settings.search", "settings.searchHint", "settings.clearSearch", "settings.clearQuery",
+            "settings.clearSearchFilter", "settings.filters", "settings.filter.modified", "settings.categoryEmpty",
+            "settings.results", "settings.noResults", "settings.description.editor.lineNumbers",
+            "settings.description.editor.renderWhitespace", "settings.description.editor.wordWrap",
+            "timeline.title", "timeline.collapse", "timeline.expand", "timeline.refresh", "timeline.empty", "timeline.loading",
+            "workbench.search", "workbench.scm", "workbench.testing", "workbench.theme", "workbench.density",
+        ]).ToFrozenSet(StringComparer.Ordinal);
+    }
 
     private readonly FrozenDictionary<string, FrozenDictionary<string, string>> messages;
     private readonly FrozenDictionary<string, string> providers;
 
     public CommunityWorkbenchCatalog(IReadOnlyList<InstalledWorkbenchLanguagePack> packs)
     {
-        var catalogs = new Dictionary<string, FrozenDictionary<string, string>>(StringComparer.Ordinal);
-        var identities = new Dictionary<string, string>(StringComparer.Ordinal);
-        List<UiLanguage> languages = [.. WorkbenchCatalog.Instance.Languages];
+        if (packs.Count == 0)
+        {
+            Languages = WorkbenchCatalog.Instance.Languages;
+            messages = FrozenDictionary<string, FrozenDictionary<string, string>>.Empty;
+            providers = FrozenDictionary<string, string>.Empty;
+            return;
+        }
+
+        Dictionary<string, FrozenDictionary<string, string>> catalogs = [with(capacity: packs.Count, comparer: StringComparer.Ordinal)];
+        Dictionary<string, string> identities = [with(capacity: packs.Count, comparer: StringComparer.Ordinal)];
+        List<UiLanguage> languages = [with(capacity: WorkbenchCatalog.Instance.Languages.Count + packs.Count), .. WorkbenchCatalog.Instance.Languages];
+        var publicKeys = PublicKeysHolder.Keys;
         foreach (var pack in packs.OrderBy(static candidate => candidate.Pack.Locale, StringComparer.Ordinal))
         {
-            var approved = new Dictionary<string, string>(StringComparer.Ordinal);
+            Dictionary<string, string> approved = [with(capacity: pack.Messages.Count, comparer: StringComparer.Ordinal)];
             foreach (var (key, translation) in pack.Messages)
             {
-                if (PublicKeys.Contains(key) &&
+                if (publicKeys.Contains(key) &&
                     WorkbenchCatalog.Instance.TryGetMessage(UiLocaleResolver.English, key, out var source) &&
                     source is not null && HasSamePlaceholders(source, translation))
                     approved.Add(key, translation);
@@ -77,7 +89,7 @@ internal sealed class CommunityWorkbenchCatalog : IUiLanguageCatalog
     {
         using var writer = new Utf8JsonWriter(output, new JsonWriterOptions { Indented = true });
         writer.WriteStartObject();
-        foreach (var key in PublicKeys.Order(StringComparer.Ordinal))
+        foreach (var key in PublicKeysHolder.Keys.Order(StringComparer.Ordinal))
             if (WorkbenchCatalog.Instance.TryGetMessage(UiLocaleResolver.English, key, out var message))
                 writer.WriteString(key, message);
         writer.WriteEndObject();

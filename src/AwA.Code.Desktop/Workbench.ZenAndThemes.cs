@@ -121,10 +121,11 @@ public static class BuiltInColorThemeCatalog
     private static readonly FrozenDictionary<string, BuiltInColorThemeDescriptor> DescriptorsById =
         BuildDescriptorMap();
 
-    private static readonly TerminalPalette DefaultDarkModernPalette = CreateDarkModernPalette();
-
-    private static readonly FrozenDictionary<string, TerminalPalette> TerminalPalettesById =
-        BuildTerminalPaletteMap();
+    private static class TerminalPalettesHolder
+    {
+        internal static readonly TerminalPalette DefaultDarkModern = CreateDarkModernPalette();
+        internal static readonly FrozenDictionary<string, TerminalPalette> ById = BuildTerminalPaletteMap(DefaultDarkModern);
+    }
 
     /// <summary>All 9 built-in themes in deterministic display order.</summary>
     public static IReadOnlyList<BuiltInColorThemeDescriptor> All => OrderedDescriptors;
@@ -166,9 +167,9 @@ public static class BuiltInColorThemeCatalog
     public static TerminalPalette ResolveTerminalPalette(string? themeId)
     {
         var resolved = ResolveDescriptor(themeId);
-        return TerminalPalettesById.TryGetValue(resolved.Id, out var palette)
+        return TerminalPalettesHolder.ById.TryGetValue(resolved.Id, out var palette)
             ? palette
-            : DefaultDarkModernPalette;
+            : TerminalPalettesHolder.DefaultDarkModern;
     }
 
     private static FrozenDictionary<string, BuiltInColorThemeDescriptor> BuildDescriptorMap()
@@ -183,10 +184,10 @@ public static class BuiltInColorThemeCatalog
         return map.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
     }
 
-    private static FrozenDictionary<string, TerminalPalette> BuildTerminalPaletteMap()
+    private static FrozenDictionary<string, TerminalPalette> BuildTerminalPaletteMap(TerminalPalette defaultDarkModern)
     {
         Dictionary<string, TerminalPalette> map = [with(OrderedDescriptors.Length, StringComparer.OrdinalIgnoreCase)];
-        map["Default Dark Modern"] = DefaultDarkModernPalette;
+        map["Default Dark Modern"] = defaultDarkModern;
         map["Default Dark+"] = CreateDarkPlusPalette();
         map["One Dark Pro"] = CreateOneDarkProPalette();
         map["GitHub Dark Default"] = CreateGitHubDarkDefaultPalette();

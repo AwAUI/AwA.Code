@@ -32,10 +32,31 @@
   <PropertyGroup Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'">
     <DefineConstants>$(DefineConstants);AWAUI_WEBVIEW_LINUX</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(PublishAot)' == 'true'">
+    <!-- Extreme Native AOT binary/memory compression & trimming switches (all AOT-safe; override via -p: if needed). -->
+    <OptimizationPreference Condition="'$(OptimizationPreference)' == ''">Size</OptimizationPreference>
+    <IlcDehydrate Condition="'$(IlcDehydrate)' == ''">false</IlcDehydrate>
+    <IlcFoldIdenticalMethodBodies Condition="'$(IlcFoldIdenticalMethodBodies)' == ''">true</IlcFoldIdenticalMethodBodies>
+    <StackTraceSupport Condition="'$(StackTraceSupport)' == ''">false</StackTraceSupport>
+    <UseSystemResourceKeys Condition="'$(UseSystemResourceKeys)' == ''">true</UseSystemResourceKeys>
+    <EventSourceSupport>false</EventSourceSupport>
+    <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
+    <MetricsSupport>false</MetricsSupport>
+    <MetadataUpdaterSupport>false</MetadataUpdaterSupport>
+    <DebuggerSupport>false</DebuggerSupport>
+    <StartupHookSupport>false</StartupHookSupport>
+    <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
+    <XmlResolverIsNetworkingEnabledByDefault>false</XmlResolverIsNetworkingEnabledByDefault>
+  </PropertyGroup>
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
     <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="1" />
     <RuntimeHostConfigurationOption Include="System.GC.DynamicAdaptationMode" Value="1" />
+    <!-- Apple Silicon always uses the precompiled AppleMetallib; trim unused runtime MSL source (~92 KiB) & Intel metallib (~78 KiB). -->
+    <RuntimeHostConfigurationOption Include="AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled" Value="false" Trim="true"
+                                    Condition="'$(PublishAot)' == 'true' and '$(RuntimeIdentifier)' == 'osx-arm64'" />
+    <RuntimeHostConfigurationOption Include="AwAUI.Rhi.Metal.GenericMetallib.Enabled" Value="false" Trim="true"
+                                    Condition="'$(PublishAot)' == 'true' and '$(RuntimeIdentifier)' == 'osx-arm64'" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../AwA.Code.Core/AwA.Code.Core.csproj" />
@@ -53,14 +74,14 @@
                       Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" />
     <PackageReference Include="AwAUI.WebView.Linux" Version="0.2.22"
                       Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" />
-    <PackageReference Include="AwAUI.Arc.Primitives" Version="0.1.12" />
-    <PackageReference Include="AwAUI.Arc.GradientMesh" Version="0.1.12" />
-    <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.1.12" />
-    <PackageReference Include="AwAUI.Arc.Editor" Version="0.1.12" />
-    <PackageReference Include="AwAUI.Arc.Editor.Controls" Version="0.1.12" />
-    <PackageReference Include="AwAUI.Arc.Editor.Lsp" Version="0.1.12" />
-    <PackageReference Include="AwAUI.Arc.Editor.Controls.Lsp" Version="0.1.12" />
-    <PackageReference Include="AwAUI.Arc.Terminal" Version="0.1.12" />
+    <PackageReference Include="AwAUI.Arc.Primitives" Version="0.1.13" />
+    <PackageReference Include="AwAUI.Arc.GradientMesh" Version="0.1.13" />
+    <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.1.13" />
+    <PackageReference Include="AwAUI.Arc.Editor" Version="0.1.13" />
+    <PackageReference Include="AwAUI.Arc.Editor.Controls" Version="0.1.13" />
+    <PackageReference Include="AwAUI.Arc.Editor.Lsp" Version="0.1.13" />
+    <PackageReference Include="AwAUI.Arc.Editor.Controls.Lsp" Version="0.1.13" />
+    <PackageReference Include="AwAUI.Arc.Terminal" Version="0.1.13" />
     <EmbeddedResource Include="Workbench.css" LogicalName="Workbench.css" />
     <EmbeddedResource Include="../../assets/app-icon-256.png" LogicalName="AwA.Code.app-icon.png" />
     <EmbeddedResource Include="../../assets/logo-128.png" LogicalName="AwA.Code.logo.png" />

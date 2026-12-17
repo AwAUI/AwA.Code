@@ -4,7 +4,9 @@ namespace AwA.Code.Desktop.Localization;
 
 internal sealed partial class WorkbenchCatalog
 {
-    private static readonly FrozenDictionary<string, (string En, string Zh)> SettingsMessages = Build(static map =>
+    private static class SettingsHolder
+    {
+        internal static readonly FrozenDictionary<string, (string En, string Zh)> Map = Build(160, static map =>
     {
         map.Add("settings.category.commonlyUsed", ("Commonly Used", "常用设置"));
         map.Add("settings.category.editor", ("Text Editor", "文本编辑器"));
@@ -151,5 +153,6 @@ internal sealed partial class WorkbenchCatalog
         map.Add("settings.option.awacode.motion.level.full", ("Full", "full（完整动效）"));
         map.Add("settings.option.awacode.motion.level.reduced", ("Reduced", "reduced（精简动效）"));
         map.Add("settings.option.awacode.motion.level.off", ("Off", "off（关闭动效）"));
-    });
+        });
+    }
 }

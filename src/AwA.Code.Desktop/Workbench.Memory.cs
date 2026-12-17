@@ -22,18 +22,18 @@ public sealed partial class Workbench
     /// </summary>
     internal const int MaxMountedTabsPerGroup = 4;
 
-    private static readonly TimeSpan PostStartupTrimDelay = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PostStartupTrimDelay = TimeSpan.FromSeconds(2.0);
     private static readonly TimeSpan WindowBlurTrimDelay = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan MinimumAutoGcInterval = TimeSpan.FromSeconds(15);
 
     /// <summary>Quiet period after the last editor mount before the load-settle GC runs (debounced).</summary>
-    private static readonly TimeSpan EditorLoadSettleDelay = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan EditorLoadSettleDelay = TimeSpan.FromSeconds(2.5);
 
     /// <summary>Load-settle GCs are already debounced, so they only need a short throttle against other automatic GCs.</summary>
-    private static readonly TimeSpan EditorLoadSettleMinimumGcInterval = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan EditorLoadSettleMinimumGcInterval = TimeSpan.FromSeconds(2.5);
 
     /// <summary>Skip the load-settle GC unless at least this much was allocated since the previous automatic GC.</summary>
-    private const long EditorLoadSettleMinimumAllocatedBytes = 16L * 1024 * 1024;
+    private const long EditorLoadSettleMinimumAllocatedBytes = 8L * 1024 * 1024;
 
     private IDisposable? memoryTrimRegistration;
     private int memoryTrimRegistered;
@@ -43,6 +43,7 @@ public sealed partial class Workbench
     private long lastAutoGcTimestampTicks;
     private long lastAutoGcAllocatedBytes;
     private long editorLoadSettleGcCount;
+    private CancellationTokenSource? pendingPostStartupTrimCts;
     private CancellationTokenSource? pendingAutoMemoryTrimCts;
     private CancellationTokenSource? pendingEditorLoadSettleCts;
     private readonly Dictionary<string, long> tabMruOrder = new(StringComparer.Ordinal);
@@ -83,7 +84,7 @@ public sealed partial class Workbench
             return;
         }
 
-        var liveIds = new HashSet<string>(live.Length, StringComparer.Ordinal);
+        HashSet<string> liveIds = [with(capacity: live.Length, comparer: StringComparer.Ordinal)];
         for (int i = 0; i < live.Length; i++)
             liveIds.Add(live[i].EditorId);
 
@@ -91,7 +92,7 @@ public sealed partial class Workbench
         foreach (var id in tabMruOrder.Keys)
         {
             if (!liveIds.Contains(id))
-                (stale ??= new List<string>(8)).Add(id);
+                (stale ??= [with(capacity: 8)]).Add(id);
         }
 
         if (stale is not null)
@@ -109,7 +110,7 @@ public sealed partial class Workbench
     private List<EditorTab> SelectMountedTabsForGroupOnUi(EditorGroup group, EditorTab? active)
     {
         var allTabs = tabs.Value;
-        var groupTabs = new List<EditorTab>(Math.Min(allTabs.Length, 8));
+        List<EditorTab> groupTabs = [with(capacity: Math.Min(allTabs.Length, 8))];
         for (int i = 0; i < allTabs.Length; i++)
         {
             if (allTabs[i].Group == group)
@@ -122,34 +123,50 @@ public sealed partial class Workbench
         if (groupTabs.Count <= MaxMountedTabsPerGroup)
             return groupTabs;
 
-        var keep = new HashSet<EditorTab>(MaxMountedTabsPerGroup);
-        if (active is not null)
-            keep.Add(active);
+        // O(N * K) zero-HashSet, zero-Sort top-K MRU selection for small fixed K = MaxMountedTabsPerGroup.
+        Span<int> topIndices = stackalloc int[MaxMountedTabsPerGroup];
+        Span<long> topRanks = stackalloc long[MaxMountedTabsPerGroup];
+        int selectedCount = 0;
 
-        int remainingSlots = MaxMountedTabsPerGroup - keep.Count;
-        if (remainingSlots > 0)
-        {
-            var candidates = new List<(EditorTab Tab, long Rank)>(groupTabs.Count);
-            for (int i = 0; i < groupTabs.Count; i++)
-            {
-                var candidate = groupTabs[i];
-                if (keep.Contains(candidate))
-                    continue;
-                long rank = tabMruOrder.TryGetValue(candidate.EditorId, out var r) ? r : i;
-                candidates.Add((candidate, rank));
-            }
-
-            candidates.Sort(static (a, b) => b.Rank.CompareTo(a.Rank));
-            for (int i = 0; i < candidates.Count && i < remainingSlots; i++)
-                keep.Add(candidates[i].Tab);
-        }
-
-        var mounted = new List<EditorTab>(keep.Count);
         for (int i = 0; i < groupTabs.Count; i++)
         {
-            if (keep.Contains(groupTabs[i]))
-                mounted.Add(groupTabs[i]);
+            var candidate = groupTabs[i];
+            long rank = ReferenceEquals(candidate, active)
+                ? long.MaxValue
+                : (tabMruOrder.TryGetValue(candidate.EditorId, out var r) ? r : i);
+
+            if (selectedCount < MaxMountedTabsPerGroup)
+            {
+                topIndices[selectedCount] = i;
+                topRanks[selectedCount] = rank;
+                selectedCount++;
+            }
+            else
+            {
+                int minSlot = 0;
+                long minRank = topRanks[0];
+                for (int s = 1; s < MaxMountedTabsPerGroup; s++)
+                {
+                    if (topRanks[s] < minRank)
+                    {
+                        minRank = topRanks[s];
+                        minSlot = s;
+                    }
+                }
+
+                if (rank > minRank)
+                {
+                    topIndices[minSlot] = i;
+                    topRanks[minSlot] = rank;
+                }
+            }
         }
+
+        // Restore deterministic tab-strip order by sorting the <= 4 indices in place on stack.
+        topIndices[..selectedCount].Sort();
+        List<EditorTab> mounted = [with(capacity: selectedCount)];
+        for (int i = 0; i < selectedCount; i++)
+            mounted.Add(groupTabs[topIndices[i]]);
         return mounted;
     }
 
@@ -165,12 +182,15 @@ public sealed partial class Workbench
 
         // On real desktop windows, schedule a one-shot post-startup memory settle trim to release
         // transient initialization CSS/font/GPU/GC buffers (skipped in headless ArcTestHost tests).
+        // Keep its CTS independent of window-blur trimming so the initial window activation event
+        // right after launch does not cancel the post-startup settle compaction.
         if (ActiveHostWindow is not null)
-            ScheduleAutomaticMemoryTrimOnUi(PostStartupTrimDelay, aggressiveHost: false, compactGc: true);
+            SchedulePostStartupMemoryTrimOnUi(PostStartupTrimDelay);
     }
 
     internal void UnregisterMemoryTrimmerOnTeardown()
     {
+        CancelPendingPostStartupMemoryTrim();
         CancelPendingAutoMemoryTrim();
         CancelPendingEditorLoadSettle();
         tabMruOrder.Clear();
@@ -197,6 +217,60 @@ public sealed partial class Workbench
         // Window lost focus / moved to background: aggressively reclaim retained GPU layers,
         // Metal staging buffers, TextEngine shape cache, inactive editor caches, and unused GC segments.
         ScheduleAutomaticMemoryTrimOnUi(WindowBlurTrimDelay, aggressiveHost: true, compactGc: true);
+    }
+
+    private void CancelPendingPostStartupMemoryTrim()
+    {
+        var previous = Interlocked.Exchange(ref pendingPostStartupTrimCts, null);
+        if (previous is null)
+            return;
+
+        try { previous.Cancel(); } catch { }
+        try { previous.Dispose(); } catch { }
+    }
+
+    private void SchedulePostStartupMemoryTrimOnUi(TimeSpan delay)
+    {
+        if (!WindowScope.IsActive || IsTeardownStarted)
+            return;
+
+        CancelPendingPostStartupMemoryTrim();
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(WindowScope.LifetimeToken);
+        Volatile.Write(ref pendingPostStartupTrimCts, cts);
+        var token = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delay, token).ConfigureAwait(false);
+                if (token.IsCancellationRequested || !WindowScope.IsActive || IsTeardownStarted)
+                    return;
+
+                if (uiDispatcher.IsAlive)
+                {
+                    Post(() =>
+                    {
+                        if (token.IsCancellationRequested || !WindowScope.IsActive || IsTeardownStarted)
+                            return;
+                        RunAutomaticMemoryTrimOnUi(aggressiveHost: false, compactGc: true);
+                    });
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Cancelled cleanly on teardown.
+            }
+            catch
+            {
+                // Post-startup memory trim is strictly best-effort.
+            }
+            finally
+            {
+                if (ReferenceEquals(Interlocked.CompareExchange(ref pendingPostStartupTrimCts, null, cts), cts))
+                    cts.Dispose();
+            }
+        }, CancellationToken.None);
     }
 
     private void CancelPendingAutoMemoryTrim()
@@ -345,6 +419,11 @@ public sealed partial class Workbench
         long allocatedSinceLastGc = GC.GetTotalAllocatedBytes(precise: false) - Volatile.Read(ref lastAutoGcAllocatedBytes);
         if (allocatedSinceLastGc < EditorLoadSettleMinimumAllocatedBytes)
             return;
+
+        // Release inactive CodeEditor layout/render caches and transient GPU/text staging buffers
+        // BEFORE compacting GC so freed regions are decommitted in the same settle pass.
+        TrimInactiveEditorCachesOnUi(includeWorkspaceCaches: false);
+        TrimHostRenderAndTextCachesOnUi(aggressive: false);
 
         if (TryRunAutomaticCompactingGc(EditorLoadSettleMinimumGcInterval))
             Interlocked.Increment(ref editorLoadSettleGcCount);

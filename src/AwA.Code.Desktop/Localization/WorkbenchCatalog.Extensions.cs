@@ -5,7 +5,9 @@ namespace AwA.Code.Desktop.Localization;
 internal sealed partial class WorkbenchCatalog
 {
     // Extension UI, runtime, marketplace and command-authorization surfaces.
-    private static readonly FrozenDictionary<string, (string En, string Zh)> ExtensionMessages = Build(static map =>
+    private static class ExtensionsHolder
+    {
+        internal static readonly FrozenDictionary<string, (string En, string Zh)> Map = Build(64, static map =>
     {
         map.Add("extui.refreshView", ("Refresh View", "刷新视图"));
         map.Add("extui.noRegisteredViews", ("This extension container has no registered views.", "该扩展容器当前没有已注册的视图。"));
@@ -68,5 +70,6 @@ internal sealed partial class WorkbenchCatalog
         map.Add("cmdAuth.targetStale", ("The target editor view was closed or is no longer valid; the command was not redirected to another tab.", "目标编辑器视图已关闭或已失效，拒绝重定向到其他标签页。"));
         map.Add("cmdAuth.extensionDisabled", ("Extension '{0}' is disabled or unavailable; running its commands from keybinding overrides or command entry points was rejected.", "扩展“{0}”已禁用或不可用，拒绝通过快捷键覆写或命令入口执行。"));
         map.Add("cmdAuth.extensionUntrusted", ("Extension '{0}' is not trusted yet; the command was rejected.", "扩展“{0}”尚未受信任，拒绝执行命令。"));
-    });
+        });
+    }
 }

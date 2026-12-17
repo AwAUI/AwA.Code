@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AwA.Arc;
 using AwA.Code.Core.Configuration;
 
 namespace AwA.Code.Desktop.Configuration;
@@ -271,6 +272,113 @@ internal static class EditorSettingsResolver
         source.Layer != ConfigurationLayer.Default;
 
     /// <summary>
+    /// Detects indentation style directly from an <see cref="EditorDocument"/> by reading at most the first
+    /// 200 non-empty lines via <see cref="EditorDocument.GetLineContent(int)"/>, avoiding full-document string materialization.
+    /// </summary>
+    public static bool TryDetectFileIndentation(EditorDocument buffer, out bool insertSpaces, out int tabSize)
+    {
+        insertSpaces = true;
+        tabSize = 4;
+        if (buffer is null || buffer.IsDisposed)
+            return false;
+
+        int lineCount = buffer.LineCount;
+        if (lineCount <= 0)
+            return false;
+
+        int tabLines = 0;
+        int spaceLines = 0;
+        int twoSpaceOddLines = 0;
+        int fourSpaceLines = 0;
+        int delta2 = 0;
+        int delta4 = 0;
+        int delta8 = 0;
+        int prevSpaces = 0;
+        int inspectedLines = 0;
+        const int MaxLinesToInspect = 200;
+        int maxLinesToScan = Math.Min(lineCount, 400);
+
+        for (int lineNum = 1; lineNum <= maxLinesToScan && inspectedLines < MaxLinesToInspect; lineNum++)
+        {
+            var line = buffer.GetLineContent(lineNum).AsSpan();
+            if (line.IsEmpty)
+                continue;
+
+            int i = 0;
+            int leadingTabs = 0;
+            int leadingSpaces = 0;
+            while (i < line.Length)
+            {
+                char ch = line[i];
+                if (ch == '\t') { leadingTabs++; i++; }
+                else if (ch == ' ') { leadingSpaces++; i++; }
+                else break;
+            }
+
+            if (i >= line.Length)
+                continue;
+
+            inspectedLines++;
+            if (leadingSpaces == 1 && line[i] == '*')
+                continue;
+
+            if (leadingTabs > 0 && leadingSpaces == 0)
+            {
+                tabLines++;
+                prevSpaces = 0;
+            }
+            else if (leadingSpaces >= 2 && leadingTabs == 0)
+            {
+                spaceLines++;
+                if (leadingSpaces % 4 == 2)
+                    twoSpaceOddLines++;
+                else if (leadingSpaces % 4 == 0)
+                    fourSpaceLines++;
+
+                int diff = Math.Abs(leadingSpaces - prevSpaces);
+                if (diff == 2) delta2++;
+                else if (diff == 4) delta4++;
+                else if (diff == 8) delta8++;
+
+                prevSpaces = leadingSpaces;
+            }
+            else if (leadingSpaces == 0 && leadingTabs == 0)
+            {
+                prevSpaces = 0;
+            }
+        }
+
+        if (tabLines == 0 && spaceLines == 0)
+            return false;
+
+        if (tabLines > spaceLines)
+        {
+            insertSpaces = false;
+            tabSize = 4;
+            return true;
+        }
+
+        insertSpaces = true;
+        if (twoSpaceOddLines > 0 || (delta2 > 0 && delta2 >= delta4))
+        {
+            tabSize = 2;
+            return true;
+        }
+        if (delta4 > 0 || fourSpaceLines > 0)
+        {
+            tabSize = 4;
+            return true;
+        }
+        if (delta8 > 0)
+        {
+            tabSize = 8;
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Detects indentation style (tabs vs 2/4/8 spaces) from file contents.
     /// Returns <see langword="false"/> when the document has no clear indented lines.
     /// </summary>
@@ -406,14 +514,14 @@ internal static class EditorSettingsResolver
 
         if (e.ValueKind == JsonValueKind.True) return true;
         if (e.ValueKind == JsonValueKind.False) return false;
-        if (e.ValueKind == JsonValueKind.String)
+        if (e.ValueKind == JsonValueKind.String && e.GetString() is { } raw)
         {
-            return e.GetString()?.ToLowerInvariant() switch
-            {
-                "off" => false,
-                "on" or "wordwrapcolumn" or "bounded" => true,
-                _ => fallback,
-            };
+            var s = raw.AsSpan();
+            if (s.Equals("off", StringComparison.OrdinalIgnoreCase)) return false;
+            if (s.Equals("on", StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("wordWrapColumn", StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("bounded", StringComparison.OrdinalIgnoreCase))
+                return true;
         }
         return fallback;
     }
@@ -425,62 +533,61 @@ internal static class EditorSettingsResolver
 
         if (e.ValueKind == JsonValueKind.True) return "on";
         if (e.ValueKind == JsonValueKind.False) return "off";
-        if (e.ValueKind == JsonValueKind.String)
+        if (e.ValueKind == JsonValueKind.String && e.GetString() is { } raw)
         {
-            return e.GetString()?.Trim().ToLowerInvariant() switch
-            {
-                "off" => "off",
-                "relative" => "relative",
-                "on" or "interval" => "on",
-                _ => fallback,
-            };
+            var s = raw.AsSpan().Trim();
+            if (s.Equals("off", StringComparison.OrdinalIgnoreCase)) return "off";
+            if (s.Equals("relative", StringComparison.OrdinalIgnoreCase)) return "relative";
+            if (s.Equals("on", StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("interval", StringComparison.OrdinalIgnoreCase))
+                return "on";
         }
         return fallback;
     }
 
-    private static string ParseCursorSmoothCaretAnimation(JsonElement? element, string fallback) =>
-        element is { ValueKind: JsonValueKind.String } e
-            ? e.GetString()?.Trim().ToLowerInvariant() switch
-            {
-                "off" => "off",
-                "explicit" => "explicit",
-                "on" => "on",
-                _ => fallback,
-            }
-            : fallback;
+    private static string ParseCursorSmoothCaretAnimation(JsonElement? element, string fallback)
+    {
+        if (element is not { ValueKind: JsonValueKind.String } e || e.GetString() is not { } raw)
+            return fallback;
+        var s = raw.AsSpan().Trim();
+        if (s.Equals("off", StringComparison.OrdinalIgnoreCase)) return "off";
+        if (s.Equals("explicit", StringComparison.OrdinalIgnoreCase)) return "explicit";
+        if (s.Equals("on", StringComparison.OrdinalIgnoreCase)) return "on";
+        return fallback;
+    }
 
-    private static string ParseAcceptSuggestionOnEnter(JsonElement? element, string fallback) =>
-        element is { ValueKind: JsonValueKind.String } e
-            ? e.GetString()?.Trim().ToLowerInvariant() switch
-            {
-                "on" => "on",
-                "smart" => "smart",
-                "off" => "off",
-                _ => fallback,
-            }
-            : fallback;
+    private static string ParseAcceptSuggestionOnEnter(JsonElement? element, string fallback)
+    {
+        if (element is not { ValueKind: JsonValueKind.String } e || e.GetString() is not { } raw)
+            return fallback;
+        var s = raw.AsSpan().Trim();
+        if (s.Equals("on", StringComparison.OrdinalIgnoreCase)) return "on";
+        if (s.Equals("smart", StringComparison.OrdinalIgnoreCase)) return "smart";
+        if (s.Equals("off", StringComparison.OrdinalIgnoreCase)) return "off";
+        return fallback;
+    }
 
-    private static string ParseFindSeedSearchStringFromSelection(JsonElement? element, string fallback) =>
-        element is { ValueKind: JsonValueKind.String } e
-            ? e.GetString()?.Trim().ToLowerInvariant() switch
-            {
-                "never" => "never",
-                "always" => "always",
-                "selection" => "selection",
-                _ => fallback,
-            }
-            : fallback;
+    private static string ParseFindSeedSearchStringFromSelection(JsonElement? element, string fallback)
+    {
+        if (element is not { ValueKind: JsonValueKind.String } e || e.GetString() is not { } raw)
+            return fallback;
+        var s = raw.AsSpan().Trim();
+        if (s.Equals("never", StringComparison.OrdinalIgnoreCase)) return "never";
+        if (s.Equals("always", StringComparison.OrdinalIgnoreCase)) return "always";
+        if (s.Equals("selection", StringComparison.OrdinalIgnoreCase)) return "selection";
+        return fallback;
+    }
 
-    private static string ParseFindAutoFindInSelection(JsonElement? element, string fallback) =>
-        element is { ValueKind: JsonValueKind.String } e
-            ? e.GetString()?.Trim().ToLowerInvariant() switch
-            {
-                "never" => "never",
-                "always" => "always",
-                "multiline" => "multiline",
-                _ => fallback,
-            }
-            : fallback;
+    private static string ParseFindAutoFindInSelection(JsonElement? element, string fallback)
+    {
+        if (element is not { ValueKind: JsonValueKind.String } e || e.GetString() is not { } raw)
+            return fallback;
+        var s = raw.AsSpan().Trim();
+        if (s.Equals("never", StringComparison.OrdinalIgnoreCase)) return "never";
+        if (s.Equals("always", StringComparison.OrdinalIgnoreCase)) return "always";
+        if (s.Equals("multiline", StringComparison.OrdinalIgnoreCase)) return "multiline";
+        return fallback;
+    }
 
     private static bool ParseSemanticHighlighting(JsonElement? element, bool fallback)
     {
@@ -514,45 +621,45 @@ internal static class EditorSettingsResolver
             ? "mouseover"
             : fallback;
 
-    private static string ParseCursorStyle(JsonElement? element, string fallback) =>
-        element is { ValueKind: JsonValueKind.String } e
-            ? e.GetString()?.Trim().ToLowerInvariant() switch
-            {
-                "line" => "line",
-                "block" => "block",
-                "underline" => "underline",
-                "line-thin" => "line-thin",
-                "block-outline" => "block-outline",
-                "underline-thin" => "underline-thin",
-                _ => fallback,
-            }
-            : fallback;
+    private static string ParseCursorStyle(JsonElement? element, string fallback)
+    {
+        if (element is not { ValueKind: JsonValueKind.String } e || e.GetString() is not { } raw)
+            return fallback;
+        var s = raw.AsSpan().Trim();
+        if (s.Equals("line", StringComparison.OrdinalIgnoreCase)) return "line";
+        if (s.Equals("block", StringComparison.OrdinalIgnoreCase)) return "block";
+        if (s.Equals("underline", StringComparison.OrdinalIgnoreCase)) return "underline";
+        if (s.Equals("line-thin", StringComparison.OrdinalIgnoreCase)) return "line-thin";
+        if (s.Equals("block-outline", StringComparison.OrdinalIgnoreCase)) return "block-outline";
+        if (s.Equals("underline-thin", StringComparison.OrdinalIgnoreCase)) return "underline-thin";
+        return fallback;
+    }
 
-    private static string ParseCursorBlinking(JsonElement? element, string fallback) =>
-        element is { ValueKind: JsonValueKind.String } e
-            ? e.GetString()?.Trim().ToLowerInvariant() switch
-            {
-                "blink" => "blink",
-                "smooth" => "smooth",
-                "phase" => "phase",
-                "expand" => "expand",
-                "solid" => "solid",
-                _ => fallback,
-            }
-            : fallback;
+    private static string ParseCursorBlinking(JsonElement? element, string fallback)
+    {
+        if (element is not { ValueKind: JsonValueKind.String } e || e.GetString() is not { } raw)
+            return fallback;
+        var s = raw.AsSpan().Trim();
+        if (s.Equals("blink", StringComparison.OrdinalIgnoreCase)) return "blink";
+        if (s.Equals("smooth", StringComparison.OrdinalIgnoreCase)) return "smooth";
+        if (s.Equals("phase", StringComparison.OrdinalIgnoreCase)) return "phase";
+        if (s.Equals("expand", StringComparison.OrdinalIgnoreCase)) return "expand";
+        if (s.Equals("solid", StringComparison.OrdinalIgnoreCase)) return "solid";
+        return fallback;
+    }
 
-    private static string ParseRenderWhitespace(JsonElement? element, string fallback) =>
-        element is { ValueKind: JsonValueKind.String } e
-            ? e.GetString()?.Trim().ToLowerInvariant() switch
-            {
-                "none" => "none",
-                "boundary" => "boundary",
-                "selection" => "selection",
-                "trailing" => "trailing",
-                "all" => "all",
-                _ => fallback,
-            }
-            : fallback;
+    private static string ParseRenderWhitespace(JsonElement? element, string fallback)
+    {
+        if (element is not { ValueKind: JsonValueKind.String } e || e.GetString() is not { } raw)
+            return fallback;
+        var s = raw.AsSpan().Trim();
+        if (s.Equals("none", StringComparison.OrdinalIgnoreCase)) return "none";
+        if (s.Equals("boundary", StringComparison.OrdinalIgnoreCase)) return "boundary";
+        if (s.Equals("selection", StringComparison.OrdinalIgnoreCase)) return "selection";
+        if (s.Equals("trailing", StringComparison.OrdinalIgnoreCase)) return "trailing";
+        if (s.Equals("all", StringComparison.OrdinalIgnoreCase)) return "all";
+        return fallback;
+    }
 
     private static int ParseInt(JsonElement? element, int fallback)
     {
@@ -581,14 +688,14 @@ internal static class EditorSettingsResolver
         if (string.IsNullOrWhiteSpace(raw))
             return null;
 
-        var parts = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var list = new List<string>(parts.Length);
-        for (int i = 0; i < parts.Length; i++)
+        List<string>? list = null;
+        var span = raw.AsSpan();
+        foreach (var range in span.Split(','))
         {
-            var cleaned = parts[i].Trim('\'', '"', ' ');
-            if (cleaned.Length > 0)
-                list.Add(cleaned);
+            var cleaned = span[range].Trim().Trim("'\" ");
+            if (!cleaned.IsEmpty)
+                (list ??= [with(capacity: 4)]).Add(cleaned.ToString());
         }
-        return list.Count > 0 ? list : null;
+        return list is { Count: > 0 } ? list : null;
     }
 }

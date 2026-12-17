@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text.Json;
 using AwA.Code.Core.Foundation;
 
@@ -384,35 +385,40 @@ public static class ConfigurationSchemaParser
         return ConfigurationValueType.Any;
     }
 
-    private static ConfigurationValueType MapSingleType(string? typeName) =>
-        typeName?.Trim().ToLowerInvariant() switch
-        {
-            "null" => ConfigurationValueType.Null,
-            "boolean" => ConfigurationValueType.Boolean,
-            "integer" => ConfigurationValueType.Integer,
-            "number" => ConfigurationValueType.Number,
-            "string" => ConfigurationValueType.String,
-            "array" => ConfigurationValueType.Array,
-            "object" => ConfigurationValueType.Object,
-            _ => ConfigurationValueType.Any,
-        };
+    private static ConfigurationValueType MapSingleType(string? typeName)
+    {
+        if (string.IsNullOrEmpty(typeName))
+            return ConfigurationValueType.Any;
+
+        ReadOnlySpan<char> span = typeName.AsSpan().Trim();
+        if (span.Equals("null", StringComparison.OrdinalIgnoreCase)) return ConfigurationValueType.Null;
+        if (span.Equals("boolean", StringComparison.OrdinalIgnoreCase)) return ConfigurationValueType.Boolean;
+        if (span.Equals("integer", StringComparison.OrdinalIgnoreCase)) return ConfigurationValueType.Integer;
+        if (span.Equals("number", StringComparison.OrdinalIgnoreCase)) return ConfigurationValueType.Number;
+        if (span.Equals("string", StringComparison.OrdinalIgnoreCase)) return ConfigurationValueType.String;
+        if (span.Equals("array", StringComparison.OrdinalIgnoreCase)) return ConfigurationValueType.Array;
+        if (span.Equals("object", StringComparison.OrdinalIgnoreCase)) return ConfigurationValueType.Object;
+        return ConfigurationValueType.Any;
+    }
 
     private static ConfigurationScopeKind ParseScope(JsonElement schema)
     {
         if (!schema.TryGetProperty("scope", out var scopeProp) || scopeProp.ValueKind != JsonValueKind.String)
             return ConfigurationScopeKind.Window;
 
-        return scopeProp.GetString()?.Trim().ToLowerInvariant() switch
-        {
-            "application" => ConfigurationScopeKind.Application,
-            "machine" => ConfigurationScopeKind.Machine,
-            "application-machine" => ConfigurationScopeKind.ApplicationMachine,
-            "window" => ConfigurationScopeKind.Window,
-            "resource" => ConfigurationScopeKind.Resource,
-            "language-overridable" => ConfigurationScopeKind.LanguageOverridable,
-            "machine-overridable" => ConfigurationScopeKind.MachineOverridable,
-            _ => ConfigurationScopeKind.Window,
-        };
+        var raw = scopeProp.GetString();
+        if (string.IsNullOrEmpty(raw))
+            return ConfigurationScopeKind.Window;
+
+        ReadOnlySpan<char> span = raw.AsSpan().Trim();
+        if (span.Equals("application", StringComparison.OrdinalIgnoreCase)) return ConfigurationScopeKind.Application;
+        if (span.Equals("machine", StringComparison.OrdinalIgnoreCase)) return ConfigurationScopeKind.Machine;
+        if (span.Equals("application-machine", StringComparison.OrdinalIgnoreCase)) return ConfigurationScopeKind.ApplicationMachine;
+        if (span.Equals("window", StringComparison.OrdinalIgnoreCase)) return ConfigurationScopeKind.Window;
+        if (span.Equals("resource", StringComparison.OrdinalIgnoreCase)) return ConfigurationScopeKind.Resource;
+        if (span.Equals("language-overridable", StringComparison.OrdinalIgnoreCase)) return ConfigurationScopeKind.LanguageOverridable;
+        if (span.Equals("machine-overridable", StringComparison.OrdinalIgnoreCase)) return ConfigurationScopeKind.MachineOverridable;
+        return ConfigurationScopeKind.Window;
     }
 
     private static (ConfigurationObjectMergeMode Mode, IReadOnlySet<string>? AllowedFields) ParseObjectMergePolicy(
@@ -456,7 +462,41 @@ public static class ConfigurationSchemaParser
 /// </summary>
 public static class BuiltInConfigurationDefinitions
 {
-    public static IReadOnlyList<SettingDefinition> All { get; } = BuildBuiltInDefinitions();
+    private static readonly SettingDefinition[] AllDefinitions = BuildBuiltInDefinitions();
+
+    public static IReadOnlyList<SettingDefinition> All => AllDefinitions;
+
+    internal static SettingDefinition[] AllArray => AllDefinitions;
+
+    internal static FrozenDictionary<string, SettingDefinition> DefaultFrozenDefinitions => BuiltInCacheHolder.FrozenDefinitions;
+
+    internal static FrozenSet<string> DefaultAllKeys => BuiltInCacheHolder.AllKeys;
+
+    internal static FrozenDictionary<string, string[]> DefaultSectionKeysByPrefix => BuiltInCacheHolder.SectionKeysByPrefix;
+
+    internal static ConfigurationSchemaSnapshot DefaultSchemaSnapshot => BuiltInCacheHolder.SchemaSnapshot;
+
+    private static class BuiltInCacheHolder
+    {
+        internal static readonly FrozenDictionary<string, SettingDefinition> FrozenDefinitions = BuildFrozenDefinitions();
+        internal static readonly FrozenSet<string> AllKeys = FrozenDefinitions.Keys.ToFrozenSet(StringComparer.Ordinal);
+        internal static readonly FrozenDictionary<string, string[]> SectionKeysByPrefix =
+            ConfigurationSnapshot.BuildSectionPrefixIndex(AllKeys);
+        internal static readonly ConfigurationSchemaSnapshot SchemaSnapshot =
+            new(1, FrozenDefinitions, []);
+
+        private static FrozenDictionary<string, SettingDefinition> BuildFrozenDefinitions()
+        {
+            Dictionary<string, SettingDefinition> map = [with(capacity: AllDefinitions.Length, comparer: StringComparer.Ordinal)];
+            for (int i = 0; i < AllDefinitions.Length; i++)
+            {
+                var def = AllDefinitions[i];
+                if (ConfigurationKeyRules.IsValidSettingKey(def.Key))
+                    map[def.Key] = def;
+            }
+            return map.ToFrozenDictionary(StringComparer.Ordinal);
+        }
+    }
 
     private static SettingDefinition[] BuildBuiltInDefinitions() =>
     [
@@ -763,16 +803,27 @@ public static class BuiltInConfigurationDefinitions
 /// </summary>
 public sealed class ConfigurationSchemaRegistry
 {
+    private static readonly ConfigurationSchemaSnapshot EmptySnapshot =
+        new(0, FrozenDictionary<string, SettingDefinition>.Empty, []);
+
     private readonly Lock gate = new();
-    private readonly Dictionary<string, OwnerRegistration> registrations = new(StringComparer.Ordinal);
-    private Dictionary<string, SettingDefinition> compiledDefinitions = new(StringComparer.Ordinal);
-    private List<ConfigurationDefaultOverride> compiledDefaultOverrides = [];
+    private Dictionary<string, OwnerRegistration>? registrations;
+    private bool hasBuiltInRegistration;
+    private ConfigurationSchemaSnapshot cachedSnapshot;
     private long version;
 
     public ConfigurationSchemaRegistry(bool includeBuiltIns = true)
     {
         if (includeBuiltIns)
-            RegisterOwnerInternal("builtin", 0, BuiltInConfigurationDefinitions.All, []);
+        {
+            hasBuiltInRegistration = true;
+            version = 1;
+            cachedSnapshot = BuiltInConfigurationDefinitions.DefaultSchemaSnapshot;
+        }
+        else
+        {
+            cachedSnapshot = EmptySnapshot;
+        }
     }
 
     public long Version { get { lock (gate) return version; } }
@@ -799,7 +850,8 @@ public sealed class ConfigurationSchemaRegistry
         bool removed;
         lock (gate)
         {
-            if (!registrations.TryGetValue(ownerId, out var existing))
+            EnsureRegistrationsMaterializedLocked();
+            if (!registrations!.TryGetValue(ownerId, out var existing))
                 return false;
             if (expectedGeneration.HasValue && existing.Generation != expectedGeneration.Value)
                 return false;
@@ -817,18 +869,24 @@ public sealed class ConfigurationSchemaRegistry
     {
         if (string.IsNullOrWhiteSpace(key))
             return null;
-        lock (gate)
-            return compiledDefinitions.TryGetValue(key, out var def) ? def : null;
+        return Volatile.Read(ref cachedSnapshot).FindDefinition(key);
     }
 
-    public ConfigurationSchemaSnapshot CaptureSnapshot()
+    public ConfigurationSchemaSnapshot CaptureSnapshot() => Volatile.Read(ref cachedSnapshot);
+
+    private void EnsureRegistrationsMaterializedLocked()
     {
-        lock (gate)
+        if (registrations is not null)
+            return;
+
+        registrations = [with(capacity: hasBuiltInRegistration ? 4 : 2, comparer: StringComparer.Ordinal)];
+        if (hasBuiltInRegistration)
         {
-            return new ConfigurationSchemaSnapshot(
-                version,
-                new Dictionary<string, SettingDefinition>(compiledDefinitions, StringComparer.Ordinal),
-                compiledDefaultOverrides.ToArray());
+            registrations["builtin"] = new OwnerRegistration(
+                "builtin",
+                0,
+                BuiltInConfigurationDefinitions.AllArray,
+                []);
         }
     }
 
@@ -838,18 +896,42 @@ public sealed class ConfigurationSchemaRegistry
         IReadOnlyList<SettingDefinition> definitions,
         IReadOnlyList<ConfigurationDefaultOverride> defaultOverrides)
     {
-        var normalizedDefs = definitions
-            .Where(static d => ConfigurationKeyRules.IsValidSettingKey(d.Key))
-            .Select(d => d with { OwnerId = ownerId, OwnerGeneration = ownerGeneration })
-            .ToArray();
+        List<SettingDefinition> normalizedDefList = [with(capacity: definitions.Count)];
+        for (int i = 0; i < definitions.Count; i++)
+        {
+            var d = definitions[i];
+            if (ConfigurationKeyRules.IsValidSettingKey(d.Key))
+            {
+                normalizedDefList.Add(
+                    string.Equals(d.OwnerId, ownerId, StringComparison.Ordinal) && d.OwnerGeneration == ownerGeneration
+                        ? d
+                        : d with { OwnerId = ownerId, OwnerGeneration = ownerGeneration });
+            }
+        }
+        var normalizedDefs = normalizedDefList.Count > 0 ? normalizedDefList.ToArray() : [];
 
-        var normalizedDefaults = defaultOverrides
-            .Select(d => d with { OwnerId = ownerId, OwnerGeneration = ownerGeneration })
-            .ToArray();
+        ConfigurationDefaultOverride[] normalizedDefaults;
+        if (defaultOverrides.Count == 0)
+        {
+            normalizedDefaults = [];
+        }
+        else
+        {
+            normalizedDefaults = new ConfigurationDefaultOverride[defaultOverrides.Count];
+            for (int i = 0; i < defaultOverrides.Count; i++)
+            {
+                var d = defaultOverrides[i];
+                normalizedDefaults[i] =
+                    string.Equals(d.OwnerId, ownerId, StringComparison.Ordinal) && d.OwnerGeneration == ownerGeneration
+                        ? d
+                        : d with { OwnerId = ownerId, OwnerGeneration = ownerGeneration };
+            }
+        }
 
         lock (gate)
         {
-            registrations[ownerId] = new OwnerRegistration(ownerId, ownerGeneration, normalizedDefs, normalizedDefaults);
+            EnsureRegistrationsMaterializedLocked();
+            registrations![ownerId] = new OwnerRegistration(ownerId, ownerGeneration, normalizedDefs, normalizedDefaults);
             RebuildCompiledLocked();
         }
 
@@ -858,37 +940,63 @@ public sealed class ConfigurationSchemaRegistry
 
     private void RebuildCompiledLocked()
     {
-        var map = new Dictionary<string, SettingDefinition>(StringComparer.Ordinal);
-        var defaults = new List<ConfigurationDefaultOverride>();
+        var regs = registrations!;
+        int estimatedDefs = 0;
+        int estimatedDefaults = 0;
+        foreach (var reg in regs.Values)
+        {
+            estimatedDefs += reg.Definitions.Length;
+            estimatedDefaults += reg.DefaultOverrides.Length;
+        }
+
+        Dictionary<string, SettingDefinition> map = [with(capacity: estimatedDefs, comparer: StringComparer.Ordinal)];
+        List<ConfigurationDefaultOverride> defaults = estimatedDefaults > 0 ? [with(capacity: estimatedDefaults)] : [];
 
         // Built-in definitions always serve as base; later owners fill non-conflicting keys
         // (protected built-in keys like http.* cannot be overwritten by third-party schemas).
-        if (registrations.TryGetValue("builtin", out var builtin))
+        if (regs.TryGetValue("builtin", out var builtin))
         {
-            foreach (var def in builtin.Definitions)
-                map[def.Key] = def;
-            defaults.AddRange(builtin.DefaultOverrides);
-        }
-
-        foreach (var reg in registrations.Values.OrderBy(static r => r.OwnerId, StringComparer.Ordinal))
-        {
-            if (string.Equals(reg.OwnerId, "builtin", StringComparison.Ordinal))
-                continue;
-
-            foreach (var def in reg.Definitions)
+            for (int i = 0; i < builtin.Definitions.Length; i++)
             {
-                if (ConfigurationKeyRules.IsProtectedSettingKey(def.Key))
-                    continue;
-                if (!map.ContainsKey(def.Key))
-                    map[def.Key] = def;
+                var def = builtin.Definitions[i];
+                map[def.Key] = def;
             }
-
-            defaults.AddRange(reg.DefaultOverrides);
+            if (builtin.DefaultOverrides.Length > 0)
+                defaults.AddRange(builtin.DefaultOverrides);
         }
 
-        compiledDefinitions = map;
-        compiledDefaultOverrides = defaults;
+        if (regs.Count > (builtin is not null ? 1 : 0))
+        {
+            List<OwnerRegistration> others = [with(capacity: regs.Count)];
+            foreach (var reg in regs.Values)
+            {
+                if (!string.Equals(reg.OwnerId, "builtin", StringComparison.Ordinal))
+                    others.Add(reg);
+            }
+            others.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.OwnerId, b.OwnerId));
+
+            for (int i = 0; i < others.Count; i++)
+            {
+                var reg = others[i];
+                for (int j = 0; j < reg.Definitions.Length; j++)
+                {
+                    var def = reg.Definitions[j];
+                    if (ConfigurationKeyRules.IsProtectedSettingKey(def.Key))
+                        continue;
+                    map.TryAdd(def.Key, def);
+                }
+
+                if (reg.DefaultOverrides.Length > 0)
+                    defaults.AddRange(reg.DefaultOverrides);
+            }
+        }
+
         version++;
+        var frozenMap = map.Count > 0
+            ? map.ToFrozenDictionary(StringComparer.Ordinal)
+            : FrozenDictionary<string, SettingDefinition>.Empty;
+        var defaultArray = defaults.Count > 0 ? defaults.ToArray() : [];
+        Volatile.Write(ref cachedSnapshot, new ConfigurationSchemaSnapshot(version, frozenMap, defaultArray));
     }
 
     private sealed record OwnerRegistration(
@@ -922,15 +1030,17 @@ internal static class ConfigurationKeyRules
 {
     private static readonly string[] ProtectedPrefixes = ["http"];
 
-    public static bool IsForbiddenPathSegment(string segment) =>
-        segment is "__proto__" or "constructor" or "prototype";
+    public static bool IsForbiddenPathSegment(ReadOnlySpan<char> segment) =>
+        segment.Equals("__proto__", StringComparison.Ordinal) ||
+        segment.Equals("constructor", StringComparison.Ordinal) ||
+        segment.Equals("prototype", StringComparison.Ordinal);
 
     public static bool IsProtectedSettingKey(string key)
     {
         foreach (var prefix in ProtectedPrefixes)
         {
             if (string.Equals(key, prefix, StringComparison.Ordinal) ||
-                key.StartsWith(prefix + ".", StringComparison.Ordinal))
+                (key.Length > prefix.Length && key[prefix.Length] == '.' && key.StartsWith(prefix, StringComparison.Ordinal)))
             {
                 return true;
             }
@@ -952,7 +1062,7 @@ internal static class ConfigurationKeyRules
             if (i == span.Length || span[i] == '.')
             {
                 var segment = span.Slice(start, i - start);
-                if (segment.Length == 0 || IsForbiddenPathSegment(segment.ToString()))
+                if (segment.Length == 0 || IsForbiddenPathSegment(segment))
                     return false;
                 start = i + 1;
             }
@@ -1006,9 +1116,9 @@ internal static class ConfigurationKeyRules
             return true;
         if (string.Equals(section, key, StringComparison.Ordinal))
             return true;
-        if (key.StartsWith(section + ".", StringComparison.Ordinal))
+        if (key.Length > section.Length && key[section.Length] == '.' && key.StartsWith(section, StringComparison.Ordinal))
             return true;
-        if (section.StartsWith(key + ".", StringComparison.Ordinal))
+        if (section.Length > key.Length && section[key.Length] == '.' && section.StartsWith(key, StringComparison.Ordinal))
             return true;
         return false;
     }
@@ -1063,9 +1173,19 @@ internal static class JsonElementEquality
 
     private static bool ObjectsEqual(JsonElement a, JsonElement b)
     {
-        var mapA = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        Dictionary<string, JsonElement>? mapA = null;
         foreach (var prop in a.EnumerateObject())
+        {
+            mapA ??= [with(capacity: 4, comparer: StringComparer.Ordinal)];
             mapA[prop.Name] = prop.Value;
+        }
+
+        if (mapA is null)
+        {
+            foreach (var _ in b.EnumerateObject())
+                return false;
+            return true;
+        }
 
         int countB = 0;
         foreach (var prop in b.EnumerateObject())

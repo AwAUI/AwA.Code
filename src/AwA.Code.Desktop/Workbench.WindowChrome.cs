@@ -10,42 +10,56 @@ namespace AwA.Code.Desktop;
 
 public sealed partial class Workbench
 {
-    // macOS traffic-light hover glyphs (8x8 crisp vector shapes)
-    private static readonly SvgDocument MacCloseGlyph = SvgDocument.Parse(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\" viewBox=\"0 0 8 8\" fill=\"none\">" +
-        "<path d=\"M2 2L6 6M6 2L2 6\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/></svg>");
+    // Lazily parsed per-platform caption glyphs so macOS never parses Windows SVGs and startup never parses unhovered glyphs.
+    private static class MacChromeGlyphs
+    {
+        internal static readonly SvgDocument Close = SvgDocument.Parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\" viewBox=\"0 0 8 8\" fill=\"none\">" +
+            "<path d=\"M2 2L6 6M6 2L2 6\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/></svg>");
 
-    private static readonly SvgDocument MacMinimizeGlyph = SvgDocument.Parse(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\" viewBox=\"0 0 8 8\" fill=\"none\">" +
-        "<path d=\"M1.6 4H6.4\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"/></svg>");
+        internal static readonly SvgDocument Minimize = SvgDocument.Parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\" viewBox=\"0 0 8 8\" fill=\"none\">" +
+            "<path d=\"M1.6 4H6.4\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"/></svg>");
 
-    private static readonly SvgDocument MacExpandGlyph = SvgDocument.Parse(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\" viewBox=\"0 0 8 8\" fill=\"currentColor\">" +
-        "<path d=\"M1.7 5.1V2.2C1.7 1.92 1.92 1.7 2.2 1.7H5.1L1.7 5.1Z\"/>" +
-        "<path d=\"M6.3 2.9V5.8C6.3 6.08 6.08 6.3 5.8 6.3H2.9L6.3 2.9Z\"/></svg>");
+        internal static readonly SvgDocument Expand = SvgDocument.Parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\" viewBox=\"0 0 8 8\" fill=\"currentColor\">" +
+            "<path d=\"M1.7 5.1V2.2C1.7 1.92 1.92 1.7 2.2 1.7H5.1L1.7 5.1Z\"/>" +
+            "<path d=\"M6.3 2.9V5.8C6.3 6.08 6.08 6.3 5.8 6.3H2.9L6.3 2.9Z\"/></svg>");
 
-    private static readonly SvgDocument MacRestoreGlyph = SvgDocument.Parse(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\" viewBox=\"0 0 8 8\" fill=\"currentColor\">" +
-        "<path d=\"M1.4 3.8H3.8V1.4L1.4 3.8Z\"/>" +
-        "<path d=\"M6.6 4.2H4.2V6.6L6.6 4.2Z\"/></svg>");
+        internal static readonly SvgDocument Restore = SvgDocument.Parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\" viewBox=\"0 0 8 8\" fill=\"currentColor\">" +
+            "<path d=\"M1.4 3.8H3.8V1.4L1.4 3.8Z\"/>" +
+            "<path d=\"M6.6 4.2H4.2V6.6L6.6 4.2Z\"/></svg>");
+    }
 
-    // Windows / Linux caption button glyphs (10x10 crisp 1px strokes)
-    private static readonly SvgDocument WinMinimizeGlyph = SvgDocument.Parse(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" fill=\"none\">" +
-        "<path d=\"M1 5.5H9\" stroke=\"currentColor\" stroke-width=\"1.1\" stroke-linecap=\"square\"/></svg>");
+    private static class WinChromeGlyphs
+    {
+        internal static readonly SvgDocument Minimize = SvgDocument.Parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" fill=\"none\">" +
+            "<path d=\"M1 5.5H9\" stroke=\"currentColor\" stroke-width=\"1.1\" stroke-linecap=\"square\"/></svg>");
 
-    private static readonly SvgDocument WinMaximizeGlyph = SvgDocument.Parse(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" fill=\"none\">" +
-        "<rect x=\"1.5\" y=\"1.5\" width=\"7\" height=\"7\" rx=\"0.75\" stroke=\"currentColor\" stroke-width=\"1.1\"/></svg>");
+        internal static readonly SvgDocument Maximize = SvgDocument.Parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" fill=\"none\">" +
+            "<rect x=\"1.5\" y=\"1.5\" width=\"7\" height=\"7\" rx=\"0.75\" stroke=\"currentColor\" stroke-width=\"1.1\"/></svg>");
 
-    private static readonly SvgDocument WinRestoreGlyph = SvgDocument.Parse(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" fill=\"none\">" +
-        "<rect x=\"1.5\" y=\"3\" width=\"5.5\" height=\"5.5\" rx=\"0.6\" stroke=\"currentColor\" stroke-width=\"1.1\"/>" +
-        "<path d=\"M3.2 3V2C3.2 1.72 3.42 1.5 3.7 1.5H8C8.28 1.5 8.5 1.72 8.5 2V6.3C8.5 6.58 8.28 6.8 8 6.8H7\" stroke=\"currentColor\" stroke-width=\"1.1\" stroke-linecap=\"round\"/></svg>");
+        internal static readonly SvgDocument Restore = SvgDocument.Parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" fill=\"none\">" +
+            "<rect x=\"1.5\" y=\"3\" width=\"5.5\" height=\"5.5\" rx=\"0.6\" stroke=\"currentColor\" stroke-width=\"1.1\"/>" +
+            "<path d=\"M3.2 3V2C3.2 1.72 3.42 1.5 3.7 1.5H8C8.28 1.5 8.5 1.72 8.5 2V6.3C8.5 6.58 8.28 6.8 8 6.8H7\" stroke=\"currentColor\" stroke-width=\"1.1\" stroke-linecap=\"round\"/></svg>");
 
-    private static readonly SvgDocument WinCloseGlyph = SvgDocument.Parse(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" fill=\"none\">" +
-        "<path d=\"M1.8 1.8L8.2 8.2M8.2 1.8L1.8 8.2\" stroke=\"currentColor\" stroke-width=\"1.15\" stroke-linecap=\"round\"/></svg>");
+        internal static readonly SvgDocument Close = SvgDocument.Parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" fill=\"none\">" +
+            "<path d=\"M1.8 1.8L8.2 8.2M8.2 1.8L1.8 8.2\" stroke=\"currentColor\" stroke-width=\"1.15\" stroke-linecap=\"round\"/></svg>");
+    }
+
+    private static SvgDocument MacCloseGlyph => MacChromeGlyphs.Close;
+    private static SvgDocument MacMinimizeGlyph => MacChromeGlyphs.Minimize;
+    private static SvgDocument MacExpandGlyph => MacChromeGlyphs.Expand;
+    private static SvgDocument MacRestoreGlyph => MacChromeGlyphs.Restore;
+    private static SvgDocument WinMinimizeGlyph => WinChromeGlyphs.Minimize;
+    private static SvgDocument WinMaximizeGlyph => WinChromeGlyphs.Maximize;
+    private static SvgDocument WinRestoreGlyph => WinChromeGlyphs.Restore;
+    private static SvgDocument WinCloseGlyph => WinChromeGlyphs.Close;
 
     private readonly State<bool> windowActive = new(true);
     private readonly State<bool> windowMaximized = new(false);

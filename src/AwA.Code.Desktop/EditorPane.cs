@@ -140,10 +140,13 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
         if (!indentationDetectionEvaluated && !Session.IsDisposed && !Session.Buffer.IsDisposed)
         {
             indentationDetectionEvaluated = true;
-            detectedIndentationValid = EditorSettingsResolver.TryDetectFileIndentation(
-                Session.Buffer.GetText(),
-                out detectedInsertSpaces,
-                out detectedTabSize);
+            if (!Session.Document.IsLargeFileReadOnly)
+            {
+                detectedIndentationValid = EditorSettingsResolver.TryDetectFileIndentation(
+                    Session.Buffer,
+                    out detectedInsertSpaces,
+                    out detectedTabSize);
+            }
         }
 
         insertSpaces = detectedInsertSpaces;

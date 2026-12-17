@@ -9,14 +9,17 @@ namespace AwA.Code.Desktop.Localization;
 /// </summary>
 internal sealed partial class WorkbenchCatalog
 {
-    private static readonly FrozenDictionary<string, (string En, string Zh)> CoreMessages = Build(static map =>
+    private static class CoreHolder
     {
-        AddCoreUpdateMessages(map);
-        AddCoreShellMessages(map);
-        AddCoreDebugMessages(map);
-        AddCoreWorkspaceMessages(map);
-        AddCoreMiscMessages(map);
-    });
+        internal static readonly FrozenDictionary<string, (string En, string Zh)> Map = Build(144, static map =>
+        {
+            AddCoreUpdateMessages(map);
+            AddCoreShellMessages(map);
+            AddCoreDebugMessages(map);
+            AddCoreWorkspaceMessages(map);
+            AddCoreMiscMessages(map);
+        });
+    }
 
     static partial void AddCoreUpdateMessages(Dictionary<string, (string, string)> map);
     static partial void AddCoreShellMessages(Dictionary<string, (string, string)> map);

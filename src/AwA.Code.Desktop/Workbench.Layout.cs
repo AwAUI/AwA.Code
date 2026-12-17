@@ -117,12 +117,17 @@ public sealed partial class Workbench
         });
     }
 
-    internal static ArcMotionLevel ParseConfiguredMotionLevel(string? level) => level?.Trim().ToLowerInvariant() switch
+    internal static ArcMotionLevel ParseConfiguredMotionLevel(string? level)
     {
-        "off" => ArcMotionLevel.Off,
-        "reduced" => ArcMotionLevel.Reduced,
-        _ => ArcMotionLevel.Full,
-    };
+        if (string.IsNullOrEmpty(level))
+            return ArcMotionLevel.Full;
+        var span = level.AsSpan().Trim();
+        if (span.Equals("off", StringComparison.OrdinalIgnoreCase))
+            return ArcMotionLevel.Off;
+        if (span.Equals("reduced", StringComparison.OrdinalIgnoreCase))
+            return ArcMotionLevel.Reduced;
+        return ArcMotionLevel.Full;
+    }
 
     private ArcMotionLevel ResolveEffectiveMotionLevelOnUi()
     {
@@ -138,26 +143,113 @@ public sealed partial class Workbench
     private static string ResolveThemeRootClass(string themeId) =>
         BuiltInColorThemeCatalog.ResolveRootCssClass(themeId);
 
-    private static string ResolveDensityRootClass(string densityId) => densityId.Trim().ToLowerInvariant() switch
+    private static string ResolveDensityRootClass(string densityId)
     {
-        "default" => "wb-density-default",
-        "comfortable" => "wb-density-comfortable",
-        _ => "wb-density-compact",
-    };
+        var span = densityId.AsSpan().Trim();
+        if (span.Equals("default", StringComparison.OrdinalIgnoreCase))
+            return "wb-density-default";
+        if (span.Equals("comfortable", StringComparison.OrdinalIgnoreCase))
+            return "wb-density-comfortable";
+        return "wb-density-compact";
+    }
 
-    private static readonly string SharedGlobalStyleSheet = Styles();
+    private static class SharedStyleSheetHolder
+    {
+        internal static readonly string Value = Styles();
+    }
 
-    protected override string GlobalStyleSheet => SharedGlobalStyleSheet;
+    private static int workbenchGlobalAppStyleSheetRegistered;
+
+    internal static bool IsGlobalAppStyleSheetRegistered => Volatile.Read(ref workbenchGlobalAppStyleSheetRegistered) != 0;
+
+    /// <summary>
+    /// Registers the compacted Workbench stylesheet into AwAUI's shared <see cref="AppStyleSheets"/> registry
+    /// (after Arc styles so cascade precedence is preserved) so it can be pre-parsed in parallel on background
+    /// threads during platform/GPU initialization and shared across windows without per-window reparsing.
+    /// </summary>
+    internal static AppStyleSheet RegisterGlobalAppStyleSheet()
+    {
+        var sheet = AppStyleSheets.Register(SharedStyleSheetHolder.Value, "Workbench.css");
+        Volatile.Write(ref workbenchGlobalAppStyleSheetRegistered, 1);
+        return sheet;
+    }
+
+    protected override string? GlobalStyleSheet => IsGlobalAppStyleSheetRegistered ? null : SharedStyleSheetHolder.Value;
 
     private static string Styles()
     {
         using var reader = new StreamReader(typeof(Workbench).Assembly.GetManifestResourceStream("Workbench.css")!);
-        return reader.ReadToEnd() + "\n" + WorkbenchMotion.BuildStyleSheet();
+        var rawCss = reader.ReadToEnd();
+        var motionCss = WorkbenchMotion.BuildStyleSheet();
+        return CompactCssPreserveSemantics(rawCss, motionCss);
+    }
+
+    // Lossless single-pass CSS compactor: strips /* ... */ comments (outside quotes), blank lines, and leading
+    // line indentation while preserving all intra-line spaces (selectors, calc(), custom properties, strings).
+    private static string CompactCssPreserveSemantics(string css, string tailCss)
+    {
+        var sb = new System.Text.StringBuilder(css.Length + tailCss.Length + 2);
+        bool inSingleQuote = false;
+        bool inDoubleQuote = false;
+        bool atLineStart = true;
+
+        for (int i = 0; i < css.Length; i++)
+        {
+            char c = css[i];
+            if (!inSingleQuote && !inDoubleQuote && c == '/' && i + 1 < css.Length && css[i + 1] == '*')
+            {
+                i += 2;
+                while (i + 1 < css.Length && !(css[i] == '*' && css[i + 1] == '/'))
+                    i++;
+                i++; // skip closing '/'
+                continue;
+            }
+
+            if (c == '\r')
+                continue;
+
+            if (c == '\n')
+            {
+                if (!atLineStart)
+                {
+                    sb.Append('\n');
+                    atLineStart = true;
+                }
+                continue;
+            }
+
+            if (atLineStart && (c == ' ' || c == '\t'))
+                continue;
+
+            if (c == '\'' && !inDoubleQuote && (i == 0 || css[i - 1] != '\\'))
+                inSingleQuote = !inSingleQuote;
+            else if (c == '"' && !inSingleQuote && (i == 0 || css[i - 1] != '\\'))
+                inDoubleQuote = !inDoubleQuote;
+
+            atLineStart = false;
+            sb.Append(c);
+        }
+
+        sb.Append('\n');
+        sb.Append(tailCss);
+        return sb.ToString();
     }
 
     internal static Svg Glyph(SvgDocument icon, int size = 16) => new(icon)
     {
-        Style = $"width:{size}px;height:{size}px;flex-shrink:0;pointer-events:none",
+        Style = size switch
+        {
+            12 => "width:12px;height:12px;flex-shrink:0;pointer-events:none",
+            13 => "width:13px;height:13px;flex-shrink:0;pointer-events:none",
+            14 => "width:14px;height:14px;flex-shrink:0;pointer-events:none",
+            15 => "width:15px;height:15px;flex-shrink:0;pointer-events:none",
+            16 => "width:16px;height:16px;flex-shrink:0;pointer-events:none",
+            18 => "width:18px;height:18px;flex-shrink:0;pointer-events:none",
+            20 => "width:20px;height:20px;flex-shrink:0;pointer-events:none",
+            22 => "width:22px;height:22px;flex-shrink:0;pointer-events:none",
+            24 => "width:24px;height:24px;flex-shrink:0;pointer-events:none",
+            _ => $"width:{size}px;height:{size}px;flex-shrink:0;pointer-events:none",
+        },
     };
 
     internal static Button ActionButton(string label, string cls, Action click, params Node[] children)
@@ -175,18 +267,26 @@ public sealed partial class Workbench
         Children = [ActionButton(label, "wb-tool", click, Glyph(icon, iconSize))],
     };
 
-    private static readonly SvgDocument VueFileIcon = SvgDocument.Parse(
-        """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#41B883" d="M1.2 2.2h3.1L8 8.6l3.7-6.4h3.1L8 14.1 1.2 2.2z"/><path fill="#35495E" d="M4.3 2.2h2.2L8 4.9l1.5-2.7h2.2L8 8.6 4.3 2.2z"/></svg>""");
+    private static class VueFileIconHolder
+    {
+        internal static readonly SvgDocument Value = SvgDocument.Parse(
+            """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#41B883" d="M1.2 2.2h3.1L8 8.6l3.7-6.4h3.1L8 14.1 1.2 2.2z"/><path fill="#35495E" d="M4.3 2.2h2.2L8 4.9l1.5-2.7h2.2L8 8.6 4.3 2.2z"/></svg>""");
+    }
 
-    internal static Svg BuildVueIcon(int size = 14) => new(VueFileIcon)
+    internal static Svg BuildVueIcon(int size = 14) => new(VueFileIconHolder.Value)
     {
         Class = "wb-fi-vue",
-        Style = $"width:{size}px;height:{size}px;flex-shrink:0;pointer-events:none;",
+        Style = size switch
+        {
+            14 => "width:14px;height:14px;flex-shrink:0;pointer-events:none;",
+            16 => "width:16px;height:16px;flex-shrink:0;pointer-events:none;",
+            _ => $"width:{size}px;height:{size}px;flex-shrink:0;pointer-events:none;",
+        },
     };
 
     internal static Node FileIcon(string name)
     {
-        var fileName = Path.GetFileName(name);
+        var fileName = Path.GetFileName(name.AsSpan());
         if (fileName.Equals("Dockerfile", StringComparison.OrdinalIgnoreCase) ||
             fileName.StartsWith("Dockerfile.", StringComparison.OrdinalIgnoreCase) ||
             fileName.Equals(".dockerignore", StringComparison.OrdinalIgnoreCase))
@@ -213,13 +313,14 @@ public sealed partial class Workbench
             return icon;
         }
 
-        var ext = Path.GetExtension(fileName);
-        if (Core.LocalTextFiles.IsImageExtension(fileName.AsSpan()))
+        if (Core.LocalTextFiles.IsImageExtension(fileName))
         {
             var icon = Glyph(ArcIcons.Image, 14);
             icon.Style = "width:14px;height:14px;flex-shrink:0;pointer-events:none;color:#c586c0;";
             return icon;
         }
+
+        var ext = Path.GetExtension(fileName);
         if (ext.Equals(".csproj", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".fsproj", StringComparison.OrdinalIgnoreCase) ||
             ext.Equals(".vbproj", StringComparison.OrdinalIgnoreCase) ||
@@ -654,7 +755,17 @@ public sealed partial class Workbench
             },
             [.. btnChildren]);
         btn.Attributes["data-slot"] = "activity-item";
-        btn.Attributes["data-activity-id"] = id.ToString().ToLowerInvariant();
+        btn.Attributes["data-activity-id"] = id switch
+        {
+            View.Files => "files",
+            View.Search => "search",
+            View.Changes => "changes",
+            View.Debug => "debug",
+            View.Testing => "testing",
+            View.Extensions => "extensions",
+            View.Settings => "settings",
+            _ => "files",
+        };
         btn.Attributes["data-selected"] = isSelected ? "true" : "false";
         btn.Attributes["aria-pressed"] = isSelected ? "true" : "false";
 

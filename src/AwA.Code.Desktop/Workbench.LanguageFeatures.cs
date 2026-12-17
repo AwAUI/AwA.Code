@@ -223,8 +223,9 @@ public sealed partial class Workbench
             if (!WorkspaceReferenceCodeLensAnalyzer.IsSupportedLanguage(s.Buffer.LanguageId))
                 continue;
 
-            openDocs ??= new Dictionary<string, string>(openSessions.Count, StringComparer.Ordinal);
-            openDocs[WorkspaceReferenceCodeLensAnalyzer.NormalizePathKey(s.CanonicalUri.LocalPath)] = s.Buffer.GetText();
+            openDocs ??= [with(capacity: openSessions.Count, comparer: StringComparer.Ordinal)];
+            openDocs[WorkspaceReferenceCodeLensAnalyzer.NormalizePathKey(s.CanonicalUri.LocalPath)] =
+                !s.Document.Dirty ? s.Document.Text : s.Buffer.GetText();
         }
         return (root, openDocs);
     }

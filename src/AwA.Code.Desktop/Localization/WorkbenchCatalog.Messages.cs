@@ -4,7 +4,9 @@ namespace AwA.Code.Desktop.Localization;
 
 internal sealed partial class WorkbenchCatalog
 {
-    private static readonly FrozenDictionary<string, (string En, string Zh)> Messages = Build(static map =>
+    private static class MessagesHolder
+    {
+        internal static readonly FrozenDictionary<string, (string En, string Zh)> Map = Build(352, static map =>
     {
         map.Add("locale.title", ("Configure Display Language", "配置显示语言"));
         map.Add("locale.followSystem", ("Follow system", "跟随系统"));
@@ -343,5 +345,6 @@ internal sealed partial class WorkbenchCatalog
         map.Add("timeline.days", ("{0} days ago", "{0} 天前"));
         map.Add("settings.contributed", ("Setting contributed by {0}.", "由扩展 {0} 提供的设置项。"));
         map.Add("settings.extensionCategory", ("Extensions › {0}", "扩展 › {0}"));
-    });
+        });
+    }
 }

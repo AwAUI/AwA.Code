@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
@@ -73,7 +74,11 @@ public sealed class FirstRunOnboardingStore
                 DateTimeOffset? completedAtUtc = null;
                 var completedAtRaw = ReadOptionalString(root, "completedAtUtc");
                 if (!string.IsNullOrWhiteSpace(completedAtRaw) &&
-                    DateTimeOffset.TryParse(completedAtRaw, out var parsedTs))
+                    DateTimeOffset.TryParse(
+                        completedAtRaw,
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.RoundtripKind,
+                        out var parsedTs))
                 {
                     completedAtUtc = parsedTs.ToUniversalTime();
                 }

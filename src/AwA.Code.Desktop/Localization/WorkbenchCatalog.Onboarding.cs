@@ -4,7 +4,9 @@ namespace AwA.Code.Desktop.Localization;
 
 internal sealed partial class WorkbenchCatalog
 {
-    private static readonly FrozenDictionary<string, (string En, string Zh)> OnboardingMessages = Build(static map =>
+    private static class OnboardingHolder
+    {
+        internal static readonly FrozenDictionary<string, (string En, string Zh)> Map = Build(128, static map =>
     {
         map.Add("onboarding.title", ("Welcome to AwA.Code", "欢迎使用 AwA.Code"));
         map.Add("onboarding.intro", ("A native code editor. Set up your workspace in three steps.", "原生代码编辑器。通过三个步骤完成初始设置。"));
@@ -125,5 +127,6 @@ internal sealed partial class WorkbenchCatalog
         map.Add("import.error.detail", ("Import failed: {0}", "导入失败：{0}"));
         map.Add("import.error.source", ("Could not import configuration from {0}.", "从 {0} 导入配置失败。"));
         map.Add("import.cancelled", ("Import canceled.", "已取消导入。"));
-    });
+        });
+    }
 }

@@ -36,28 +36,31 @@ internal static class AppBranding
     private static readonly Lazy<ImageSource?> CachedAntigravityLogo = new(() => LoadImageSource("AwA.Code.editor-logo.antigravity.png"));
     private static readonly Lazy<ImageSource?> CachedKiroLogo = new(() => LoadImageSource("AwA.Code.editor-logo.kiro.png"));
 
-    // Authentic vector SVG marks for additional compatible IDEs without bundled raster icons.
-    private static readonly SvgDocument VsCodeInsidersSvg = SvgDocument.Parse(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"28\" height=\"28\" viewBox=\"0 0 28 28\">" +
-        "<rect width=\"28\" height=\"28\" rx=\"6\" fill=\"#0f2419\"/>" +
-        "<path d=\"M20.4 5.2L11.2 14l9.2 8.8 2.8-1.4V6.6l-2.8-1.4z\" fill=\"#24bfa5\"/>" +
-        "<path d=\"M20.4 5.2L8.4 16.5l-2.8-2.1 1.6-1.4L20.4 5.2z\" fill=\"#1aa38b\"/>" +
-        "<path d=\"M20.4 22.8L8.4 11.5l-2.8 2.1 1.6 1.4 13.2 7.8z\" fill=\"#3ee0c4\"/>" +
-        "</svg>");
+    // Authentic vector SVG marks for additional compatible IDEs without bundled raster icons (lazily parsed on import wizard open).
+    private static class EditorLogoSvgs
+    {
+        internal static readonly SvgDocument VsCodeInsiders = SvgDocument.Parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"28\" height=\"28\" viewBox=\"0 0 28 28\">" +
+            "<rect width=\"28\" height=\"28\" rx=\"6\" fill=\"#0f2419\"/>" +
+            "<path d=\"M20.4 5.2L11.2 14l9.2 8.8 2.8-1.4V6.6l-2.8-1.4z\" fill=\"#24bfa5\"/>" +
+            "<path d=\"M20.4 5.2L8.4 16.5l-2.8-2.1 1.6-1.4L20.4 5.2z\" fill=\"#1aa38b\"/>" +
+            "<path d=\"M20.4 22.8L8.4 11.5l-2.8 2.1 1.6 1.4 13.2 7.8z\" fill=\"#3ee0c4\"/>" +
+            "</svg>");
 
-    private static readonly SvgDocument VsCodiumSvg = SvgDocument.Parse(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"28\" height=\"28\" viewBox=\"0 0 28 28\">" +
-        "<rect width=\"28\" height=\"28\" rx=\"6\" fill=\"#162a47\"/>" +
-        "<path d=\"M18.8 5.5L8.2 14l10.6 8.5 3-1.6V7.1l-3-1.6z\" fill=\"#2f80ed\"/>" +
-        "<path d=\"M18.8 9.2L12.6 14l6.2 4.8V9.2z\" fill=\"#66b2ff\"/>" +
-        "</svg>");
+        internal static readonly SvgDocument VsCodium = SvgDocument.Parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"28\" height=\"28\" viewBox=\"0 0 28 28\">" +
+            "<rect width=\"28\" height=\"28\" rx=\"6\" fill=\"#162a47\"/>" +
+            "<path d=\"M18.8 5.5L8.2 14l10.6 8.5 3-1.6V7.1l-3-1.6z\" fill=\"#2f80ed\"/>" +
+            "<path d=\"M18.8 9.2L12.6 14l6.2 4.8V9.2z\" fill=\"#66b2ff\"/>" +
+            "</svg>");
 
-    private static readonly SvgDocument PositronSvg = SvgDocument.Parse(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"28\" height=\"28\" viewBox=\"0 0 28 28\">" +
-        "<rect width=\"28\" height=\"28\" rx=\"6\" fill=\"#1d2438\"/>" +
-        "<path d=\"M7 8h8.5a4.5 4.5 0 0 1 0 9H11v4H7V8zm4 3.2v2.6h4.2a1.3 1.3 0 0 0 0-2.6H11z\" fill=\"#4b8bbe\"/>" +
-        "<circle cx=\"20\" cy=\"19.5\" r=\"2.6\" fill=\"#f472b6\"/>" +
-        "</svg>");
+        internal static readonly SvgDocument Positron = SvgDocument.Parse(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"28\" height=\"28\" viewBox=\"0 0 28 28\">" +
+            "<rect width=\"28\" height=\"28\" rx=\"6\" fill=\"#1d2438\"/>" +
+            "<path d=\"M7 8h8.5a4.5 4.5 0 0 1 0 9H11v4H7V8zm4 3.2v2.6h4.2a1.3 1.3 0 0 0 0-2.6H11z\" fill=\"#4b8bbe\"/>" +
+            "<circle cx=\"20\" cy=\"19.5\" r=\"2.6\" fill=\"#f472b6\"/>" +
+            "</svg>");
+    }
 
     /// <summary>Cached rounded squircle app icon for UI surfaces.</summary>
     public static ImageSource? AppIconImageSource => CachedAppIconSource.Value;
@@ -88,9 +91,9 @@ internal static class AppBranding
     /// </summary>
     public static SvgDocument? TryGetEditorLogoSvg(EditorImportSourceKind kind) => kind switch
     {
-        EditorImportSourceKind.VsCodeInsiders => VsCodeInsidersSvg,
-        EditorImportSourceKind.VsCodium => VsCodiumSvg,
-        EditorImportSourceKind.Positron => PositronSvg,
+        EditorImportSourceKind.VsCodeInsiders => EditorLogoSvgs.VsCodeInsiders,
+        EditorImportSourceKind.VsCodium => EditorLogoSvgs.VsCodium,
+        EditorImportSourceKind.Positron => EditorLogoSvgs.Positron,
         _ => null,
     };
 

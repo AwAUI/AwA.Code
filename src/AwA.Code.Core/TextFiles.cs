@@ -16,83 +16,93 @@ public static class TextFileEncodings
     public static Encoding Utf16Le { get; } = new UnicodeEncoding(bigEndian: false, byteOrderMark: true, throwOnInvalidBytes: true);
     public static Encoding Utf16Be { get; } = new UnicodeEncoding(bigEndian: true, byteOrderMark: true, throwOnInvalidBytes: true);
 
-    internal static Encoding? Gb18030 { get; }
-    internal static Encoding? Gb18030Strict { get; }
-    internal static Encoding? Windows1252 { get; }
-    internal static Encoding Iso88591 { get; }
+    internal static Encoding? Gb18030 => CodePagesHolder.Gb18030;
+    internal static Encoding? Gb18030Strict => CodePagesHolder.Gb18030Strict;
+    internal static Encoding? Windows1252 => CodePagesHolder.Windows1252;
+    internal static Encoding Iso88591 => CodePagesHolder.Iso88591;
 
-    public static IReadOnlyList<SupportedTextEncoding> All { get; }
+    public static IReadOnlyList<SupportedTextEncoding> All => CodePagesHolder.All;
 
-    private static readonly FrozenDictionary<string, SupportedTextEncoding> ById;
-
-    static TextFileEncodings()
+    private static class CodePagesHolder
     {
-        try
+        internal static readonly Encoding? Gb18030;
+        internal static readonly Encoding? Gb18030Strict;
+        internal static readonly Encoding? Windows1252;
+        internal static readonly Encoding Iso88591;
+        internal static readonly IReadOnlyList<SupportedTextEncoding> All;
+        internal static readonly FrozenDictionary<string, SupportedTextEncoding> ById;
+        internal static readonly FrozenDictionary<string, SupportedTextEncoding>.AlternateLookup<ReadOnlySpan<char>> ByIdLookup;
+
+        static CodePagesHolder()
         {
-            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            try
+            {
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+            }
+            catch
+            {
+                // Minimal runtime without code-page tables: continue with built-in Unicode/Latin-1 encodings.
+            }
+
+            List<SupportedTextEncoding> entries =
+            [
+                with(capacity: 10),
+                new("utf8", "UTF-8", "UTF-8", Utf8),
+                new("utf8bom", "UTF-8 BOM", "UTF-8 with BOM", Utf8Bom),
+                new("utf16le", "UTF-16 LE", "UTF-16 Little Endian", Utf16Le),
+                new("utf16be", "UTF-16 BE", "UTF-16 Big Endian", Utf16Be),
+            ];
+
+            Gb18030 = TryRegisterEncoding(54936);
+            Gb18030Strict = TryRegisterStrictEncoding(54936);
+            if (Gb18030 is not null)
+                entries.Add(new("gb18030", "GB18030", "Simplified Chinese (GB18030)", Gb18030));
+
+            if (TryRegisterEncoding(936) is { } gbk)
+                entries.Add(new("gbk", "GBK", "Simplified Chinese (GBK)", gbk));
+
+            if (TryRegisterEncoding(950) is { } big5)
+                entries.Add(new("big5", "Big5", "Traditional Chinese (Big5)", big5));
+
+            if (TryRegisterEncoding(932) is { } shiftJis)
+                entries.Add(new("shiftjis", "Shift JIS", "Japanese (Shift JIS)", shiftJis));
+
+            Windows1252 = TryRegisterEncoding(1252);
+            if (Windows1252 is not null)
+                entries.Add(new("windows1252", "Windows-1252", "Western (Windows-1252)", Windows1252));
+
+            Iso88591 = TryRegisterEncoding(28591) ?? Encoding.Latin1;
+            entries.Add(new("iso88591", "ISO 8859-1", "Western (ISO 8859-1)", Iso88591));
+
+            All = entries;
+
+            Dictionary<string, SupportedTextEncoding> map = [with(capacity: 26, comparer: StringComparer.OrdinalIgnoreCase)];
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var item = entries[i];
+                map[item.Id] = item;
+            }
+
+            // Common aliases for ergonomic lookup while keeping All canonical.
+            RegisterAlias(map, "utf-8", "utf8");
+            RegisterAlias(map, "utf-8-bom", "utf8bom");
+            RegisterAlias(map, "utf8-bom", "utf8bom");
+            RegisterAlias(map, "utf-16le", "utf16le");
+            RegisterAlias(map, "utf16-le", "utf16le");
+            RegisterAlias(map, "utf-16be", "utf16be");
+            RegisterAlias(map, "utf16-be", "utf16be");
+            RegisterAlias(map, "cp936", "gbk");
+            RegisterAlias(map, "shift-jis", "shiftjis");
+            RegisterAlias(map, "shift_jis", "shiftjis");
+            RegisterAlias(map, "sjis", "shiftjis");
+            RegisterAlias(map, "windows-1252", "windows1252");
+            RegisterAlias(map, "cp1252", "windows1252");
+            RegisterAlias(map, "iso-8859-1", "iso88591");
+            RegisterAlias(map, "latin1", "iso88591");
+
+            ById = map.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+            ByIdLookup = ById.GetAlternateLookup<ReadOnlySpan<char>>();
         }
-        catch
-        {
-            // Minimal runtime without code-page tables: continue with built-in Unicode/Latin-1 encodings.
-        }
-
-        List<SupportedTextEncoding> entries =
-        [
-            with(capacity: 10),
-            new("utf8", "UTF-8", "UTF-8", Utf8),
-            new("utf8bom", "UTF-8 BOM", "UTF-8 with BOM", Utf8Bom),
-            new("utf16le", "UTF-16 LE", "UTF-16 Little Endian", Utf16Le),
-            new("utf16be", "UTF-16 BE", "UTF-16 Big Endian", Utf16Be),
-        ];
-
-        Gb18030 = TryRegisterEncoding(54936);
-        Gb18030Strict = TryRegisterStrictEncoding(54936);
-        if (Gb18030 is not null)
-            entries.Add(new("gb18030", "GB18030", "Simplified Chinese (GB18030)", Gb18030));
-
-        if (TryRegisterEncoding(936) is { } gbk)
-            entries.Add(new("gbk", "GBK", "Simplified Chinese (GBK)", gbk));
-
-        if (TryRegisterEncoding(950) is { } big5)
-            entries.Add(new("big5", "Big5", "Traditional Chinese (Big5)", big5));
-
-        if (TryRegisterEncoding(932) is { } shiftJis)
-            entries.Add(new("shiftjis", "Shift JIS", "Japanese (Shift JIS)", shiftJis));
-
-        Windows1252 = TryRegisterEncoding(1252);
-        if (Windows1252 is not null)
-            entries.Add(new("windows1252", "Windows-1252", "Western (Windows-1252)", Windows1252));
-
-        Iso88591 = TryRegisterEncoding(28591) ?? Encoding.Latin1;
-        entries.Add(new("iso88591", "ISO 8859-1", "Western (ISO 8859-1)", Iso88591));
-
-        All = entries;
-
-        Dictionary<string, SupportedTextEncoding> map = [with(StringComparer.OrdinalIgnoreCase)];
-        for (int i = 0; i < entries.Count; i++)
-        {
-            var item = entries[i];
-            map[item.Id] = item;
-        }
-
-        // Common aliases for ergonomic lookup while keeping All canonical.
-        RegisterAlias(map, "utf-8", "utf8");
-        RegisterAlias(map, "utf-8-bom", "utf8bom");
-        RegisterAlias(map, "utf8-bom", "utf8bom");
-        RegisterAlias(map, "utf-16le", "utf16le");
-        RegisterAlias(map, "utf16-le", "utf16le");
-        RegisterAlias(map, "utf-16be", "utf16be");
-        RegisterAlias(map, "utf16-be", "utf16be");
-        RegisterAlias(map, "cp936", "gbk");
-        RegisterAlias(map, "shift-jis", "shiftjis");
-        RegisterAlias(map, "shift_jis", "shiftjis");
-        RegisterAlias(map, "sjis", "shiftjis");
-        RegisterAlias(map, "windows-1252", "windows1252");
-        RegisterAlias(map, "cp1252", "windows1252");
-        RegisterAlias(map, "iso-8859-1", "iso88591");
-        RegisterAlias(map, "latin1", "iso88591");
-
-        ById = map.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
     }
 
     public static bool TryGetById(ReadOnlySpan<char> id, out SupportedTextEncoding? encoding)
@@ -104,7 +114,7 @@ public static class TextFileEncodings
             return false;
         }
 
-        return ById.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(trimmed, out encoding);
+        return CodePagesHolder.ByIdLookup.TryGetValue(trimmed, out encoding);
     }
 
     public static bool TryGetById(string? id, out SupportedTextEncoding? encoding)
@@ -220,6 +230,21 @@ public sealed class LocalTextFiles : ITextFiles
 
     private const int BinaryProbeBytes = 8 * 1024;
     private const int StreamingWriteBufferBytes = 64 * 1024;
+    // Cap ArrayPool<byte>.Shared rentals to 256 KiB so multi-MiB reads (e.g. 5 MiB -> 8 MiB bucket)
+    // do not pin multi-MiB LOH arrays indefinitely inside SharedArrayPool.
+    private const int MaxPooledReadBufferBytes = 256 * 1024;
+
+    private static byte[] RentOrAllocateReadBuffer(int length, out bool pooled)
+    {
+        if (length <= MaxPooledReadBufferBytes)
+        {
+            pooled = true;
+            return ArrayPool<byte>.Shared.Rent(length);
+        }
+
+        pooled = false;
+        return GC.AllocateUninitializedArray<byte>(length);
+    }
     // English fallbacks for user-facing payload text; the injected UI catalog supplies the localized form.
     private const string OversizePreviewReason = "The file exceeds 32 MiB and cannot be previewed directly.";
     private const string BinaryFileReason = "This file is binary and cannot be displayed in the text editor.";
@@ -275,7 +300,8 @@ public sealed class LocalTextFiles : ITextFiles
         CheckLength(input.Length);
 
         int length = (int)input.Length;
-        byte[]? rented = length > 0 ? ArrayPool<byte>.Shared.Rent(length) : null;
+        bool pooled = false;
+        byte[]? rented = length > 0 ? RentOrAllocateReadBuffer(length, out pooled) : null;
         try
         {
             if (rented is not null)
@@ -288,7 +314,7 @@ public sealed class LocalTextFiles : ITextFiles
         }
         finally
         {
-            if (rented is not null)
+            if (pooled && rented is not null)
                 ArrayPool<byte>.Shared.Return(rented);
         }
     }
@@ -323,7 +349,7 @@ public sealed class LocalTextFiles : ITextFiles
                 return new ImagePayload(path, fileLength, "SVG", IsSvg: true, SvgSourceText: null);
 
             int svgLength = (int)fileLength;
-            byte[] svgRented = ArrayPool<byte>.Shared.Rent(svgLength);
+            byte[] svgRented = RentOrAllocateReadBuffer(svgLength, out bool svgPooled);
             try
             {
                 await input.ReadExactlyAsync(svgRented.AsMemory(0, svgLength), cancellation).ConfigureAwait(false);
@@ -338,7 +364,8 @@ public sealed class LocalTextFiles : ITextFiles
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(svgRented);
+                if (svgPooled)
+                    ArrayPool<byte>.Shared.Return(svgRented);
             }
         }
 
@@ -356,13 +383,14 @@ public sealed class LocalTextFiles : ITextFiles
         // Fast-path binary probe for larger files: inspect the initial 8 KiB before renting a multi-MiB buffer.
         int probeLength = Math.Min(length, BinaryProbeBytes);
         byte[]? rented = null;
+        bool rentedPooled = false;
         byte[]? probeRented = null;
         try
         {
             ReadOnlySpan<byte> data;
             if (length <= BinaryProbeBytes)
             {
-                rented = ArrayPool<byte>.Shared.Rent(length);
+                rented = RentOrAllocateReadBuffer(length, out rentedPooled);
                 await input.ReadExactlyAsync(rented.AsMemory(0, length), cancellation).ConfigureAwait(false);
                 if (input.Length != length)
                     throw new IOException(ChangedDuringReadMessage());
@@ -378,7 +406,7 @@ public sealed class LocalTextFiles : ITextFiles
                 if (IsUnsupportedUtf32(probeSpan, explicitEncoding) || HasBinaryNul(probeSpan, explicitEncoding))
                     return new BinaryPayload(path, length, Message("file.binaryPreview", BinaryFileReason));
 
-                rented = ArrayPool<byte>.Shared.Rent(length);
+                rented = RentOrAllocateReadBuffer(length, out rentedPooled);
                 probeSpan.CopyTo(rented);
                 ArrayPool<byte>.Shared.Return(probeRented);
                 probeRented = null;
@@ -414,7 +442,7 @@ public sealed class LocalTextFiles : ITextFiles
         {
             if (probeRented is not null)
                 ArrayPool<byte>.Shared.Return(probeRented);
-            if (rented is not null)
+            if (rentedPooled && rented is not null)
                 ArrayPool<byte>.Shared.Return(rented);
         }
     }
@@ -433,7 +461,8 @@ public sealed class LocalTextFiles : ITextFiles
             throw new InvalidDataException(EncodingSizeLimitMessage());
 
         int length = (int)input.Length;
-        byte[]? rented = length > 0 ? ArrayPool<byte>.Shared.Rent(length) : null;
+        bool pooled = false;
+        byte[]? rented = length > 0 ? RentOrAllocateReadBuffer(length, out pooled) : null;
         try
         {
             if (rented is not null)
@@ -446,7 +475,7 @@ public sealed class LocalTextFiles : ITextFiles
         }
         finally
         {
-            if (rented is not null)
+            if (pooled && rented is not null)
                 ArrayPool<byte>.Shared.Return(rented);
         }
     }

@@ -24,7 +24,7 @@ public sealed class CodeApplication : Application
     private Workbench? mainWorkbench;
     private Bitmap? windowIcon;
     private string? runtimeDiagLogPath;
-    private string? startupTerminalPath;
+    private Task<string?>? startupTerminalPathTask;
     private UiLocalizer? startupLocalizer;
 
     public ApplicationScope? ApplicationScope => applicationScope;
@@ -71,8 +71,11 @@ public sealed class CodeApplication : Application
         var localizer = WorkbenchLocalization.Create(profile, opts.DisplayLocaleOverride,
             reportIgnoredMessages: count => ignoredMessages = count);
         opts = opts.ResolveStartupWorkspaceRestore();
-        var terminalPath = opts.ChatStageBExtensions.Count == 0 ? ShellEnvironmentBootstrap.EnsureDesktopEnvironmentLoaded() : null;
-        var app = new CodeApplication { options = opts, startupTerminalPath = terminalPath, startupLocalizer = localizer };
+        // Run Unix login-shell environment capture off the UI thread so window creation & first frame never block on zsh/bash startup.
+        var terminalPathTask = opts.ChatStageBExtensions.Count == 0
+            ? ShellEnvironmentBootstrap.StartDesktopEnvironmentLoadInBackground()
+            : null;
+        var app = new CodeApplication { options = opts, startupTerminalPathTask = terminalPathTask, startupLocalizer = localizer };
         app.InitializeRuntimeDiagnostics();
         if (ignoredMessages > 0)
             app.AppendRuntimeDiag($"localization.ignored_community_messages count={ignoredMessages}");
@@ -85,6 +88,10 @@ public sealed class CodeApplication : Application
 #elif AWAUI_WEBVIEW_LINUX
         DesktopWebView.Register("Linux", static () => new AwAUI.WebView.Linux.LinuxWebViewBackend());
 #endif
+        // Pre-register Arc + Workbench stylesheets in exact cascade order and pre-parse them (plus system font
+        // directories and welcome logo PNG) on background cores while UsePlatformDetect/UseGpuRenderer run on main thread.
+        StartStartupPrewarmInBackground();
+
         try
         {
             var builder = AwAppBuilder.Create()
@@ -97,10 +104,10 @@ public sealed class CodeApplication : Application
                 builder.UsePlatform(new AwAUI.Linux.Gtk.GtkPlatform());
             }
 #endif
-            return builder
+            builder
                 .UseWebView(web => web.RegisterCustomScheme("awaview"))
-                .UseDefaultTextEngine()
-                .RunApplication(app, args);
+                .UseDefaultTextEngine();
+            return builder.RunApplication(app, args);
         }
         finally
         {
@@ -176,6 +183,55 @@ public sealed class CodeApplication : Application
         }
     }
 
+    private static void StartStartupPrewarmInBackground()
+    {
+        try
+        {
+            ArcControls.Register();
+            ArcTheme.Register();
+            AwA.Arc.GradientMesh.ArcGradientMeshControls.Register();
+            AwA.Arc.Terminal.ArcTerminalControls.Register();
+            Workbench.RegisterGlobalAppStyleSheet();
+        }
+        catch
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var sheets = AppStyleSheets.Registered;
+                if (sheets.Count > 1)
+                {
+                    Parallel.For(0, sheets.Count, i => { _ = sheets[i].StyleSheet; });
+                }
+                else if (sheets.Count == 1)
+                {
+                    _ = sheets[0].StyleSheet;
+                }
+            }
+            catch
+            {
+                // Pre-parsing is strictly best-effort; RenderPipeline parses lazily on demand.
+            }
+        });
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                _ = AwAUI.Text.SystemFonts.Default.FontFiles;
+                _ = AppBranding.LogoImageSource;
+            }
+            catch
+            {
+                // Best-effort font & logo prewarm.
+            }
+        });
+    }
+
     public override void Initialize()
     {
         ArcControls.Register();
@@ -208,7 +264,9 @@ public sealed class CodeApplication : Application
             UpdateService = sharedUpdateService,
         };
 
-        windowIcon ??= AppBranding.CreateWindowIconBitmap();
+        // macOS apps use Info.plist / AppIcon.icns; AwAUI.MacOS ignores WindowOptions.Icon, so skip decoding 256x256 PNG on startup.
+        if (!OperatingSystem.IsMacOS())
+            windowIcon ??= AppBranding.CreateWindowIconBitmap();
         multiWindowCoordinator = new MultiWindowCoordinator(
             applicationScope,
             windowOptions,
@@ -234,13 +292,30 @@ public sealed class CodeApplication : Application
         multiWindowCoordinator.RegisterWindow(mainWorkbench, mainWindow);
 
         if (OperatingSystem.IsMacOS() &&
-            string.Equals(effectiveProfileDir, WorkbenchOptions.DefaultApplicationProfileDirectory, StringComparison.Ordinal) &&
-            MacShellCommandFirstRun.TryInstall(effectiveProfileDir, startupTerminalPath, mainWorkbench.Localizer) is { } cliResult &&
-            (!cliResult.Success || cliResult.RequiresShellRestart))
+            string.Equals(effectiveProfileDir, WorkbenchOptions.DefaultApplicationProfileDirectory, StringComparison.Ordinal))
         {
-            mainWorkbench.ShowNotificationOnUi(
-                cliResult.Success ? NotificationSeverity.Info : NotificationSeverity.Warning,
-                cliResult.Message, source: mainWorkbench.L("misc.shellCommandSource"));
+            var workbenchRef = mainWorkbench;
+            var pathTask = startupTerminalPathTask;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var resolvedPath = pathTask is not null
+                        ? await pathTask.ConfigureAwait(false)
+                        : null;
+                    if (MacShellCommandFirstRun.TryInstall(effectiveProfileDir, resolvedPath, workbenchRef.Localizer) is { } cliResult &&
+                        (!cliResult.Success || cliResult.RequiresShellRestart))
+                    {
+                        workbenchRef.ShowNotificationOnUi(
+                            cliResult.Success ? NotificationSeverity.Info : NotificationSeverity.Warning,
+                            cliResult.Message, source: workbenchRef.L("misc.shellCommandSource"));
+                    }
+                }
+                catch
+                {
+                    // First-run CLI symlink installation is strictly best-effort.
+                }
+            });
         }
 
         desktop.MainWindow = mainWindow;

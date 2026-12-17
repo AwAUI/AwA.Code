@@ -5,7 +5,9 @@ namespace AwA.Code.Desktop.Localization;
 internal sealed partial class WorkbenchCatalog
 {
     // Debug launch and task runner surfaces.
-    private static readonly FrozenDictionary<string, (string En, string Zh)> DebugTaskMessages = Build(static map =>
+    private static class DebugTasksHolder
+    {
+        internal static readonly FrozenDictionary<string, (string En, string Zh)> Map = Build(64, static map =>
     {
         // Debug launch / session lifecycle (Workbench.Debug.cs).
         map.Add("debug.launchJsonReadFailed", ("Unable to read .vscode/launch.json: {0}", "无法读取 .vscode/launch.json: {0}"));
@@ -68,5 +70,6 @@ internal sealed partial class WorkbenchCatalog
         map.Add("taskRun.noBuildTask", ("No build task (group: \"build\") found in .vscode/tasks.json.", "未在 .vscode/tasks.json 中找到生成任务（group: \"build\"）。"));
         map.Add("taskRun.noDefaultAmongBuild", ("Found {0} build tasks, but none sets isDefault: true. Select one via “Run Task”.", "检测到 {0} 个生成任务，但均未设置 isDefault: true，请通过“运行任务”选择。"));
         map.Add("taskRun.listSeparator", (", ", "、"));
-    });
+        });
+    }
 }

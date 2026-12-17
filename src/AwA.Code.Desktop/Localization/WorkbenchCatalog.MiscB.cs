@@ -5,7 +5,9 @@ namespace AwA.Code.Desktop.Localization;
 internal sealed partial class WorkbenchCatalog
 {
     // Window chrome, memory, lifetime, previews and other scattered surfaces.
-    private static readonly FrozenDictionary<string, (string En, string Zh)> MiscBMessages = Build(static map =>
+    private static class MiscBHolder
+    {
+        internal static readonly FrozenDictionary<string, (string En, string Zh)> Map = Build(48, static map =>
     {
         // Custom window chrome (caption buttons).
         map.Add("window.chrome.close", ("Close Window", "关闭窗口"));
@@ -67,5 +69,6 @@ internal sealed partial class WorkbenchCatalog
         map.Add("misc.configFileCreateFailed", ("Unable to create configuration file “{0}”: {1}", "无法创建配置文件“{0}”：{1}"));
         map.Add("misc.directoryOutsideWorkspace", ("The destination folder is outside the current workspace.", "目标目录超出当前工作区边界。"));
         map.Add("misc.pathOutsideWorkspace", ("The destination path is outside the current workspace.", "目标路径超出当前工作区边界。"));
-    });
+        });
+    }
 }

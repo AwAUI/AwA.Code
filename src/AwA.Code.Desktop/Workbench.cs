@@ -203,7 +203,20 @@ public sealed partial class Workbench : Component
             WindowEpoch,
             anonymousTargetId: WorkspaceScope?.AnonymousWorkspaceId);
 
-        _ = CommandService;
+        // On real desktop windows, let Frame 1 paint before registering ~200 built-in commands & keybindings
+        // (CommandService remains synchronously lazy if accessed earlier by input or tests).
+        if (ActiveHostWindow is not null)
+        {
+            Post(() =>
+            {
+                if (!IsTeardownStarted && WindowScope.IsActive)
+                    _ = CommandService;
+            });
+        }
+        else
+        {
+            _ = CommandService;
+        }
         StartConfigurationOnMount();
         InitializeSecondarySideBarFromConfigOnUi();
         StartLanguageServicesOnMount();
@@ -222,11 +235,11 @@ public sealed partial class Workbench : Component
             }
             LoadWorkspace(ResolveExplorerPathForWorkspace(initialPath, ConfigurationSnapshot));
         }
-        Tasks.Track(
+        DispatchBackgroundUiWork(
             DiagnosticCategories.ExtensionHost,
             "catalog.mount_load",
-            LoadExtensionsCatalogOnMountAsync(),
-            WindowEpoch);
+            _ => LoadExtensionsCatalogOnMountAsync(),
+            epoch: WindowEpoch);
 
         if (initialOverlayView == "settings-modal")
             OpenSettingsModalOnUi();
@@ -234,6 +247,25 @@ public sealed partial class Workbench : Component
             OpenManageMenuOnUi();
         else if (initialOverlayView == "settings-tab")
             PopOutSettingsToEditorTabOnUi();
+    }
+
+    /// <summary>
+    /// Offloads startup/refresh work onto the ThreadPool whenever a real UI <see cref="IDispatcher"/>
+    /// is attached (desktop windows and dispatched UI tests) so synchronous prefixes such as
+    /// <c>Process.Start</c> never block the UI thread. In synchronous headless hosts with no
+    /// <see cref="IDispatcher"/>, preserves <see cref="ObservedTaskRunner.Track"/> so immediate
+    /// completions cannot race <see cref="UIRoot"/> during <c>UIRoot.Commit</c>.
+    /// </summary>
+    private void DispatchBackgroundUiWork(
+        string category,
+        string operationName,
+        Func<CancellationToken, Task> work,
+        long? epoch = null)
+    {
+        if (dispatcher is not null)
+            Tasks.Run(category, operationName, work, epoch: epoch);
+        else
+            Tasks.Track(category, operationName, work(WindowScope.LifetimeToken), epoch);
     }
 
     protected override void OnUnmount()

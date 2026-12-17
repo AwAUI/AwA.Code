@@ -60,9 +60,12 @@ public sealed class ConfigurationSnapshot
         this.policyLayer = policyLayer;
         Diagnostics = diagnostics;
 
-        schemaDefinitions = schema.Definitions.Count > 0
-            ? schema.Definitions.ToFrozenDictionary(StringComparer.Ordinal)
-            : FrozenDictionary<string, SettingDefinition>.Empty;
+        schemaDefinitions = schema.Definitions switch
+        {
+            FrozenDictionary<string, SettingDefinition> frozen => frozen,
+            { Count: > 0 } => schema.Definitions.ToFrozenDictionary(StringComparer.Ordinal),
+            _ => FrozenDictionary<string, SettingDefinition>.Empty,
+        };
         defaultOverridesByLanguage = BuildDefaultOverridesByLanguage(schema.DefaultOverrides);
 
         userLookup = FrozenLayerLookup.Create(userLayer);
@@ -72,9 +75,19 @@ public sealed class ConfigurationSnapshot
 
         orderedFolders = BuildResolvedFolders(workspaceFolders, this.folderLayers);
 
-        allKnownKeys = CollectAllKeys(schema, userLayer, workspaceLayer, this.folderLayers, sessionLayer, policyLayer);
+        if (ReferenceEquals(schemaDefinitions, BuiltInConfigurationDefinitions.DefaultFrozenDefinitions) &&
+            schema.DefaultOverrides.Count == 0 &&
+            AllLayerKeysContainedIn(schemaDefinitions, userLayer, workspaceLayer, this.folderLayers, sessionLayer, policyLayer))
+        {
+            allKnownKeys = BuiltInConfigurationDefinitions.DefaultAllKeys;
+            sectionKeysByPrefix = BuiltInConfigurationDefinitions.DefaultSectionKeysByPrefix;
+        }
+        else
+        {
+            allKnownKeys = CollectAllKeys(schema, userLayer, workspaceLayer, this.folderLayers, sessionLayer, policyLayer);
+            sectionKeysByPrefix = BuildSectionPrefixIndex(allKnownKeys);
+        }
         allKnownLanguages = CollectAllLanguages(schema, userLayer, workspaceLayer, this.folderLayers, sessionLayer, policyLayer);
-        sectionKeysByPrefix = BuildSectionPrefixIndex(allKnownKeys);
     }
 
     public long Generation { get; }
@@ -1586,6 +1599,51 @@ public sealed class ConfigurationSnapshot
         return entries;
     }
 
+    private static bool AllLayerKeysContainedIn(
+        FrozenDictionary<string, SettingDefinition> known,
+        ConfigurationLayerData userLayer,
+        ConfigurationLayerData workspaceLayer,
+        FrozenDictionary<string, ConfigurationLayerData> folderLayers,
+        ConfigurationLayerData sessionLayer,
+        ConfigurationLayerData policyLayer)
+    {
+        if (!LayerKeysContainedIn(userLayer, known) ||
+            !LayerKeysContainedIn(workspaceLayer, known) ||
+            !LayerKeysContainedIn(sessionLayer, known) ||
+            !LayerKeysContainedIn(policyLayer, known))
+        {
+            return false;
+        }
+
+        foreach (var fl in folderLayers.Values)
+        {
+            if (!LayerKeysContainedIn(fl, known))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool LayerKeysContainedIn(ConfigurationLayerData layer, FrozenDictionary<string, SettingDefinition> known)
+    {
+        foreach (var key in layer.Values.Keys)
+        {
+            if (!known.ContainsKey(key))
+                return false;
+        }
+
+        for (int i = 0; i < layer.LanguageBlocks.Count; i++)
+        {
+            foreach (var key in layer.LanguageBlocks[i].Values.Keys)
+            {
+                if (!known.ContainsKey(key))
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
     private static FrozenSet<string> CollectAllKeys(
         ConfigurationSchemaSnapshot schema,
         ConfigurationLayerData userLayer,
@@ -1658,7 +1716,7 @@ public sealed class ConfigurationSnapshot
         }
     }
 
-    private static FrozenDictionary<string, string[]> BuildSectionPrefixIndex(FrozenSet<string> keys)
+    internal static FrozenDictionary<string, string[]> BuildSectionPrefixIndex(FrozenSet<string> keys)
     {
         if (keys.Count == 0)
             return FrozenDictionary<string, string[]>.Empty;
