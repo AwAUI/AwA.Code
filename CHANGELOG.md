@@ -5,6 +5,28 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.8] - 2026-12-17
+
+### Added
+
+- **Source Control & Git Pro workflows ([#19](https://github.com/AwAUI/AwA.Code/issues/19)):**
+  - Compact folder-based change tree in Source Control with collapse/expand and folder-level batch stage/unstage actions.
+  - Multi-select staging/unstaging and discard-all workflows with dirty-buffer safety guards.
+  - Branch merge and merge-conflict abort workflows in Source Control.
+  - Inline end-of-line Git blame hints for the active line with a toggleable setting (`git.inlineBlame.enabled`).
+  - File History entry points in Explorer and Source Control context menus that reveal commit history in the Timeline view.
+- **Windows taskbar Jump List:** Added native Win32 taskbar Jump List integration (`WindowsJumpListService`) for recent workspaces alongside `AppUserModelID` registration in the Windows installer.
+
+### Fixed
+
+- **In-file Find & Replace input box ([#19](https://github.com/AwAUI/AwA.Code/issues/19)):** Fixed the Find and Replace search input boxes collapsing into a narrow white-bordered rectangle caused by missing editor overlay Tailwind utility rules (`w-48`, etc.) in `AwAUI.Arc.Editor.Controls`.
+- **Extension Host Node.js 20+ startup compatibility ([#19](https://github.com/AwAUI/AwA.Code/issues/19)):** Adapted Code OSS `nodeCompileCache.ts` (`enableCompileCache` / `flushCompileCache` / `getCompileCacheDir`) and `import.meta.dirname` with esbuild `target: 'node20'` so `extHostProcess.mjs` no longer exits immediately at ESM module load time on Node.js 20.x or 22.0–22.9. Added explicit `NODE_VERSION_UNSUPPORTED` reporting when Node.js is below v20.
+- **Extension Host stderr capture & Output panel logging ([#19](https://github.com/AwAUI/AwA.Code/issues/19)):**
+  - Switched premature startup exit handling in `bridge.ts` to wait for `close` so buffered `stderr`/`stdout` is fully captured instead of racing pipe flush, and forwarded Extension Host `stderr` live through the bridge.
+  - Wired Extension Host startup details (resolved Node executable, bundle path, PIDs, Node version), live `[stderr]` output, startup failures, and unexpected disconnects into the built-in **Extension Host** channel in the Output panel.
+  - Updated the Extensions sidebar warning banner to wrap cleanly with full hover text and a one-click **View Output** button that opens the **Extension Host** Output channel directly.
+- **Webviews & localization:** Refined extension webview lifecycle handling and completed additional localized workbench labels.
+
 ## [v0.1.7] - 2026-12-17
 
 ### Changed
