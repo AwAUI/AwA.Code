@@ -5,7 +5,19 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v0.1.7] - 2026-12-17
+
+### Changed
+
+- **AwAUI 0.2.22 & NuGet packaging:** Migrated all `AwA.Code` desktop, design, and CI/release builds from local source project references to published `AwAUI.*` (`0.2.22`) NuGet packages, keeping `AwAUI.Arc.*` updated to `0.1.12`.
+- **First-run particles rendering:** Replaced the CPU `Bitmap` offscreen particle rasterization and per-frame texture upload in `FirstRunParticles` with AwAUI `0.2.22` batched `DrawingContext.FillCircles(ReadOnlySpan<CircleInstance>)` submission, improving HiDPI (`@2x`) frame speed by **5.68×** (and UI paint recording by **3.30×–5.08×**) with crisp native resolution rendering.
+- **Editor & terminal batch rendering (via `AwAUI.Arc` `0.1.12`):** Picks up batched `DrawingContext` rendering across `CodeEditorSurface` (squigglies, dotted/dashed decorations, indent guides, selections, minimap bars, whitespace dots/tabs, overview ruler markers) and `TerminalView` / `TerminalBuiltInGlyphs` (background runs, search/selection highlights, underlines, and TUI box/block glyphs), plus zero-allocation `RawLineTokens` views for background tokenization and bracket-pair updates.
+
+### Fixed
+
+- **Memory:** Opening a file allocates about half as much as before. Each CodeLens refresh used to read up to 160 peer workspace files as strings just to count references; those files are now decoded into pooled buffers. Opening 12 typical C# files dropped from ~710 MB to ~355 MB allocated.
+- **Memory:** About 3 seconds after editors stop opening, a single garbage collection now releases the memory left behind by loading them and returns the freed pages to the operating system. Automatic collections (after startup, when the window loses focus, and after loading files) now give memory back to the operating system instead of keeping it reserved for the app.
+- **Localization & IME:** Includes localized workbench services and large-file/binary notices alongside `AwAUI.Arc` `0.1.12` IME preedit caret and highlighting snapshot fixes.
 
 ## [v0.1.6] - 2026-12-17
 
