@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Cross-platform Native AOT release packager & update-manifest generator for AwA.Code.
-// Produces both native platform installers (.dmg, Inno Setup .exe, .deb, .rpm) and
+// Produces both native platform installers (.dmg, Inno Setup .exe, .deb, .rpm, .AppImage) and
 // archive payloads (.zip / .tar.gz) consumed by the built-in in-app auto-updater.
 // Zero external npm dependencies (Node.js 20+ built-ins only).
 
@@ -732,6 +732,98 @@ ${iconFilesBlock}`;
   return rpmPath;
 }
 
+function resolveAppImageTool(explicitPath) {
+  const candidates = [];
+  if (explicitPath) candidates.push(explicitPath);
+  if (process.env.APPIMAGETOOL) candidates.push(process.env.APPIMAGETOOL);
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) return candidate;
+  }
+
+  for (const name of ['appimagetool', 'appimagetool-x86_64.AppImage', 'appimagetool-aarch64.AppImage']) {
+    const probe = spawnSync('which', [name], { encoding: 'utf8' });
+    if (probe.status === 0 && probe.stdout) {
+      const found = probe.stdout.trim().split(/\r?\n/)[0];
+      if (found && existsSync(found)) return found;
+    }
+  }
+  return '';
+}
+
+function createLinuxAppImagePackage({ bundleDir, stageRoot, outDir, rid, version, appImageToolPath }) {
+  const appImageArch = rid === 'linux-arm64' ? 'aarch64' : 'x86_64';
+  const appDir = join(stageRoot, 'AwA.Code.AppDir');
+  rmSync(appDir, { recursive: true, force: true });
+
+  const optAppDir = join(appDir, 'opt', 'awa-code');
+  const hicolorDir = join(appDir, 'usr', 'share', 'icons', 'hicolor', '256x256', 'apps');
+  const applicationsDir = join(appDir, 'usr', 'share', 'applications');
+  mkdirSync(optAppDir, { recursive: true });
+  mkdirSync(hicolorDir, { recursive: true });
+  mkdirSync(applicationsDir, { recursive: true });
+
+  for (const entry of readdirSync(bundleDir, { withFileTypes: true })) {
+    if (entry.name === 'awa-code.desktop' || entry.name === 'app-icon-256.png') {
+      continue;
+    }
+    cpSync(join(bundleDir, entry.name), join(optAppDir, entry.name), { recursive: true });
+  }
+  chmodSync(join(optAppDir, 'AwA Code'), 0o755);
+
+  const appRunContent = `#!/bin/sh
+HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+exec "$HERE/opt/awa-code/AwA Code" "$@"
+`;
+  const appRunPath = join(appDir, 'AppRun');
+  writeFileSync(appRunPath, appRunContent, 'utf8');
+  chmodSync(appRunPath, 0o755);
+
+  const desktopContent = buildLinuxDesktopEntry({ execPath: 'AppRun %F', iconName: 'awa-code' });
+  const rootDesktopPath = join(appDir, 'awa-code.desktop');
+  const shareDesktopPath = join(applicationsDir, 'awa-code.desktop');
+  writeFileSync(rootDesktopPath, desktopContent, 'utf8');
+  writeFileSync(shareDesktopPath, desktopContent, 'utf8');
+  chmodSync(rootDesktopPath, 0o644);
+  chmodSync(shareDesktopPath, 0o644);
+
+  const iconSrc = join(assetsDir, 'app-icon-256.png');
+  if (existsSync(iconSrc)) {
+    const rootIcon = join(appDir, 'awa-code.png');
+    const dirIcon = join(appDir, '.DirIcon');
+    const hicolorIcon = join(hicolorDir, 'awa-code.png');
+    cpSync(iconSrc, rootIcon);
+    cpSync(iconSrc, dirIcon);
+    cpSync(iconSrc, hicolorIcon);
+    chmodSync(rootIcon, 0o644);
+    chmodSync(dirIcon, 0o644);
+    chmodSync(hicolorIcon, 0o644);
+  }
+
+  const appImagePath = join(outDir, `AwA.Code-${version}-${rid}.AppImage`);
+  rmSync(appImagePath, { force: true });
+
+  const toolArgs = appImageToolPath.endsWith('.AppImage')
+    ? ['--appimage-extract-and-run', '--no-appstream', appDir, appImagePath]
+    : ['--no-appstream', appDir, appImagePath];
+
+  console.log(`[release] $ ARCH=${appImageArch} ${appImageToolPath} ${formatArgsForLog(toolArgs)}`);
+  const res = spawnSync(appImageToolPath, toolArgs, {
+    cwd: stageRoot,
+    stdio: 'inherit',
+    env: { ...process.env, ARCH: appImageArch },
+  });
+  if (res.error) throw res.error;
+  if (res.status !== 0) {
+    throw new Error(`Command failed (${res.status}): ${appImageToolPath} ${formatArgsForLog(toolArgs)}`);
+  }
+
+  if (!existsSync(appImagePath)) {
+    throw new Error(`Expected Linux AppImage not produced: ${appImagePath}`);
+  }
+  chmodSync(appImagePath, 0o755);
+  return appImagePath;
+}
+
 function packagePlatform(args) {
   const rid = args.rid;
   const version = args.version;
@@ -922,6 +1014,23 @@ function packagePlatform(args) {
           version,
         });
         installers.push(recordAssetArtifact(rpmPath, 'rpm'));
+
+        const appImageToolPath = resolveAppImageTool(args.appimagetool || '');
+        if (appImageToolPath) {
+          const appImagePath = createLinuxAppImagePackage({
+            bundleDir,
+            stageRoot,
+            outDir,
+            rid,
+            version,
+            appImageToolPath,
+          });
+          installers.push(recordAssetArtifact(appImagePath, 'appimage'));
+        } else if (process.env.REQUIRE_APPIMAGE === 'true') {
+          throw new Error('REQUIRE_APPIMAGE=true was set, but appimagetool was not found.');
+        } else {
+          console.warn('[release] Skipping .AppImage packaging because appimagetool is not installed.');
+        }
       }
     } else {
       throw new Error(`Unsupported RID: ${rid}`);

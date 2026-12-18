@@ -1,6 +1,7 @@
 using System.Globalization;
 using AwA.Arc;
 using AwA.Code.Core;
+using AwA.Code.Core.Git;
 using AwAUI;
 using AwAUI.Platform;
 using AwAUI.UI;
@@ -16,6 +17,7 @@ internal enum ExplorerOrTabContextMenuKind
     ExplorerWorkspaceRoot = 2,
     ExplorerEmptyArea = 3,
     EditorTab = 4,
+    ScmCommit = 5,
 }
 
 internal sealed record ExplorerContextMenuItem(
@@ -142,6 +144,99 @@ public sealed partial class Workbench
             Anchor: anchor,
             PreviousFocus: previousFocus,
             Items: items);
+    }
+
+    internal void OpenScmCommitContextMenuOnUi(GitCommitSummary commit, Point anchor)
+    {
+        ArgumentNullException.ThrowIfNull(commit);
+
+        if (!uiDispatcher.CheckAccess() && IsMounted)
+        {
+            Post(() => OpenScmCommitContextMenuOnUi(commit, anchor));
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(commit.Oid))
+            return;
+
+        EnsureSettingsAndExplorerLifecycleHooked();
+        CloseEditorContextMenu(restoreFocus: false);
+        CloseManageMenuOnUi();
+
+        var items = BuildScmCommitContextMenuItems(commit);
+        var previousFocus = Root?.FocusManager.FocusedElement;
+        explorerOrTabContextMenu.Value = new ExplorerOrTabContextMenuSession(
+            Kind: ExplorerOrTabContextMenuKind.ScmCommit,
+            TargetPath: commit.Oid,
+            Anchor: anchor,
+            PreviousFocus: previousFocus,
+            Items: items);
+    }
+
+    private IReadOnlyList<ExplorerContextMenuItem> BuildScmCommitContextMenuItems(GitCommitSummary commit)
+    {
+        var status = gitStatus.Peek();
+        bool isBusy = gitBusy.Peek();
+        bool hasConflicts = status.HasConflicts;
+        var capturedCommit = commit;
+
+        return
+        [
+            new ExplorerContextMenuItem(
+                "scm.commit.copyHash",
+                L("scm.commitMenu.copyHash"),
+                Invoke: () => CopyCommitHashOnUi(capturedCommit, shortHash: false)),
+            new ExplorerContextMenuItem(
+                "scm.commit.copyShortHash",
+                L("scm.commitMenu.copyShortHash"),
+                Invoke: () => CopyCommitHashOnUi(capturedCommit, shortHash: true)),
+            new ExplorerContextMenuItem(
+                "scm.commit.copyMessage",
+                L("scm.commitMenu.copyMessage"),
+                Invoke: () => CopyCommitMessageOnUi(capturedCommit)),
+            ExplorerContextMenuItem.Separator("sep.scm.commit.1"),
+            new ExplorerContextMenuItem(
+                "scm.commit.viewDetails",
+                L("scm.commitMenu.viewDetails"),
+                Invoke: () => OpenGitCommitDetailsOnUi(capturedCommit)),
+            ExplorerContextMenuItem.Separator("sep.scm.commit.2"),
+            new ExplorerContextMenuItem(
+                "scm.commit.createBranch",
+                L("scm.commitMenu.createBranch"),
+                IsDisabled: isBusy,
+                Invoke: () => TriggerCreateBranchFromCommitOnUi(capturedCommit)),
+            new ExplorerContextMenuItem(
+                "scm.commit.checkout",
+                L("scm.commitMenu.checkout"),
+                IsDisabled: isBusy,
+                Invoke: () => TriggerCheckoutGitCommitFromUi(capturedCommit)),
+            new ExplorerContextMenuItem(
+                "scm.commit.cherryPick",
+                L("scm.commitMenu.cherryPick"),
+                IsDisabled: isBusy || hasConflicts,
+                Invoke: () => TriggerCherryPickGitCommitFromUi(capturedCommit)),
+            new ExplorerContextMenuItem(
+                "scm.commit.revert",
+                L("scm.commitMenu.revert"),
+                IsDisabled: isBusy || hasConflicts,
+                Invoke: () => TriggerRevertGitCommitFromUi(capturedCommit)),
+            ExplorerContextMenuItem.Separator("sep.scm.commit.3"),
+            new ExplorerContextMenuItem(
+                "scm.commit.resetSoft",
+                L("scm.commitMenu.resetSoft"),
+                IsDisabled: isBusy,
+                Invoke: () => TriggerResetToGitCommitFromUi(capturedCommit, GitResetMode.Soft)),
+            new ExplorerContextMenuItem(
+                "scm.commit.resetMixed",
+                L("scm.commitMenu.resetMixed"),
+                IsDisabled: isBusy,
+                Invoke: () => TriggerResetToGitCommitFromUi(capturedCommit, GitResetMode.Mixed)),
+            new ExplorerContextMenuItem(
+                "scm.commit.resetHard",
+                L("scm.commitMenu.resetHard"),
+                IsDisabled: isBusy,
+                Invoke: () => TriggerResetToGitCommitFromUi(capturedCommit, GitResetMode.Hard)),
+        ];
     }
 
     internal void MarkExplorerContextMenuHostedByWorkbenchRootOnUi()
@@ -726,6 +821,7 @@ internal sealed class ExplorerAndTabContextMenuOverlay(
             ExplorerOrTabContextMenuKind.ExplorerWorkspaceRoot => "explorer-root",
             ExplorerOrTabContextMenuKind.ExplorerEmptyArea => "explorer-empty",
             ExplorerOrTabContextMenuKind.EditorTab => "editor-tab",
+            ExplorerOrTabContextMenuKind.ScmCommit => "scm-commit",
             _ => "explorer",
         };
 

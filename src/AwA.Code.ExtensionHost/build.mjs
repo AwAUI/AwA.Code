@@ -71,6 +71,17 @@ function sha256File(filePath) {
 	return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
 
+function sha256FileNormalizedLf(filePath) {
+	const raw = readFileSync(filePath);
+	const normalized = Buffer.from(raw.toString('utf8').replace(/\r\n/g, '\n'), 'utf8');
+	return createHash('sha256').update(normalized).digest('hex');
+}
+
+function configureLfCheckout(repoDir) {
+	run('git', ['config', 'core.autocrlf', 'false'], repoDir);
+	run('git', ['config', 'core.eol', 'lf'], repoDir);
+}
+
 function run(cmd, args, cwd) {
 	const result = spawnSync(cmd, args, { cwd, stdio: 'inherit', env: process.env });
 	if (result.error) {
@@ -99,16 +110,19 @@ function ensureUpstreamSource() {
 	if (!existsSync(join(vscodeDir, '.git'))) {
 		console.log(`[build] Sparse-fetching MIT Code OSS ${baseline.commit} from ${UPSTREAM_REPO}...`);
 		run('git', ['init', '-q'], vscodeDir);
+		configureLfCheckout(vscodeDir);
 		run('git', ['remote', 'add', 'origin', UPSTREAM_REPO], vscodeDir);
 		run('git', ['sparse-checkout', 'init', '--cone'], vscodeDir);
 		run('git', ['sparse-checkout', 'set', 'src/vs', 'src/vscode-dts'], vscodeDir);
+	} else {
+		configureLfCheckout(vscodeDir);
 	}
 	run('git', ['fetch', '--depth=1', '--filter=blob:none', 'origin', baseline.commit], vscodeDir);
-	run('git', ['checkout', '-q', 'FETCH_HEAD'], vscodeDir);
+	run('git', ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', 'checkout', '-q', '--force', 'FETCH_HEAD'], vscodeDir);
 	writeFileSync(headFile, `${baseline.commit}\n`, 'utf8');
 }
 
-function verifySourceHashes() {
+function verifySourceHashes(allowCrlfRepair = true) {
 	const verified = {};
 	const lockedEntries = [
 		...Object.entries(baseline.sources ?? {}),
@@ -121,6 +135,18 @@ function verifySourceHashes() {
 		}
 		const actualHash = sha256File(fullPath);
 		if (actualHash !== expectedHash) {
+			if (
+				allowCrlfRepair &&
+				existsSync(join(vscodeDir, '.git')) &&
+				sha256FileNormalizedLf(fullPath) === expectedHash
+			) {
+				console.log(
+					`[build] Detected CRLF line endings in cached upstream file (${relPath}); re-checking out with LF...`
+				);
+				configureLfCheckout(vscodeDir);
+				run('git', ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', 'checkout-index', '--force', '--all'], vscodeDir);
+				return verifySourceHashes(false);
+			}
 			throw new Error(`SHA-256 mismatch for ${relPath}: expected ${expectedHash}, got ${actualHash}`);
 		}
 		verified[relPath] = actualHash;

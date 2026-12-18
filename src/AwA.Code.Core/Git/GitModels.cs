@@ -154,6 +154,24 @@ public sealed record GitCommitSummary(
     string? Body = null);
 
 /// <summary>
+/// Aggregate line change statistics for a single commit (<c>git show --numstat</c>).
+/// </summary>
+public sealed record GitCommitStats(
+    int FilesChanged,
+    int Insertions,
+    int Deletions);
+
+/// <summary>
+/// Mode passed to <c>git reset</c> when resetting the current branch to a target commit.
+/// </summary>
+public enum GitResetMode
+{
+    Soft = 0,
+    Mixed = 1,
+    Hard = 2,
+}
+
+/// <summary>
 /// Explicit result of a Git write operation, accompanied by a freshly re-queried repository status snapshot.
 /// </summary>
 public sealed record GitOperationResult(

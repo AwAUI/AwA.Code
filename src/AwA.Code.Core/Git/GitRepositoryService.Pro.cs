@@ -755,6 +755,239 @@ public sealed partial class GitRepositoryService
         }
     }
 
+    public async Task<GitCommitStats?> GetCommitStatsAsync(
+        string repoRoot,
+        string commitHash,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        if (!IsGitAvailable || string.IsNullOrWhiteSpace(repoRoot) ||
+            !TryValidateRevision(commitHash, out var validHash, out _))
+        {
+            return null;
+        }
+
+        var timed = diagnostics.BeginTimed(DiagnosticCategory, "git.commit.stats");
+        try
+        {
+            var effectiveRoot = await ResolveEffectiveRepositoryRootAsync(repoRoot, ct).ConfigureAwait(false);
+            if (effectiveRoot is null)
+            {
+                timed.Complete(DiagnosticSeverity.Debug, count: 0);
+                return null;
+            }
+
+            var result = await RunGitAsync(
+                effectiveRoot,
+                ["show", "--numstat", "--format=", "-m", "--first-parent", "--root", validHash],
+                isReadOnly: true,
+                timeout: options.ReadTimeout,
+                maxStdoutBytes: options.MaxCommandOutputBytes,
+                stdinBytes: null,
+                ct).ConfigureAwait(false);
+
+            if (!result.Succeeded)
+            {
+                timed.Complete(DiagnosticSeverity.Debug, count: 0);
+                return null;
+            }
+
+            var stats = ParseCommitNumStat(result.StdoutBytes);
+            timed.Complete(DiagnosticSeverity.Info, count: stats.FilesChanged);
+            return stats;
+        }
+        catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
+        {
+            timed.Fail(ex);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            timed.Fail(ex);
+            return null;
+        }
+    }
+
+    internal static GitCommitStats ParseCommitNumStat(byte[] stdoutBytes)
+    {
+        if (stdoutBytes.Length == 0)
+            return new GitCommitStats(0, 0, 0);
+
+        var text = LenientUtf8NoBom.GetString(stdoutBytes);
+        int filesChanged = 0;
+        int insertions = 0;
+        int deletions = 0;
+
+        foreach (var rawLine in text.AsSpan().EnumerateLines())
+        {
+            if (rawLine.IsEmpty)
+                continue;
+
+            int firstTab = rawLine.IndexOf('\t');
+            if (firstTab <= 0)
+                continue;
+
+            var rest = rawLine[(firstTab + 1)..];
+            int secondTab = rest.IndexOf('\t');
+            if (secondTab <= 0)
+                continue;
+
+            var insSpan = rawLine[..firstTab].Trim();
+            var delSpan = rest[..secondTab].Trim();
+
+            filesChanged++;
+            if (int.TryParse(insSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ins) && ins > 0)
+                insertions += ins;
+            if (int.TryParse(delSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out int del) && del > 0)
+                deletions += del;
+        }
+
+        return new GitCommitStats(filesChanged, insertions, deletions);
+    }
+
+    public Task<GitOperationResult> CheckoutCommitAsync(
+        string repoRoot,
+        string commitHash,
+        CancellationToken ct = default) =>
+        ExecuteSerializedWriteAsync(
+            repoRoot,
+            "git.commit.checkout",
+            async (effectiveRoot, token) =>
+            {
+                var before = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                if (!before.IsGitAvailable || !before.IsRepository)
+                    return GitOperationResult.Failure(before.ErrorMessage ?? "Target is not a Git repository.", before);
+
+                if (!TryValidateRevision(commitHash, out var validHash, out var revError))
+                    return GitOperationResult.Failure(revError!, before);
+
+                var result = await RunGitAsync(
+                    effectiveRoot,
+                    ["checkout", "--detach", validHash],
+                    isReadOnly: false,
+                    timeout: options.WriteTimeout,
+                    maxStdoutBytes: options.MaxCommandOutputBytes,
+                    stdinBytes: null,
+                    token).ConfigureAwait(false);
+
+                var updated = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                return result.Succeeded
+                    ? GitOperationResult.Success(updated)
+                    : GitOperationResult.Failure(FormatGitFailure($"Failed to checkout commit '{validHash}'.", result), updated);
+            },
+            ct);
+
+    public Task<GitOperationResult> CherryPickCommitAsync(
+        string repoRoot,
+        string commitHash,
+        CancellationToken ct = default) =>
+        ExecuteSerializedWriteAsync(
+            repoRoot,
+            "git.commit.cherry_pick",
+            async (effectiveRoot, token) =>
+            {
+                var before = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                if (!before.IsGitAvailable || !before.IsRepository)
+                    return GitOperationResult.Failure(before.ErrorMessage ?? "Target is not a Git repository.", before);
+
+                if (before.MergeConflicts.Count > 0)
+                    return GitOperationResult.Failure("Cannot cherry-pick while unresolved merge conflicts remain.", before);
+
+                if (!TryValidateRevision(commitHash, out var validHash, out var revError))
+                    return GitOperationResult.Failure(revError!, before);
+
+                var result = await RunGitAsync(
+                    effectiveRoot,
+                    ["cherry-pick", validHash],
+                    isReadOnly: false,
+                    timeout: options.WriteTimeout,
+                    maxStdoutBytes: options.MaxCommandOutputBytes,
+                    stdinBytes: null,
+                    token).ConfigureAwait(false);
+
+                var updated = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                return result.Succeeded
+                    ? GitOperationResult.Success(updated)
+                    : GitOperationResult.Failure(FormatGitFailure($"Failed to cherry-pick commit '{validHash}'.", result), updated);
+            },
+            ct);
+
+    public Task<GitOperationResult> RevertCommitAsync(
+        string repoRoot,
+        string commitHash,
+        CancellationToken ct = default) =>
+        ExecuteSerializedWriteAsync(
+            repoRoot,
+            "git.commit.revert",
+            async (effectiveRoot, token) =>
+            {
+                var before = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                if (!before.IsGitAvailable || !before.IsRepository)
+                    return GitOperationResult.Failure(before.ErrorMessage ?? "Target is not a Git repository.", before);
+
+                if (before.MergeConflicts.Count > 0)
+                    return GitOperationResult.Failure("Cannot revert while unresolved merge conflicts remain.", before);
+
+                if (!TryValidateRevision(commitHash, out var validHash, out var revError))
+                    return GitOperationResult.Failure(revError!, before);
+
+                var result = await RunGitAsync(
+                    effectiveRoot,
+                    ["revert", "--no-edit", validHash],
+                    isReadOnly: false,
+                    timeout: options.WriteTimeout,
+                    maxStdoutBytes: options.MaxCommandOutputBytes,
+                    stdinBytes: null,
+                    token).ConfigureAwait(false);
+
+                var updated = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                return result.Succeeded
+                    ? GitOperationResult.Success(updated)
+                    : GitOperationResult.Failure(FormatGitFailure($"Failed to revert commit '{validHash}'.", result), updated);
+            },
+            ct);
+
+    public Task<GitOperationResult> ResetToCommitAsync(
+        string repoRoot,
+        string commitHash,
+        GitResetMode mode,
+        CancellationToken ct = default) =>
+        ExecuteSerializedWriteAsync(
+            repoRoot,
+            "git.commit.reset",
+            async (effectiveRoot, token) =>
+            {
+                var before = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                if (!before.IsGitAvailable || !before.IsRepository)
+                    return GitOperationResult.Failure(before.ErrorMessage ?? "Target is not a Git repository.", before);
+
+                if (!TryValidateRevision(commitHash, out var validHash, out var revError))
+                    return GitOperationResult.Failure(revError!, before);
+
+                var modeFlag = mode switch
+                {
+                    GitResetMode.Soft => "--soft",
+                    GitResetMode.Hard => "--hard",
+                    _ => "--mixed",
+                };
+
+                var result = await RunGitAsync(
+                    effectiveRoot,
+                    ["reset", modeFlag, validHash],
+                    isReadOnly: false,
+                    timeout: options.WriteTimeout,
+                    maxStdoutBytes: options.MaxCommandOutputBytes,
+                    stdinBytes: null,
+                    token).ConfigureAwait(false);
+
+                var updated = await GetStatusCoreAsync(effectiveRoot, token).ConfigureAwait(false);
+                return result.Succeeded
+                    ? GitOperationResult.Success(updated)
+                    : GitOperationResult.Failure(FormatGitFailure($"Failed to reset ({modeFlag}) to commit '{validHash}'.", result), updated);
+            },
+            ct);
+
     public Task<GitBlobSnapshot> ReadCommitFileAsync(
         string repoRoot,
         string commitHash,

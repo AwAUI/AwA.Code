@@ -1912,21 +1912,333 @@ public sealed partial class Workbench
         return false;
     }
 
+    internal bool IsRecentCommitStatsLoadingOnUi(string oid) =>
+        !string.IsNullOrWhiteSpace(oid) && loadingRecentCommitStatsOids.Contains(oid);
+
+    internal bool TryGetRecentCommitStatsOnUi(string oid, out GitCommitStats stats)
+    {
+        if (!string.IsNullOrWhiteSpace(oid) && recentCommitStatsByOid.TryGetValue(oid, out var cached))
+        {
+            stats = cached;
+            return true;
+        }
+        stats = default!;
+        return false;
+    }
+
+    internal void TriggerLoadRecentCommitStatsFromUi(string commitOid)
+    {
+        if (!CurrentGitEnabled || string.IsNullOrWhiteSpace(commitOid))
+            return;
+
+        if (recentCommitStatsByOid.ContainsKey(commitOid) || loadingRecentCommitStatsOids.Contains(commitOid))
+            return;
+
+        loadingRecentCommitStatsOids.Add(commitOid);
+        recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+        TrackSourceControlUiOperation("scm.recent_commit_stats", ct => LoadRecentCommitStatsCoreAsync(commitOid, ct));
+    }
+
+    public async Task<GitCommitStats?> LoadRecentCommitStatsAsync(string commitOid, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(commitOid);
+        ct.ThrowIfCancellationRequested();
+
+        if (!CurrentGitEnabled)
+            return null;
+
+        if (recentCommitStatsByOid.TryGetValue(commitOid, out var existing))
+            return existing;
+
+        await InvokeOnUiSoftAsync(() =>
+        {
+            if (loadingRecentCommitStatsOids.Add(commitOid))
+                recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+        }, ct).ConfigureAwait(false);
+
+        return await LoadRecentCommitStatsCoreAsync(commitOid, ct).ConfigureAwait(false);
+    }
+
+    private async Task<GitCommitStats?> LoadRecentCommitStatsCoreAsync(string oid, CancellationToken ct)
+    {
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var service = GetGitService();
+
+        GitCommitStats? stats = null;
+        try
+        {
+            using var linked = CreateLinkedSourceControlTokenSource(ct);
+            var repoRoot = await ResolveActiveRepositoryRootAsync(service, linked.Token).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(repoRoot))
+                stats = await service.GetCommitStatsAsync(repoRoot, oid, linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by workspace switch or teardown.
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.RecordException(GitRepositoryService.DiagnosticCategory, "scm.recent_commit_stats_failed", ex, WindowId.Value, capturedEpoch);
+        }
+
+        await InvokeOnUiSoftAsync(() =>
+        {
+            loadingRecentCommitStatsOids.Remove(oid);
+            if (IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch) && stats is not null)
+                recentCommitStatsByOid[oid] = stats;
+            recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+        }, CancellationToken.None).ConfigureAwait(false);
+
+        return stats;
+    }
+
+    internal static string FormatFullCommitMessage(GitCommitSummary commit)
+    {
+        if (string.IsNullOrWhiteSpace(commit.Body))
+            return commit.Subject;
+
+        return $"{commit.Subject}\n\n{commit.Body.Trim()}";
+    }
+
+    internal void CopyCommitHashOnUi(GitCommitSummary commit, bool shortHash = false)
+    {
+        if (commit is null)
+            return;
+
+        var text = shortHash ? commit.ShortOid : commit.Oid;
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        CopyScmTextToClipboardOnUi(text, L("scm.commitOp.copiedHash", shortHash ? commit.ShortOid : commit.ShortOid));
+    }
+
+    internal void CopyCommitMessageOnUi(GitCommitSummary commit)
+    {
+        if (commit is null)
+            return;
+
+        var text = FormatFullCommitMessage(commit);
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        CopyScmTextToClipboardOnUi(text, L("scm.commitOp.copiedMessage"));
+    }
+
+    private void CopyScmTextToClipboardOnUi(string textToCopy, string notificationMessage)
+    {
+        LastCopiedClipboardText = textToCopy;
+
+        try
+        {
+            if (Root?.Input.Clipboard is { } clipboard)
+                _ = clipboard.SetTextAsync(textToCopy);
+        }
+        catch
+        {
+            // Headless test hosts may not expose a native OS clipboard.
+        }
+
+        ShowGitProNotificationOnUi(NotificationSeverity.Info, notificationMessage);
+    }
+
+    internal void OpenGitCommitDetailsOnUi(GitCommitSummary commit)
+    {
+        if (commit is null || string.IsNullOrWhiteSpace(commit.Oid))
+            return;
+
+        OpenGitGraphOnUi();
+        TriggerSelectGitGraphCommitFromUi(commit.Oid);
+    }
+
+    internal void TriggerCreateBranchFromCommitOnUi(GitCommitSummary commit)
+    {
+        if (!CurrentGitEnabled || commit is null || string.IsNullOrWhiteSpace(commit.Oid))
+            return;
+
+        TrackSourceControlUiOperation("scm.commit_create_branch", ct => CreateBranchFromCommitPromptAsync(commit, ct));
+    }
+
+    private async Task CreateBranchFromCommitPromptAsync(GitCommitSummary commit, CancellationToken ct)
+    {
+        var input = await ShowInputBoxAsync(
+            new QuickInputBoxOptions(
+                Title: L("scm.commitOp.createBranchTitle", commit.ShortOid),
+                Prompt: L("scm.commitOp.createBranchPrompt", commit.ShortOid),
+                PlaceHolder: L("git.branch.createPlaceholder")),
+            validateInput: (candidate, _) =>
+            {
+                if (string.IsNullOrWhiteSpace(candidate))
+                    return Task.FromResult<QuickInputValidationMessage?>(new QuickInputValidationMessage(L("git.branch.nameEmpty"), QuickInputValidationSeverity.Warning));
+                if (!IsValidGitBranchName(candidate, out var err))
+                    return Task.FromResult<QuickInputValidationMessage?>(new QuickInputValidationMessage(err ?? L("git.branch.nameInvalid"), QuickInputValidationSeverity.Error));
+                return Task.FromResult<QuickInputValidationMessage?>(null);
+            },
+            cancellation: ct).ConfigureAwait(false);
+
+        if (!input.Accepted || string.IsNullOrWhiteSpace(input.Value))
+            return;
+
+        await CreateAndCheckoutGitBranchAsync(input.Value.Trim(), startPoint: commit.Oid, ct).ConfigureAwait(false);
+    }
+
+    internal void TriggerCheckoutGitCommitFromUi(GitCommitSummary commit)
+    {
+        if (!CurrentGitEnabled || commit is null || string.IsNullOrWhiteSpace(commit.Oid))
+            return;
+
+        TrackSourceControlUiOperation("scm.commit_checkout", ct => CheckoutGitCommitAsync(commit.Oid, ct));
+    }
+
+    internal void TriggerCherryPickGitCommitFromUi(GitCommitSummary commit)
+    {
+        if (!CurrentGitEnabled || commit is null || string.IsNullOrWhiteSpace(commit.Oid))
+            return;
+
+        TrackSourceControlUiOperation("scm.commit_cherry_pick", ct => CherryPickGitCommitAsync(commit.Oid, ct));
+    }
+
+    internal void TriggerRevertGitCommitFromUi(GitCommitSummary commit)
+    {
+        if (!CurrentGitEnabled || commit is null || string.IsNullOrWhiteSpace(commit.Oid))
+            return;
+
+        TrackSourceControlUiOperation("scm.commit_revert", ct => RevertGitCommitAsync(commit.Oid, ct));
+    }
+
+    internal void TriggerResetToGitCommitFromUi(GitCommitSummary commit, GitResetMode mode)
+    {
+        if (!CurrentGitEnabled || commit is null || string.IsNullOrWhiteSpace(commit.Oid))
+            return;
+
+        if (mode == GitResetMode.Hard)
+        {
+            TrackSourceControlUiOperation("scm.commit_reset_hard", ct => ConfirmAndHardResetToCommitAsync(commit, ct));
+            return;
+        }
+
+        TrackSourceControlUiOperation("scm.commit_reset", ct => ResetToGitCommitAsync(commit.Oid, mode, ct));
+    }
+
+    private async Task ConfirmAndHardResetToCommitAsync(GitCommitSummary commit, CancellationToken ct)
+    {
+        const int confirmHandle = 1;
+        const int cancelHandle = 2;
+
+        IReadOnlyList<ExtensionQuickPickItem> items =
+        [
+            new ExtensionQuickPickItem(
+                Handle: confirmHandle,
+                Label: L("scm.commitOp.resetHardConfirmAccept", commit.ShortOid),
+                Description: L("scm.commitOp.resetHardConfirmAcceptDesc"),
+                AlwaysShow: true),
+            new ExtensionQuickPickItem(
+                Handle: cancelHandle,
+                Label: L("scm.commitOp.resetHardConfirmCancel"),
+                Description: L("scm.commitOp.resetHardConfirmCancelDesc"),
+                AlwaysShow: true),
+        ];
+
+        var pick = await ShowQuickPickAsync(
+            new ExtensionQuickPickOptions(
+                Title: L("scm.commitOp.resetHardConfirmTitle", commit.ShortOid),
+                PlaceHolder: L("scm.commitOp.resetHardConfirmPlaceholder")),
+            Task.FromResult(items),
+            ct).ConfigureAwait(false);
+
+        if (!pick.Accepted || pick.SelectedHandle != confirmHandle)
+            return;
+
+        await ResetToGitCommitAsync(commit.Oid, GitResetMode.Hard, ct).ConfigureAwait(false);
+    }
+
+    public Task<GitScmOperationResult> CheckoutGitCommitAsync(string commitHash, CancellationToken ct = default)
+    {
+        var shortId = commitHash.Length > 7 ? commitHash[..7] : commitHash;
+        return RunProGitWriteOperationAsync(
+            operationLabel: L("scm.commitOp.checkout", shortId),
+            successMessage: L("scm.commitOp.checkedOut", shortId),
+            execute: (service, repoRoot, token) => service.CheckoutCommitAsync(repoRoot, commitHash, token),
+            reloadChangedCleanSessions: true,
+            refreshRecentCommits: true,
+            ct: ct);
+    }
+
+    public Task<GitScmOperationResult> CherryPickGitCommitAsync(string commitHash, CancellationToken ct = default)
+    {
+        var shortId = commitHash.Length > 7 ? commitHash[..7] : commitHash;
+        return RunProGitWriteOperationAsync(
+            operationLabel: L("scm.commitOp.cherryPick", shortId),
+            successMessage: L("scm.commitOp.cherryPicked", shortId),
+            execute: (service, repoRoot, token) => service.CherryPickCommitAsync(repoRoot, commitHash, token),
+            reloadChangedCleanSessions: true,
+            refreshRecentCommits: true,
+            ct: ct);
+    }
+
+    public Task<GitScmOperationResult> RevertGitCommitAsync(string commitHash, CancellationToken ct = default)
+    {
+        var shortId = commitHash.Length > 7 ? commitHash[..7] : commitHash;
+        return RunProGitWriteOperationAsync(
+            operationLabel: L("scm.commitOp.revert", shortId),
+            successMessage: L("scm.commitOp.reverted", shortId),
+            execute: (service, repoRoot, token) => service.RevertCommitAsync(repoRoot, commitHash, token),
+            reloadChangedCleanSessions: true,
+            refreshRecentCommits: true,
+            ct: ct);
+    }
+
+    public Task<GitScmOperationResult> ResetToGitCommitAsync(string commitHash, GitResetMode mode, CancellationToken ct = default)
+    {
+        var shortId = commitHash.Length > 7 ? commitHash[..7] : commitHash;
+        var modeLabel = mode switch
+        {
+            GitResetMode.Soft => "soft",
+            GitResetMode.Hard => "hard",
+            _ => "mixed",
+        };
+        return RunProGitWriteOperationAsync(
+            operationLabel: L("scm.commitOp.reset", shortId, modeLabel),
+            successMessage: L("scm.commitOp.resetDone", shortId, modeLabel),
+            execute: (service, repoRoot, token) => service.ResetToCommitAsync(repoRoot, commitHash, mode, token),
+            reloadChangedCleanSessions: mode == GitResetMode.Hard,
+            refreshRecentCommits: true,
+            ct: ct);
+    }
+
     private void ResetRecentCommitExpansionStateOnUi()
     {
-        if (expandedRecentCommitOids.Count == 0 && recentCommitFilesByOid.Count == 0 && loadingRecentCommitOids.Count == 0)
+        if (expandedRecentCommitOids.Count == 0 &&
+            recentCommitFilesByOid.Count == 0 &&
+            loadingRecentCommitOids.Count == 0 &&
+            recentCommitStatsByOid.Count == 0 &&
+            loadingRecentCommitStatsOids.Count == 0)
+        {
             return;
+        }
 
         expandedRecentCommitOids.Clear();
         recentCommitFilesByOid.Clear();
         loadingRecentCommitOids.Clear();
+        recentCommitStatsByOid.Clear();
+        loadingRecentCommitStatsOids.Clear();
         recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
     }
 
     private void PruneRecentCommitExpansionStateOnUi(IReadOnlyList<GitCommitSummary> commits)
     {
-        if (expandedRecentCommitOids.Count == 0 && recentCommitFilesByOid.Count == 0 && loadingRecentCommitOids.Count == 0)
+        if (expandedRecentCommitOids.Count == 0 &&
+            recentCommitFilesByOid.Count == 0 &&
+            loadingRecentCommitOids.Count == 0 &&
+            recentCommitStatsByOid.Count == 0 &&
+            loadingRecentCommitStatsOids.Count == 0)
+        {
             return;
+        }
 
         var valid = new HashSet<string>(commits.Count, StringComparer.Ordinal);
         for (int i = 0; i < commits.Count; i++)
@@ -1935,6 +2247,7 @@ public sealed partial class Workbench
         bool changed = false;
         changed |= expandedRecentCommitOids.RemoveWhere(oid => !valid.Contains(oid)) > 0;
         changed |= loadingRecentCommitOids.RemoveWhere(oid => !valid.Contains(oid)) > 0;
+        changed |= loadingRecentCommitStatsOids.RemoveWhere(oid => !valid.Contains(oid)) > 0;
         if (recentCommitFilesByOid.Count > 0)
         {
             List<string>? stale = null;
@@ -1947,6 +2260,21 @@ public sealed partial class Workbench
             {
                 for (int i = 0; i < stale.Count; i++)
                     recentCommitFilesByOid.Remove(stale[i]);
+                changed = true;
+            }
+        }
+        if (recentCommitStatsByOid.Count > 0)
+        {
+            List<string>? staleStats = null;
+            foreach (var key in recentCommitStatsByOid.Keys)
+            {
+                if (!valid.Contains(key))
+                    (staleStats ??= []).Add(key);
+            }
+            if (staleStats is not null)
+            {
+                for (int i = 0; i < staleStats.Count; i++)
+                    recentCommitStatsByOid.Remove(staleStats[i]);
                 changed = true;
             }
         }
@@ -2838,6 +3166,24 @@ public sealed partial class Workbench
         string filePath,
         CancellationToken ct)
     {
+        var repos = gitRepositories.Peek();
+        if (repos.Count > 0)
+        {
+            var roots = new List<string>(repos.Count);
+            for (int i = 0; i < repos.Count; i++)
+            {
+                if (repos[i].RepositoryRoot is { Length: > 0 } root)
+                    roots.Add(root);
+            }
+
+            if (roots.Count > 0)
+            {
+                var matched = GitRepositoryService.MatchLongestRepositoryRoot(filePath, roots);
+                if (!string.IsNullOrWhiteSpace(matched))
+                    return matched;
+            }
+        }
+
         var status = gitStatus.Peek();
         if (status.IsRepository &&
             !string.IsNullOrWhiteSpace(status.RepositoryRoot) &&

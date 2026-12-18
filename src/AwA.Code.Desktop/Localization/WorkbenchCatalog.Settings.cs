@@ -112,6 +112,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("settings.description.git.enabled", ("Enables the built-in Git integration.", "是否启用内置 Git 源代码管理集成。"));
         map.Add("settings.description.git.autofetch", ("Periodically fetches changes from the current Git repository's remote.", "启用后，定期从当前 Git 仓库的远程仓库获取更改。"));
         map.Add("settings.description.git.inlineBlame.enabled", ("Shows inline Git blame annotations at the end of the active editor line.", "在当前光标所在行的行尾内联显示 Git 提交作者、时间与摘要信息。"));
+        map.Add("settings.description.git.repositoryScanMaxDepth", ("Controls how many levels of subdirectories are scanned for Git repositories when opening a workspace (0 disables sub-folder scanning; -1 scans deeply).", "控制打开工作区时扫描子目录中 Git 仓库的最大深度（0 表示仅检测当前目录，-1 表示深度递归扫描）。"));
         map.Add("settings.description.problems.autoReveal", ("Automatically reveals the current file's problems when the file is opened.", "控制打开文件时问题视图是否自动显示该文件的问题。"));
         map.Add("settings.description.update.mode", ("Controls updates: default checks and downloads in the background, start checks only at launch, manual checks on request, and none disables updates.", "配置是否接收自动更新（default：自动检查并后台下载；start：仅启动时检查；manual：仅手动检查；none：禁用）。"));
         map.Add("settings.description.update.channel", ("Update channel: stable releases or prerelease builds.", "选择更新发布通道（stable：正式版；prerelease：包含预览版）。"));

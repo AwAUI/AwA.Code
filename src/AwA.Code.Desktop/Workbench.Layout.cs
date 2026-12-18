@@ -31,6 +31,7 @@ public sealed partial class Workbench
     private bool wrappedByExternalSettingsHarness;
     private bool startupReadmeAttempted;
     private GitRepositorySnapshot? cachedGitVisualSnapshot;
+    private IReadOnlyList<GitRepositorySnapshot>? cachedGitVisualRepositories;
     private string? cachedGitVisualWorkspaceRoot;
     private FrozenDictionary<string, string> cachedGitVisualStatusByPath = FrozenDictionary<string, string>.Empty;
     private FrozenDictionary<string, (int Errors, int Warnings)>? cachedDiagVisualSource;
@@ -481,17 +482,34 @@ public sealed partial class Workbench
     private FrozenDictionary<string, string> GetCachedGitVisualStatusMapOnUi(GitRepositorySnapshot scmStatus)
     {
         var workspaceRoot = folder.Peek();
+        var repos = gitRepositories.Value;
         if (ReferenceEquals(cachedGitVisualSnapshot, scmStatus) &&
+            ReferenceEquals(cachedGitVisualRepositories, repos) &&
             string.Equals(cachedGitVisualWorkspaceRoot, workspaceRoot, StringComparison.Ordinal))
         {
             return cachedGitVisualStatusByPath;
         }
 
         cachedGitVisualSnapshot = scmStatus;
+        cachedGitVisualRepositories = repos;
         cachedGitVisualWorkspaceRoot = workspaceRoot;
 
-        int total = scmStatus.MergeConflicts.Count + scmStatus.WorkingTreeChanges.Count +
+        int total = 0;
+        if (repos.Count > 0)
+        {
+            for (int i = 0; i < repos.Count; i++)
+            {
+                var r = repos[i];
+                total += r.MergeConflicts.Count + r.WorkingTreeChanges.Count +
+                         r.StagedChanges.Count + r.UntrackedFiles.Count;
+            }
+        }
+        else
+        {
+            total = scmStatus.MergeConflicts.Count + scmStatus.WorkingTreeChanges.Count +
                     scmStatus.StagedChanges.Count + scmStatus.UntrackedFiles.Count;
+        }
+
         if (total == 0)
         {
             cachedGitVisualStatusByPath = FrozenDictionary<string, string>.Empty;
@@ -513,10 +531,24 @@ public sealed partial class Workbench
 
         var map = new Dictionary<string, string>(total * 2, StringComparer.Ordinal);
         // Priority order: C > M > A > U (write lowest priority first so higher priority wins).
-        AddGitVisualEntries(map, scmStatus.UntrackedFiles, "U", fastWsPrefix, realWsPrefix);
-        AddGitVisualEntries(map, scmStatus.StagedChanges, "A", fastWsPrefix, realWsPrefix);
-        AddGitVisualEntries(map, scmStatus.WorkingTreeChanges, "M", fastWsPrefix, realWsPrefix);
-        AddGitVisualEntries(map, scmStatus.MergeConflicts, "C", fastWsPrefix, realWsPrefix);
+        if (repos.Count > 0)
+        {
+            for (int i = 0; i < repos.Count; i++)
+                AddGitVisualEntries(map, repos[i].UntrackedFiles, "U", fastWsPrefix, realWsPrefix);
+            for (int i = 0; i < repos.Count; i++)
+                AddGitVisualEntries(map, repos[i].StagedChanges, "A", fastWsPrefix, realWsPrefix);
+            for (int i = 0; i < repos.Count; i++)
+                AddGitVisualEntries(map, repos[i].WorkingTreeChanges, "M", fastWsPrefix, realWsPrefix);
+            for (int i = 0; i < repos.Count; i++)
+                AddGitVisualEntries(map, repos[i].MergeConflicts, "C", fastWsPrefix, realWsPrefix);
+        }
+        else
+        {
+            AddGitVisualEntries(map, scmStatus.UntrackedFiles, "U", fastWsPrefix, realWsPrefix);
+            AddGitVisualEntries(map, scmStatus.StagedChanges, "A", fastWsPrefix, realWsPrefix);
+            AddGitVisualEntries(map, scmStatus.WorkingTreeChanges, "M", fastWsPrefix, realWsPrefix);
+            AddGitVisualEntries(map, scmStatus.MergeConflicts, "C", fastWsPrefix, realWsPrefix);
+        }
 
         cachedGitVisualStatusByPath = map.ToFrozenDictionary(StringComparer.Ordinal);
         return cachedGitVisualStatusByPath;
@@ -779,9 +811,21 @@ public sealed partial class Workbench
     private Node Rail()
     {
         var scmStatus = gitStatus.Value;
-        int gitChangeCount = scmStatus.IsRepository
-            ? scmStatus.MergeConflicts.Count + scmStatus.StagedChanges.Count + scmStatus.WorkingTreeChanges.Count + scmStatus.UntrackedFiles.Count
-            : 0;
+        var scmRepos = gitRepositories.Value;
+        int gitChangeCount = 0;
+        if (scmRepos.Count > 0)
+        {
+            for (int i = 0; i < scmRepos.Count; i++)
+            {
+                var r = scmRepos[i];
+                if (r.IsRepository)
+                    gitChangeCount += r.MergeConflicts.Count + r.StagedChanges.Count + r.WorkingTreeChanges.Count + r.UntrackedFiles.Count;
+            }
+        }
+        else if (scmStatus.IsRepository)
+        {
+            gitChangeCount = scmStatus.MergeConflicts.Count + scmStatus.StagedChanges.Count + scmStatus.WorkingTreeChanges.Count + scmStatus.UntrackedFiles.Count;
+        }
         int dirtyCount = CountDirtyUniqueSessionsOnUi();
         int scmBadgeCount = gitChangeCount > 0 ? gitChangeCount : dirtyCount;
 

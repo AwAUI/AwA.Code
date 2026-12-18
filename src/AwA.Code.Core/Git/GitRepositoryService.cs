@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -18,6 +19,11 @@ public interface IGitRepositoryService
     string? GitExecutablePath { get; }
 
     Task<string?> DiscoverRepositoryRootAsync(string workspacePath, CancellationToken ct = default);
+    async Task<IReadOnlyList<string>> DiscoverRepositoriesAsync(string workspacePath, int maxDepth = 1, CancellationToken ct = default)
+    {
+        var single = await DiscoverRepositoryRootAsync(workspacePath, ct).ConfigureAwait(false);
+        return string.IsNullOrWhiteSpace(single) ? Array.Empty<string>() : [single];
+    }
     Task<GitRepositorySnapshot> GetStatusAsync(string repoRoot, CancellationToken ct = default);
     Task<GitBlobSnapshot> ReadHeadFileAsync(string repoRoot, string relativePath, CancellationToken ct = default);
     Task<GitBlobSnapshot> ReadIndexFileAsync(string repoRoot, string relativePath, CancellationToken ct = default);
@@ -80,6 +86,21 @@ public interface IGitRepositoryService
     Task<IReadOnlyList<GitCommitFileChange>> GetCommitFilesAsync(string repoRoot, string commitHash, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<GitCommitFileChange>>(Array.Empty<GitCommitFileChange>());
 
+    Task<GitCommitStats?> GetCommitStatsAsync(string repoRoot, string commitHash, CancellationToken ct = default) =>
+        Task.FromResult<GitCommitStats?>(null);
+
+    Task<GitOperationResult> CheckoutCommitAsync(string repoRoot, string commitHash, CancellationToken ct = default) =>
+        Task.FromResult(GitOperationResult.Failure("Commit checkout is not supported by this Git service."));
+
+    Task<GitOperationResult> CherryPickCommitAsync(string repoRoot, string commitHash, CancellationToken ct = default) =>
+        Task.FromResult(GitOperationResult.Failure("Cherry-pick is not supported by this Git service."));
+
+    Task<GitOperationResult> RevertCommitAsync(string repoRoot, string commitHash, CancellationToken ct = default) =>
+        Task.FromResult(GitOperationResult.Failure("Commit revert is not supported by this Git service."));
+
+    Task<GitOperationResult> ResetToCommitAsync(string repoRoot, string commitHash, GitResetMode mode, CancellationToken ct = default) =>
+        Task.FromResult(GitOperationResult.Failure("Reset to commit is not supported by this Git service."));
+
     Task<GitBlobSnapshot> ReadCommitFileAsync(string repoRoot, string commitHash, string relativePath, CancellationToken ct = default) =>
         Task.FromResult(GitBlobSnapshot.Missing);
 
@@ -123,6 +144,32 @@ public sealed partial class GitRepositoryService : IGitRepositoryService
 
     private const int PathBatchSize = 100;
     private const int MaxStderrBytes = 256 * 1024;
+    private const int MaxScanDepthCeiling = 20;
+    private const int UnlimitedScanDepthCap = 16;
+    private const int MaxScannedDirectories = 2048;
+    private const int MaxDiscoveredRepositories = 64;
+
+    private static readonly FrozenSet<string> SkippedRepositoryScanDirectories = FrozenSet.ToFrozenSet(
+    [
+        ".git",
+        "node_modules",
+        "bin",
+        "obj",
+        ".vs",
+        ".vscode",
+        ".idea",
+        "target",
+        "dist",
+        "build",
+        "out",
+        "artifacts",
+        "__pycache__",
+        ".venv",
+        "venv",
+        ".next",
+        ".nuxt",
+        "TestResults",
+    ], StringComparer.OrdinalIgnoreCase);
 
     private static readonly UTF8Encoding StrictUtf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly UTF8Encoding LenientUtf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
@@ -313,6 +360,186 @@ public sealed partial class GitRepositoryService : IGitRepositoryService
         catch (Exception ex)
         {
             timed.Fail(ex);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Discovers all Git repositories under <paramref name="workspacePath"/> up to <paramref name="maxDepth"/>
+    /// subdirectory levels (VS Code <c>git.repositoryScanMaxDepth</c> semantics: <c>0</c> = only check the
+    /// workspace path itself/enclosing repo, <c>&gt; 0</c> = scan up to N nested directory levels, <c>-1</c> = deep scan
+    /// with safety bounds). Deduplicates by real path and skips common build/dependency directories and symlinks.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> DiscoverRepositoriesAsync(
+        string workspacePath,
+        int maxDepth = 1,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        if (!IsGitAvailable || string.IsNullOrWhiteSpace(workspacePath))
+            return Array.Empty<string>();
+
+        var timed = diagnostics.BeginTimed(DiagnosticCategory, "git.discover.multi");
+        try
+        {
+            var probeDir = ResolveExistingProbeDirectory(workspacePath);
+            if (probeDir is null)
+            {
+                timed.Complete(DiagnosticSeverity.Debug, count: 0);
+                return Array.Empty<string>();
+            }
+
+            var discovered = new List<string>();
+            var seenRealRoots = new HashSet<string>(PathKeyComparer);
+
+            void TryAddRoot(string? root)
+            {
+                if (string.IsNullOrWhiteSpace(root))
+                    return;
+
+                string normalized;
+                string realKey;
+                try
+                {
+                    normalized = GitPorcelainV2Parser.NormalizeRepositoryRoot(root);
+                    realKey = ResolveRealPath(normalized);
+                }
+                catch
+                {
+                    return;
+                }
+
+                if (seenRealRoots.Add(realKey))
+                    discovered.Add(normalized);
+            }
+
+            // 1. Always check the workspace path itself (or its enclosing parent repository).
+            var rootRepo = await DiscoverRepositoryRootAsync(probeDir, ct).ConfigureAwait(false);
+            TryAddRoot(rootRepo);
+
+            // 2. Scan nested directories up to maxDepth when enabled (maxDepth != 0).
+            if (maxDepth != 0)
+            {
+                int effectiveMaxDepth = maxDepth < 0
+                    ? UnlimitedScanDepthCap
+                    : Math.Min(maxDepth, MaxScanDepthCeiling);
+
+                var candidateDirs = CollectGitCandidateDirectories(probeDir, effectiveMaxDepth, ct);
+                for (int i = 0; i < candidateDirs.Count && discovered.Count < MaxDiscoveredRepositories; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var candidate = candidateDirs[i];
+                    var candidateReal = SafeResolveRealPath(candidate);
+                    if (candidateReal is not null && seenRealRoots.Contains(candidateReal))
+                        continue;
+
+                    var resolvedRoot = await DiscoverRepositoryRootAsync(candidate, ct).ConfigureAwait(false);
+                    TryAddRoot(resolvedRoot);
+                }
+            }
+
+            if (discovered.Count > 1)
+            {
+                // Keep the workspace's own enclosing repository first (if present), then sort remaining deterministically.
+                int startSortIndex = !string.IsNullOrWhiteSpace(rootRepo) ? 1 : 0;
+                if (discovered.Count - startSortIndex > 1)
+                {
+                    discovered.Sort(
+                        startSortIndex,
+                        discovered.Count - startSortIndex,
+                        StringComparer.OrdinalIgnoreCase);
+                }
+            }
+
+            timed.Complete(DiagnosticSeverity.Debug, count: discovered.Count);
+            return discovered;
+        }
+        catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
+        {
+            timed.Fail(ex);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            timed.Fail(ex);
+            return Array.Empty<string>();
+        }
+    }
+
+    private static List<string> CollectGitCandidateDirectories(string rootDir, int maxDepth, CancellationToken ct)
+    {
+        var candidates = new List<string>();
+        var queue = new Queue<(string Dir, int Depth)>();
+        queue.Enqueue((rootDir, 0));
+        int scanned = 0;
+
+        while (queue.Count > 0 && scanned < MaxScannedDirectories && candidates.Count < MaxDiscoveredRepositories)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (currentDir, depth) = queue.Dequeue();
+
+            if (depth >= maxDepth)
+                continue;
+
+            IEnumerable<string> subDirs;
+            try
+            {
+                subDirs = Directory.EnumerateDirectories(currentDir);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var subDir in subDirs)
+            {
+                if (scanned >= MaxScannedDirectories || candidates.Count >= MaxDiscoveredRepositories)
+                    break;
+
+                var name = Path.GetFileName(subDir);
+                if (string.IsNullOrEmpty(name) || SkippedRepositoryScanDirectories.Contains(name))
+                    continue;
+
+                FileAttributes attrs;
+                try
+                {
+                    attrs = File.GetAttributes(subDir);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if ((attrs & FileAttributes.ReparsePoint) != 0)
+                    continue;
+
+                scanned++;
+
+                var dotGit = Path.Combine(subDir, ".git");
+                if (Directory.Exists(dotGit) || File.Exists(dotGit))
+                {
+                    candidates.Add(subDir);
+                }
+
+                if (depth + 1 < maxDepth)
+                {
+                    queue.Enqueue((subDir, depth + 1));
+                }
+            }
+        }
+
+        return candidates;
+    }
+
+    private static string? SafeResolveRealPath(string path)
+    {
+        try
+        {
+            return ResolveRealPath(path);
+        }
+        catch
+        {
             return null;
         }
     }

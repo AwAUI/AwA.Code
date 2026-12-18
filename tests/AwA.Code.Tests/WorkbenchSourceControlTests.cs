@@ -389,13 +389,15 @@ public sealed class WorkbenchSourceControlTests : IDisposable
             var rawGitLogSubject = RunGitRaw(repoRoot, "-c", "i18n.logOutputEncoding=utf-8", "log", "-n", "1", "--format=%s").Trim();
             Assert.Equal(chineseCommitMsg, rawGitLogSubject);
 
-            // Expand "最近提交" in UI and verify rendered commit item contains short hash & Chinese subject.
-            host.Click(Assert.Single(host.FindAllBySlot("scm-section-commits")).FindFirstButton());
+            // "最近提交" is expanded by default (#24) and declutters inline short hash while showing the Chinese subject.
+            var commitsSection = Assert.Single(host.FindAllBySlot("scm-section-commits"));
+            Assert.Equal("true", commitsSection.GetAttribute("data-expanded"));
             await ui.DrainUiAsync(host, shell);
             var commitItems = host.FindAllBySlot("scm-commit-item");
             Assert.Equal(2, commitItems.Count);
             var firstCommitText = CollectText(commitItems[0]);
-            Assert.Contains(commits[0].ShortOid, firstCommitText);
+            Assert.Equal(commits[0].ShortOid, commitItems[0].GetAttribute("data-short-oid"));
+            Assert.DoesNotContain(commits[0].ShortOid, firstCommitText);
             Assert.Contains(chineseCommitMsg, firstCommitText);
 
             Assert.Empty(host.Diagnostics);
@@ -438,8 +440,8 @@ public sealed class WorkbenchSourceControlTests : IDisposable
             Assert.Equal("FeatureB.cs", fallbackDiff!.RelativePath);
             Assert.Equal("int b = 1;\n", fallbackDiff.RightText);
 
-            // Issue #17: Expanding a commit row in Recent Commits renders its changed files and clicking a file opens its diff.
-            host.Click(Assert.Single(host.FindAllBySlot("scm-section-commits")).FindFirstButton());
+            // Issue #17 & #24: Recent Commits is expanded by default; clicking a commit row renders its changed files and clicking a file opens its diff.
+            Assert.Equal("true", Assert.Single(host.FindAllBySlot("scm-section-commits")).GetAttribute("data-expanded"));
             await ui.DrainUiAsync(host, shell);
             for (int f = 0; f < 40; f++)
                 host.AdvanceClock(25);

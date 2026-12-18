@@ -7,6 +7,7 @@ using AwAUI.Platform;
 using AwAUI.Svg;
 using AwAUI.UI;
 using Button = AwAUI.UI.Button;
+using PopperAlign = AwAUI.Controls.Primitives.PopperAlign;
 using Side = AwAUI.Controls.Primitives.Side;
 using Text = AwAUI.UI.Text;
 
@@ -189,6 +190,9 @@ internal static class SourceControlView
         _ = owner.SettingsUiRevisionState.Value;
         bool gitEnabled = owner.CurrentGitEnabled;
         var status = owner.GitStatusState.Value;
+        var repositories = owner.GitRepositoriesState.Value;
+        var activeRepoRoot = owner.ActiveGitRepositoryRootState.Value;
+        var reposExpanded = owner.GitRepositoriesExpandedState.Value;
         var commitMessage = owner.GitCommitMessageState.Value;
         var isBusy = owner.GitBusyState.Value;
         var feedback = owner.GitFeedbackState.Value;
@@ -291,6 +295,9 @@ internal static class SourceControlView
                 owner,
                 body,
                 status,
+                repositories,
+                activeRepoRoot,
+                reposExpanded,
                 commitMessage,
                 isBusy,
                 isTreeView,
@@ -918,6 +925,9 @@ internal static class SourceControlView
         Workbench owner,
         NodeList body,
         GitRepositorySnapshot status,
+        IReadOnlyList<GitRepositorySnapshot> repositories,
+        string? activeRepoRoot,
+        bool reposExpanded,
         string commitMessage,
         bool isBusy,
         bool isTreeView,
@@ -933,22 +943,76 @@ internal static class SourceControlView
     {
         bool mergeInProgress = owner.IsGitMergeInProgressOnUi;
 
-        // Compact repository branch picker row + Pro Git quick action bar.
-        var branchText = Workbench.FormatStatusBarBranchText(status);
-        if (!string.IsNullOrEmpty(branchText))
+        // Multi-repository selector section (rendered only when 2+ repositories are discovered in the workspace).
+        if (repositories.Count > 1)
         {
-            var branchPill = CreateActionButton(
-                label: owner.L("scm.switchBranch", branchText),
-                cls: "wb-ext-btn",
-                onClick: owner.OpenGitBranchQuickPickOnUi,
-                disabled: isBusy,
-                Workbench.Glyph(ArcIcons.GitBranch, 12),
-                new Text(branchText) { Class = "wb-truncate", Style = "font-size:11px;color:#e0e0e0;" });
-            branchPill.Style = "height:22px;padding:0 7px;gap:5px;max-width:100%;min-width:0;";
-            branchPill.Attributes["data-slot"] = "scm-branch-picker";
-            branchPill.Attributes["data-branch"] = status.BranchName ?? string.Empty;
+            var activeKey = string.IsNullOrWhiteSpace(activeRepoRoot)
+                ? (string.IsNullOrWhiteSpace(status.RepositoryRoot) ? null : Workbench.NormalizeRealPathKey(status.RepositoryRoot))
+                : Workbench.NormalizeRealPathKey(activeRepoRoot);
 
-            var repoChildren = new NodeList { branchPill };
+            body.Add(BuildGroupHeader(
+                slot: "scm-section-repositories",
+                title: owner.L("scm.repositories"),
+                count: repositories.Count,
+                expanded: reposExpanded,
+                badgeClass: "wb-ext-badge wb-ext-badge-muted",
+                badgeSlot: "scm-repositories-badge",
+                onToggle: () => owner.ToggleGitSectionExpanded("repositories")));
+
+            var repoRows = new NodeList(repositories.Count);
+            for (int i = 0; i < repositories.Count; i++)
+            {
+                var repo = repositories[i];
+                bool isActive = activeKey is not null &&
+                    !string.IsNullOrWhiteSpace(repo.RepositoryRoot) &&
+                    string.Equals(Workbench.NormalizeRealPathKey(repo.RepositoryRoot), activeKey, StringComparison.Ordinal);
+                repoRows.Add(BuildRepositoryRow(owner, repo, isActive, isBusy));
+            }
+
+            body.Add(new ArcSpringDisclosure
+            {
+                Key = "scm-disclosure-repositories",
+                IsOpen = reposExpanded,
+                Spring = ArcSpring.Smooth,
+                Children = repoRows,
+            });
+        }
+
+        // Compact repository picker (when multi-repo) + branch picker row + Pro Git quick action bar.
+        var branchText = Workbench.FormatStatusBarBranchText(status);
+        if (!string.IsNullOrEmpty(branchText) || repositories.Count > 1)
+        {
+            var repoChildren = new NodeList();
+            if (repositories.Count > 1 && !string.IsNullOrWhiteSpace(status.RepositoryRoot))
+            {
+                var activeRepoName = owner.FormatGitRepositoryDisplayName(status.RepositoryRoot);
+                var repoPill = CreateActionButton(
+                    label: owner.L("scm.switchRepository", activeRepoName),
+                    cls: "wb-ext-btn",
+                    onClick: owner.OpenGitRepositoryQuickPickOnUi,
+                    disabled: isBusy,
+                    Workbench.Glyph(ArcIcons.Folder, 12),
+                    new Text(activeRepoName) { Class = "wb-truncate", Style = "font-size:11px;color:#e0e0e0;" });
+                repoPill.Style = "height:22px;padding:0 7px;gap:5px;max-width:55%;min-width:0;";
+                repoPill.Attributes["data-slot"] = "scm-active-repo-picker";
+                repoPill.Attributes["data-repo-root"] = status.RepositoryRoot;
+                repoChildren.Add(repoPill);
+            }
+
+            if (!string.IsNullOrEmpty(branchText))
+            {
+                var branchPill = CreateActionButton(
+                    label: owner.L("scm.switchBranch", branchText),
+                    cls: "wb-ext-btn",
+                    onClick: owner.OpenGitBranchQuickPickOnUi,
+                    disabled: isBusy,
+                    Workbench.Glyph(ArcIcons.GitBranch, 12),
+                    new Text(branchText) { Class = "wb-truncate", Style = "font-size:11px;color:#e0e0e0;" });
+                branchPill.Style = "height:22px;padding:0 7px;gap:5px;max-width:100%;min-width:0;";
+                branchPill.Attributes["data-slot"] = "scm-branch-picker";
+                branchPill.Attributes["data-branch"] = status.BranchName ?? string.Empty;
+                repoChildren.Add(branchPill);
+            }
             if (status.IsInitialBranch && !status.HasHead)
             {
                 repoChildren.Add(new Div
@@ -971,18 +1035,18 @@ internal static class SourceControlView
         // Pro Git quick actions bar: Pull, Push, Fetch, Stash, Merge Branch, Amend, Undo Last Commit (+ Abort Merge when active).
         var proActionChildren = new NodeList
         {
-            ScmMiniButton(owner.L("scm.pull"), ArcIcons.ArrowDown, owner.TriggerGitPullFromUi, "scm-action-pull", disabled: isBusy),
-            ScmMiniButton(owner.L("scm.push"), ArcIcons.ArrowUp, owner.TriggerGitPushFromUi, "scm-action-push", disabled: isBusy),
-            ScmMiniButton(owner.L("scm.fetch"), ArcIcons.Download, owner.TriggerGitFetchFromUi, "scm-action-fetch", disabled: isBusy),
-            ScmMiniButton(owner.L("scm.stash"), ArcIcons.Archive, owner.OpenGitStashQuickPickOnUi, "scm-action-stash", disabled: isBusy),
-            ScmMiniButton(owner.L("scm.mergeBranch"), GitMergeIcon, owner.OpenGitMergeBranchQuickPickOnUi, "scm-action-merge-branch", disabled: isBusy || status.HasConflicts),
-            ScmMiniButton(
+            ScmMiniTool(owner.L("scm.pull"), ArcIcons.ArrowDown, owner.TriggerGitPullFromUi, "scm-action-pull", disabled: isBusy),
+            ScmMiniTool(owner.L("scm.push"), ArcIcons.ArrowUp, owner.TriggerGitPushFromUi, "scm-action-push", disabled: isBusy),
+            ScmMiniTool(owner.L("scm.fetch"), ArcIcons.Download, owner.TriggerGitFetchFromUi, "scm-action-fetch", disabled: isBusy),
+            ScmMiniTool(owner.L("scm.stash"), ArcIcons.Archive, owner.OpenGitStashQuickPickOnUi, "scm-action-stash", disabled: isBusy),
+            ScmMiniTool(owner.L("scm.mergeBranch"), GitMergeIcon, owner.OpenGitMergeBranchQuickPickOnUi, "scm-action-merge-branch", disabled: isBusy || status.HasConflicts),
+            ScmMiniTool(
                 owner.L("scm.amend"),
                 ArcIcons.Pencil,
                 owner.TriggerGitAmendCommitFromUi,
                 "scm-action-amend",
                 disabled: isBusy || !status.HasHead || status.HasConflicts),
-            ScmMiniButton(
+            ScmMiniTool(
                 owner.L("scm.undoCommit"),
                 ArcIcons.Undo2,
                 owner.TriggerGitUndoLastCommitFromUi,
@@ -1000,7 +1064,13 @@ internal static class SourceControlView
                 new Text(owner.L("scm.abortMerge")));
             abortBtn.Style = "height:20px;padding:0 6px;gap:3px;font-size:11px;";
             abortBtn.Attributes["data-slot"] = "scm-action-abort-merge";
-            proActionChildren.Add(abortBtn);
+            proActionChildren.Add(new Tooltip
+            {
+                Key = "scm-action-abort-merge",
+                Content = owner.L("scm.abortMerge"),
+                Side = Side.Bottom,
+                Children = [abortBtn],
+            });
         }
 
         var proActions = new Div
@@ -1333,6 +1403,69 @@ internal static class SourceControlView
             Spring = ArcSpring.Smooth,
             Children = unsavedRows,
         });
+    }
+
+    private static Node BuildRepositoryRow(Workbench owner, GitRepositorySnapshot repo, bool isActive, bool isBusy)
+    {
+        var displayName = owner.FormatGitRepositoryDisplayName(repo.RepositoryRoot);
+        var branchText = Workbench.FormatStatusBarBranchText(repo);
+        int changeCount = repo.MergeConflicts.Count + repo.StagedChanges.Count +
+                          repo.WorkingTreeChanges.Count + repo.UntrackedFiles.Count;
+
+        var labelChildren = new NodeList
+        {
+            Workbench.Glyph(ArcIcons.GitBranch, 12),
+            new Text(displayName)
+            {
+                Class = "wb-truncate",
+                Style = isActive ? "font-size:12px;font-weight:600;color:#ffffff;" : "font-size:12px;color:#d4d4d4;",
+            },
+        };
+        if (!string.IsNullOrEmpty(branchText))
+        {
+            labelChildren.Add(new Text(branchText)
+            {
+                Class = "wb-truncate",
+                Style = "font-size:11px;color:#8e8e8e;",
+            });
+        }
+
+        var capturedRoot = repo.RepositoryRoot ?? string.Empty;
+        var tooltip = owner.L("scm.repoRowTooltip", displayName, string.IsNullOrEmpty(branchText) ? capturedRoot : branchText);
+        var mainBtn = CreateActionButton(
+            label: tooltip,
+            cls: "wb-scm-row-main",
+            onClick: () => owner.TriggerSelectActiveGitRepositoryOnUi(capturedRoot),
+            disabled: isBusy || string.IsNullOrWhiteSpace(capturedRoot),
+            [.. labelChildren]);
+        mainBtn.Style = "flex:1;min-width:0;height:22px;padding:0 4px 0 18px;gap:5px;";
+
+        var rowChildren = new NodeList { mainBtn };
+        if (changeCount > 0)
+        {
+            var badge = new Div
+            {
+                Class = repo.HasConflicts ? "wb-ext-badge wb-ext-badge-err" : "wb-ext-badge wb-ext-badge-muted",
+                Children = [new Text(changeCount.ToString(CultureInfo.InvariantCulture))],
+            };
+            badge.Attributes["data-slot"] = "scm-repo-item-badge";
+            rowChildren.Add(badge);
+        }
+
+        var row = new Div
+        {
+            Key = "repo:" + repo.RepositoryRoot,
+            Class = isActive ? "wb-scm-row wb-scm-row-selected" : "wb-scm-row",
+            Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding-right:8px;gap:4px;min-width:0;",
+            Children = rowChildren,
+        };
+        row.Attributes["data-slot"] = "scm-repo-item";
+        row.Attributes["data-repo-root"] = repo.RepositoryRoot;
+        row.Attributes["data-repo-name"] = displayName;
+        row.Attributes["data-branch"] = repo.BranchName ?? string.Empty;
+        row.Attributes["data-active"] = isActive ? "true" : "false";
+        row.Attributes["data-change-count"] = changeCount.ToString(CultureInfo.InvariantCulture);
+        return row;
     }
 
     private static Node BuildConflictRow(Workbench owner, GitFileChange change)
@@ -1804,7 +1937,6 @@ internal static class SourceControlView
             Children =
             [
                 chevron,
-                new Text(commit.ShortOid) { Style = "font-family:monospace;font-size:11px;color:#75beff;flex-shrink:0;" },
                 new Text(commit.Subject) { Class = "wb-truncate", Style = "font-size:12px;color:#dcdcdc;" },
             ],
         };
@@ -1822,17 +1954,53 @@ internal static class SourceControlView
             Class = "wb-button wb-scm-commit-row",
             Style = "display:flex;flex-direction:column;align-items:stretch;text-align:left;gap:1px;padding:4px 10px 4px 10px;border-bottom:1px solid #232323;min-width:0;width:100%;",
             OnClick = _ => owner.TriggerToggleRecentCommitExpandedFromUi(capturedCommit),
+            OnPointerDown = e =>
+            {
+                if (e.Button == PointerButtons.Right)
+                {
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    owner.OpenScmCommitContextMenuOnUi(capturedCommit, e.Position);
+                }
+            },
             Children = [topLine, bottomLine],
         };
         row.Attributes["type"] = "button";
-        row.Attributes["title"] = owner.L("scm.commitRowTooltip", commit.Oid, commit.Subject, commit.AuthorName, commit.AuthorEmail, timeText);
         row.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
         row.Attributes["data-slot"] = "scm-commit-item";
         row.Attributes["data-oid"] = commit.Oid;
         row.Attributes["data-short-oid"] = commit.ShortOid;
         row.Attributes["data-expanded"] = isExpanded ? "true" : "false";
 
-        var rowChildren = new NodeList(isExpanded ? 2 : 1) { row };
+        var hoverCard = new HoverCard
+        {
+            Key = "commit-hover:" + commit.Oid,
+            OpenDelayMs = 300,
+            CloseDelayMs = 150,
+            OnOpenChange = open =>
+            {
+                if (open)
+                    owner.TriggerLoadRecentCommitStatsFromUi(capturedCommit.Oid);
+            },
+            Children =
+            [
+                new HoverCardTrigger
+                {
+                    AsChild = true,
+                    Children = [row],
+                },
+                new HoverCardContent
+                {
+                    Side = Side.Right,
+                    Align = PopperAlign.Start,
+                    SideOffset = 8f,
+                    Class = "w-80 p-3",
+                    Children = [BuildCommitHoverDetails(owner, capturedCommit, timeText)],
+                },
+            ],
+        };
+
+        var rowChildren = new NodeList(isExpanded ? 2 : 1) { hoverCard };
         if (isExpanded)
         {
             var fileNodes = new NodeList(Math.Max(1, hasFiles ? commitFiles.Count : 1));
@@ -1875,6 +2043,116 @@ internal static class SourceControlView
             Style = "display:flex;flex-direction:column;min-width:0;width:100%;",
             Children = rowChildren,
         };
+    }
+
+    private static Node BuildCommitHoverDetails(Workbench owner, GitCommitSummary commit, string timeText)
+    {
+        var details = new NodeList(6)
+        {
+            new Text(commit.Subject)
+            {
+                Style = "font-size:12px;font-weight:600;color:#ececec;white-space:pre-wrap;word-break:break-word;line-height:1.4;",
+            },
+        };
+
+        if (!string.IsNullOrWhiteSpace(commit.Body))
+        {
+            details.Add(new Text(commit.Body.Trim())
+            {
+                Style = "font-size:11px;color:#cccccc;white-space:pre-wrap;word-break:break-word;line-height:1.45;max-height:140px;overflow-y:auto;",
+            });
+        }
+
+        var authorLine = string.IsNullOrWhiteSpace(commit.AuthorEmail)
+            ? commit.AuthorName
+            : $"{commit.AuthorName} <{commit.AuthorEmail}>";
+        if (!string.IsNullOrEmpty(timeText))
+            authorLine = $"{authorLine} · {timeText}";
+
+        details.Add(new Text(authorLine)
+        {
+            Style = "font-size:11px;color:#9d9d9d;white-space:pre-wrap;word-break:break-word;",
+        });
+
+        // Diff line stats (+X / -Y)
+        var statsNodes = new NodeList(3);
+        if (owner.TryGetRecentCommitStatsOnUi(commit.Oid, out var stats))
+        {
+            statsNodes.Add(new Text(string.Create(CultureInfo.InvariantCulture, $"+{stats.Insertions}"))
+            {
+                Style = "font-family:monospace;font-size:11px;font-weight:600;color:#73c991;",
+            });
+            statsNodes.Add(new Text(string.Create(CultureInfo.InvariantCulture, $"-{stats.Deletions}"))
+            {
+                Style = "font-family:monospace;font-size:11px;font-weight:600;color:#f14c4c;",
+            });
+            statsNodes.Add(new Text(owner.L("scm.commitHover.filesChanged", stats.FilesChanged))
+            {
+                Style = "font-size:11px;color:#9d9d9d;",
+            });
+        }
+        else if (owner.IsRecentCommitStatsLoadingOnUi(commit.Oid))
+        {
+            statsNodes.Add(new Text(owner.L("scm.commitHover.loadingStats"))
+            {
+                Style = "font-size:11px;color:#9d9d9d;",
+            });
+        }
+
+        if (statsNodes.Count > 0)
+        {
+            var statsRow = new Div
+            {
+                Style = "display:flex;flex-direction:row;align-items:center;gap:8px;padding-top:2px;",
+                Children = statsNodes,
+            };
+            statsRow.Attributes["data-slot"] = "scm-commit-hover-stats";
+            details.Add(statsRow);
+        }
+
+        var hashNode = new Text(commit.Oid)
+        {
+            Style = "font-family:monospace;font-size:10.5px;color:#75beff;word-break:break-all;padding-top:2px;",
+        };
+        hashNode.Attributes["data-slot"] = "scm-commit-hover-hash";
+        details.Add(hashNode);
+
+        var capturedCommit = commit;
+        var copyHashBtn = CreateActionButton(
+            label: owner.L("scm.commitMenu.copyHash"),
+            cls: "wb-ext-btn",
+            onClick: () => owner.CopyCommitHashOnUi(capturedCommit, shortHash: false),
+            disabled: false,
+            Workbench.Glyph(ArcIcons.Copy, 12),
+            new Text(owner.L("scm.commitHover.copyHash")));
+        copyHashBtn.Style = "height:22px;padding:0 7px;gap:4px;font-size:11px;";
+        copyHashBtn.Attributes["data-slot"] = "scm-commit-hover-copy-hash";
+
+        var copyMsgBtn = CreateActionButton(
+            label: owner.L("scm.commitMenu.copyMessage"),
+            cls: "wb-ext-btn",
+            onClick: () => owner.CopyCommitMessageOnUi(capturedCommit),
+            disabled: false,
+            Workbench.Glyph(ArcIcons.Copy, 12),
+            new Text(owner.L("scm.commitHover.copyMessage")));
+        copyMsgBtn.Style = "height:22px;padding:0 7px;gap:4px;font-size:11px;";
+        copyMsgBtn.Attributes["data-slot"] = "scm-commit-hover-copy-message";
+
+        var actionsRow = new Div
+        {
+            Style = "display:flex;flex-direction:row;align-items:center;gap:6px;padding-top:4px;border-top:1px solid #2d2d2d;",
+            Children = [copyHashBtn, copyMsgBtn],
+        };
+        details.Add(actionsRow);
+
+        var card = new Div
+        {
+            Style = "display:flex;flex-direction:column;gap:5px;min-width:0;",
+            Children = details,
+        };
+        card.Attributes["data-slot"] = "scm-commit-hover-card";
+        card.Attributes["data-oid"] = commit.Oid;
+        return card;
     }
 
     private static Node BuildCommitFileRow(Workbench owner, GitCommitSummary commit, GitCommitFileChange file)
@@ -2136,6 +2414,18 @@ internal static class SourceControlView
         if (disabled)
             btn.Style = "opacity:0.45;cursor:default;";
         btn.Attributes["data-slot"] = slot;
+        return new Tooltip
+        {
+            Key = slot,
+            Content = label,
+            Side = Side.Bottom,
+            Children = [btn],
+        };
+    }
+
+    private static Node ScmMiniTool(string label, SvgDocument icon, Action click, string slot, bool disabled = false)
+    {
+        var btn = ScmMiniButton(label, icon, click, slot, disabled);
         return new Tooltip
         {
             Key = slot,

@@ -476,7 +476,8 @@ public sealed partial class Workbench
               change.AffectsConfiguration("terminal.integrated.cursorBlinking") ||
               change.AffectsConfiguration("terminal.integrated.scrollback") ||
               change.AffectsConfiguration("git.enabled") ||
-              change.AffectsConfiguration("git.inlineBlame.enabled")
+              change.AffectsConfiguration("git.inlineBlame.enabled") ||
+              change.AffectsConfiguration("git.repositoryScanMaxDepth")
             : forceApplyWindowGlobals ||
               HasNonDefaultSource(snapshot, "breadcrumbs.enabled") ||
               HasNonDefaultSource(snapshot, "workbench.statusBar.visible") ||
@@ -493,7 +494,8 @@ public sealed partial class Workbench
               HasNonDefaultSource(snapshot, "terminal.integrated.cursorBlinking") ||
               HasNonDefaultSource(snapshot, "terminal.integrated.scrollback") ||
               HasNonDefaultSource(snapshot, "git.enabled") ||
-              HasNonDefaultSource(snapshot, "git.inlineBlame.enabled");
+              HasNonDefaultSource(snapshot, "git.inlineBlame.enabled") ||
+              HasNonDefaultSource(snapshot, "git.repositoryScanMaxDepth");
 
         if (change is not null &&
             (change.AffectsConfiguration("terminal.integrated.cursorStyle") ||
@@ -510,6 +512,11 @@ public sealed partial class Workbench
         if (change is not null && change.AffectsConfiguration("git.inlineBlame.enabled"))
         {
             OnGitInlineBlameSettingChangedOnUi();
+        }
+
+        if (change is not null && change.AffectsConfiguration("git.repositoryScanMaxDepth"))
+        {
+            TriggerRefreshGitStatus();
         }
 
         if (change is not null && change.AffectsConfiguration("window.zoomLevel"))

@@ -187,7 +187,25 @@ jobs:
         if: matrix.target_os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang zlib1g-dev libx11-dev rpm
+          sudo apt-get install -y --no-install-recommends clang zlib1g-dev libx11-dev rpm file
+
+      - name: Download appimagetool (Linux)
+        if: matrix.target_os == 'Linux'
+        shell: bash
+        env:
+          RID: ${{ matrix.rid }}
+        run: |
+          set -euo pipefail
+          if [ "$RID" = "linux-arm64" ]; then
+            APPIMAGE_ARCH="aarch64"
+          else
+            APPIMAGE_ARCH="x86_64"
+          fi
+          TOOL_PATH="$RUNNER_TEMP/appimagetool-${APPIMAGE_ARCH}.AppImage"
+          curl -fsSL -o "$TOOL_PATH" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${APPIMAGE_ARCH}.AppImage"
+          chmod +x "$TOOL_PATH"
+          echo "APPIMAGETOOL=$TOOL_PATH" >> "$GITHUB_ENV"
+          echo "REQUIRE_APPIMAGE=true" >> "$GITHUB_ENV"
 
       - name: Ensure Inno Setup 6 compiler (Windows)
         if: matrix.target_os == 'Windows'

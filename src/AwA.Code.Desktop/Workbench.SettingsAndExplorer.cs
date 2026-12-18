@@ -5182,6 +5182,16 @@ public sealed partial class Workbench
             CategoryId: "features.git", EnglishTitle: "Inline Blame", CategoryPrefix: "Git"),
 
         new(
+            Key: "git.repositoryScanMaxDepth",
+            Title: "仓库扫描最大深度",
+            Description: "控制打开工作区时扫描子目录中 Git 仓库的最大深度（0 表示仅检测当前目录，-1 表示深度递归扫描）。",
+            Category: "功能 › 源代码管理",
+            ControlKind: SettingControlKind.Number,
+            Minimum: -1, Maximum: 20, Step: 1, IsInteger: true,
+            FallbackDefaultValue: AotJson.Element(1),
+            CategoryId: "features.git", EnglishTitle: "Repository Scan Max Depth", CategoryPrefix: "Git"),
+
+        new(
             Key: "problems.autoReveal",
             Title: "自动定位当前文件问题",
             Description: "控制打开文件时问题视图是否自动显示该文件的问题。",

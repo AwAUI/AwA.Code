@@ -64,7 +64,10 @@ public sealed partial class Workbench
     private readonly State<long> diffNavRevision = new(0);
     private string? lastDiffHunkSignature;
     private DiffEditor? activeMountedDiffEditor;
+    private DiffEditor? lastAutoScrolledDiffEditor;
     private (string Original, string Modified, bool IgnoreTrimWs, IReadOnlyList<DiffChangeHunk> Hunks)? cachedDiffHunks;
+
+    internal int AutoScrollToFirstDiffCount { get; private set; }
 
     internal State<long> StatusPickerRevisionState => statusPickerRevision;
     internal State<PendingEncodingReopenSnapshot?> PendingEncodingReopenState => pendingEncodingReopen;
@@ -76,6 +79,47 @@ public sealed partial class Workbench
     internal void RegisterActiveDiffEditorOnUi(DiffEditor? editor)
     {
         activeMountedDiffEditor = editor;
+        if (editor is null)
+        {
+            lastAutoScrolledDiffEditor = null;
+            return;
+        }
+
+        if (ReferenceEquals(editor, lastAutoScrolledDiffEditor))
+            return;
+
+        lastAutoScrolledDiffEditor = editor;
+        diffActiveHunkIndex.Value = 0;
+        gitDiffCurrentHunkIndex.Value = 0;
+        lastDiffHunkSignature = null;
+
+        void ScrollToFirstDiff()
+        {
+            if (!ReferenceEquals(activeMountedDiffEditor, editor))
+                return;
+
+            try
+            {
+                bool moved = editor.GoToNextDiff();
+                if (!moved)
+                {
+                    editor.ComputeDiffNow();
+                    moved = editor.GoToNextDiff();
+                }
+
+                if (moved)
+                    AutoScrollToFirstDiffCount++;
+            }
+            catch
+            {
+                // Best-effort initial scroll to first diff; diff view remains usable even if layout isn't ready.
+            }
+        }
+
+        if (Root is { } root)
+            root.RequestAfterLayout(ScrollToFirstDiff);
+        else
+            ScrollToFirstDiff();
     }
 
     internal void ToggleDiffRenderSideBySideOnUi()

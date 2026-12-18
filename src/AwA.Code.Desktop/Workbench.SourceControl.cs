@@ -116,6 +116,9 @@ public sealed partial class Workbench
     private static readonly byte[] ScmUtf32BeBomBytes = [0x00, 0x00, 0xFE, 0xFF];
 
     private readonly State<GitRepositorySnapshot> gitStatus = new(GitRepositorySnapshot.NotARepository(isGitAvailable: true));
+    private readonly State<IReadOnlyList<GitRepositorySnapshot>> gitRepositories = new(Array.Empty<GitRepositorySnapshot>());
+    private readonly State<string?> activeGitRepositoryRoot = new((string?)null);
+    private readonly State<bool> gitRepositoriesExpanded = new(true);
     private readonly State<GitDiffSnapshot?> gitDiff = new((GitDiffSnapshot?)null);
     private readonly State<IReadOnlyList<GitCommitSummary>> recentGitCommits = new(Array.Empty<GitCommitSummary>());
     private readonly State<string> gitCommitMessage = new("");
@@ -125,13 +128,15 @@ public sealed partial class Workbench
     private readonly State<bool> gitConflictsExpanded = new(true);
     private readonly State<bool> gitStagedExpanded = new(true);
     private readonly State<bool> gitChangesExpanded = new(true);
-    private readonly State<bool> gitCommitsExpanded = new(false);
+    private readonly State<bool> gitCommitsExpanded = new(true);
     private readonly State<bool> gitUnsavedExpanded = new(true);
     private readonly State<bool> gitCommitsLoaded = new(false);
     private readonly State<int> recentCommitExpansionRevision = new(0);
     private readonly HashSet<string> expandedRecentCommitOids = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<GitCommitFileChange>> recentCommitFilesByOid = new(StringComparer.Ordinal);
     private readonly HashSet<string> loadingRecentCommitOids = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, GitCommitStats> recentCommitStatsByOid = new(StringComparer.Ordinal);
+    private readonly HashSet<string> loadingRecentCommitStatsOids = new(StringComparer.Ordinal);
     private readonly State<bool> gitDiffHideUnchangedRegions = new(false);
     private readonly State<int> gitDiffCurrentHunkIndex = new(0);
     private readonly State<string?> gitDiffModifiedDraft = new((string?)null);
@@ -190,6 +195,9 @@ public sealed partial class Workbench
     // ---- Internal reactive state accessors for SourceControlView.cs ----
 
     internal State<GitRepositorySnapshot> GitStatusState => gitStatus;
+    internal State<IReadOnlyList<GitRepositorySnapshot>> GitRepositoriesState => gitRepositories;
+    internal State<string?> ActiveGitRepositoryRootState => activeGitRepositoryRoot;
+    internal State<bool> GitRepositoriesExpandedState => gitRepositoriesExpanded;
     internal State<GitDiffSnapshot?> GitDiffState => gitDiff;
     internal State<IReadOnlyList<GitCommitSummary>> RecentGitCommitsState => recentGitCommits;
     internal State<string> GitCommitMessageState => gitCommitMessage;
@@ -214,6 +222,10 @@ public sealed partial class Workbench
     // ---- Public reflection-free properties ----
 
     public GitRepositorySnapshot GitStatus => gitStatus.Peek();
+
+    public IReadOnlyList<GitRepositorySnapshot> GitRepositories => gitRepositories.Peek();
+
+    public string? ActiveGitRepositoryRoot => activeGitRepositoryRoot.Peek();
 
     public bool IsGitScmTreeView => gitScmTreeView.Peek();
 
@@ -376,6 +388,8 @@ public sealed partial class Workbench
                 return;
 
             gitStatus.Value = GitRepositorySnapshot.NotARepository(isGitAvailable: available);
+            gitRepositories.Value = Array.Empty<GitRepositorySnapshot>();
+            activeGitRepositoryRoot.Value = null;
             gitDiff.Value = null;
             ResetGitDiffDraftStateOnUi();
             recentGitCommits.Value = Array.Empty<GitCommitSummary>();
@@ -454,15 +468,18 @@ public sealed partial class Workbench
         var token = linked.Token;
 
         GitRepositorySnapshot snapshot;
+        IReadOnlyList<GitRepositorySnapshot>? discoveredSnapshots = null;
         if (!CurrentGitEnabled)
         {
             snapshot = GitRepositorySnapshot.NotARepository(
                 isGitAvailable: false,
                 L("scmOp.gitDisabled"));
+            discoveredSnapshots = Array.Empty<GitRepositorySnapshot>();
         }
         else if (!service.IsGitAvailable)
         {
             snapshot = GitRepositorySnapshot.GitUnavailable(L("scmOp.gitMissing"));
+            discoveredSnapshots = Array.Empty<GitRepositorySnapshot>();
         }
         else
         {
@@ -470,15 +487,46 @@ public sealed partial class Workbench
             if (string.IsNullOrWhiteSpace(probePath))
             {
                 snapshot = GitRepositorySnapshot.NotARepository(isGitAvailable: true);
+                discoveredSnapshots = Array.Empty<GitRepositorySnapshot>();
             }
             else
             {
                 try
                 {
-                    var repoRoot = await service.DiscoverRepositoryRootAsync(probePath, token).ConfigureAwait(false);
-                    snapshot = string.IsNullOrWhiteSpace(repoRoot)
-                        ? GitRepositorySnapshot.NotARepository(isGitAvailable: true)
-                        : await service.GetStatusAsync(repoRoot, token).ConfigureAwait(false);
+                    var repoRoots = await service.DiscoverRepositoriesAsync(probePath, CurrentGitRepositoryScanMaxDepth, token)
+                        .ConfigureAwait(false);
+                    if (repoRoots.Count == 0)
+                    {
+                        snapshot = GitRepositorySnapshot.NotARepository(isGitAvailable: true);
+                        discoveredSnapshots = Array.Empty<GitRepositorySnapshot>();
+                    }
+                    else if (repoRoots.Count == 1)
+                    {
+                        var single = await service.GetStatusAsync(repoRoots[0], token).ConfigureAwait(false);
+                        snapshot = single;
+                        discoveredSnapshots = single.IsRepository ? [single] : Array.Empty<GitRepositorySnapshot>();
+                    }
+                    else
+                    {
+                        var snapshots = new List<GitRepositorySnapshot>(repoRoots.Count);
+                        for (int i = 0; i < repoRoots.Count; i++)
+                        {
+                            var repoSnap = await service.GetStatusAsync(repoRoots[i], token).ConfigureAwait(false);
+                            if (repoSnap.IsRepository)
+                                snapshots.Add(repoSnap);
+                        }
+
+                        if (snapshots.Count == 0)
+                        {
+                            snapshot = GitRepositorySnapshot.NotARepository(isGitAvailable: true);
+                            discoveredSnapshots = Array.Empty<GitRepositorySnapshot>();
+                        }
+                        else
+                        {
+                            discoveredSnapshots = snapshots;
+                            snapshot = SelectPreferredRepositorySnapshot(snapshots);
+                        }
+                    }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -497,6 +545,7 @@ public sealed partial class Workbench
                         WindowId.Value,
                         capturedEpoch);
                     snapshot = GitRepositorySnapshot.NotARepository(isGitAvailable: service.IsGitAvailable, ex.Message);
+                    discoveredSnapshots = Array.Empty<GitRepositorySnapshot>();
                 }
             }
         }
@@ -512,7 +561,7 @@ public sealed partial class Workbench
             return gitStatus.Peek();
         }
 
-        await TryApplyGitStatusSnapshotOnUiAsync(snapshot, capturedWorkspaceId, capturedEpoch, requestSeq, ct)
+        await TryApplyGitStatusSnapshotOnUiAsync(snapshot, capturedWorkspaceId, capturedEpoch, requestSeq, ct, discoveredSnapshots)
             .ConfigureAwait(false);
 
         return IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch) ? snapshot : gitStatus.Peek();
@@ -1351,6 +1400,9 @@ public sealed partial class Workbench
     {
         switch (sectionId)
         {
+            case "repositories":
+                gitRepositoriesExpanded.Value = !gitRepositoriesExpanded.Peek();
+                break;
             case "conflicts":
                 gitConflictsExpanded.Value = !gitConflictsExpanded.Peek();
                 break;
@@ -1382,6 +1434,223 @@ public sealed partial class Workbench
 
     internal bool CurrentGitEnabled =>
         ConfigurationSnapshot.Get<bool>("git.enabled", fallback: true);
+
+    internal int CurrentGitRepositoryScanMaxDepth =>
+        Math.Clamp(ConfigurationSnapshot.Get<int>("git.repositoryScanMaxDepth", fallback: 1), -1, 20);
+
+    internal string FormatGitRepositoryDisplayName(string? repositoryRoot)
+    {
+        if (string.IsNullOrWhiteSpace(repositoryRoot))
+            return string.Empty;
+
+        var workspacePath = ResolveSourceControlWorkspacePath();
+        if (!string.IsNullOrWhiteSpace(workspacePath))
+        {
+            try
+            {
+                var normWs = NormalizeRealPathKey(workspacePath);
+                var normRepo = NormalizeRealPathKey(repositoryRoot);
+                if (string.Equals(normWs, normRepo, StringComparison.Ordinal))
+                {
+                    var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(repositoryRoot));
+                    return string.IsNullOrWhiteSpace(name) ? repositoryRoot : name;
+                }
+
+                if (IsRealPathWithinOrEqual(normRepo, normWs))
+                {
+                    var rel = Path.GetRelativePath(workspacePath, repositoryRoot).Replace('\\', '/');
+                    if (!string.IsNullOrWhiteSpace(rel) && !rel.StartsWith("..", StringComparison.Ordinal))
+                        return rel;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        var fallbackName = Path.GetFileName(Path.TrimEndingDirectorySeparator(repositoryRoot));
+        return string.IsNullOrWhiteSpace(fallbackName) ? repositoryRoot : fallbackName;
+    }
+
+    internal void TriggerSelectActiveGitRepositoryOnUi(string repositoryRoot)
+    {
+        if (string.IsNullOrWhiteSpace(repositoryRoot))
+            return;
+
+        TrackSourceControlUiOperation("scm.ui_select_repo", ct => SelectActiveGitRepositoryAsync(repositoryRoot, ct));
+    }
+
+    public async Task<GitRepositorySnapshot?> SelectActiveGitRepositoryAsync(string repositoryRoot, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
+        ct.ThrowIfCancellationRequested();
+
+        if (Volatile.Read(ref sourceControlDetached) != 0 || !WindowScope.IsActive)
+            return null;
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var targetKey = NormalizeRealPathKey(repositoryRoot);
+
+        GitRepositorySnapshot? matched = null;
+        var currentRepos = gitRepositories.Peek();
+        for (int i = 0; i < currentRepos.Count; i++)
+        {
+            if (currentRepos[i].RepositoryRoot is { Length: > 0 } candidateRoot &&
+                string.Equals(NormalizeRealPathKey(candidateRoot), targetKey, StringComparison.Ordinal))
+            {
+                matched = currentRepos[i];
+                break;
+            }
+        }
+
+        var effectiveRoot = matched?.RepositoryRoot ?? repositoryRoot;
+        var service = GetGitService();
+        using var linked = CreateLinkedSourceControlTokenSource(ct);
+        var refreshed = await service.GetStatusAsync(effectiveRoot, linked.Token).ConfigureAwait(false);
+        if (!refreshed.IsRepository || refreshed.RepositoryRoot is not { Length: > 0 } refreshedRoot)
+            return null;
+
+        var seq = Interlocked.Increment(ref gitStatusRequestSequence);
+        await InvokeOnUiSoftAsync(() =>
+        {
+            if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                return;
+
+            var prevRoot = activeGitRepositoryRoot.Peek();
+            bool repoChanged = string.IsNullOrWhiteSpace(prevRoot) ||
+                !string.Equals(NormalizeRealPathKey(prevRoot), NormalizeRealPathKey(refreshedRoot), StringComparison.Ordinal);
+
+            activeGitRepositoryRoot.Value = refreshedRoot;
+            if (repoChanged)
+            {
+                gitDiff.Value = null;
+                ResetGitDiffDraftStateOnUi();
+                recentGitCommits.Value = Array.Empty<GitCommitSummary>();
+                gitCommitsLoaded.Value = false;
+                ResetRecentCommitExpansionStateOnUi();
+                gitPendingDiscard.Value = null;
+                collapsedScmFolders.Clear();
+                ClearScmSelectionInternalOnUi(stagedOnly: null);
+            }
+        }, ct).ConfigureAwait(false);
+
+        await TryApplyGitStatusSnapshotOnUiAsync(refreshed, capturedWorkspaceId, capturedEpoch, seq, ct)
+            .ConfigureAwait(false);
+
+        if (gitCommitsExpanded.Peek())
+            _ = await LoadRecentGitCommitsAsync(DefaultRecentCommitLimit, ct).ConfigureAwait(false);
+
+        if (gitGraphOpen.Peek())
+            TriggerRefreshGitGraphFromUi();
+
+        return refreshed;
+    }
+
+    internal void OpenGitRepositoryQuickPickOnUi()
+    {
+        if (!CurrentGitEnabled)
+            return;
+
+        TrackSourceControlUiOperation("scm.repo_quickpick", OpenGitRepositoryQuickPickCoreAsync);
+    }
+
+    private async Task OpenGitRepositoryQuickPickCoreAsync(CancellationToken ct)
+    {
+        var repos = gitRepositories.Peek();
+        if (repos.Count == 0)
+            return;
+
+        var activeRoot = activeGitRepositoryRoot.Peek();
+        var activeKey = string.IsNullOrWhiteSpace(activeRoot) ? null : NormalizeRealPathKey(activeRoot);
+        var items = new List<ExtensionQuickPickItem>(repos.Count);
+        var repoByHandle = new Dictionary<int, GitRepositorySnapshot>(repos.Count);
+
+        for (int i = 0; i < repos.Count; i++)
+        {
+            var repo = repos[i];
+            int handle = i + 1;
+            repoByHandle[handle] = repo;
+
+            bool isActive = activeKey is not null &&
+                !string.IsNullOrWhiteSpace(repo.RepositoryRoot) &&
+                string.Equals(NormalizeRealPathKey(repo.RepositoryRoot), activeKey, StringComparison.Ordinal);
+
+            var displayName = FormatGitRepositoryDisplayName(repo.RepositoryRoot);
+            var branchText = FormatStatusBarBranchText(repo);
+            int changes = repo.MergeConflicts.Count + repo.StagedChanges.Count + repo.WorkingTreeChanges.Count + repo.UntrackedFiles.Count;
+            var changeSummary = changes > 0 ? L("scm.repoChangeCount", changes) : L("scm.repoClean");
+
+            items.Add(new ExtensionQuickPickItem(
+                Handle: handle,
+                Label: isActive ? $"✓ {displayName}" : displayName,
+                Description: string.IsNullOrEmpty(branchText) ? changeSummary : $"{branchText} · {changeSummary}",
+                Detail: repo.RepositoryRoot,
+                Picked: isActive));
+        }
+
+        var pick = await ShowQuickPickAsync(
+            new ExtensionQuickPickOptions(
+                Title: L("scm.switchRepositoryTitle"),
+                PlaceHolder: L("scm.switchRepositoryPlaceholder"),
+                MatchOnDescription: true,
+                MatchOnDetail: true),
+            Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(items),
+            ct).ConfigureAwait(false);
+
+        if (!pick.Accepted || pick.SelectedHandle is not { } selectedHandle)
+            return;
+
+        if (repoByHandle.TryGetValue(selectedHandle, out var chosen) && !string.IsNullOrWhiteSpace(chosen.RepositoryRoot))
+        {
+            await SelectActiveGitRepositoryAsync(chosen.RepositoryRoot, ct).ConfigureAwait(false);
+        }
+    }
+
+    private GitRepositorySnapshot SelectPreferredRepositorySnapshot(IReadOnlyList<GitRepositorySnapshot> snapshots)
+    {
+        var currentActiveRoot = activeGitRepositoryRoot.Peek();
+        if (!string.IsNullOrWhiteSpace(currentActiveRoot))
+        {
+            var activeKey = NormalizeRealPathKey(currentActiveRoot);
+            for (int i = 0; i < snapshots.Count; i++)
+            {
+                if (snapshots[i].RepositoryRoot is { Length: > 0 } snapRoot &&
+                    string.Equals(NormalizeRealPathKey(snapRoot), activeKey, StringComparison.Ordinal))
+                {
+                    return snapshots[i];
+                }
+            }
+        }
+
+        var activeTab = current.Peek();
+        var activeTabPath = activeTab is { Session.IsDisposed: false } ? activeTab.Document.Path : null;
+        if (!string.IsNullOrWhiteSpace(activeTabPath))
+        {
+            var roots = new List<string>(snapshots.Count);
+            for (int i = 0; i < snapshots.Count; i++)
+            {
+                if (snapshots[i].RepositoryRoot is { Length: > 0 } snapRoot)
+                    roots.Add(snapRoot);
+            }
+
+            var matchedRoot = roots.Count > 0 ? GitRepositoryService.MatchLongestRepositoryRoot(activeTabPath, roots) : null;
+            if (!string.IsNullOrWhiteSpace(matchedRoot))
+            {
+                var matchedKey = NormalizeRealPathKey(matchedRoot);
+                for (int i = 0; i < snapshots.Count; i++)
+                {
+                    if (snapshots[i].RepositoryRoot is { Length: > 0 } snapRoot &&
+                        string.Equals(NormalizeRealPathKey(snapRoot), matchedKey, StringComparison.Ordinal))
+                    {
+                        return snapshots[i];
+                    }
+                }
+            }
+        }
+
+        return snapshots[0];
+    }
 
     internal bool CurrentDiffRenderSideBySide =>
         ConfigurationSnapshot.Get<bool>("diffEditor.renderSideBySide", fallback: true);
@@ -2377,16 +2646,25 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(probePath))
             return null;
 
-        var current = gitStatus.Peek();
-        if (current.IsRepository && !string.IsNullOrWhiteSpace(current.RepositoryRoot))
+        var currentRoot = activeGitRepositoryRoot.Peek();
+        if (string.IsNullOrWhiteSpace(currentRoot))
         {
-            var realProbe = NormalizeRealPathKey(probePath);
-            var realRoot = NormalizeRealPathKey(current.RepositoryRoot);
-            if (IsRealPathWithinOrEqual(realProbe, realRoot) && Directory.Exists(current.RepositoryRoot))
-                return current.RepositoryRoot;
+            var current = gitStatus.Peek();
+            if (current.IsRepository)
+                currentRoot = current.RepositoryRoot;
         }
 
-        return await service.DiscoverRepositoryRootAsync(probePath, ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(currentRoot) && Directory.Exists(currentRoot))
+        {
+            var realProbe = NormalizeRealPathKey(probePath);
+            var realRoot = NormalizeRealPathKey(currentRoot);
+            if (IsRealPathWithinOrEqual(realProbe, realRoot) || IsRealPathWithinOrEqual(realRoot, realProbe))
+                return currentRoot;
+        }
+
+        var discovered = await service.DiscoverRepositoriesAsync(probePath, CurrentGitRepositoryScanMaxDepth, ct)
+            .ConfigureAwait(false);
+        return discovered.Count > 0 ? discovered[0] : null;
     }
 
     private async Task<GitDiffSnapshot?> OpenGitConflictDiffCoreAsync(
@@ -2680,7 +2958,8 @@ public sealed partial class Workbench
         WorkspaceId? capturedWorkspaceId,
         long capturedEpoch,
         long requestSeq,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyList<GitRepositorySnapshot>? discoveredRepositories = null)
     {
         await InvokeOnUiSoftAsync(() =>
         {
@@ -2693,6 +2972,22 @@ public sealed partial class Workbench
 
             Volatile.Write(ref gitStatusAppliedSequence, requestSeq);
             gitStatus.Value = snapshot;
+            if (discoveredRepositories is not null)
+            {
+                gitRepositories.Value = discoveredRepositories;
+                activeGitRepositoryRoot.Value = snapshot.IsRepository ? snapshot.RepositoryRoot : null;
+            }
+            else if (snapshot.IsRepository && !string.IsNullOrWhiteSpace(snapshot.RepositoryRoot))
+            {
+                activeGitRepositoryRoot.Value = snapshot.RepositoryRoot;
+                UpsertGitRepositorySnapshotOnUi(snapshot);
+            }
+            else
+            {
+                gitRepositories.Value = Array.Empty<GitRepositorySnapshot>();
+                activeGitRepositoryRoot.Value = null;
+            }
+
             PruneScmSelectionOnUi(snapshot);
             if (!snapshot.IsRepository)
             {
@@ -2703,8 +2998,57 @@ public sealed partial class Workbench
                 gitPendingDiscard.Value = null;
                 collapsedScmFolders.Clear();
             }
+            else if (snapshot.HasHead &&
+                     gitCommitsExpanded.Peek() &&
+                     !gitCommitsLoaded.Peek() &&
+                     uiDispatcher.IsAlive &&
+                     WindowScope.IsActive)
+            {
+                TriggerLoadRecentGitCommits();
+            }
             NotifyGitStatusUpdatedForGitProOnUi(snapshot);
         }, ct).ConfigureAwait(false);
+    }
+
+    private void UpsertGitRepositorySnapshotOnUi(GitRepositorySnapshot snapshot)
+    {
+        if (!snapshot.IsRepository || string.IsNullOrWhiteSpace(snapshot.RepositoryRoot))
+            return;
+
+        var key = NormalizeRealPathKey(snapshot.RepositoryRoot);
+        var current = gitRepositories.Peek();
+        if (current.Count == 0)
+        {
+            gitRepositories.Value = [snapshot];
+            return;
+        }
+
+        int idx = -1;
+        for (int i = 0; i < current.Count; i++)
+        {
+            if (current[i].RepositoryRoot is { Length: > 0 } existingRoot &&
+                string.Equals(NormalizeRealPathKey(existingRoot), key, StringComparison.Ordinal))
+            {
+                idx = i;
+                break;
+            }
+        }
+
+        if (idx >= 0)
+        {
+            var next = new GitRepositorySnapshot[current.Count];
+            for (int i = 0; i < current.Count; i++)
+                next[i] = i == idx ? snapshot : current[i];
+            gitRepositories.Value = next;
+        }
+        else
+        {
+            var next = new GitRepositorySnapshot[current.Count + 1];
+            for (int i = 0; i < current.Count; i++)
+                next[i] = current[i];
+            next[current.Count] = snapshot;
+            gitRepositories.Value = next;
+        }
     }
 
     private async Task SetGitBusyOnUiAsync(
