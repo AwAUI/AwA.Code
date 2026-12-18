@@ -5,6 +5,19 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.16] - 2026-12-19
+
+### Added
+
+- **Native Extension Webview SDK (Protocol v2):**
+  - Added `WebviewPanel`, `WebviewPanelOptions`, `WebviewViewColumn`, and `ExtensionWindow.CreateWebviewPanel(...)` in `AwA.Code.Extensibility`, enabling Native AOT C# extensions to create interactive editor-area Webviews with `acquireVsCodeApi()` messaging, theme CSS variables, visibility events, and automatic tab cleanup on host teardown or extension disable (`ExtensionRuntime.UiContributions`, `Workbench.Webviews`).
+- **First-class `.awaui` and auxiliary language recognition:**
+  - Promoted `.awaui` out of `xml` to a built-in `awaui` language descriptor in `LanguageRegistry` so opening `.awaui` files automatically starts `awaui-lsp` with full semantic syntax highlighting and zero manual `files.associations`.
+  - Added built-in `toml` (`Cargo.toml`, `pyproject.toml`), `gomod` (`go.mod`, `go.work`), `gosum` (`go.sum`), and `sln` (`.sln`) language descriptors alongside dedicated file badges in Explorer and editor tabs (`Workbench.Layout`, `Workbench.css`).
+- **Expanded LSP presets & zero-config DAP adapter resolution:**
+  - Added built-in `gopls` (`Go`) and `rust-analyzer` (`Rust`) presets in `LanguageServerPresets`.
+  - Extended `DebugSessionManager` and `Workbench.Debug` to resolve official native extension debug adapter types out of the box: `awa-debugpy` (`debugpy`), `awa-node` (`pwa-node`), `awa-delve` (`dlv dap`), and `awa-lldb` (`lldb-dap` / `codelldb`).
+
 ## [v0.1.15] - 2026-12-18
 
 ### Added
