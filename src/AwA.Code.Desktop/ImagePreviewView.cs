@@ -705,27 +705,26 @@ internal sealed partial class ImagePreviewView : Component
             ZoomOutOnUi();
     }
 
-    private static bool TryGetNaturalDimensions(ImagePreviewLoadResult state, out double width, out double height)
+    internal static bool TryGetNaturalDimensions(ImagePreviewLoadResult state, out double width, out double height)
     {
-        switch (state)
+        // Avoid the invalid IL generated for guarded union cases by the .NET 11.0.100 compiler.
+        if (state.TryGetValue(out RasterPreviewPayload raster) && raster.PixelWidth > 0 && raster.PixelHeight > 0)
         {
-            case RasterPreviewPayload raster when raster.PixelWidth > 0 && raster.PixelHeight > 0:
-                width = raster.PixelWidth;
-                height = raster.PixelHeight;
-                return true;
-            case SvgPreviewPayload svg when svg.IntrinsicWidth > 0 && svg.IntrinsicHeight > 0:
-                width = svg.IntrinsicWidth;
-                height = svg.IntrinsicHeight;
-                return true;
-            case ImagePreviewLoadingState:
-            case PreviewErrorPayload:
-            case RasterPreviewPayload:
-            case SvgPreviewPayload:
-            case null:
-                width = 0;
-                height = 0;
-                return false;
+            width = raster.PixelWidth;
+            height = raster.PixelHeight;
+            return true;
         }
+
+        if (state.TryGetValue(out SvgPreviewPayload svg) && svg.IntrinsicWidth > 0 && svg.IntrinsicHeight > 0)
+        {
+            width = svg.IntrinsicWidth;
+            height = svg.IntrinsicHeight;
+            return true;
+        }
+
+        width = 0;
+        height = 0;
+        return false;
     }
 
     private string BuildMetaText(ImagePreviewLoadResult state)
