@@ -5,6 +5,22 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.15] - 2026-12-18
+
+### Added
+
+- **External file/folder activation & multi-window routing:**
+  - Added CLI target path parsing in `Program.cs` and cross-process IPC routing in `MultiWindowCoordinator` so opening files or folders from the command line, OS file associations, or desktop file managers focuses an existing matching workspace window or launches a cleanly routed window.
+  - Updated `scripts/package-release.mjs` packaging metadata to support external file and folder activation.
+- **Dynamic LSP language rebinding:**
+  - Added dynamic language-server rebinding in `WorkspaceLanguageServiceManager` and `Workbench.LanguageServices` so changing an open document's language mode or saving an untitled buffer under a new file extension rebinds the corresponding language server and synchronizes document state automatically.
+- **Native extension sample & integration tests:**
+  - Expanded the `hello-native` Native AOT sample extension and added dedicated end-to-end and unit tests (`ExternalFileActivationTests`, `WorkbenchNativeExtensionTests`, and expanded `AwaCSharpDevKitEndToEndTests`, `ExtensionHostUiBridgeTests`, and `WorkbenchLspIntegrationTests`).
+
+### Fixed
+
+- **File lifecycle & first-run welcome handling:** Hardened open/save/rebind edge cases in `Workbench.FileLifecycle`, suppressed the first-run welcome flow when launched with explicit file or folder arguments (`Workbench.FirstRunWelcome`, `WorkbenchOptions`), and resolved minor edge cases in `Explorer` and `VsCodeImportDialog`.
+
 ## [v0.1.14] - 2026-12-18
 
 ### Added
