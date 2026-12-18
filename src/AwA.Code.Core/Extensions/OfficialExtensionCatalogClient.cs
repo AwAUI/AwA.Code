@@ -33,6 +33,12 @@ public sealed record OfficialExtensionCatalogOptions
     public bool AllowInsecureLoopbackHttp { get; init; } = true;
     public int MaxRedirects { get; init; } = DefaultMaxRedirects;
     public string UserAgent { get; init; } = "AwA.Code-OfficialExtensionsClient/1.0";
+
+    /// <summary>
+    /// Host target platform (VS Code naming, e.g. <c>darwin-arm64</c>). Catalog entries that ship a matching
+    /// platform package (NativeAOT host) resolve to it; others use the universal package.
+    /// </summary>
+    public string TargetPlatform { get; init; } = ExtensionTargetPlatform.Current();
 }
 
 /// <summary>
@@ -58,7 +64,8 @@ public sealed record OfficialExtensionRemoteItem(
     IReadOnlyList<string> Categories,
     IReadOnlyList<string> Languages,
     int CommandCount,
-    int SettingCount);
+    int SettingCount,
+    string TargetPlatform = ExtensionTargetPlatform.Universal);
 
 /// <summary>
 /// Immutable catalog snapshot returned by <see cref="OfficialExtensionCatalogClient.FetchLatestCatalogAsync"/>.
@@ -607,11 +614,15 @@ public sealed class OfficialExtensionCatalogClient : IDisposable
         // Priority 2: Synthesize catalog from *.vsix assets directly if catalog.json was not attached.
         var fallbackSums = await LoadSha256SumsAsync().ConfigureAwait(false);
         List<OfficialExtensionRemoteItem> synthesized = [];
+        var hostPlatform = ExtensionTargetPlatform.Normalize(Options.TargetPlatform);
         foreach (var (assetName, assetInfo) in assetsByName)
         {
             if (!assetName.EndsWith(".vsix", StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (!TryParseVsixAssetFileName(assetName, out var publisher, out var name, out var version))
+            if (!TryParseVsixAssetFileName(assetName, out var publisher, out var name, out var version, out var assetPlatform))
+                continue;
+            // Platform packages for other platforms are not installable here.
+            if (!ExtensionTargetPlatform.IsCompatible(assetPlatform, hostPlatform))
                 continue;
 
             var id = $"{publisher}.{name}".ToLowerInvariant();
@@ -642,9 +653,15 @@ public sealed class OfficialExtensionCatalogClient : IDisposable
                 Categories: [],
                 Languages: [],
                 CommandCount: 0,
-                SettingCount: 0));
+                SettingCount: 0,
+                TargetPlatform: assetPlatform));
         }
 
+        // A matching platform package supersedes the universal package of the same extension version.
+        synthesized = synthesized
+            .GroupBy(static i => (i.Id, i.Version))
+            .Select(static g => g.FirstOrDefault(static i => i.TargetPlatform != ExtensionTargetPlatform.Universal) ?? g.First())
+            .ToList();
         synthesized.Sort(static (a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Id, b.Id));
         return new OfficialExtensionRemoteCatalog(
             Name: "AwA.Extensions Official Catalog",
@@ -716,6 +733,31 @@ public sealed class OfficialExtensionCatalogClient : IDisposable
             if (string.IsNullOrWhiteSpace(expectedSha) && sha256Sums is not null)
                 sha256Sums.TryGetValue(assetName, out expectedSha);
 
+            // "platforms": packages that add a NativeAOT host for one target platform. Prefer the host's.
+            var targetPlatform = ExtensionTargetPlatform.Universal;
+            if (FindPlatformPackage(elem, Options.TargetPlatform) is { } platformPackage &&
+                ReadString(platformPackage, "assetName") is { Length: > 0 } platformAsset)
+            {
+                targetPlatform = ExtensionTargetPlatform.Normalize(ReadString(platformPackage, "targetPlatform"));
+                assetName = platformAsset;
+                downloadUrl = null;
+                sha256Url = null;
+                byteLength = ReadLong(platformPackage, "byteLength");
+                if (releaseAssets is not null && releaseAssets.TryGetValue(assetName, out var matchedPlatformAsset))
+                {
+                    downloadUrl = matchedPlatformAsset.DownloadUrl;
+                    if (byteLength <= 0 && matchedPlatformAsset.Size > 0)
+                        byteLength = matchedPlatformAsset.Size;
+                    if (releaseAssets.TryGetValue(assetName + ".sha256", out var matchedPlatformSha))
+                        sha256Url = matchedPlatformSha.DownloadUrl;
+                }
+                downloadUrl ??= ResolveOptionalUrl(ReadString(platformPackage, "downloadUrl"), catalogBaseUri);
+                sha256Url ??= ResolveOptionalUrl(ReadString(platformPackage, "sha256Url"), catalogBaseUri);
+                expectedSha = ReadString(platformPackage, "sha256");
+                if (string.IsNullOrWhiteSpace(expectedSha) && sha256Sums is not null)
+                    sha256Sums.TryGetValue(assetName, out expectedSha);
+            }
+
             var rawRef = string.IsNullOrWhiteSpace(releaseTag) ? "main" : releaseTag;
             var extDir = ReadString(elem, "directory") ?? $"extensions/awa-{name.ToLowerInvariant()}";
 
@@ -745,7 +787,8 @@ public sealed class OfficialExtensionCatalogClient : IDisposable
                 Categories: ReadStringList(elem, "categories"),
                 Languages: ReadStringList(elem, "languages"),
                 CommandCount: ReadInt(elem, "commandCount"),
-                SettingCount: ReadInt(elem, "settingCount")));
+                SettingCount: ReadInt(elem, "settingCount"),
+                TargetPlatform: targetPlatform));
         }
 
         return new OfficialExtensionRemoteCatalog(
@@ -938,15 +981,24 @@ public sealed class OfficialExtensionCatalogClient : IDisposable
         return true;
     }
 
-    internal static bool TryParseVsixAssetFileName(string fileName, out string publisher, out string name, out string version)
+    internal static bool TryParseVsixAssetFileName(string fileName, out string publisher, out string name, out string version) =>
+        TryParseVsixAssetFileName(fileName, out publisher, out name, out version, out _);
+
+    /// <summary>
+    /// Parses <c>&lt;publisher&gt;.&lt;name&gt;-&lt;version&gt;.vsix</c> and the platform form
+    /// <c>&lt;publisher&gt;.&lt;name&gt;-&lt;version&gt;-&lt;platform&gt;.vsix</c>.
+    /// </summary>
+    internal static bool TryParseVsixAssetFileName(
+        string fileName, out string publisher, out string name, out string version, out string targetPlatform)
     {
         publisher = string.Empty;
         name = string.Empty;
         version = string.Empty;
+        targetPlatform = ExtensionTargetPlatform.Universal;
         if (!fileName.EndsWith(".vsix", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        var stem = fileName[..^5];
+        ExtensionTargetPlatform.TrySplitPlatformSuffix(fileName[..^5], out var stem, out targetPlatform);
         int dash = stem.IndexOf('-', StringComparison.Ordinal);
         if (dash <= 0 || dash >= stem.Length - 1)
             return false;
@@ -984,6 +1036,22 @@ public sealed class OfficialExtensionCatalogClient : IDisposable
         catch
         {
         }
+    }
+
+    private static JsonElement? FindPlatformPackage(JsonElement entry, string hostPlatform)
+    {
+        if (!entry.TryGetProperty("platforms", out var platforms) || platforms.ValueKind != JsonValueKind.Array)
+            return null;
+        var host = ExtensionTargetPlatform.Normalize(hostPlatform);
+        foreach (var platform in platforms.EnumerateArray())
+        {
+            if (platform.ValueKind == JsonValueKind.Object &&
+                string.Equals(ExtensionTargetPlatform.Normalize(ReadString(platform, "targetPlatform")), host, StringComparison.Ordinal))
+            {
+                return platform;
+            }
+        }
+        return null;
     }
 
     private static string? ReadString(JsonElement obj, string property) =>

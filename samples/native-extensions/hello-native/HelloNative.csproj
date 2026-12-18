@@ -3,7 +3,7 @@
     Sample native AwA.Code extension.
 
       dotnet publish -c Release -r osx-arm64 -p:PackVsix=true
-        → bin/Release/net11.0/osx-arm64/vsix/awacode-samples.hello-native-0.1.0@darwin-arm64.vsix
+        → bin/Release/net11.0/osx-arm64/vsix/awacode-samples.hello-native-0.1.0-darwin-arm64.vsix
 
     Development loop (no packaging): install the VSIX once, then start AwA.Code with
       the native-extension-dev option pointing at this folder
@@ -38,7 +38,7 @@
       <_ExeExt Condition="$(RuntimeIdentifier.StartsWith('win'))">.exe</_ExeExt>
       <_VsixStage>$(IntermediateOutputPath)vsix-stage/</_VsixStage>
       <_VsixOutDir>$(OutputPath)vsix/</_VsixOutDir>
-      <_VsixFile>$(_VsixOutDir)awacode-samples.hello-native-0.1.0@$(_VsixPlatform).vsix</_VsixFile>
+      <_VsixFile>$(_VsixOutDir)awacode-samples.hello-native-0.1.0-$(_VsixPlatform).vsix</_VsixFile>
       <_ContentTypes><![CDATA[<?xml version="1.0" encoding="utf-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension=".json" ContentType="application/json"/><Default Extension=".vsixmanifest" ContentType="text/xml"/><Default Extension="" ContentType="application/octet-stream"/><Default Extension=".exe" ContentType="application/octet-stream"/></Types>]]></_ContentTypes>
       <_VsixManifest><![CDATA[<?xml version="1.0" encoding="utf-8"?>

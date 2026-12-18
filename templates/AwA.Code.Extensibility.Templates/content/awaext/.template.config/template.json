@@ -1,0 +1,81 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "AwAUI Contributors",
+  "classifications": ["AwA.Code", "Extension", "NativeAOT"],
+  "identity": "AwA.Code.Extensibility.Extension.CSharp",
+  "groupIdentity": "AwA.Code.Extensibility.Extension",
+  "name": "AwA.Code native extension (C#)",
+  "description": "An AwA.Code extension written in C# that runs as a NativeAOT executable on the native extension host.",
+  "shortName": "awaext",
+  "sourceName": "AwaExtTemplate",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  },
+  "symbols": {
+    "publisher": {
+      "type": "parameter",
+      "datatype": "text",
+      "defaultValue": "my-publisher",
+      "replaces": "my-publisher",
+      "description": "Marketplace publisher id written to package.json (lowercase letters, digits and '-')."
+    },
+    "displayName": {
+      "type": "parameter",
+      "datatype": "text",
+      "defaultValue": "",
+      "description": "Human-readable name shown in the Extensions view. Defaults to the project name."
+    },
+    "displayNameOrName": {
+      "type": "generated",
+      "generator": "coalesce",
+      "parameters": {
+        "sourceVariableName": "displayName",
+        "fallbackVariableName": "name"
+      },
+      "replaces": "AwaExtension Display Name"
+    },
+    "extensionName": {
+      "type": "derived",
+      "valueSource": "name",
+      "valueTransform": "extensionNameTransform",
+      "replaces": "awa-extension-name",
+      "description": "package.json name: the project name in lowercase with '.', '_' and spaces turned into '-'."
+    },
+    "sdkVersion": {
+      "type": "parameter",
+      "datatype": "text",
+      "defaultValue": "AWA_SDK_VERSION_DEFAULT",
+      "replaces": "AWA_SDK_VERSION",
+      "description": "Version of the AwA.Code.Extensibility package to reference."
+    }
+  },
+  "forms": {
+    "extensionNameTransform": {
+      "identifier": "chain",
+      "steps": ["lowerCaseInvariant", "separatorsToDashes"]
+    },
+    "lowerCaseInvariant": {
+      "identifier": "lowerCaseInvariant"
+    },
+    "separatorsToDashes": {
+      "identifier": "replace",
+      "pattern": "[^a-z0-9-]+",
+      "replacement": "-"
+    }
+  },
+  "sources": [
+    {
+      "modifiers": [
+        {
+          "exclude": ["bin/**", "obj/**", ".template.config/**"]
+        }
+      ]
+    }
+  ],
+  "primaryOutputs": [
+    { "path": "AwaExtTemplate.csproj" }
+  ],
+  "postActions": []
+}

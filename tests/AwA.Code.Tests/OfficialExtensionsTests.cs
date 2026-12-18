@@ -143,6 +143,104 @@ public sealed class OfficialExtensionsTests : IDisposable
         Assert.Equal(33404, ext.ByteLength);
     }
 
+    [Theory]
+    [InlineData("darwin-arm64", "awacode.csharp-0.3.0-darwin-arm64.vsix", "576cffd2bd2bc5ee0be576eb63f2c644b15baa63a334c68228b683b076a18faf", 4749274L)]
+    [InlineData("linux-x64", "awacode.csharp-0.3.0.vsix", "1fe2a9d7cbc2d318380291f3d7fd8e4e1bc9a4344857ed75dc783e0a6e1881e6", 112183L)]
+    public async Task FetchLatestCatalogAsync_PrefersPlatformPackageForHostPlatform(
+        string hostPlatform, string expectedAsset, string expectedSha, long expectedBytes)
+    {
+        const string Base = "https://github.com/AwAUI/AwA.Extensions/releases/download/v0.3.0";
+        var catalogJson = """
+            {
+              "schemaVersion": 2,
+              "repository": "AwAUI/AwA.Extensions",
+              "releaseTag": "v0.3.0",
+              "extensions": [
+                {
+                  "id": "awacode.csharp", "publisher": "awacode", "name": "csharp", "version": "0.3.0",
+                  "assetName": "awacode.csharp-0.3.0.vsix",
+                  "sha256": "1fe2a9d7cbc2d318380291f3d7fd8e4e1bc9a4344857ed75dc783e0a6e1881e6",
+                  "byteLength": 112183,
+                  "platforms": [
+                    {
+                      "targetPlatform": "darwin-arm64",
+                      "assetName": "awacode.csharp-0.3.0-darwin-arm64.vsix",
+                      "sha256": "576cffd2bd2bc5ee0be576eb63f2c644b15baa63a334c68228b683b076a18faf",
+                      "byteLength": 4749274
+                    }
+                  ]
+                }
+              ]
+            }
+            """;
+        var releaseJson = $$"""
+            {
+              "tag_name": "v0.3.0",
+              "assets": [
+                { "name": "catalog.json", "browser_download_url": "{{Base}}/catalog.json", "size": 1024 },
+                { "name": "awacode.csharp-0.3.0.vsix", "browser_download_url": "{{Base}}/awacode.csharp-0.3.0.vsix", "size": 112183 },
+                { "name": "awacode.csharp-0.3.0.vsix.sha256", "browser_download_url": "{{Base}}/awacode.csharp-0.3.0.vsix.sha256", "size": 95 },
+                { "name": "awacode.csharp-0.3.0-darwin-arm64.vsix", "browser_download_url": "{{Base}}/awacode.csharp-0.3.0-darwin-arm64.vsix", "size": 4749274 },
+                { "name": "awacode.csharp-0.3.0-darwin-arm64.vsix.sha256", "browser_download_url": "{{Base}}/awacode.csharp-0.3.0-darwin-arm64.vsix.sha256", "size": 108 }
+              ]
+            }
+            """;
+
+        using var handler = new StubHttpHandler((req, _) =>
+        {
+            var url = req.RequestUri!.AbsoluteUri;
+            if (url.EndsWith("/releases/latest", StringComparison.Ordinal))
+                return Task.FromResult(JsonResponse(releaseJson));
+            if (url == $"{Base}/catalog.json")
+                return Task.FromResult(JsonResponse(catalogJson));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+
+        using var client = new OfficialExtensionCatalogClient(handler, new OfficialExtensionCatalogOptions { TargetPlatform = hostPlatform });
+        var catalog = await client.FetchLatestCatalogAsync();
+
+        var ext = Assert.Single(catalog!.Extensions);
+        Assert.Equal(expectedAsset, ext.AssetName);
+        Assert.Equal($"{Base}/{expectedAsset}", ext.DownloadUrl);
+        Assert.Equal($"{Base}/{expectedAsset}.sha256", ext.Sha256Url);
+        Assert.Equal(expectedSha, ext.ExpectedSha256);
+        Assert.Equal(expectedBytes, ext.ByteLength);
+        Assert.Equal(expectedAsset.Contains("darwin", StringComparison.Ordinal) ? "darwin-arm64" : "universal", ext.TargetPlatform);
+    }
+
+    [Theory]
+    [InlineData("win32-x64", "awacode.csharp-0.4.0-beta.1-win32-x64.vsix", "win32-x64")]
+    [InlineData("darwin-x64", "awacode.csharp-0.4.0-beta.1.vsix", "universal")]
+    public async Task FetchLatestCatalogAsync_FallbackPicksMatchingPlatformAssetAndIgnoresOthers(
+        string hostPlatform, string expectedAsset, string expectedPlatform)
+    {
+        const string Base = "https://github.com/AwAUI/AwA.Extensions/releases/download/v0.4.0-beta.1";
+        var releaseJson = $$"""
+            {
+              "tag_name": "v0.4.0-beta.1",
+              "assets": [
+                { "name": "awacode.csharp-0.4.0-beta.1.vsix", "browser_download_url": "{{Base}}/awacode.csharp-0.4.0-beta.1.vsix", "size": 100 },
+                { "name": "awacode.csharp-0.4.0-beta.1-win32-x64.vsix", "browser_download_url": "{{Base}}/awacode.csharp-0.4.0-beta.1-win32-x64.vsix", "size": 200 },
+                { "name": "awacode.csharp-0.4.0-beta.1-linux-arm64.vsix", "browser_download_url": "{{Base}}/awacode.csharp-0.4.0-beta.1-linux-arm64.vsix", "size": 300 }
+              ]
+            }
+            """;
+
+        using var handler = new StubHttpHandler((req, _) =>
+            Task.FromResult(req.RequestUri!.AbsoluteUri.EndsWith("/releases/latest", StringComparison.Ordinal)
+                ? JsonResponse(releaseJson)
+                : new HttpResponseMessage(HttpStatusCode.NotFound)));
+
+        using var client = new OfficialExtensionCatalogClient(handler, new OfficialExtensionCatalogOptions { TargetPlatform = hostPlatform });
+        var catalog = await client.FetchLatestCatalogAsync();
+
+        var ext = Assert.Single(catalog!.Extensions);
+        Assert.Equal("awacode.csharp", ext.Id);
+        Assert.Equal("0.4.0-beta.1", ext.Version);
+        Assert.Equal(expectedAsset, ext.AssetName);
+        Assert.Equal(expectedPlatform, ext.TargetPlatform);
+    }
+
     [Fact]
     public async Task DownloadVsixAsync_VerifiesSha256_AndRejectsTamperedPayload()
     {

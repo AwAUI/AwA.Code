@@ -1,0 +1,79 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    AwA.Code native extension (NativeAOT).
+
+      dotnet run                                   development loop (AwA.Code launches awa.nativeMain.dev)
+      dotnet publish -c Release -r osx-arm64 -p:PackVsix=true
+        → bin/Release/net11.0/osx-arm64/vsix/<publisher>.<name>-<version>-darwin-arm64.vsix
+
+    Publish once per target platform (osx-arm64, osx-x64, linux-x64, linux-arm64, win-x64, win-arm64);
+    each run produces one platform VSIX for that platform.
+    NativeAOT cannot cross-compile between operating systems, so build each platform on its own OS.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>AwaExtTemplate</AssemblyName>
+    <RootNamespace>AwaExtTemplate</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <StripSymbols>true</StripSymbols>
+    <IsPackable>false</IsPackable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <!-- Set AwaCodeExtensibilityProject to an AwA.Code checkout's SDK project to build against unpublished sources. -->
+  <ItemGroup Condition="'$(AwaCodeExtensibilityProject)' == ''">
+    <PackageReference Include="AwA.Code.Extensibility" Version="AWA_SDK_VERSION" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(AwaCodeExtensibilityProject)' != ''">
+    <ProjectReference Include="$(AwaCodeExtensibilityProject)" />
+  </ItemGroup>
+
+  <!-- Packages the published NativeAOT executable as a platform-specific VSIX (identity read from package.json). -->
+  <Target Name="PackVsix" AfterTargets="Publish" Condition="'$(PackVsix)' == 'true'">
+    <PropertyGroup>
+      <_VsixPlatform Condition="'$(RuntimeIdentifier)' == 'osx-arm64'">darwin-arm64</_VsixPlatform>
+      <_VsixPlatform Condition="'$(RuntimeIdentifier)' == 'osx-x64'">darwin-x64</_VsixPlatform>
+      <_VsixPlatform Condition="'$(RuntimeIdentifier)' == 'linux-x64'">linux-x64</_VsixPlatform>
+      <_VsixPlatform Condition="'$(RuntimeIdentifier)' == 'linux-arm64'">linux-arm64</_VsixPlatform>
+      <_VsixPlatform Condition="'$(RuntimeIdentifier)' == 'win-x64'">win32-x64</_VsixPlatform>
+      <_VsixPlatform Condition="'$(RuntimeIdentifier)' == 'win-arm64'">win32-arm64</_VsixPlatform>
+      <_ExeExt Condition="$(RuntimeIdentifier.StartsWith('win'))">.exe</_ExeExt>
+      <_PackageJson>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/package.json'))</_PackageJson>
+      <_ExtName>$([System.Text.RegularExpressions.Regex]::Match($(_PackageJson), '"name"\s*:\s*"([^"]+)"').Groups[1].Value)</_ExtName>
+      <_ExtPublisher>$([System.Text.RegularExpressions.Regex]::Match($(_PackageJson), '"publisher"\s*:\s*"([^"]+)"').Groups[1].Value)</_ExtPublisher>
+      <_ExtVersion>$([System.Text.RegularExpressions.Regex]::Match($(_PackageJson), '"version"\s*:\s*"([^"]+)"').Groups[1].Value)</_ExtVersion>
+      <_ExtDisplayName>$([System.Text.RegularExpressions.Regex]::Match($(_PackageJson), '"displayName"\s*:\s*"([^"]+)"').Groups[1].Value)</_ExtDisplayName>
+      <_VsixStage>$(IntermediateOutputPath)vsix-stage/</_VsixStage>
+      <_VsixOutDir>$(OutputPath)vsix/</_VsixOutDir>
+      <_VsixFile>$(_VsixOutDir)$(_ExtPublisher).$(_ExtName)-$(_ExtVersion)-$(_VsixPlatform).vsix</_VsixFile>
+      <_ContentTypes><![CDATA[<?xml version="1.0" encoding="utf-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension=".json" ContentType="application/json"/><Default Extension=".md" ContentType="text/markdown"/><Default Extension=".vsixmanifest" ContentType="text/xml"/><Default Extension="" ContentType="application/octet-stream"/><Default Extension=".exe" ContentType="application/octet-stream"/></Types>]]></_ContentTypes>
+      <_VsixManifest><![CDATA[<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
+  <Metadata>
+    <Identity Language="en-US" Id="$(_ExtName)" Version="$(_ExtVersion)" Publisher="$(_ExtPublisher)" TargetPlatform="$(_VsixPlatform)"/>
+    <DisplayName>$(_ExtDisplayName)</DisplayName>
+    <Description xml:space="preserve"></Description>
+  </Metadata>
+  <Installation><InstallationTarget Id="Microsoft.VisualStudio.Code"/></Installation>
+  <Dependencies/>
+  <Assets><Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/></Assets>
+</PackageManifest>]]></_VsixManifest>
+    </PropertyGroup>
+    <Error Condition="'$(_VsixPlatform)' == ''" Text="PackVsix needs a RuntimeIdentifier (osx-arm64, osx-x64, linux-x64, linux-arm64, win-x64, win-arm64)." />
+    <Error Condition="'$(_ExtName)' == '' or '$(_ExtPublisher)' == '' or '$(_ExtVersion)' == ''" Text="package.json must declare name, publisher and version." />
+    <RemoveDir Directories="$(_VsixStage)" />
+    <Copy SourceFiles="package.json;README.md" DestinationFolder="$(_VsixStage)extension/" />
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName)$(_ExeExt)" DestinationFolder="$(_VsixStage)extension/dist/" />
+    <WriteLinesToFile File="$(_VsixStage)[Content_Types].xml" Lines="$(_ContentTypes)" Overwrite="true" />
+    <WriteLinesToFile File="$(_VsixStage)extension.vsixmanifest" Lines="$(_VsixManifest)" Overwrite="true" />
+    <MakeDir Directories="$(_VsixOutDir)" />
+    <Delete Files="$(_VsixFile)" />
+    <ZipDirectory SourceDirectory="$(_VsixStage)" DestinationFile="$(_VsixFile)" />
+    <Message Importance="high" Text="VSIX: $([System.IO.Path]::GetFullPath('$(_VsixFile)'))" />
+  </Target>
+</Project>

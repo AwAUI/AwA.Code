@@ -549,6 +549,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
         await trustStore.TrustAsync(ext, cancellation).ConfigureAwait(false);
         Interlocked.Increment(ref trustRevision);
+        ClearNativeFault(ext.ExtensionId);
         var result = ext.IsEnabled
             ? new VsixOperationResult(true, VsixFailureCode.None, null, ext, manager.GetSnapshot())
             : await manager.EnableAsync(ext.ExtensionId, cancellation).ConfigureAwait(false);

@@ -45,6 +45,16 @@ internal sealed partial class ExtensionRuntime
             return nativeFaults.TryGetValue(extensionId, out reason);
     }
 
+    /// <summary>An explicit (re-)trust re-pins the native executable and gives a faulted extension a fresh start.</summary>
+    private void ClearNativeFault(string extensionId)
+    {
+        lock (nativeHostsLock)
+        {
+            nativeFaults.Remove(extensionId);
+            nativeCrashes.Remove(extensionId);
+        }
+    }
+
     /// <summary>
     /// Host selection. Native-only extensions always use the native host; dual-entry extensions default to it
     /// unless <c>extensions.native.enabled</c> is false or <c>extensions.preferredHost[id]</c> is <c>"node"</c>.
@@ -198,6 +208,27 @@ internal sealed partial class ExtensionRuntime
 
             if (options.DisableExtensionHost)
                 throw new InvalidOperationException(owner.L("extensionHost.stopDisabled"));
+
+            // Installed binaries are re-hashed against the digest pinned at trust time (development commands are not).
+            if (dev is null)
+            {
+                var check = await trustStore.VerifyNativeExecutableAsync(latest, cancellation).ConfigureAwait(false);
+                if (check == NativeExecutableCheck.Mismatch)
+                {
+                    var changed = owner.L("extrt.nativeExecutableChanged", ext.ExtensionId);
+                    lock (nativeHostsLock)
+                        nativeFaults[ext.ExtensionId] = changed;
+                    owner.AppendOutputLine(Workbench.ExtensionHostOutputChannel, $"[native:{ext.ExtensionId}] {changed}");
+                    owner.NotifyExtensionRuntimeChanged();
+                    throw new InvalidOperationException(changed);
+                }
+                if (check == NativeExecutableCheck.Pinned)
+                {
+                    owner.AppendOutputLine(
+                        Workbench.ExtensionHostOutputChannel,
+                        $"[native:{ext.ExtensionId}] Recorded the native executable SHA-256 for launch-time verification.");
+                }
+            }
 
             await StopNativeHostLockedAsync(ext.ExtensionId, notice: null).ConfigureAwait(false);
             var session = await StartNativeHostLockedAsync(ext, dev, signature, workspace, cancellation).ConfigureAwait(false);

@@ -482,6 +482,8 @@
   background: transparent; min-width: 0;
 }
 .wb-ext-trust-box { padding: 8px 10px; border-radius: 4px; background: #181818; border: 1px solid var(--wb-border); font-size: 11px; color: #cccccc; white-space: pre-wrap; word-break: break-all; }
+.wb-ext-trust-native { padding: 6px 10px; border-radius: 4px; background: #2e2418; border: 1px solid #705122; font-size: 12px; color: #f2c97d; white-space: pre-wrap; }
+.wb-theme-light-modern .wb-ext-trust-native { background: #fff7df; border-color: #d9b65e; color: #704600; }
 .wb-quickpick { gap: 5px; }
 .wb-qp-title { padding: 2px 4px; font-size: 12px; font-weight: 600; color: var(--wb-text-bright); }
 .wb-qp-prompt { padding: 0 4px 2px; font-size: 11px; color: var(--wb-picker-muted); }

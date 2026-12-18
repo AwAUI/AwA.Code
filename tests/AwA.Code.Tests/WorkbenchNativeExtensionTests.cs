@@ -126,6 +126,112 @@ public sealed class WorkbenchNativeExtensionTests : IDisposable
     }
 
     [Fact]
+    public void TrustDialogDisclosesNativeExecutablePlatformAndSize()
+    {
+        var vsix = CreateSampleVsix();
+        var workspace = tempRoot.CreateSubdirectory("workspace-trust-dialog");
+
+        using var host = new ArcTestHost(1280, 760);
+        var shell = CreateShell(workspace, "profile-trust-dialog");
+        host.Mount(shell);
+        DrainUi(host, shell);
+        try
+        {
+            var installed = RunAndPump(host, () => shell.InstallVsixAsync(vsix));
+            Assert.True(installed.Succeeded, installed.FailureMessage);
+            var ext = installed.Extension!;
+
+            shell.RequestEnableInstalledExtensionOnUi(ext);
+            DrainUi(host, shell);
+
+            var warning = Assert.Single(host.FindAll(static e => e.HasClass("wb-ext-trust-native")));
+            Assert.Contains("native executable", TextOf(warning), StringComparison.Ordinal);
+            var details = TextOf(Assert.Single(host.FindAll(static e => e.HasClass("wb-ext-trust-box"))));
+            Assert.Contains("Native executable: " + ext.ResolvedNativeEntryPath, details, StringComparison.Ordinal);
+            Assert.Contains("Target platform: " + ext.Manifest.TargetPlatform, details, StringComparison.Ordinal);
+            Assert.Matches(@"Size: \d+(\.\d+)? (B|KB|MB)", details);
+            Assert.DoesNotContain("declarative", details, StringComparison.Ordinal);
+            Assert.Empty(shell.RunningNativeExtensions);
+        }
+        finally
+        {
+            RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+        }
+    }
+
+    private static string TextOf(Element root)
+    {
+        var sb = new System.Text.StringBuilder();
+        Walk(root);
+        return sb.ToString();
+
+        void Walk(Element el)
+        {
+            if (el is TextElement t && !string.IsNullOrEmpty(t.Content))
+                sb.Append(t.Content);
+            foreach (var child in el.Children)
+                Walk(child);
+        }
+    }
+
+    [Fact]
+    public void TamperedNativeExecutableIsRefusedUntilTrustedAgain()
+    {
+        var vsix = CreateSampleVsix();
+        var workspace = tempRoot.CreateSubdirectory("workspace-tamper");
+        string nativeEntry;
+
+        // First window: install + trust pins the executable digest, and the host starts normally.
+        using (var host = new ArcTestHost(1280, 760))
+        {
+            var shell = CreateShell(workspace, "profile-tamper");
+            host.Mount(shell);
+            DrainUi(host, shell);
+            try
+            {
+                var installed = RunAndPump(host, () => shell.InstallVsixAsync(vsix));
+                Assert.True(installed.Succeeded, installed.FailureMessage);
+                nativeEntry = installed.Extension!.ResolvedNativeEntryPath!;
+                Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(ExtensionId)).Succeeded);
+                WaitUntil(host, () => shell.RunningNativeExtensions.Contains(ExtensionId));
+            }
+            finally
+            {
+                RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+            }
+        }
+
+        // Something rewrites the installed binary while the app is closed.
+        using (var stream = new FileStream(nativeEntry, FileMode.Append, FileAccess.Write))
+            stream.Write("tampered"u8);
+
+        // Second window: the still-trusted, still-enabled extension must not be launched.
+        using (var host = new ArcTestHost(1280, 760))
+        {
+            var shell = CreateShell(workspace, "profile-tamper");
+            host.Mount(shell);
+            DrainUi(host, shell);
+            try
+            {
+                WaitUntil(host, () => shell.GetOutputLines(Workbench.ExtensionHostOutputChannel)
+                    .Any(static line => line.Contains("no longer matches the one you trusted", StringComparison.Ordinal)));
+                Assert.Empty(shell.RunningNativeExtensions);
+                var log = string.Join("\n", shell.GetOutputLines(Workbench.ExtensionHostOutputChannel));
+                Assert.DoesNotContain("Native extension host started", log, StringComparison.Ordinal);
+
+                // Trusting again re-pins the new digest and clears the refusal.
+                Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(ExtensionId)).Succeeded);
+                WaitUntil(host, () => shell.RunningNativeExtensions.Contains(ExtensionId));
+            }
+            finally
+            {
+                RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+            }
+            Assert.Empty(shell.RunningNativeExtensions);
+        }
+    }
+
+    [Fact]
     public void NativeHostsDisabledSettingKeepsDualEntryExtensionInNodeHost()
     {
         var vsix = CreateSampleVsix(withNodeMain: true);
@@ -366,7 +472,7 @@ public sealed class WorkbenchNativeExtensionTests : IDisposable
 
             host.KeyDown(host.Focused, PhysicalKey.Enter);
             WaitUntil(host, () => search.IsCompleted);
-            Assert.Equal("Dark Blue", search.GetAwaiter().GetResult().Result.GetString());
+            Assert.Equal("Dark Blue", Completed(search).Result.GetString());
             WaitUntil(host, () => !shell.IsQuickPickOpen && shell.ImperativeQuickPickCount == 0);
         }
         finally
@@ -524,6 +630,13 @@ public sealed class WorkbenchNativeExtensionTests : IDisposable
         Assert.NotNull(tab);
         DrainUi(host, shell);
         return tab;
+    }
+
+    /// <summary>Result of a task the caller already waited on with <see cref="WaitUntil"/>.</summary>
+    private static T Completed<T>(Task<T> task)
+    {
+        Assert.True(task.IsCompleted);
+        return task.GetAwaiter().GetResult();
     }
 
     private JsonElement Describe(ArcTestHost host, Workbench shell) =>

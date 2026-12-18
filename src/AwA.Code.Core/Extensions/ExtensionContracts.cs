@@ -111,6 +111,35 @@ public static class ExtensionTargetPlatform
         return targetPlatform.Trim().ToLowerInvariant();
     }
 
+    /// <summary>VS Code target platforms a platform-specific package may declare.</summary>
+    public static IReadOnlyList<string> Known { get; } =
+    [
+        "win32-x64", "win32-arm64", "linux-x64", "linux-arm64", "linux-armhf",
+        "alpine-x64", "alpine-arm64", "darwin-x64", "darwin-arm64", "web",
+    ];
+
+    /// <summary>
+    /// Splits a platform-specific package file stem (<c>&lt;id&gt;-&lt;version&gt;-&lt;platform&gt;</c>, as published by
+    /// AwA.Extensions) into its universal stem and target platform. Returns false for universal package names.
+    /// </summary>
+    public static bool TrySplitPlatformSuffix(string stem, out string baseStem, out string platform)
+    {
+        foreach (var known in Known)
+        {
+            if (stem.Length > known.Length + 1 &&
+                stem.EndsWith(known, StringComparison.OrdinalIgnoreCase) &&
+                stem[stem.Length - known.Length - 1] == '-')
+            {
+                baseStem = stem[..(stem.Length - known.Length - 1)];
+                platform = known;
+                return true;
+            }
+        }
+        baseStem = stem;
+        platform = Universal;
+        return false;
+    }
+
     public static bool IsCompatible(string? packageTargetPlatform, string hostTargetPlatform)
     {
         var normalizedPackage = Normalize(packageTargetPlatform);

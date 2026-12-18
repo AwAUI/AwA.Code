@@ -1,0 +1,28 @@
+{
+  "name": "awa-extension-name",
+  "displayName": "AwaExtension Display Name",
+  "description": "An AwA.Code extension written in C# and compiled with NativeAOT.",
+  "version": "0.0.1",
+  "publisher": "my-publisher",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": ["Other"],
+  "activationEvents": [],
+  "awa": {
+    "nativeMain": {
+      "path": "dist/AwaExtTemplate",
+      "protocol": 2,
+      "documentSync": "selector",
+      "dev": {
+        "command": "dotnet",
+        "args": ["run", "--project", "AwaExtTemplate.csproj", "--no-launch-profile"]
+      }
+    }
+  },
+  "contributes": {
+    "commands": [
+      { "command": "awa-extension-name.helloWorld", "title": "Hello World", "category": "AwaExtension Display Name" }
+    ]
+  }
+}

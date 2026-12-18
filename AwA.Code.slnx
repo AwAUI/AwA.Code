@@ -7,6 +7,9 @@
   <Folder Name="/samples/">
     <Project Path="samples/native-extensions/hello-native/HelloNative.csproj" />
   </Folder>
+  <Folder Name="/templates/">
+    <Project Path="templates/AwA.Code.Extensibility.Templates/AwA.Code.Extensibility.Templates.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AwA.Code.Tests/AwA.Code.Tests.csproj" />
   </Folder>

@@ -250,8 +250,8 @@
 <ul>
   <li>推荐按平台打包：<code>darwin-arm64</code>、<code>darwin-x64</code>、<code>linux-x64</code>、<code>linux-arm64</code>、<code>win32-x64</code>、<code>win32-arm64</code>。现有 <code>ExtensionTargetPlatform.IsCompatible</code>（<code>VsixPackageInspector.cs:413</code>）已能过滤不匹配的平台，Open VSX 也支持平台专属包。</li>
   <li>也允许单个通用包，此时 <code>path</code> 写成按 target platform 索引的对象，例如 <code>{ "darwin-arm64": "bin/osx-arm64/awa-csharp" }</code>。体积更大，只建议开发阶段使用。</li>
-  <li>AwA.Extensions 的 <code>tools/pack-vsix.mjs</code> 增加 <code>native</code> 模式（<code>--extension</code>、<code>--target &lt;platform&gt;</code>、<code>--executable</code>），由 <code>tools/build-native.mjs</code>（<code>npm run pack:native</code>）先 <code>dotnet publish -r &lt;rid&gt;</code> 再打成 <code>&lt;id&gt;-&lt;version&gt;@&lt;platform&gt;.vsix</code>；<code>catalog.json</code> 为每个扩展列出各平台资源及其 SHA-256（待做）。</li>
-  <li>通用包（无 <code>@platform</code>）只含 Node 入口：打包时从清单里去掉 <code>awa.nativeMain</code>，因为 AwA.Code 拒绝安装声明了原生入口却缺少可执行文件的包。</li>
+  <li>AwA.Extensions 的 <code>tools/pack-vsix.mjs</code> 增加 <code>native</code> 模式（<code>--extension</code>、<code>--target &lt;platform&gt;</code>、<code>--executable</code>），由 <code>tools/build-native.mjs</code>（<code>npm run pack:native</code>）先 <code>dotnet publish -r &lt;rid&gt;</code> 再打成 <code>&lt;id&gt;-&lt;version&gt;-&lt;platform&gt;.vsix</code>（不用 <code>@</code>：GitHub Release 会改写资源名中的特殊字符）。<code>catalog.json</code> 的每个条目新增 <code>platforms</code> 数组，逐平台列出资源名、下载地址、SHA-256 和字节数；旧客户端忽略该字段，继续使用通用包。</li>
+  <li>通用包（文件名无平台后缀）只含 Node 入口：打包时从清单里去掉 <code>awa.nativeMain</code>，因为 AwA.Code 拒绝安装声明了原生入口却缺少可执行文件的包。</li>
 </ul>
 
 <h3>安装期校验（在现有 VSIX 校验之上新增）</h3>
@@ -259,7 +259,7 @@
   <li><code>path</code> 必须位于 <code>extension/</code> 内，且是普通文件（沿用现有越界、链接检查）。</li>
   <li>读取文件头，确认二进制格式和 CPU 架构与目标平台一致：Mach-O / ELF / PE，arm64 或 x64。</li>
   <li>解压后在 Unix 上设置可执行位：Windows 上打出的 zip 不带 Unix 权限位，不能依赖归档属性。</li>
-  <li>记录二进制自身的 SHA-256，供启动前复核（见第 8 节）。</li>
+  <li>信任时记录二进制自身的 SHA-256，供启动前复核（见第 8 节）。</li>
 </ul>
 
 <!-- 5 -->
@@ -431,12 +431,12 @@ public sealed class NativeProcessLauncher : IExtensionHostLauncher { /* 可执�
 <p>原生扩展和 Node 扩展同样以用户权限执行任意代码，风险等级相同。因此沿用现有信任模型，只在“可执行文件被替换”和“用户是否知情”两点上加强。</p>
 <ul>
   <li><strong>信任绑定不变</strong>：<code>TrustedExtensionRecord</code> 仍绑定扩展 ID、包 SHA-256、入口目录（<code>ExtensionTrustStore.cs:9</code>），默认安装后禁用。</li>
-  <li><strong>启动前复核</strong>：安装时记录原生二进制的 SHA-256，每次启动进程前重新计算并比对；不一致时拒绝启动，并标记为 <code>Faulted</code>。</li>
-  <li><strong>信任提示</strong>：弹窗明确写出“该扩展包含原生可执行程序，将以你的用户权限运行”，并显示目标平台和二进制大小。</li>
+  <li><strong>启动前复核</strong>：信任时把原生二进制的 SHA-256 写入 <code>TrustedExtensionRecord.NativeExecutableSha256</code>，每次启动进程前重新计算并比对；不一致时拒绝启动，标记为 <code>Faulted</code>，并在扩展宿主输出中说明原因。重新信任会记录新的摘要并解除该状态。本功能上线前已存在的信任记录，在首次启动时补记摘要。开发模式（<code>awa.nativeMain.dev</code>）不做复核。</li>
+  <li><strong>信任提示</strong>：弹窗明确写出“该扩展包含原生可执行程序，将以你的用户权限运行”，并显示可执行文件路径、目标平台和二进制大小。</li>
   <li><strong>Workspace Trust</strong>：未受信任工作区中，原生扩展只有在清单声明 <code>capabilities.untrustedWorkspaces.supported: true</code> 时才启动，与 VS Code 语义一致。</li>
   <li><strong>环境清洗</strong>：复用 <code>ShellEnvironmentBootstrap.PrepareExtensionHostEnvironment</code>，额外移除 <code>DYLD_*</code>、<code>LD_PRELOAD</code>、<code>DOTNET_STARTUP_HOOKS</code> 等注入类变量。</li>
   <li><strong>进程隔离</strong>：不在主进程加载任何扩展代码。原生扩展崩溃、死锁或内存泄漏只影响自身进程；可选设置 <code>extensions.native.maxMemoryMB</code>，超限即结束进程。</li>
-  <li><strong>平台签名</strong>：macOS arm64 要求可执行文件至少带 ad-hoc 签名，打包脚本需校验签名存在。官方扩展建议使用 Developer ID 签名，Windows 建议 Authenticode 签名。由 AwA.Code 自行解压的文件不带隔离属性（quarantine / MOTW），需实测确认不会触发 Gatekeeper 或 SmartScreen。</li>
+  <li><strong>平台签名</strong>：macOS arm64 要求可执行文件至少带 ad-hoc 签名，打包脚本需校验签名存在。官方扩展建议使用 Developer ID 签名，Windows 建议 Authenticode 签名。由 AwA.Code 自行解压的文件不带隔离属性（quarantine / MOTW），需实测确认不会触发 Gatekeeper 或 SmartScreen。AwA.Extensions 的 <code>tools/build-native.mjs</code> 在 macOS 上用 <code>codesign --verify --strict</code> 校验，缺签名时补 ad-hoc 签名；无法签名则打包失败。</li>
 </ul>
 
 <!-- 9 -->
@@ -445,7 +445,7 @@ public sealed class NativeProcessLauncher : IExtensionHostLauncher { /* 可执�
 
 <h3>开发模式</h3>
 <ul>
-  <li><code>dotnet new awaext -n MyExt</code> 生成项目：<code>csproj</code>（<code>PublishAot=true</code>）、<code>package.json</code>、示例命令、测试项目。</li>
+  <li><code>dotnet new awaext -n MyExt --publisher my-publisher</code> 生成项目：<code>csproj</code>（<code>PublishAot=true</code>，引用 <code>AwA.Code.Extensibility</code> 包）、<code>package.json</code>、示例命令和 README。<code>dotnet publish -r &lt;rid&gt; -p:PackVsix=true</code> 直接产出平台 VSIX。模板包为 <code>templates/AwA.Code.Extensibility.Templates</code>，打包时把 SDK 版本写入模板默认值。测试项目模板尚未提供。</li>
   <li>开发扩展目录（<code>developmentExtensionPaths</code>）里可以声明 <code>awa.nativeMain.dev</code>，只在开发模式下生效：</li>
 </ul>
 <pre><code>"awa": { "nativeMain": {
@@ -555,6 +555,15 @@ public sealed class NativeProcessLauncher : IExtensionHostLauncher { /* 可执�
   <li>原生单元测试 126 项，其中解析器和生成器的期望值由 Node 运行 TS 源码产生，逐项对比。</li>
   <li>AwA.Code 端到端测试 <code>NativeHost_AwaCSharpPlatformVsix_MatchesDevKitScenario</code> 安装平台 VSIX，在原生宿主中跑完与 TS 版相同的 Dev Kit 场景（状态栏、树视图、测试发现、重构命令、Doctor），并断言 Node 扩展宿主未启动。</li>
   <li>Node 路径回归：AwA.Extensions <code>npm test</code> 31/31。</li>
+</ul>
+<p><strong>P3 进展（2026-12-18）：</strong></p>
+<ul>
+  <li><strong>平台包与 catalog</strong>：平台 VSIX 命名改为 <code>&lt;id&gt;-&lt;version&gt;-&lt;platform&gt;.vsix</code>。<code>catalog.json</code> 新增 <code>platforms</code>，<code>SHA256SUMS</code> 和 <code>verify</code> 覆盖平台包。AwA.Code 的 catalog 客户端按本机平台选择平台包；catalog 不可用时，从 Release 资源名回退推断，并跳过其他平台的包。</li>
+  <li><strong>CI 与发布</strong>：AwA.Extensions <code>release.yml</code> 增加 6 平台原生构建矩阵（macOS、Linux、Windows 各 x64 / arm64），产物汇入同一个 Release。<code>publish-ovsx.mjs</code> 对每个 (版本, targetPlatform) 分别上传。<code>ci.yml</code> 编译并测试原生移植。</li>
+  <li><strong>信任与校验</strong>：已实现信任时记录二进制摘要、启动前复核、篡改后拒绝启动、重新信任后恢复；信任弹窗会披露原生可执行文件。</li>
+  <li><strong>模板</strong>：<code>dotnet new awaext</code>。CI 的端到端测试 <code>NativeExtensionTemplateTests</code> 依次执行：打包 SDK 与模板、生成扩展、NativeAOT 发布为本机平台 VSIX、在真实 workbench 中安装并信任、执行命令激活原生宿主。</li>
+  <li><strong>默认宿主</strong>：awa-csharp 是双入口扩展，在 AwA.Code 中默认走原生宿主，VS Code 继续使用 <code>main</code>。</li>
+  <li><strong>待用户确认的对外操作</strong>：把 SDK 与模板包发布到 nuget.org、发布 GitHub Release、上传 Open VSX。</li>
 </ul>
 <table>
   <thead><tr><th>风险</th><th>影响</th><th>缓解</th></tr></thead>

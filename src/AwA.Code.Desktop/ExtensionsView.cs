@@ -545,10 +545,24 @@ public sealed partial class Workbench
         OpenVsxMarketplaceView.RenderSidebar(this, heading, body, localVsixDrawerNode);
     }
 
+    /// <summary>Native extensions run a platform executable outside the Node sandbox: show exactly which one is being trusted.</summary>
+    private string NativeExecutableTrustDetails(InstalledExtensionDescriptor ext)
+    {
+        if (ext.ResolvedNativeEntryPath is not { } path)
+            return string.Empty;
+        string size;
+        try { size = ExtensionDetailEditorView.FormatByteSize(new FileInfo(path).Length); }
+        catch (IOException) { size = "?"; }
+        catch (UnauthorizedAccessException) { size = "?"; }
+        return L("extensions.nativeEntryFile", path, ext.Manifest.TargetPlatform, size);
+    }
+
     private Node TrustDialog(InstalledExtensionDescriptor ext)
     {
         var details = L("extensions.details", ext.ExtensionId, ext.Version, ext.PackageSha256, ext.EntryDirectory) +
-                      (ext.ResolvedMainEntryPath is not null ? L("extensions.entryFile", ext.ResolvedMainEntryPath) : L("extensions.entryDeclarative"));
+                      (ext.ResolvedMainEntryPath is not null ? L("extensions.entryFile", ext.ResolvedMainEntryPath)
+                          : ext.HasNativeMainEntry ? string.Empty : L("extensions.entryDeclarative")) +
+                      NativeExecutableTrustDetails(ext);
 
         return new Dialog
         {
@@ -561,6 +575,9 @@ public sealed partial class Workbench
                 [
                     new DialogTitle { Children = [new Text(L("extensions.trustTitle", ext.DisplayName ?? ext.ExtensionId))] },
                     new DialogDescription { Children = [new Text(L("extensions.trustDescription"))] },
+                    .. (ext.HasNativeMainEntry
+                        ? [new Div { Class = "wb-ext-trust-native", Children = [new Text(L("extensions.trustNativeWarning"))] }]
+                        : Array.Empty<Node>()),
                     new Div { Class = "wb-ext-trust-box", Children = [new Text(details)] },
                     new DialogFooter
                     {

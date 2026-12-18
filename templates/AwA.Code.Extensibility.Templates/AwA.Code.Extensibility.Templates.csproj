@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    dotnet new templates for AwA.Code native (C#) extensions.
+
+      dotnet pack templates/AwA.Code.Extensibility.Templates -c Release -o artifacts/nuget
+      dotnet new install artifacts/nuget/AwA.Code.Extensibility.Templates.<version>.nupkg
+      dotnet new awaext -n MyExtension (options: publisher, displayName, sdkVersion)
+
+    The generated project references AwA.Code.Extensibility $(Version) unless sdkVersion is overridden.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <PackageType>Template</PackageType>
+    <PackageId>AwA.Code.Extensibility.Templates</PackageId>
+    <Title>AwA.Code extension templates</Title>
+    <Description>dotnet new templates for AwA.Code extensions written in C# and compiled with NativeAOT.</Description>
+    <PackageTags>awa-code;extension;nativeaot;dotnet-new;templates</PackageTags>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <NoDefaultExcludes>true</NoDefaultExcludes>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+    <BeforePack>StageTemplateContent;$(BeforePack)</BeforePack>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="content/**/*" Exclude="content/**/bin/**;content/**/obj/**;content/awaext/.template.config/template.json"
+          Pack="true" PackagePath="content/" />
+  </ItemGroup>
+
+  <!-- Stamps the SDK version into template.json so new projects reference the matching AwA.Code.Extensibility package. -->
+  <Target Name="StageTemplateContent">
+    <PropertyGroup>
+      <_TemplateJson>$(IntermediateOutputPath)template.json</_TemplateJson>
+      <_TemplateJsonText>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/content/awaext/.template.config/template.json').Replace('AWA_SDK_VERSION_DEFAULT', '$(Version)'))</_TemplateJsonText>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_TemplateJson)" Lines="$([MSBuild]::Escape($(_TemplateJsonText)))" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <None Include="$(_TemplateJson)" Pack="true" PackagePath="content/awaext/.template.config/template.json" />
+    </ItemGroup>
+  </Target>
+</Project>

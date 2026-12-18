@@ -929,6 +929,8 @@ internal sealed partial class WorkbenchCatalog
         map.Add("extensions.closeVsixBar", ("Close Local VSIX Install Bar", "关闭本地 VSIX 安装栏"));
         map.Add("extensions.details", ("Extension ID: {0}\nVersion: v{1}\nPackage digest (SHA-256): {2}\nExecutable directory: {3}", "扩展 ID：{0}\n版本：v{1}\n包摘要 (SHA-256)：{2}\n可执行目录：{3}"));
         map.Add("extensions.entryFile", ("\nEntry file: {0}", "\n入口文件：{0}"));
+        map.Add("extensions.nativeEntryFile", ("\nNative executable: {0}\nTarget platform: {1} · Size: {2}", "\n原生可执行文件：{0}\n目标平台：{1} · 大小：{2}"));
+        map.Add("extensions.trustNativeWarning", ("This extension contains a native executable. Once trusted, it runs as a separate process with your user permissions, outside the Node extension host. Only trust publishers you know.", "此扩展包含原生可执行文件。信任后，它将以您的用户权限作为独立进程运行（不经过 Node 扩展宿主）。请仅信任您了解的发布者。"));
         map.Add("extensions.entryDeclarative", ("\nEntry type: declarative extension (no Node entry)", "\n入口类型：声明式扩展（无 Node 入口）"));
         map.Add("extensions.trustTitle", ("Trust and enable “{0}”?", "信任并启用“{0}”？"));
         map.Add("extensions.trustDescription", ("Only the currently verified package digest and directory are allowed into the real Extension Host. Trust must be confirmed again after upgrading.", "仅当前校验通过的包摘要与目录会被允许进入真实扩展宿主。升级版本后需重新确认信任。"));

@@ -10,7 +10,19 @@ public sealed record TrustedExtensionRecord(
     string ExtensionId,
     string PackageSha256,
     string EntryDirectory,
-    DateTimeOffset TrustedAtUtc);
+    DateTimeOffset TrustedAtUtc,
+    string? NativeExecutableSha256 = null);
+
+/// <summary>Outcome of <see cref="ExtensionTrustStore.VerifyNativeExecutableAsync"/>.</summary>
+internal enum NativeExecutableCheck
+{
+    /// <summary>The executable matches the digest recorded when the extension was trusted.</summary>
+    Verified,
+    /// <summary>The trust record predates digest pinning; the current digest is now recorded.</summary>
+    Pinned,
+    /// <summary>The executable is missing or differs from the trusted digest: do not start it.</summary>
+    Mismatch,
+}
 
 internal sealed class ExtensionTrustStore
 {
@@ -70,11 +82,13 @@ internal sealed class ExtensionTrustStore
                                 trustedAtUtc = parsedTime;
                             }
 
+                            var nativeSha = TryGetStringIgnoreCase(itemEl, "nativeExecutableSha256");
                             var normalized = new TrustedExtensionRecord(
                                 extensionId.Trim(),
                                 packageSha256.Trim().ToLowerInvariant(),
                                 Path.GetFullPath(entryDirectory),
-                                trustedAtUtc);
+                                trustedAtUtc,
+                                string.IsNullOrWhiteSpace(nativeSha) ? null : nativeSha.Trim().ToLowerInvariant());
                             loaded[normalized.ExtensionId] = normalized;
                         }
                     }
@@ -176,12 +190,59 @@ internal sealed class ExtensionTrustStore
         if (!Directory.Exists(fullEntryDir))
             throw new DirectoryNotFoundException($"扩展目录不存在：{fullEntryDir}");
 
+        // Native (NativeAOT) entry: pin the executable's own digest so a binary swapped after trust is refused at launch.
+        string? nativeSha = null;
+        if (extension.HasNativeMainEntry && extension.ResolvedNativeEntryPath is { } nativePath && File.Exists(nativePath))
+            nativeSha = await ComputeFileSha256Async(nativePath, cancellation).ConfigureAwait(false);
+
         var record = new TrustedExtensionRecord(
             extension.ExtensionId.Trim(),
             extension.PackageSha256.Trim().ToLowerInvariant(),
             fullEntryDir,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            nativeSha);
 
+        await SaveRecordAsync(record, cancellation).ConfigureAwait(false);
+        return record;
+    }
+
+    /// <summary>
+    /// Re-hashes the native executable of a trusted extension before its process starts (design doc §8). Records
+    /// written before digest pinning get the current digest recorded once (<see cref="NativeExecutableCheck.Pinned"/>).
+    /// </summary>
+    internal async Task<NativeExecutableCheck> VerifyNativeExecutableAsync(
+        InstalledExtensionDescriptor extension,
+        CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(extension);
+        if (!TryGetTrust(extension.ExtensionId, out var record) ||
+            extension.ResolvedNativeEntryPath is not { } nativePath ||
+            !File.Exists(nativePath))
+        {
+            return NativeExecutableCheck.Mismatch;
+        }
+
+        var actual = await ComputeFileSha256Async(nativePath, cancellation).ConfigureAwait(false);
+        if (record.NativeExecutableSha256 is null)
+        {
+            await SaveRecordAsync(record with { NativeExecutableSha256 = actual }, cancellation).ConfigureAwait(false);
+            return NativeExecutableCheck.Pinned;
+        }
+
+        return string.Equals(record.NativeExecutableSha256, actual, StringComparison.OrdinalIgnoreCase)
+            ? NativeExecutableCheck.Verified
+            : NativeExecutableCheck.Mismatch;
+    }
+
+    internal static async Task<string> ComputeFileSha256Async(string path, CancellationToken cancellation)
+    {
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
+        var digest = await System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellation).ConfigureAwait(false);
+        return Convert.ToHexStringLower(digest);
+    }
+
+    private async Task SaveRecordAsync(TrustedExtensionRecord record, CancellationToken cancellation)
+    {
         await ioGate.WaitAsync(cancellation).ConfigureAwait(false);
         try
         {
@@ -199,7 +260,6 @@ internal sealed class ExtensionTrustStore
             {
                 entries = next;
             }
-            return record;
         }
         finally
         {
@@ -259,6 +319,8 @@ internal sealed class ExtensionTrustStore
                 writer.WriteString("packageSha256", entry.PackageSha256);
                 writer.WriteString("entryDirectory", entry.EntryDirectory);
                 writer.WriteString("trustedAtUtc", entry.TrustedAtUtc);
+                if (entry.NativeExecutableSha256 is not null)
+                    writer.WriteString("nativeExecutableSha256", entry.NativeExecutableSha256);
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();

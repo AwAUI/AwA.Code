@@ -40,9 +40,9 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
     {
         if (!Directory.Exists(OfficialArtifactsDirectory))
             return Path.Combine(OfficialArtifactsDirectory, "awacode.csharp-*.vsix");
-        // Platform packages (awacode.csharp-<version>@<platform>.vsix) carry the native host; this picks the universal one.
+        // Platform packages (awacode.csharp-<version>-<platform>.vsix) carry the native host; this picks the universal one.
         return Directory.EnumerateFiles(OfficialArtifactsDirectory, "awacode.csharp-*.vsix")
-            .Where(static path => !Path.GetFileName(path).Contains('@'))
+            .Where(static path => !ExtensionTargetPlatform.TrySplitPlatformSuffix(Path.GetFileNameWithoutExtension(path), out _, out _))
             .Select(static path => (path, version: Version.TryParse(Path.GetFileNameWithoutExtension(path)["awacode.csharp-".Length..], out var v) ? v : new Version()))
             .OrderByDescending(static e => e.version)
             .Select(static e => e.path)
@@ -86,22 +86,15 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
         {
             bool required = Environment.GetEnvironmentVariable("AWACODE_REQUIRE_NATIVE_CSHARP") == "1";
             if (!required && FindNativeCSharpVsix() is null)
-                Skip = $"No awacode.csharp-*@{CurrentTargetPlatform()}.vsix in {OfficialArtifactsDirectory} (run `npm run pack:native` in AwA.Extensions).";
+                Skip = $"No awacode.csharp-*-{ExtensionTargetPlatform.Current()}.vsix in {OfficialArtifactsDirectory} (run `npm run pack:native` in AwA.Extensions).";
         }
-    }
-
-    internal static string CurrentTargetPlatform()
-    {
-        string os = OperatingSystem.IsMacOS() ? "darwin" : OperatingSystem.IsWindows() ? "win32" : "linux";
-        string arch = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64";
-        return $"{os}-{arch}";
     }
 
     internal static string? FindNativeCSharpVsix()
     {
         if (!Directory.Exists(OfficialArtifactsDirectory))
             return null;
-        return Directory.EnumerateFiles(OfficialArtifactsDirectory, $"awacode.csharp-*@{CurrentTargetPlatform()}.vsix")
+        return Directory.EnumerateFiles(OfficialArtifactsDirectory, $"awacode.csharp-*-{ExtensionTargetPlatform.Current()}.vsix")
             .OrderByDescending(static p => File.GetLastWriteTimeUtc(p))
             .FirstOrDefault();
     }

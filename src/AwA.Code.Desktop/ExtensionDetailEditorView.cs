@@ -1195,7 +1195,7 @@ internal static partial class ExtensionDetailEditorView
         return null;
     }
 
-    private static string FormatByteSize(long bytes)
+    internal static string FormatByteSize(long bytes)
     {
         if (bytes >= 1024L * 1024L)
             return string.Create(CultureInfo.InvariantCulture, $"{bytes / (1024.0 * 1024.0):0.00} MB");
