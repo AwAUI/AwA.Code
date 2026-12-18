@@ -39,6 +39,9 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
     private readonly Dictionary<string, DocumentCounterTracker> documentCounters = new(StringComparer.Ordinal);
 
     private IReadOnlyList<LanguageServerDefinition> currentDefinitions = [];
+    // Servers registered at runtime by extensions, keyed by "<extensionId>/<id>" (guarded by stateLock).
+    private readonly Dictionary<string, (string ExtensionId, ExtensionLanguageServerRequest Request)> extensionServers =
+        new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<LanguageServerConfigDiagnostic> configDiagnostics = [];
     private long currentWorkspaceEpoch;
     private long nextGeneration;
@@ -213,6 +216,78 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
 
         diagnosticStore.ClearAll();
         _ = ReconcileAllAsync(newWorkspaceEpoch, forceRestartChangedWorkspace: true);
+    }
+
+    /// <summary>
+    /// Adds or replaces a language server registered by an extension and reconciles sessions. User-configured servers keep
+    /// precedence: extension servers are appended after them, so a user entry for the same language wins.
+    /// </summary>
+    public void SetExtensionLanguageServer(string extensionId, ExtensionLanguageServerRequest request)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(extensionId);
+        ArgumentNullException.ThrowIfNull(request);
+        lock (stateLock)
+            extensionServers[ExtensionServerKey(extensionId, request.Id)] = (extensionId, request);
+        OnConfigurationOrTrustChanged();
+    }
+
+    /// <summary>Removes one (or, with <paramref name="id"/> null, every) language server registered by an extension.</summary>
+    public void RemoveExtensionLanguageServers(string extensionId, string? id = null)
+    {
+        bool removed = false;
+        lock (stateLock)
+        {
+            foreach (var key in extensionServers.Keys.ToArray())
+            {
+                var entry = extensionServers[key];
+                if (string.Equals(entry.ExtensionId, extensionId, StringComparison.OrdinalIgnoreCase) &&
+                    (id is null || string.Equals(entry.Request.Id, id, StringComparison.Ordinal)))
+                {
+                    extensionServers.Remove(key);
+                    removed = true;
+                }
+            }
+        }
+        if (removed)
+            OnConfigurationOrTrustChanged();
+    }
+
+    private static string ExtensionServerKey(string extensionId, string id) => extensionId.Trim().ToLowerInvariant() + "/" + id.Trim();
+
+    private LanguageServerConfigResolution WithExtensionServers(LanguageServerConfigResolution parsed, IReadOnlyList<string> activeRoots)
+    {
+        (string ExtensionId, ExtensionLanguageServerRequest Request)[] registrations;
+        lock (stateLock)
+            registrations = extensionServers.Values.ToArray();
+        if (registrations.Length == 0)
+            return parsed;
+
+        var definitions = new List<LanguageServerDefinition>(parsed.Definitions);
+        var diagnostics = new List<LanguageServerConfigDiagnostic>(parsed.Diagnostics);
+        foreach (var (extensionId, request) in registrations)
+        {
+            if (LanguageServerConfigParser.TryBuildExtensionDefinition(
+                    extensionId,
+                    request.Id,
+                    request.Languages,
+                    request.Command,
+                    request.Args,
+                    request.Environment,
+                    request.InitializationOptionsJson,
+                    request.RootMarkers,
+                    activeRoots,
+                    out var definition,
+                    out var reason))
+            {
+                if (!definitions.Any(d => string.Equals(d.Id, definition!.Id, StringComparison.OrdinalIgnoreCase)))
+                    definitions.Add(definition!);
+            }
+            else
+            {
+                diagnostics.Add(new LanguageServerConfigDiagnostic(ExtensionServerKey(extensionId, request.Id), reason));
+            }
+        }
+        return new LanguageServerConfigResolution(definitions, diagnostics);
     }
 
     public void OnConfigurationOrTrustChanged()
@@ -1116,7 +1191,7 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
 
             var snapshot = getConfigSnapshot();
             var activeRoots = ResolveActiveWorkspaceRoots(snapshot);
-            var parsed = LanguageServerConfigParser.ParseFromConfiguration(snapshot, activeRoots);
+            var parsed = WithExtensionServers(LanguageServerConfigParser.ParseFromConfiguration(snapshot, activeRoots), activeRoots);
 
             lock (stateLock)
             {
@@ -1246,7 +1321,7 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
                     return;
                 if (currentDefinitions.Count == 0)
                 {
-                    var parsed = LanguageServerConfigParser.ParseFromConfiguration(snapshot, activeRoots);
+                    var parsed = WithExtensionServers(LanguageServerConfigParser.ParseFromConfiguration(snapshot, activeRoots), activeRoots);
                     currentDefinitions = parsed.Definitions;
                     configDiagnostics = parsed.Diagnostics;
                 }

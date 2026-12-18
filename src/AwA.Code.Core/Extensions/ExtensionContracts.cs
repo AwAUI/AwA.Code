@@ -242,7 +242,8 @@ public sealed record ExtensionCommandContribution(
     string? Category = null,
     string? ShortTitle = null,
     string? Enablement = null,
-    long OwnerGeneration = 0)
+    long OwnerGeneration = 0,
+    string? Icon = null)
 {
     public string QualifiedTitle => string.IsNullOrWhiteSpace(Category)
         ? Title

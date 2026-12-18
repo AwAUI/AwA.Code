@@ -525,6 +525,95 @@ public sealed class WorkbenchNativeExtensionTests : IDisposable
     }
 
     [Fact]
+    public void NativeExtensionRegistersDeclaredLanguageServerWithBuiltInLspClient()
+    {
+        const string ServerId = ExtensionId + "/hello-lsp";
+        var vsix = CreateSampleVsix();
+        var workspace = tempRoot.CreateSubdirectory("workspace-lsp");
+        var readme = Path.Combine(workspace.FullName, "README.md");
+        File.WriteAllText(readme, "# Served\n");
+        // Any existing absolute executable outside the workspace passes validation; the transport below never runs it.
+        string command = Environment.ProcessPath!;
+
+        using var host = new ArcTestHost(1280, 760);
+        var shell = new Workbench(new WorkbenchOptions
+        {
+            InitialPath = workspace.FullName,
+            ProfileDirectory = Path.Combine(tempRoot.FullName, "profile-lsp"),
+            DisplayLocaleOverride = "en",
+            DisableExtensionHost = false,
+            IsWorkspaceTrusted = true,
+            ExtensionHostDirectory = Path.Combine(tempRoot.FullName, "no-node-host"),
+        });
+        var transport = new RecordingLspTransport();
+        shell.ConfigureLanguageServicesForTesting(transport);
+        host.Mount(shell);
+        DrainUi(host, shell);
+
+        JsonElement Register(params object[] args) =>
+            RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.registerLanguageServer", args)).Result;
+        bool Listed() => shell.GetLanguageServerStatuses().Any(static s => s.ServerId == ServerId);
+
+        try
+        {
+            Assert.True(RunAndPump(host, () => shell.InstallVsixAsync(vsix)).Succeeded);
+            Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(ExtensionId)).Succeeded);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Contains(ExtensionId));
+
+            // Only ids declared in contributes.awacode.languageServers, and only validated absolute commands.
+            var undeclared = Register("other-lsp", command);
+            Assert.False(undeclared.GetProperty("registered").GetBoolean());
+            Assert.Contains("not declared", undeclared.GetProperty("error").GetString(), StringComparison.Ordinal);
+            var relative = Register("hello-lsp", "dotnet");
+            Assert.False(relative.GetProperty("registered").GetBoolean());
+            Assert.Contains("rejected", relative.GetProperty("error").GetString(), StringComparison.Ordinal);
+            DrainUi(host, shell);
+            Assert.False(Listed());
+
+            var accepted = Register("hello-lsp", command, "--stdio");
+            Assert.True(accepted.GetProperty("registered").GetBoolean(), accepted.ToString());
+            WaitUntil(host, Listed);
+            Assert.Contains("markdown", shell.GetLanguageServerStatuses().Single(static s => s.ServerId == ServerId).Languages);
+
+            // Opening a markdown document starts the server through AwA.Code's own LSP client.
+            OpenFile(host, shell, readme);
+            WaitUntil(host, () => transport.Started.Any(static d => d.Id == ServerId));
+            var started = transport.Started.First(static d => d.Id == ServerId);
+            Assert.Equal(command, started.Command);
+            Assert.Equal(["--stdio"], started.Args);
+
+            // Unregistering (disposing the SDK handle) withdraws the server.
+            RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.unregisterLanguageServer"));
+            WaitUntil(host, () => !Listed());
+
+            // Stopping the extension drops every server it registered.
+            Assert.True(Register("hello-lsp", command).GetProperty("registered").GetBoolean());
+            WaitUntil(host, Listed);
+            Assert.True(RunAndPump(host, () => shell.DisableExtensionAsync(ExtensionId)).Succeeded);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Count == 0);
+            WaitUntil(host, () => !Listed());
+        }
+        finally
+        {
+            RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+        }
+    }
+
+    /// <summary>Records which servers the LSP client tried to start; the start itself fails, so no process is spawned.</summary>
+    private sealed class RecordingLspTransport : ILanguageServerTransport
+    {
+        private readonly ConcurrentQueue<LanguageServerDefinition> started = new();
+
+        public IReadOnlyCollection<LanguageServerDefinition> Started => started;
+
+        public Task<LanguageServerTransportConnection> StartAsync(LanguageServerDefinition definition, string workingDirectory, CancellationToken cancellation = default)
+        {
+            started.Enqueue(definition);
+            return Task.FromException<LanguageServerTransportConnection>(new IOException("Test transport does not start servers."));
+        }
+    }
+
+    [Fact]
     public void OnLanguageActivationStartsNativeHostWhenMatchingFileOpens()
     {
         var vsix = CreateSampleVsix(activationEvents: "[\"onLanguage:markdown\"]");

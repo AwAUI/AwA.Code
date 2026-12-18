@@ -259,6 +259,21 @@ internal static class SourceControlView
                 owner.TriggerUnstageAllGitChanges,
                 "scm-action-unstage-all",
                 disabled: unstageAllDisabled));
+
+            var scmTitleActions = owner.GetScmTitleExtensionActionsOnUi();
+            for (int i = 0; i < scmTitleActions.Count; i++)
+            {
+                var extAction = scmTitleActions[i];
+                var capturedCmdId = extAction.CommandId;
+                var icon = ResolveScmExtensionActionIcon(extAction.Icon);
+                var tool = ScmTool(
+                    extAction.Title,
+                    icon,
+                    () => owner.InvokeScmTitleExtensionActionOnUi(capturedCmdId),
+                    $"scm-ext-action:{capturedCmdId}",
+                    disabled: false);
+                heading.Add(tool);
+            }
         }
 
         if (isBusy)
@@ -1994,7 +2009,11 @@ internal static class SourceControlView
                     Side = Side.Right,
                     Align = PopperAlign.Start,
                     SideOffset = 8f,
-                    Class = "w-80 p-3",
+                    Class = "p-3",
+                    Rest = new AttributeDictionary
+                    {
+                        ["style"] = "width:320px;max-width:360px;max-height:460px;overflow-y:auto;padding:12px;",
+                    },
                     Children = [BuildCommitHoverDetails(owner, capturedCommit, timeText)],
                 },
             ],
@@ -2059,7 +2078,7 @@ internal static class SourceControlView
         {
             details.Add(new Text(commit.Body.Trim())
             {
-                Style = "font-size:11px;color:#cccccc;white-space:pre-wrap;word-break:break-word;line-height:1.45;max-height:140px;overflow-y:auto;",
+                Style = "font-size:11px;color:#cccccc;white-space:pre-wrap;word-break:break-word;line-height:1.45;max-height:220px;overflow-y:auto;",
             });
         }
 
@@ -2147,7 +2166,7 @@ internal static class SourceControlView
 
         var card = new Div
         {
-            Style = "display:flex;flex-direction:column;gap:5px;min-width:0;",
+            Style = "display:flex;flex-direction:column;gap:5px;min-width:0;max-width:100%;",
             Children = details,
         };
         card.Attributes["data-slot"] = "scm-commit-hover-card";
@@ -2405,6 +2424,33 @@ internal static class SourceControlView
         return new Text(letter)
         {
             Style = $"width:14px;text-align:center;font-size:11px;font-weight:600;color:{color};flex-shrink:0;",
+        };
+    }
+
+    private static SvgDocument ResolveScmExtensionActionIcon(string? rawIcon)
+    {
+        if (string.IsNullOrWhiteSpace(rawIcon))
+            return ArcIcons.Sparkles;
+
+        var trimmed = rawIcon.Trim();
+        if (trimmed.StartsWith("$(", StringComparison.Ordinal) && trimmed.EndsWith(')') && trimmed.Length > 3)
+            trimmed = trimmed[2..^1];
+        int tilde = trimmed.IndexOf('~');
+        if (tilde >= 0)
+            trimmed = trimmed[..tilde];
+
+        return trimmed.ToLowerInvariant() switch
+        {
+            "sparkle" or "sparkles" or "wand" or "copilot" or "hubot" => ArcIcons.Sparkles,
+            "git-commit" or "git-branch" or "source-control" => ArcIcons.GitBranch,
+            "git-merge" => GitMergeIcon,
+            "cloud-upload" or "arrow-up" => ArcIcons.ArrowUp,
+            "cloud-download" or "arrow-down" => ArcIcons.ArrowDown,
+            "history" => ArcIcons.Clock,
+            "diff" => ArcIcons.FileCode,
+            "key" => ArcIcons.Key,
+            "output" => ArcIcons.Terminal,
+            _ => ExtensionIconResolver.ResolveThemeIcon(trimmed).Icon,
         };
     }
 

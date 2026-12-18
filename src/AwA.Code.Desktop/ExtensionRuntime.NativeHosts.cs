@@ -261,6 +261,52 @@ internal sealed partial class ExtensionRuntime
         }
     }
 
+    /// <summary>
+    /// A native extension registers a language server it resolved itself (typically one bundled in its package). Only ids
+    /// the extension declared in <c>contributes.awacode.languageServers</c> are accepted, the languages must stay within
+    /// the declared ones, and the command is validated like a user-configured server.
+    /// </summary>
+    private string? HandleRegisterLanguageServer(HostSession? session, ExtensionLanguageServerRequest request)
+    {
+        if (session is null || session.Stopping || session.NativeExtensionId is not { } extensionId)
+            return "The native extension host is not running.";
+
+        var ext = manager.GetSnapshot().FindExtension(extensionId);
+        if (ext is null || !ext.IsEnabled)
+            return $"Extension '{extensionId}' is not installed or not enabled.";
+
+        var declared = ext.Manifest.LanguageServers.FirstOrDefault(
+            s => string.Equals(s.Id, request.Id, StringComparison.OrdinalIgnoreCase));
+        if (declared is null)
+            return $"Language server '{request.Id}' is not declared in contributes.awacode.languageServers of {extensionId}.";
+        if (declared.LanguageIds.Count > 0 &&
+            request.Languages.Any(l => !declared.LanguageIds.Contains(l, StringComparer.OrdinalIgnoreCase)))
+        {
+            return $"Language server '{request.Id}' may only serve its declared languages ({string.Join(", ", declared.LanguageIds)}).";
+        }
+
+        IReadOnlyList<string> roots = owner.WorkspaceFolderPath is { Length: > 0 } root ? [root] : [];
+        if (!AwA.Code.Core.LanguageServices.LanguageServerConfigParser.TryBuildExtensionDefinition(
+                extensionId, request.Id, request.Languages, request.Command, request.Args, request.Environment,
+                request.InitializationOptionsJson, request.RootMarkers, roots, out _, out var reason))
+        {
+            return $"Language server '{request.Id}' was rejected: {reason}.";
+        }
+
+        owner.SetExtensionLanguageServer(extensionId, request);
+        owner.AppendOutputLine(
+            Workbench.ExtensionHostOutputChannel,
+            $"[native:{extensionId}] Registered language server '{request.Id}' for {string.Join(", ", request.Languages)}.");
+        return null;
+    }
+
+    private Task HandleUnregisterLanguageServerAsync(HostSession? session, string id)
+    {
+        if (session?.NativeExtensionId is { } extensionId)
+            owner.RemoveExtensionLanguageServers(extensionId, id);
+        return Task.CompletedTask;
+    }
+
     private HostSession? TryGetReusableNativeHost(string extensionId, string signature)
     {
         lock (nativeHostsLock)
@@ -306,6 +352,8 @@ internal sealed partial class ExtensionRuntime
             SetSelectionsAsync = (req, ct) => HandleSetSelectionsAsync(createdSession, req, ct),
             CreateOrUpdateQuickInputAsync = (handle, state, ct) => HandleCreateOrUpdateQuickInputAsync(createdSession, handle, state, ct),
             DisposeQuickInputAsync = (gen, sid, ct) => HandleDisposeQuickInputAsync(createdSession, gen, sid, ct),
+            RegisterLanguageServerAsync = (req, ct) => Task.FromResult(HandleRegisterLanguageServer(createdSession, req)),
+            UnregisterLanguageServerAsync = (id, ct) => HandleUnregisterLanguageServerAsync(createdSession, id),
         };
 
         var initialConfig = Volatile.Read(ref latestConfigurationSnapshot);

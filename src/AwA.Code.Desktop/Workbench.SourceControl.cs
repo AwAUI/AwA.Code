@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Text;
 using AwA.Code.Core;
+using AwA.Code.Core.Commands;
 using AwA.Code.Core.Editing;
+using AwA.Code.Core.Extensions;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.Git;
 using AwA.Code.Core.LanguageServices;
@@ -122,6 +124,7 @@ public sealed partial class Workbench
     private readonly State<GitDiffSnapshot?> gitDiff = new((GitDiffSnapshot?)null);
     private readonly State<IReadOnlyList<GitCommitSummary>> recentGitCommits = new(Array.Empty<GitCommitSummary>());
     private readonly State<string> gitCommitMessage = new("");
+    private readonly Dictionary<string, string> gitCommitDraftsByRepo = new(StringComparer.Ordinal);
     private readonly State<bool> gitBusy = new(false);
     private readonly State<GitFeedbackBanner?> gitFeedback = new((GitFeedbackBanner?)null);
     private readonly State<GitPendingDiscardTarget?> gitPendingDiscard = new((GitPendingDiscardTarget?)null);
@@ -1387,7 +1390,12 @@ public sealed partial class Workbench
     {
         var normalized = value ?? string.Empty;
         if (!string.Equals(gitCommitMessage.Peek(), normalized, StringComparison.Ordinal))
+        {
             gitCommitMessage.Value = normalized;
+            if (activeGitRepositoryRoot.Peek() is { Length: > 0 } activeRoot)
+                gitCommitDraftsByRepo[NormalizeRealPathKey(activeRoot)] = normalized;
+            NotifyExtensionHostGitStateChangedOnUi();
+        }
     });
 
     internal void ClearGitFeedback() => RunSourceControlUiMutation(() =>
@@ -1524,6 +1532,14 @@ public sealed partial class Workbench
             activeGitRepositoryRoot.Value = refreshedRoot;
             if (repoChanged)
             {
+                if (!string.IsNullOrWhiteSpace(prevRoot))
+                    gitCommitDraftsByRepo[NormalizeRealPathKey(prevRoot)] = gitCommitMessage.Peek() ?? string.Empty;
+                var restoredDraft = gitCommitDraftsByRepo.TryGetValue(NormalizeRealPathKey(refreshedRoot), out var existingDraft)
+                    ? existingDraft
+                    : string.Empty;
+                if (!string.Equals(gitCommitMessage.Peek(), restoredDraft, StringComparison.Ordinal))
+                    gitCommitMessage.Value = restoredDraft;
+
                 gitDiff.Value = null;
                 ResetGitDiffDraftStateOnUi();
                 recentGitCommits.Value = Array.Empty<GitCommitSummary>();
@@ -3007,6 +3023,9 @@ public sealed partial class Workbench
                 TriggerLoadRecentGitCommits();
             }
             NotifyGitStatusUpdatedForGitProOnUi(snapshot);
+            NotifyExtensionHostGitStateChangedOnUi();
+            if (Volatile.Read(ref commandService) is { } liveCommands)
+                liveCommands.RefreshWindowContextKeysOnUi();
         }, ct).ConfigureAwait(false);
     }
 
@@ -3751,5 +3770,432 @@ public sealed partial class Workbench
         if (status.BehindCount > 0)
             return string.Create(CultureInfo.InvariantCulture, $"{branch} ↓{status.BehindCount}");
         return branch;
+    }
+
+    // ---- Built-in vscode.git Extension Host Bridge & scm/title Menus ----
+
+    internal readonly record struct ScmTitleExtensionAction(string CommandId, string Title, string? Icon);
+
+    internal IReadOnlyList<ScmTitleExtensionAction> GetScmTitleExtensionActionsOnUi()
+    {
+        _ = extensionContextRevision.Value;
+        var catalog = extensionCatalog.Value;
+        var menus = GetTrustedAvailableMenus(catalog);
+        if (menus.Count == 0)
+            return Array.Empty<ScmTitleExtensionAction>();
+
+        var commands = GetTrustedAvailableCommands(catalog);
+        if (commands.Count == 0)
+            return Array.Empty<ScmTitleExtensionAction>();
+
+        var context = CommandService.CaptureContextSnapshotOnUi();
+        List<ScmTitleExtensionAction>? actions = null;
+        HashSet<string>? seen = null;
+
+        foreach (var menu in menus)
+        {
+            if (!string.Equals(menu.MenuId, MenuIds.ScmTitle, StringComparison.Ordinal) ||
+                menu.Kind != ExtensionMenuItemKind.Command ||
+                string.IsNullOrWhiteSpace(menu.CommandId))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(menu.GroupName) &&
+                !string.Equals(menu.GroupName, MenuGroupOrder.NavigationGroup, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!GetCachedWhenOnUi(menu.When).Evaluate(context).IsMatch)
+                continue;
+
+            ExtensionCommandContribution? command = null;
+            for (int i = 0; i < commands.Count; i++)
+            {
+                var candidate = commands[i];
+                if (string.Equals(candidate.CommandId, menu.CommandId, StringComparison.Ordinal) &&
+                    string.Equals(candidate.ExtensionId, menu.ExtensionId, StringComparison.OrdinalIgnoreCase))
+                {
+                    command = candidate;
+                    break;
+                }
+            }
+
+            if (command is null)
+                continue;
+
+            seen ??= new HashSet<string>(StringComparer.Ordinal);
+            if (!seen.Add(command.CommandId))
+                continue;
+
+            actions ??= [];
+            actions.Add(new ScmTitleExtensionAction(
+                command.CommandId,
+                command.ShortTitle ?? command.Title,
+                command.Icon));
+        }
+
+        return actions is null ? Array.Empty<ScmTitleExtensionAction>() : actions;
+    }
+
+    internal void InvokeScmTitleExtensionActionOnUi(string commandId)
+    {
+        if (string.IsNullOrWhiteSpace(commandId))
+            return;
+        DispatchUiCommand(commandId, CommandOrigin.Toolbar);
+    }
+
+    internal ExtensionGitStateSnapshot BuildExtensionGitStateSnapshotOnUi()
+    {
+        var service = GetGitService();
+        var gitExec = service.IsGitAvailable ? service.GitExecutablePath : null;
+        var activeRoot = activeGitRepositoryRoot.Peek();
+        var activeKey = string.IsNullOrWhiteSpace(activeRoot) ? null : NormalizeRealPathKey(activeRoot);
+        var currentStatus = gitStatus.Peek();
+        var currentRepos = gitRepositories.Peek();
+
+        var sourceRepos = new List<GitRepositorySnapshot>(Math.Max(1, currentRepos.Count));
+        if (currentRepos.Count > 0)
+        {
+            for (int i = 0; i < currentRepos.Count; i++)
+            {
+                if (currentRepos[i].IsRepository && !string.IsNullOrWhiteSpace(currentRepos[i].RepositoryRoot))
+                    sourceRepos.Add(currentRepos[i]);
+            }
+        }
+        else if (currentStatus.IsRepository && !string.IsNullOrWhiteSpace(currentStatus.RepositoryRoot))
+        {
+            sourceRepos.Add(currentStatus);
+        }
+
+        var wireRepos = new List<ExtensionGitRepositoryState>(sourceRepos.Count);
+        var activeCommitMsg = gitCommitMessage.Peek() ?? string.Empty;
+        for (int i = 0; i < sourceRepos.Count; i++)
+        {
+            var repo = sourceRepos[i];
+            var rootPath = repo.RepositoryRoot!;
+            var repoKey = NormalizeRealPathKey(rootPath);
+            string inputBoxVal;
+            if (activeKey is not null && string.Equals(repoKey, activeKey, StringComparison.Ordinal))
+            {
+                inputBoxVal = activeCommitMsg;
+            }
+            else if (gitCommitDraftsByRepo.TryGetValue(repoKey, out var draft))
+            {
+                inputBoxVal = draft;
+            }
+            else
+            {
+                inputBoxVal = sourceRepos.Count == 1 ? activeCommitMsg : string.Empty;
+            }
+
+            wireRepos.Add(new ExtensionGitRepositoryState(
+                RootPath: rootPath,
+                BranchName: repo.BranchName,
+                HeadOid: repo.HeadOid,
+                UpstreamBranch: repo.UpstreamBranch,
+                AheadCount: repo.AheadCount,
+                BehindCount: repo.BehindCount,
+                IsDetachedHead: repo.IsDetachedHead,
+                InputBoxValue: inputBoxVal,
+                IndexChanges: MapExtensionGitChanges(repo.StagedChanges, isStaged: true, isUntracked: false, isConflict: false),
+                WorkingTreeChanges: MapExtensionGitChanges(repo.WorkingTreeChanges, isStaged: false, isUntracked: false, isConflict: false),
+                UntrackedChanges: MapExtensionGitChanges(repo.UntrackedFiles, isStaged: false, isUntracked: true, isConflict: false),
+                MergeChanges: MapExtensionGitChanges(repo.MergeConflicts, isStaged: false, isUntracked: false, isConflict: true)));
+        }
+
+        return new ExtensionGitStateSnapshot(
+            GitExecutablePath: gitExec,
+            ActiveRepositoryRoot: activeRoot ?? (sourceRepos.Count > 0 ? sourceRepos[0].RepositoryRoot : null),
+            Repositories: wireRepos);
+    }
+
+    internal ExtensionGitStateSnapshot? CaptureExtensionGitStateSnapshot()
+    {
+        if (uiDispatcher.CheckAccess())
+            return BuildExtensionGitStateSnapshotOnUi();
+
+        try
+        {
+            return InvokeOnUiAsync(BuildExtensionGitStateSnapshotOnUi, WindowScope.LifetimeToken)
+                .GetAwaiter()
+                .GetResult();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void NotifyExtensionHostGitStateChangedOnUi()
+    {
+        if (Volatile.Read(ref sourceControlDetached) != 0 || IsTeardownStarted)
+            return;
+
+        var snapshot = BuildExtensionGitStateSnapshotOnUi();
+        extensions.NotifyGitStateChanged(snapshot);
+    }
+
+    internal void SetGitCommitMessageFromExtensionOnUi(string rootPath, string value)
+    {
+        var normalized = value ?? string.Empty;
+        var targetKey = string.IsNullOrWhiteSpace(rootPath) ? null : NormalizeRealPathKey(rootPath);
+        if (targetKey is not null)
+            gitCommitDraftsByRepo[targetKey] = normalized;
+
+        var activeRoot = activeGitRepositoryRoot.Peek();
+        var activeKey = string.IsNullOrWhiteSpace(activeRoot) ? null : NormalizeRealPathKey(activeRoot);
+        bool appliesToActive = targetKey is null ||
+            activeKey is null ||
+            string.Equals(targetKey, activeKey, StringComparison.Ordinal) ||
+            gitRepositories.Peek().Count <= 1;
+
+        if (appliesToActive && !string.Equals(gitCommitMessage.Peek(), normalized, StringComparison.Ordinal))
+            gitCommitMessage.Value = normalized;
+    }
+
+    internal async Task<ExtensionGitActionResult> ExecuteExtensionGitActionAsync(
+        ExtensionGitActionRequest request,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!CurrentGitEnabled)
+            return ExtensionGitActionResult.Fail("Git integration is disabled in settings.");
+
+        var service = GetGitService();
+        if (!service.IsGitAvailable)
+            return ExtensionGitActionResult.Fail("Git executable is not available.");
+
+        var repoRoot = string.IsNullOrWhiteSpace(request.RootPath)
+            ? await InvokeOnUiAsync(() => activeGitRepositoryRoot.Peek() ?? gitStatus.Peek().RepositoryRoot, ct).ConfigureAwait(false)
+            : Path.GetFullPath(request.RootPath);
+
+        if (string.IsNullOrWhiteSpace(repoRoot))
+            return ExtensionGitActionResult.Fail("No active Git repository.");
+
+        var activeKey = await InvokeOnUiAsync(() =>
+        {
+            var r = activeGitRepositoryRoot.Peek() ?? gitStatus.Peek().RepositoryRoot;
+            return string.IsNullOrWhiteSpace(r) ? null : NormalizeRealPathKey(r);
+        }, ct).ConfigureAwait(false);
+        bool isActiveRepo = activeKey is null ||
+            string.Equals(NormalizeRealPathKey(repoRoot), activeKey, StringComparison.Ordinal);
+
+        GitOperationResult opResult;
+        bool refreshCommits = false;
+        bool clearCommitMessage = false;
+
+        switch (request.Action)
+        {
+            case "status":
+            {
+                var status = await service.GetStatusAsync(repoRoot, ct).ConfigureAwait(false);
+                await ApplyExtensionGitUpdatedSnapshotAsync(repoRoot, status, isActiveRepo, refreshCommits: false, clearCommitMessage: false, ct).ConfigureAwait(false);
+                var updated = await InvokeOnUiAsync(BuildExtensionGitStateSnapshotOnUi, ct).ConfigureAwait(false);
+                return ExtensionGitActionResult.Ok(updated);
+            }
+
+            case "stage":
+                opResult = request.Paths.Count == 0
+                    ? await service.StageAllAsync(repoRoot, ct).ConfigureAwait(false)
+                    : await service.StageAsync(repoRoot, request.Paths, ct).ConfigureAwait(false);
+                break;
+
+            case "unstage":
+                opResult = request.Paths.Count == 0
+                    ? await service.UnstageAllAsync(repoRoot, ct).ConfigureAwait(false)
+                    : await service.UnstageAsync(repoRoot, request.Paths, ct).ConfigureAwait(false);
+                break;
+
+            case "commit":
+                opResult = await service.CommitAsync(repoRoot, request.Message ?? string.Empty, ct).ConfigureAwait(false);
+                refreshCommits = opResult.Succeeded;
+                clearCommitMessage = opResult.Succeeded;
+                break;
+
+            case "push":
+                opResult = await service.PushAsync(repoRoot, setUpstream: request.Flag, ct).ConfigureAwait(false);
+                break;
+
+            case "pull":
+                opResult = await service.PullAsync(repoRoot, rebase: request.Flag, ct).ConfigureAwait(false);
+                refreshCommits = opResult.Succeeded;
+                break;
+
+            case "fetch":
+                opResult = await service.FetchAsync(repoRoot, prune: request.Flag, ct).ConfigureAwait(false);
+                break;
+
+            case "checkout":
+                if (string.IsNullOrWhiteSpace(request.RefName))
+                    return ExtensionGitActionResult.Fail("Checkout target branch/ref is empty.");
+                opResult = await service.CheckoutBranchAsync(repoRoot, request.RefName, ct).ConfigureAwait(false);
+                refreshCommits = opResult.Succeeded;
+                break;
+
+            default:
+                return ExtensionGitActionResult.Unhandled();
+        }
+
+        if (opResult.UpdatedSnapshot is { } updatedSnap)
+        {
+            await ApplyExtensionGitUpdatedSnapshotAsync(
+                repoRoot,
+                updatedSnap,
+                isActiveRepo,
+                refreshCommits,
+                clearCommitMessage,
+                ct).ConfigureAwait(false);
+        }
+
+        var nextWire = await InvokeOnUiAsync(BuildExtensionGitStateSnapshotOnUi, ct).ConfigureAwait(false);
+        return opResult.Succeeded
+            ? ExtensionGitActionResult.Ok(nextWire)
+            : ExtensionGitActionResult.Fail(opResult.ErrorMessage ?? $"Git action '{request.Action}' failed.", nextWire);
+    }
+
+    internal async Task<GitScmOperationResult> UndoLastGitCommitForRepositoryAsync(
+        string targetRepoRoot,
+        CancellationToken ct = default)
+    {
+        var activeRoot = await InvokeOnUiAsync(() => activeGitRepositoryRoot.Peek() ?? gitStatus.Peek().RepositoryRoot, ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(targetRepoRoot) ||
+            (activeRoot is not null && string.Equals(NormalizeRealPathKey(targetRepoRoot), NormalizeRealPathKey(activeRoot), StringComparison.Ordinal)))
+        {
+            return await UndoLastGitCommitAsync(ct).ConfigureAwait(false);
+        }
+
+        var service = GetGitService();
+        if (!service.IsGitAvailable)
+            return new GitScmOperationResult(false, L("scm.gitMissingTitle"), GitRepositorySnapshot.GitUnavailable());
+
+        var op = await service.UndoLastCommitAsync(Path.GetFullPath(targetRepoRoot), ct).ConfigureAwait(false);
+        var snap = op.UpdatedSnapshot ?? await service.GetStatusAsync(Path.GetFullPath(targetRepoRoot), ct).ConfigureAwait(false);
+        await ApplyExtensionGitUpdatedSnapshotAsync(Path.GetFullPath(targetRepoRoot), snap, isActiveRepo: false, refreshCommits: false, clearCommitMessage: false, ct).ConfigureAwait(false);
+        return new GitScmOperationResult(op.Succeeded, op.ErrorMessage, snap);
+    }
+
+    private async Task ApplyExtensionGitUpdatedSnapshotAsync(
+        string repoRoot,
+        GitRepositorySnapshot snapshot,
+        bool isActiveRepo,
+        bool refreshCommits,
+        bool clearCommitMessage,
+        CancellationToken ct)
+    {
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var capturedEpoch = WorkspaceEpoch;
+        await InvokeOnUiSoftAsync(() =>
+        {
+            if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                return;
+
+            if (clearCommitMessage)
+            {
+                gitCommitDraftsByRepo[NormalizeRealPathKey(repoRoot)] = string.Empty;
+                if (isActiveRepo)
+                    gitCommitMessage.Value = string.Empty;
+            }
+
+            if (snapshot.IsRepository)
+            {
+                UpsertGitRepositorySnapshotOnUi(snapshot);
+                if (isActiveRepo)
+                {
+                    gitStatus.Value = snapshot;
+                    activeGitRepositoryRoot.Value = snapshot.RepositoryRoot;
+                    PruneScmSelectionOnUi(snapshot);
+                    NotifyGitStatusUpdatedForGitProOnUi(snapshot);
+                }
+            }
+
+            NotifyExtensionHostGitStateChangedOnUi();
+            if (Volatile.Read(ref commandService) is { } liveCommands)
+                liveCommands.RefreshWindowContextKeysOnUi();
+        }, ct).ConfigureAwait(false);
+
+        if (refreshCommits && isActiveRepo && snapshot.IsRepository && snapshot.HasHead)
+        {
+            try
+            {
+                await LoadRecentGitCommitsAsync(ct: ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+        }
+    }
+
+    private static IReadOnlyList<ExtensionGitFileChange> MapExtensionGitChanges(
+        IReadOnlyList<GitFileChange> changes,
+        bool isStaged,
+        bool isUntracked,
+        bool isConflict)
+    {
+        if (changes.Count == 0)
+            return Array.Empty<ExtensionGitFileChange>();
+
+        var result = new ExtensionGitFileChange[changes.Count];
+        for (int i = 0; i < changes.Count; i++)
+        {
+            var c = changes[i];
+            result[i] = new ExtensionGitFileChange(
+                RelativePath: c.RelativePath,
+                FullPath: c.FullPath,
+                OriginalRelativePath: c.OriginalRelativePath,
+                Status: MapToVsCodeGitStatus(c, isStaged, isUntracked, isConflict),
+                IsStaged: isStaged,
+                IsUntracked: isUntracked,
+                IsConflict: isConflict);
+        }
+        return result;
+    }
+
+    private static int MapToVsCodeGitStatus(GitFileChange change, bool isStaged, bool isUntracked, bool isConflict)
+    {
+        if (isUntracked || change.Kind == GitFileChangeKind.Untracked)
+            return 7; // Status.UNTRACKED
+
+        if (isConflict || change.IsConflict)
+        {
+            return (change.Conflict?.StatusCode ?? change.StatusCode) switch
+            {
+                "DD" => 16, // BOTH_DELETED
+                "AU" => 12, // ADDED_BY_US
+                "UD" => 15, // DELETED_BY_THEM
+                "UA" => 13, // ADDED_BY_THEM
+                "DU" => 14, // DELETED_BY_US
+                "AA" => 17, // BOTH_ADDED
+                _ => 18,    // BOTH_MODIFIED
+            };
+        }
+
+        if (isStaged)
+        {
+            return change.Kind switch
+            {
+                GitFileChangeKind.Added => 1,    // INDEX_ADDED
+                GitFileChangeKind.Deleted => 2,  // INDEX_DELETED
+                GitFileChangeKind.Renamed => 3,  // INDEX_RENAMED
+                GitFileChangeKind.Copied => 4,   // INDEX_COPIED
+                _ => 0,                          // INDEX_MODIFIED
+            };
+        }
+
+        return change.Kind switch
+        {
+            GitFileChangeKind.Deleted => 6,      // DELETED
+            GitFileChangeKind.Added => 9,        // INTENT_TO_ADD
+            GitFileChangeKind.Renamed => 10,     // INTENT_TO_RENAME
+            _ => 5,                              // MODIFIED
+        };
+    }
+
+    private static string? TryParseFilePathFromCommandArg(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        if (Uri.TryCreate(raw, UriKind.Absolute, out var uri) && uri.IsFile)
+            return uri.LocalPath;
+        return raw;
     }
 }

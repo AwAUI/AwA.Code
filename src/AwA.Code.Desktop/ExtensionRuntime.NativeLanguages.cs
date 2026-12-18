@@ -26,6 +26,16 @@ internal sealed partial class ExtensionRuntime
     /// <summary>Drops everything a stopped/crashed native host contributed and tells the workbench.</summary>
     private void ResetNativeLanguageAndDiagnostics(HostSession session)
     {
+        // Language servers belong to the extension, not the generation: keep them when a newer host already took over.
+        if (session.NativeExtensionId is { } extensionId)
+        {
+            bool superseded;
+            lock (nativeHostsLock)
+                superseded = nativeHosts.TryGetValue(extensionId, out var current) && !ReferenceEquals(current, session);
+            if (!superseded)
+                owner.RemoveExtensionLanguageServers(extensionId);
+        }
+
         string[] owners;
         bool hadFeatures;
         lock (langDiagLock)

@@ -15,6 +15,10 @@ public static class MenuIds
     public const string ExplorerContext = "explorer/context";
     public const string ViewTitle = "view/title";
     public const string ViewItemContext = "view/item/context";
+    public const string ScmTitle = "scm/title";
+    public const string ScmSourceControl = "scm/sourceControl";
+    public const string ScmResourceGroupContext = "scm/resourceGroup/context";
+    public const string ScmResourceStateContext = "scm/resourceState/context";
     public const string Menubar = "menubar";
 }
 

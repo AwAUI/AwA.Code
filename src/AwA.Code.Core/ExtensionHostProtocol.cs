@@ -1064,6 +1064,76 @@ public sealed record ExtensionDebugStopRequestedEvent(string? SessionId);
 public sealed record ExtensionDebugConsoleAppendEvent(string Value);
 
 /// <summary>
+/// Single file change entry projected from a <see cref="AwA.Code.Core.Git.GitRepositorySnapshot"/>
+/// for the built-in <c>vscode.git</c> compatibility extension.
+/// </summary>
+public sealed record ExtensionGitFileChange(
+    string RelativePath,
+    string FullPath,
+    string? OriginalRelativePath,
+    int Status,
+    bool IsStaged,
+    bool IsUntracked,
+    bool IsConflict);
+
+/// <summary>
+/// Immutable per-repository SCM state synced to the built-in <c>vscode.git</c> extension.
+/// </summary>
+public sealed record ExtensionGitRepositoryState(
+    string RootPath,
+    string? BranchName,
+    string? HeadOid,
+    string? UpstreamBranch,
+    int AheadCount,
+    int BehindCount,
+    bool IsDetachedHead,
+    string InputBoxValue,
+    IReadOnlyList<ExtensionGitFileChange> IndexChanges,
+    IReadOnlyList<ExtensionGitFileChange> WorkingTreeChanges,
+    IReadOnlyList<ExtensionGitFileChange> UntrackedChanges,
+    IReadOnlyList<ExtensionGitFileChange> MergeChanges);
+
+/// <summary>
+/// Full Git workspace snapshot synced from the desktop workbench to the Extension Host.
+/// </summary>
+public sealed record ExtensionGitStateSnapshot(
+    string? GitExecutablePath,
+    string? ActiveRepositoryRoot,
+    IReadOnlyList<ExtensionGitRepositoryState> Repositories);
+
+/// <summary>
+/// Reverse callback sent when an extension writes <c>repository.inputBox.value</c>.
+/// </summary>
+public sealed record ExtensionGitSetInputBoxRequest(
+    long Generation,
+    string RootPath,
+    string Value);
+
+/// <summary>
+/// Reverse callback sent when an extension invokes a Git repository action (<c>stage</c>, <c>unstage</c>,
+/// <c>commit</c>, <c>push</c>, <c>pull</c>, <c>fetch</c>, <c>status</c>, <c>revert</c>, etc.).
+/// </summary>
+public sealed record ExtensionGitActionRequest(
+    long Generation,
+    string RootPath,
+    string Action,
+    IReadOnlyList<string> Paths,
+    string? Message = null,
+    string? RefName = null,
+    bool Flag = false);
+
+public sealed record ExtensionGitActionResult(
+    bool Handled,
+    bool Succeeded,
+    string? ErrorMessage = null,
+    ExtensionGitStateSnapshot? UpdatedState = null)
+{
+    public static ExtensionGitActionResult Unhandled() => new(false, false, null, null);
+    public static ExtensionGitActionResult Ok(ExtensionGitStateSnapshot? updatedState = null) => new(true, true, null, updatedState);
+    public static ExtensionGitActionResult Fail(string errorMessage, ExtensionGitStateSnapshot? updatedState = null) => new(true, false, errorMessage, updatedState);
+}
+
+/// <summary>
 /// Reverse callback handlers invoked asynchronously on background thread-pool threads (never blocking the bridge read loop).
 /// </summary>
 public sealed class ExtensionHostCallbackHandlers
@@ -1080,7 +1150,29 @@ public sealed class ExtensionHostCallbackHandlers
     public Func<ExtensionQuickInputSessionHandle, ExtensionQuickInputSessionState, CancellationToken, Task>? CreateOrUpdateQuickInputAsync { get; init; }
     public Func<long, int, CancellationToken, Task>? DisposeQuickInputAsync { get; init; }
     public Func<ExtensionMessageRequest, CancellationToken, Task<int?>>? ShowMessageAsync { get; init; }
+    public Func<ExtensionGitSetInputBoxRequest, CancellationToken, Task>? GitSetInputBoxAsync { get; init; }
+    public Func<ExtensionGitActionRequest, CancellationToken, Task<ExtensionGitActionResult>>? ExecuteGitActionAsync { get; init; }
+
+    /// <summary>Registers a language server resolved by a (native) extension. Returns null on success, otherwise the rejection reason.</summary>
+    public Func<ExtensionLanguageServerRequest, CancellationToken, Task<string?>>? RegisterLanguageServerAsync { get; init; }
+
+    /// <summary>Removes a language server registered by the same extension (no-op when unknown).</summary>
+    public Func<string, CancellationToken, Task>? UnregisterLanguageServerAsync { get; init; }
 }
+
+/// <summary>
+/// A stdio language server an extension resolved at runtime (for example a server bundled in its package).
+/// The id must match a <c>contributes.awacode.languageServers</c> entry of the same extension; the command is
+/// validated like user-configured servers (absolute path, outside the workspace, never a shell).
+/// </summary>
+public sealed record ExtensionLanguageServerRequest(
+    string Id,
+    IReadOnlyList<string> Languages,
+    string Command,
+    IReadOnlyList<string> Args,
+    IReadOnlyDictionary<string, string>? Environment,
+    string? InitializationOptionsJson,
+    IReadOnlyList<string>? RootMarkers);
 
 public sealed record ExtensionCommandRegistrationEvent(long Generation, string Command);
 
@@ -1133,6 +1225,7 @@ public sealed record ExtensionHostLaunchOptions
     public string? WorkspaceFolder { get; init; }
     public IReadOnlyList<ExtensionWorkspaceFolderData>? WorkspaceFolders { get; init; }
     public ExtensionConfigurationSnapshot? InitialConfiguration { get; init; }
+    public ExtensionGitStateSnapshot? InitialGitState { get; init; }
     public string? DataDirectory { get; init; }
     /// <summary>Effective workbench locale, independent of OS regional formatting and terminal environment.</summary>
     public string UiLocale { get; init; } = UiLocaleResolver.English;

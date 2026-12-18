@@ -443,6 +443,15 @@ async function bundle() {
 	copyFileSync(join(typescriptExtensionSource, 'extension.cjs'), join(typescriptExtension, 'dist', 'extension.js'));
 	copyFileSync(join(typescriptExtensionSource, 'tsserver-lifetime.cjs'), join(typescriptExtension, 'dist', 'tsserver-lifetime.cjs'));
 
+	// Bundled built-in vscode.git and vscode.git-base compatibility extensions.
+	for (const builtinName of ['git-base', 'git']) {
+		const srcDir = join(here, builtinName);
+		const dstDir = join(extensionsDir, builtinName);
+		mkdirSync(join(dstDir, 'dist'), { recursive: true });
+		copyFileSync(join(srcDir, 'package.json'), join(dstDir, 'package.json'));
+		copyFileSync(join(srcDir, 'extension.cjs'), join(dstDir, 'dist', 'extension.js'));
+	}
+
 	const licenseOut = join(distDir, 'CODE_OSS_LICENSE.txt');
 	copyFileSync(join(vscodeDir, 'LICENSE.txt'), licenseOut);
 	copyFileSync(join(here, 'THIRD_PARTY_NOTICES.md'), join(distDir, 'THIRD_PARTY_NOTICES.md'));

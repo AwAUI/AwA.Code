@@ -546,6 +546,96 @@ public static class LanguageServerConfigParser
         return result;
     }
 
+    /// <summary>
+    /// Builds a definition for a language server an extension registered at runtime. The command gets the same checks as
+    /// user-configured servers (absolute, no traversal, no shell, outside every workspace root) and the environment the
+    /// same allow-list. The definition id is <c>&lt;extensionId&gt;/&lt;id&gt;</c> so it cannot collide with user entries.
+    /// </summary>
+    public static bool TryBuildExtensionDefinition(
+        string extensionId,
+        string id,
+        IReadOnlyList<string> languages,
+        string command,
+        IReadOnlyList<string> args,
+        IReadOnlyDictionary<string, string>? environment,
+        string? initializationOptionsJson,
+        IReadOnlyList<string>? rootMarkers,
+        IReadOnlyList<string> activeWorkspaceRoots,
+        out LanguageServerDefinition? definition,
+        out LanguageServerConfigRejectionReason rejectionReason)
+    {
+        definition = null;
+        if (string.IsNullOrWhiteSpace(extensionId) || string.IsNullOrWhiteSpace(id))
+        {
+            rejectionReason = LanguageServerConfigRejectionReason.MissingId;
+            return false;
+        }
+        if (languages.Count == 0 || languages.All(string.IsNullOrWhiteSpace))
+        {
+            rejectionReason = LanguageServerConfigRejectionReason.MissingLanguages;
+            return false;
+        }
+
+        var roots = BuildNormalizedAllowedRoots(activeWorkspaceRoots);
+        if (!TryValidateCommandPath(command, roots, out var canonicalCommand, out rejectionReason, out _))
+            return false;
+        if (!File.Exists(canonicalCommand))
+        {
+            rejectionReason = LanguageServerConfigRejectionReason.CommandNotAbsolutePath;
+            return false;
+        }
+
+        if (environment is { Count: > 0 })
+        {
+            foreach (var (key, value) in environment)
+            {
+                if (!IsValidEnvironmentVariableName(key) || !IsValidEnvironmentVariableValue(value))
+                {
+                    rejectionReason = LanguageServerConfigRejectionReason.InvalidEnvironment;
+                    return false;
+                }
+                if (IsDisallowedEnvironmentVariable(key))
+                {
+                    rejectionReason = LanguageServerConfigRejectionReason.DisallowedEnvironmentVariable;
+                    return false;
+                }
+            }
+        }
+
+        var normalizedLanguages = languages
+            .Where(static l => !string.IsNullOrWhiteSpace(l))
+            .Select(static l => l.Trim().ToLowerInvariant())
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var definitionId = extensionId.Trim().ToLowerInvariant() + "/" + id.Trim();
+        var configHash = ComputeConfigHash(
+            definitionId,
+            normalizedLanguages,
+            canonicalCommand,
+            args,
+            roots,
+            enabled: true,
+            initializationOptionsJson,
+            settings: null,
+            environment,
+            rootMarkers);
+        definition = new LanguageServerDefinition(
+            Id: definitionId,
+            Languages: normalizedLanguages,
+            Command: canonicalCommand,
+            Args: args,
+            AllowedRoots: roots,
+            Enabled: true,
+            InitializationOptionsJson: initializationOptionsJson,
+            Settings: null,
+            ShutdownTimeout: TimeSpan.FromSeconds(5),
+            ConfigurationHash: configHash,
+            Environment: environment,
+            RootMarkers: rootMarkers);
+        rejectionReason = LanguageServerConfigRejectionReason.None;
+        return true;
+    }
+
     private static LanguageServerDefinition BuildSynthesizedCSharpDefinition(
         string id,
         string command,

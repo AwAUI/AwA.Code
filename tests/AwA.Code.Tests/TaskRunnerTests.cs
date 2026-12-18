@@ -89,7 +89,8 @@ public sealed class TaskRunnerTests : IDisposable
                     "dependsOrder": "sequence",
                     "presentation": {
                         "reveal": "silent",
-                        "panel": "dedicated", // unsupported presentation field
+                        "panel": "dedicated",
+                        "unsupportedPresentationOpt": true, // unsupported presentation field
                     },
                     "problemMatcher": [
                         "$tsc",
@@ -160,6 +161,8 @@ public sealed class TaskRunnerTests : IDisposable
         Assert.Equal(TaskDependsOrder.Sequence, buildTask.DependsOrder);
         Assert.Equal(["lint", "codegen"], buildTask.DependsOn);
         Assert.Equal(TaskRevealKind.Silent, buildTask.RevealKind);
+        Assert.Equal(TaskRevealKind.Silent, buildTask.Presentation.Reveal);
+        Assert.Equal(TaskPanelKind.Dedicated, buildTask.Presentation.Panel);
         Assert.Equal(2, buildTask.ProblemMatchers.Count);
         Assert.Equal("^START$", buildTask.BackgroundBeginsPattern);
         Assert.Equal("^DONE$", buildTask.BackgroundEndsPattern);
@@ -197,7 +200,8 @@ public sealed class TaskRunnerTests : IDisposable
         // Explicit diagnostics recorded for unsupported fields, unknown types, and disallowed env vars.
         Assert.Contains(result.Diagnostics, d => d.Code == TaskParseDiagnosticCode.UnsupportedField && d.FieldName == "inputs");
         Assert.Contains(result.Diagnostics, d => d.Code == TaskParseDiagnosticCode.UnsupportedField && d.FieldName == "runOptions");
-        Assert.Contains(result.Diagnostics, d => d.Code == TaskParseDiagnosticCode.UnsupportedField && d.FieldName == "presentation.panel");
+        Assert.DoesNotContain(result.Diagnostics, d => d.FieldName == "presentation.panel");
+        Assert.Contains(result.Diagnostics, d => d.Code == TaskParseDiagnosticCode.UnsupportedField && d.FieldName == "presentation.unsupportedPresentationOpt");
         Assert.Contains(result.Diagnostics, d => d.Code == TaskParseDiagnosticCode.UnsupportedField && d.FieldName == "options.unsupportedOpt");
         Assert.Contains(result.Diagnostics, d => d.Code == TaskParseDiagnosticCode.DisallowedEnvironmentVariable && d.FieldName == "options.env.LD_PRELOAD");
         Assert.Contains(result.Diagnostics, d => d.Code == TaskParseDiagnosticCode.DisallowedEnvironmentVariable && d.FieldName == "options.env.DYLD_INSERT_LIBRARIES");

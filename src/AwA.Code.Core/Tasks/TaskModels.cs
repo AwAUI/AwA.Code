@@ -32,6 +32,45 @@ public enum TaskRevealKind
     Never = 2,
 }
 
+public enum TaskPanelKind
+{
+    Shared = 0,
+    Dedicated = 1,
+    New = 2,
+}
+
+public enum TaskRevealProblemsKind
+{
+    Never = 0,
+    OnProblem = 1,
+    Always = 2,
+}
+
+public enum TaskShellQuoting
+{
+    Default = 0,
+    Escape = 1,
+    Strong = 2,
+    Weak = 3,
+}
+
+/// <summary>
+/// VS Code compatible task <c>presentation</c> configuration.
+/// </summary>
+public sealed record TaskPresentationOptions(
+    TaskRevealKind Reveal = TaskRevealKind.Always,
+    bool Echo = true,
+    bool Focus = false,
+    TaskPanelKind Panel = TaskPanelKind.Shared,
+    bool ShowReuseMessage = true,
+    bool Clear = false,
+    string? Group = null,
+    bool Close = false,
+    TaskRevealProblemsKind RevealProblems = TaskRevealProblemsKind.Never)
+{
+    public static TaskPresentationOptions Default { get; } = new();
+}
+
 public enum TaskRunState
 {
     Queued = 0,
@@ -176,6 +215,7 @@ public sealed record TaskDefinition
     public TaskExecutionType ExecutionType { get; init; } = TaskExecutionType.Process;
     public string Command { get; init; } = string.Empty;
     public IReadOnlyList<string> Args { get; init; } = [];
+    public IReadOnlyList<TaskShellQuoting>? ArgQuotings { get; init; }
     public string? WorkingDirectory { get; init; }
     public IReadOnlyDictionary<string, string>? Environment { get; init; }
     public TaskGroupKind Group { get; init; } = TaskGroupKind.None;
@@ -189,6 +229,7 @@ public sealed record TaskDefinition
     public string? BackgroundEndsPattern { get; init; }
     public IReadOnlyList<TaskProblemMatcherSpec> ProblemMatchers { get; init; } = [];
     public TaskRevealKind RevealKind { get; init; } = TaskRevealKind.Always;
+    public TaskPresentationOptions Presentation { get; init; } = TaskPresentationOptions.Default;
     public string? ShellExecutable { get; init; }
     public IReadOnlyList<string>? ShellArgs { get; init; }
     public bool IsSupported { get; init; } = true;

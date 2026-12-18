@@ -9,6 +9,13 @@ using AwA.Code.Core.LanguageServices;
 
 namespace AwA.Code.Core.Tasks;
 
+internal enum TaskShellKind
+{
+    Posix = 0,
+    PowerShell = 1,
+    Cmd = 2,
+}
+
 /// <summary>
 /// UI-free, reflection-free VS Code compatible task runner supporting DAG execution,
 /// shared diamond dependency deduplication, parallel concurrency limiting, sequential ordering,
@@ -1572,7 +1579,18 @@ public sealed class TaskRunnerService : IAsyncDisposable
         }
     }
 
-    private static bool TryBuildProcessStartInfo(
+    private static readonly SearchValues<char> PowerShellQuotingChars =
+        SearchValues.Create(" \t\"'&|<>`$(),");
+    private static readonly SearchValues<char> CmdQuotingChars =
+        SearchValues.Create(" \t\"&|<>^");
+    private static readonly SearchValues<char> PowerShellEscapeChars =
+        SearchValues.Create(" \t\"'&|<>`$();{},#");
+    private static readonly SearchValues<char> CmdEscapeChars =
+        SearchValues.Create("&|<>^()");
+    private static readonly SearchValues<char> PosixEscapeChars =
+        SearchValues.Create(" \t\"'\\$`&|<>();*?[]{}#~!");
+
+    internal static bool TryBuildProcessStartInfo(
         TaskDefinition resolved,
         string workingDirectory,
         TaskExecutionOptions options,
@@ -1614,7 +1632,16 @@ public sealed class TaskRunnerService : IAsyncDisposable
         }
         else
         {
-            // Only explicit TaskExecutionType.Shell uses /bin/sh -c (or platform shell).
+            for (int i = 0; i < resolved.Args.Count; i++)
+            {
+                if (resolved.Args[i].Contains('\0'))
+                {
+                    error = $"Argument at index {i} contains a NUL character.";
+                    return false;
+                }
+            }
+
+            // Only explicit TaskExecutionType.Shell invokes a platform shell.
             var shellPath = ResolveShellExecutable(resolved.ShellExecutable ?? options.DefaultShellPath);
             if (string.IsNullOrWhiteSpace(shellPath) || shellPath.IndexOfAny(['\0', '\r', '\n']) >= 0)
             {
@@ -1622,19 +1649,36 @@ public sealed class TaskRunnerService : IAsyncDisposable
                 return false;
             }
 
+            var shellKind = ClassifyShellExecutable(shellPath);
             psi.FileName = shellPath;
-            var shellCommand = ComposeShellCommandLine(resolved.Command, resolved.Args);
+            var shellCommand = ComposeShellCommandLine(resolved.Command, resolved.Args, shellKind, resolved.ArgQuotings);
+
             if (resolved.ShellArgs is { Count: > 0 })
             {
                 for (int i = 0; i < resolved.ShellArgs.Count; i++)
                     psi.ArgumentList.Add(resolved.ShellArgs[i]);
                 psi.ArgumentList.Add(shellCommand);
             }
-            else if (OperatingSystem.IsWindows())
+            else if (shellKind == TaskShellKind.PowerShell)
             {
-                psi.ArgumentList.Add("/d");
-                psi.ArgumentList.Add("/c");
+                psi.ArgumentList.Add("-NoProfile");
+                psi.ArgumentList.Add("-Command");
                 psi.ArgumentList.Add(shellCommand);
+            }
+            else if (shellKind == TaskShellKind.Cmd)
+            {
+                if (shellCommand.Contains('"'))
+                {
+                    // cmd.exe does not unescape Win32 CRT \" sequences produced by ArgumentList.
+                    // With /s /c "...", cmd.exe strips only the outermost quotes and preserves inner quotes verbatim.
+                    psi.Arguments = $"/d /s /c \"{shellCommand}\"";
+                }
+                else
+                {
+                    psi.ArgumentList.Add("/d");
+                    psi.ArgumentList.Add("/c");
+                    psi.ArgumentList.Add(shellCommand);
+                }
             }
             else
             {
@@ -1680,6 +1724,28 @@ public sealed class TaskRunnerService : IAsyncDisposable
         return true;
     }
 
+    internal static TaskShellKind ClassifyShellExecutable(string shellExecutable)
+    {
+        var trimmed = shellExecutable.AsSpan().Trim().Trim('"');
+        int lastSep = trimmed.LastIndexOfAny('/', '\\');
+        var fileName = lastSep >= 0 ? trimmed[(lastSep + 1)..] : trimmed;
+        if (fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            fileName = fileName[..^4];
+
+        if (fileName.Equals("pwsh", StringComparison.OrdinalIgnoreCase) ||
+            fileName.Equals("powershell", StringComparison.OrdinalIgnoreCase))
+        {
+            return TaskShellKind.PowerShell;
+        }
+
+        if (fileName.Equals("cmd", StringComparison.OrdinalIgnoreCase))
+        {
+            return TaskShellKind.Cmd;
+        }
+
+        return TaskShellKind.Posix;
+    }
+
     private static string ResolveShellExecutable(string? explicitShell)
     {
         if (!string.IsNullOrWhiteSpace(explicitShell))
@@ -1687,10 +1753,11 @@ public sealed class TaskRunnerService : IAsyncDisposable
 
         if (OperatingSystem.IsWindows())
         {
-            var comSpec = Environment.GetEnvironmentVariable("COMSPEC");
-            if (!string.IsNullOrWhiteSpace(comSpec) && File.Exists(comSpec))
-                return comSpec;
-            return Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            return ResolveWindowsDefaultShell(
+                File.Exists,
+                Environment.GetEnvironmentVariable("PATH"),
+                Environment.SystemDirectory,
+                Environment.GetEnvironmentVariable("COMSPEC"));
         }
 
         if (File.Exists("/bin/sh"))
@@ -1700,26 +1767,436 @@ public sealed class TaskRunnerService : IAsyncDisposable
         return "/bin/sh";
     }
 
-    private static string ComposeShellCommandLine(string command, IReadOnlyList<string> args)
+    internal static string ResolveWindowsDefaultShell(
+        Func<string, bool> fileExists,
+        string? pathEnv,
+        string systemDirectory,
+        string? comSpec)
+    {
+        if (TryFindOnWindowsPath(fileExists, pathEnv, "pwsh.exe", out var pwshPath))
+            return pwshPath;
+
+        if (!string.IsNullOrWhiteSpace(systemDirectory))
+        {
+            var winPs = JoinWindowsPath(systemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+            if (fileExists(winPs))
+                return winPs;
+        }
+
+        if (TryFindOnWindowsPath(fileExists, pathEnv, "powershell.exe", out var psOnPath))
+            return psOnPath;
+
+        if (!string.IsNullOrWhiteSpace(comSpec))
+        {
+            var trimmedComSpec = comSpec.Trim().Trim('"');
+            if (trimmedComSpec.Length > 0 && fileExists(trimmedComSpec))
+                return trimmedComSpec;
+        }
+
+        return string.IsNullOrWhiteSpace(systemDirectory)
+            ? "cmd.exe"
+            : JoinWindowsPath(systemDirectory, "cmd.exe");
+    }
+
+    private static bool TryFindOnWindowsPath(
+        Func<string, bool> fileExists,
+        string? pathEnv,
+        string executableName,
+        out string resolvedPath)
+    {
+        resolvedPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(pathEnv))
+            return false;
+
+        var pathSpan = pathEnv.AsSpan();
+        foreach (var range in pathSpan.Split(';'))
+        {
+            var entry = pathSpan[range].Trim().Trim('"');
+            if (entry.IsEmpty)
+                continue;
+
+            var candidate = JoinWindowsPath(entry.ToString(), executableName);
+            if (fileExists(candidate))
+            {
+                resolvedPath = candidate;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string JoinWindowsPath(string root, params ReadOnlySpan<string> segments)
+    {
+        var sb = new StringBuilder(root.Length + segments.Length * 16);
+        sb.Append(root.TrimEnd('\\', '/'));
+        for (int i = 0; i < segments.Length; i++)
+        {
+            if (sb.Length > 0)
+                sb.Append('\\');
+            sb.Append(segments[i].Trim('\\', '/'));
+        }
+        return sb.ToString();
+    }
+
+    internal static string ComposeShellCommandLine(
+        string command,
+        IReadOnlyList<string> args,
+        TaskShellKind shellKind,
+        IReadOnlyList<TaskShellQuoting>? argQuotings = null)
     {
         if (args.Count == 0)
             return command;
 
         var sb = new StringBuilder(command.Length + args.Count * 16);
-        if (OperatingSystem.IsWindows())
+        switch (shellKind)
         {
-            sb.Append(NeedsWindowsQuoting(command) && File.Exists(command) ? QuoteWindowsArg(command) : command);
-            for (int i = 0; i < args.Count; i++)
-                sb.Append(' ').Append(QuoteWindowsArg(args[i]));
-        }
-        else
-        {
-            sb.Append(NeedsPosixQuoting(command) && File.Exists(command) ? QuotePosixArg(command) : command);
-            for (int i = 0; i < args.Count; i++)
-                sb.Append(' ').Append(QuotePosixArg(args[i]));
+            case TaskShellKind.PowerShell:
+                if (ShouldQuotePowerShellCommand(command))
+                    sb.Append("& ").Append(QuotePowerShellStrong(command));
+                else
+                    sb.Append(command);
+
+                for (int i = 0; i < args.Count; i++)
+                {
+                    var quoting = argQuotings is not null && i < argQuotings.Count
+                        ? argQuotings[i]
+                        : TaskShellQuoting.Default;
+                    sb.Append(' ').Append(FormatPowerShellArg(args[i], quoting));
+                }
+                break;
+
+            case TaskShellKind.Cmd:
+                if (ShouldQuoteCmdCommand(command))
+                    sb.Append(QuoteCmdArg(command));
+                else
+                    sb.Append(command);
+
+                for (int i = 0; i < args.Count; i++)
+                {
+                    var quoting = argQuotings is not null && i < argQuotings.Count
+                        ? argQuotings[i]
+                        : TaskShellQuoting.Default;
+                    sb.Append(' ').Append(FormatCmdArg(args[i], quoting));
+                }
+                break;
+
+            default:
+                sb.Append(NeedsPosixQuoting(command) && !HasBalancedPosixQuotes(command) && File.Exists(command)
+                    ? QuotePosixArg(command)
+                    : command);
+
+                for (int i = 0; i < args.Count; i++)
+                {
+                    var quoting = argQuotings is not null && i < argQuotings.Count
+                        ? argQuotings[i]
+                        : TaskShellQuoting.Default;
+                    sb.Append(' ').Append(FormatPosixArg(args[i], quoting));
+                }
+                break;
         }
 
         return sb.ToString();
+    }
+
+    private static bool ShouldQuotePowerShellCommand(string command)
+    {
+        if (string.IsNullOrEmpty(command) ||
+            HasBalancedPowerShellQuotes(command) ||
+            IsPowerShellExpressionOrOperator(command))
+        {
+            return false;
+        }
+
+        if (command.StartsWith("& ", StringComparison.Ordinal) ||
+            command.StartsWith(". ", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (!NeedsPowerShellQuoting(command))
+            return false;
+
+        return File.Exists(command) || LooksLikeWindowsExecutablePath(command);
+    }
+
+    private static bool ShouldQuoteCmdCommand(string command)
+    {
+        if (string.IsNullOrEmpty(command) || HasBalancedCmdQuotes(command) || !NeedsCmdQuoting(command))
+            return false;
+        return File.Exists(command) || LooksLikeWindowsExecutablePath(command);
+    }
+
+    private static bool LooksLikeWindowsExecutablePath(string value)
+    {
+        bool hasDriveOrUnc = (value.Length >= 3 && char.IsAsciiLetter(value[0]) && value[1] == ':' && value[2] is '\\' or '/') ||
+                             value.StartsWith(@"\\", StringComparison.Ordinal);
+        if (!hasDriveOrUnc)
+            return false;
+
+        return value.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+               value.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) ||
+               value.EndsWith(".bat", StringComparison.OrdinalIgnoreCase) ||
+               value.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase) ||
+               value.EndsWith(".com", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string FormatPowerShellArg(string arg, TaskShellQuoting quoting) => quoting switch
+    {
+        TaskShellQuoting.Strong => QuotePowerShellStrong(arg),
+        TaskShellQuoting.Weak => QuotePowerShellWeak(arg),
+        TaskShellQuoting.Escape => EscapePowerShellArg(arg),
+        _ => FormatPowerShellDefaultArg(arg),
+    };
+
+    private static string FormatPowerShellDefaultArg(string arg)
+    {
+        if (arg.Length == 0)
+            return "''";
+        if (HasBalancedPowerShellQuotes(arg) || IsPowerShellExpressionOrOperator(arg))
+            return arg;
+        if (!NeedsPowerShellQuoting(arg))
+            return arg;
+        return QuotePowerShellStrong(arg);
+    }
+
+    private static bool NeedsPowerShellQuoting(string value) =>
+        value.Length == 0 || value.AsSpan().ContainsAny(PowerShellQuotingChars);
+
+    private static string QuotePowerShellStrong(string arg) =>
+        "'" + arg.Replace("'", "''", StringComparison.Ordinal) + "'";
+
+    private static string QuotePowerShellWeak(string arg) =>
+        "\"" + arg.Replace("`", "``", StringComparison.Ordinal).Replace("\"", "`\"", StringComparison.Ordinal) + "\"";
+
+    private static string EscapePowerShellArg(string arg)
+    {
+        if (arg.Length == 0)
+            return "''";
+        if (!arg.AsSpan().ContainsAny(PowerShellEscapeChars))
+            return arg;
+
+        var sb = new StringBuilder(arg.Length + 8);
+        for (int i = 0; i < arg.Length; i++)
+        {
+            char c = arg[i];
+            if (PowerShellEscapeChars.Contains(c))
+                sb.Append('`');
+            sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    private static bool HasBalancedPowerShellQuotes(string arg)
+    {
+        char activeQuote = '\0';
+        bool sawQuote = false;
+        for (int i = 0; i < arg.Length; i++)
+        {
+            char c = arg[i];
+            if (activeQuote == '\0')
+            {
+                if (c is '"' or '\'')
+                {
+                    activeQuote = c;
+                    sawQuote = true;
+                }
+            }
+            else if (c == activeQuote)
+            {
+                if (activeQuote == '\'' && i + 1 < arg.Length && arg[i + 1] == '\'')
+                {
+                    i++;
+                    continue;
+                }
+                activeQuote = '\0';
+            }
+            else if (activeQuote == '"' && c == '`' && i + 1 < arg.Length && arg[i + 1] is '"' or '`')
+            {
+                i++;
+            }
+        }
+        return sawQuote && activeQuote == '\0';
+    }
+
+    private static bool IsPowerShellExpressionOrOperator(string arg)
+    {
+        var trimmed = arg.AsSpan().Trim();
+        if (trimmed.IsEmpty)
+            return false;
+
+        if (trimmed is ";" or "&&" or "||" or "|" or "&" or ">" or ">>" or "<" or "2>&1" or "1>&2" or "*>&1")
+            return true;
+
+        if (trimmed[0] is '>' or '<')
+            return true;
+        if (trimmed.Length >= 2 && (trimmed[0] is (>= '1' and <= '6') or '*') && trimmed[1] == '>')
+            return true;
+
+        if (trimmed[0] == '$' && trimmed.Length > 1 && (char.IsAsciiLetter(trimmed[1]) || trimmed[1] is '_' or '(' or '{'))
+            return true;
+
+        if (trimmed.Contains(';') ||
+            trimmed.Contains('|') ||
+            trimmed.Contains("&&", StringComparison.Ordinal) ||
+            trimmed.Contains('{') ||
+            trimmed.Contains('}') ||
+            trimmed.Contains("$(", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return StartsWithPowerShellKeyword(trimmed, "if") ||
+               StartsWithPowerShellKeyword(trimmed, "elseif") ||
+               StartsWithPowerShellKeyword(trimmed, "else") ||
+               StartsWithPowerShellKeyword(trimmed, "foreach") ||
+               StartsWithPowerShellKeyword(trimmed, "for") ||
+               StartsWithPowerShellKeyword(trimmed, "while") ||
+               StartsWithPowerShellKeyword(trimmed, "switch") ||
+               StartsWithPowerShellKeyword(trimmed, "try") ||
+               StartsWithPowerShellKeyword(trimmed, "catch") ||
+               StartsWithPowerShellKeyword(trimmed, "finally");
+    }
+
+    private static bool StartsWithPowerShellKeyword(ReadOnlySpan<char> value, ReadOnlySpan<char> keyword)
+    {
+        if (!value.StartsWith(keyword, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (value.Length == keyword.Length)
+            return true;
+        return value[keyword.Length] is ' ' or '\t' or '(' or '{';
+    }
+
+    private static string FormatCmdArg(string arg, TaskShellQuoting quoting) => quoting switch
+    {
+        TaskShellQuoting.Strong or TaskShellQuoting.Weak => QuoteCmdArg(arg),
+        TaskShellQuoting.Escape => EscapeCmdArg(arg),
+        _ => FormatCmdDefaultArg(arg),
+    };
+
+    private static string FormatCmdDefaultArg(string arg)
+    {
+        if (arg.Length == 0)
+            return "\"\"";
+        if (HasBalancedCmdQuotes(arg) || IsCmdOperator(arg))
+            return arg;
+        if (!NeedsCmdQuoting(arg))
+            return arg;
+        return QuoteCmdArg(arg);
+    }
+
+    private static bool NeedsCmdQuoting(string value) =>
+        value.Length == 0 || value.AsSpan().ContainsAny(CmdQuotingChars);
+
+    private static bool HasBalancedCmdQuotes(string arg)
+    {
+        int quoteCount = 0;
+        for (int i = 0; i < arg.Length; i++)
+        {
+            if (arg[i] == '"')
+                quoteCount++;
+        }
+        return quoteCount > 0 && (quoteCount & 1) == 0;
+    }
+
+    private static bool IsCmdOperator(string arg)
+    {
+        var trimmed = arg.AsSpan().Trim();
+        if (trimmed.IsEmpty)
+            return false;
+        if (trimmed is "&&" or "||" or "&" or "|" or ">" or ">>" or "<" or "2>&1" or "1>&2")
+            return true;
+        if (trimmed[0] is '>' or '<')
+            return true;
+        return trimmed.Length >= 2 && (trimmed[0] is '1' or '2') && trimmed[1] == '>';
+    }
+
+    private static string QuoteCmdArg(string arg)
+    {
+        if (arg.Length == 0)
+            return "\"\"";
+        if (HasBalancedCmdQuotes(arg))
+            return arg;
+        return "\"" + arg + "\"";
+    }
+
+    private static string EscapeCmdArg(string arg)
+    {
+        if (arg.Length == 0)
+            return "\"\"";
+        if (!arg.AsSpan().ContainsAny(CmdEscapeChars))
+            return arg;
+
+        var sb = new StringBuilder(arg.Length + 8);
+        for (int i = 0; i < arg.Length; i++)
+        {
+            char c = arg[i];
+            if (CmdEscapeChars.Contains(c))
+                sb.Append('^');
+            sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    private static string FormatPosixArg(string arg, TaskShellQuoting quoting) => quoting switch
+    {
+        TaskShellQuoting.Strong => QuotePosixStrong(arg),
+        TaskShellQuoting.Weak => QuotePosixWeak(arg),
+        TaskShellQuoting.Escape => EscapePosixArg(arg),
+        _ => FormatPosixDefaultArg(arg),
+    };
+
+    private static string FormatPosixDefaultArg(string arg)
+    {
+        if (arg.Length == 0)
+            return "''";
+        if (HasBalancedPosixQuotes(arg) || IsPosixOperator(arg))
+            return arg;
+        return QuotePosixArg(arg);
+    }
+
+    private static bool HasBalancedPosixQuotes(string arg)
+    {
+        char activeQuote = '\0';
+        bool sawQuote = false;
+        for (int i = 0; i < arg.Length; i++)
+        {
+            char c = arg[i];
+            if (activeQuote == '\0')
+            {
+                if (c == '\\' && i + 1 < arg.Length)
+                {
+                    i++;
+                    continue;
+                }
+                if (c is '"' or '\'')
+                {
+                    activeQuote = c;
+                    sawQuote = true;
+                }
+            }
+            else if (c == activeQuote)
+            {
+                activeQuote = '\0';
+            }
+            else if (activeQuote == '"' && c == '\\' && i + 1 < arg.Length)
+            {
+                i++;
+            }
+        }
+        return sawQuote && activeQuote == '\0';
+    }
+
+    private static bool IsPosixOperator(string arg)
+    {
+        var trimmed = arg.AsSpan().Trim();
+        if (trimmed.IsEmpty)
+            return false;
+        if (trimmed is ";" or "&&" or "||" or "|" or "&" or ">" or ">>" or "<" or "2>&1" or "1>&2")
+            return true;
+        if (trimmed[0] is '>' or '<')
+            return true;
+        return trimmed.Length >= 2 && (trimmed[0] is '1' or '2') && trimmed[1] == '>';
     }
 
     private static bool NeedsPosixQuoting(string value)
@@ -1740,17 +2217,43 @@ public sealed class TaskRunnerService : IAsyncDisposable
     {
         if (!NeedsPosixQuoting(arg))
             return arg;
-        return "'" + arg.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
+        return QuotePosixStrong(arg);
     }
 
-    private static bool NeedsWindowsQuoting(string value) =>
-        value.Length == 0 || value.IndexOfAny([' ', '\t', '"', '&', '|', '<', '>', '^']) >= 0;
+    private static string QuotePosixStrong(string arg) =>
+        "'" + arg.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
 
-    private static string QuoteWindowsArg(string arg)
+    private static string QuotePosixWeak(string arg)
     {
-        if (!NeedsWindowsQuoting(arg))
+        var sb = new StringBuilder(arg.Length + 4);
+        sb.Append('"');
+        for (int i = 0; i < arg.Length; i++)
+        {
+            char c = arg[i];
+            if (c is '"' or '\\' or '`')
+                sb.Append('\\');
+            sb.Append(c);
+        }
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    private static string EscapePosixArg(string arg)
+    {
+        if (arg.Length == 0)
+            return "''";
+        if (!arg.AsSpan().ContainsAny(PosixEscapeChars))
             return arg;
-        return "\"" + arg.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
+
+        var sb = new StringBuilder(arg.Length + 8);
+        for (int i = 0; i < arg.Length; i++)
+        {
+            char c = arg[i];
+            if (PosixEscapeChars.Contains(c))
+                sb.Append('\\');
+            sb.Append(c);
+        }
+        return sb.ToString();
     }
 
     private static void TryKillProcessTree(Process proc, int pid)

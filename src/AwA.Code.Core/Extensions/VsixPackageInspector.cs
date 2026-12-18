@@ -1080,7 +1080,25 @@ internal static partial class VsixPackageInspector
                 if (!TryReadOptionalNullableStringStrict(cmdElement, "enablement", out var enablement, out var enableErr))
                     return new ContributesParseResult(false, VsixFailureCode.InvalidPackageManifest, enableErr, null);
 
-                commands.Add(new ExtensionCommandContribution(extensionId, commandId, title, category, shortTitle, enablement));
+                string? icon = null;
+                if (cmdElement.TryGetProperty("icon", out var iconProp))
+                {
+                    if (iconProp.ValueKind == JsonValueKind.String)
+                    {
+                        var s = iconProp.GetString();
+                        if (!string.IsNullOrWhiteSpace(s))
+                            icon = s.Trim();
+                    }
+                    else if (iconProp.ValueKind == JsonValueKind.Object)
+                    {
+                        if (iconProp.TryGetProperty("dark", out var darkProp) && darkProp.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(darkProp.GetString()))
+                            icon = darkProp.GetString()!.Trim();
+                        else if (iconProp.TryGetProperty("light", out var lightProp) && lightProp.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(lightProp.GetString()))
+                            icon = lightProp.GetString()!.Trim();
+                    }
+                }
+
+                commands.Add(new ExtensionCommandContribution(extensionId, commandId, title, category, shortTitle, enablement, Icon: icon));
             }
         }
 

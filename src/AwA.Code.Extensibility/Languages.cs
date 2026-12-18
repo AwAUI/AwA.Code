@@ -39,6 +39,21 @@ public sealed record Diagnostic(TextRange Range, string Message, DiagnosticSever
     public string? Source { get; init; }
 }
 
+/// <summary>
+/// A stdio language server an extension resolved itself (for example one bundled in its package). AwA.Code runs it with
+/// its built-in LSP client, so the editor gets completion, hover, rename, formatting, code actions and diagnostics.
+/// <see cref="Id"/> must match an entry of <c>contributes.awacode.languageServers</c> in the extension's package.json.
+/// </summary>
+public sealed record LanguageServerOptions(string Id, IReadOnlyList<string> Languages, string Command)
+{
+    public IReadOnlyList<string> Args { get; init; } = [];
+    public IReadOnlyDictionary<string, string>? Environment { get; init; }
+    /// <summary>Raw JSON object sent as <c>initializationOptions</c>.</summary>
+    public string? InitializationOptionsJson { get; init; }
+    /// <summary>Files that mark a project root (for example <c>*.csproj</c>); the nearest one becomes the server root.</summary>
+    public IReadOnlyList<string>? RootMarkers { get; init; }
+}
+
 public delegate Task<IReadOnlyList<CodeLens>> CodeLensProvider(TextDocument document, CancellationToken cancellation);
 public delegate Task<Hover?> HoverProvider(TextDocument document, Position position, CancellationToken cancellation);
 public delegate Task<IReadOnlyList<Location>> DefinitionProvider(TextDocument document, Position position, CancellationToken cancellation);
@@ -99,6 +114,67 @@ public sealed class ExtensionLanguages
 
     public ProviderRegistration RegisterDefinitionProvider(IReadOnlyList<DocumentFilter> selector, DefinitionProvider provider) =>
         Register("definition", selector, provider);
+
+    /// <summary>
+    /// Registers a language server with AwA.Code's LSP client. The command must be an absolute path outside the workspace;
+    /// the server starts when a matching document is open in a trusted workspace. Dispose the result to unregister.
+    /// </summary>
+    /// <exception cref="ExtensionProtocolException">AwA.Code rejected the registration (the message says why).</exception>
+    public async Task<IDisposable> RegisterLanguageServerAsync(LanguageServerOptions options, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.Id);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.Command);
+        if (options.Languages.Count == 0)
+            throw new ArgumentException("A language server needs at least one language.", nameof(options));
+        if (options.InitializationOptionsJson is not null)
+            using (JsonDocument.Parse(options.InitializationOptionsJson)) { }
+
+        var result = await runtime.Connection.InvokeCallbackAsync("registerLanguageServer", w =>
+        {
+            w.WriteString("id", options.Id);
+            w.WriteStartArray("languages");
+            foreach (var language in options.Languages)
+                w.WriteStringValue(language);
+            w.WriteEndArray();
+            w.WriteString("command", options.Command);
+            w.WriteStartArray("args");
+            foreach (var arg in options.Args)
+                w.WriteStringValue(arg);
+            w.WriteEndArray();
+            if (options.Environment is { Count: > 0 } env)
+            {
+                w.WriteStartObject("env");
+                foreach (var (key, value) in env)
+                    w.WriteString(key, value);
+                w.WriteEndObject();
+            }
+            if (options.InitializationOptionsJson is { } init)
+            {
+                w.WritePropertyName("initializationOptions");
+                w.WriteRawValue(init, skipInputValidation: false);
+            }
+            if (options.RootMarkers is { } markers)
+            {
+                w.WriteStartArray("rootMarkers");
+                foreach (var marker in markers)
+                    w.WriteStringValue(marker);
+                w.WriteEndArray();
+            }
+        }, cancellation).ConfigureAwait(false);
+
+        if (!result.TryGetProperty("registered", out var registered) || registered.ValueKind != JsonValueKind.True)
+        {
+            var error = result.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+            throw new ExtensionProtocolException("LANGUAGE_SERVER_REJECTED", error ?? $"Language server '{options.Id}' was rejected.");
+        }
+
+        string id = options.Id;
+        // Best effort: when the host is already gone, AwA.Code drops the extension's servers anyway.
+        return new Disposable(() => runtime.Connection
+            .InvokeCallbackAsync("unregisterLanguageServer", w => w.WriteString("id", id), CancellationToken.None)
+            .ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously));
+    }
 
     /// <summary>Creates a diagnostic collection; <paramref name="name"/> becomes its owner in the Problems panel.</summary>
     public DiagnosticCollection CreateDiagnosticCollection(string? name = null)

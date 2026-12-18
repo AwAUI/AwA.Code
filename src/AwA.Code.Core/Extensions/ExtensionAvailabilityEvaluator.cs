@@ -1,7 +1,20 @@
+using System.Collections.Frozen;
+
 namespace AwA.Code.Core.Extensions;
 
 internal static class ExtensionAvailabilityEvaluator
 {
+    /// <summary>
+    /// Built-in VS Code extension IDs provided by AwA.Code's bundled Extension Host compatibility layer.
+    /// Extensions declaring these in <c>extensionDependencies</c> are satisfied without a separate VSIX install.
+    /// </summary>
+    internal static readonly FrozenSet<string> ProvidedBuiltInExtensionIds = FrozenSet.ToFrozenSet(
+        [
+            "vscode.git",
+            "vscode.git-base",
+            "vscode.typescript-language-features",
+        ],
+        StringComparer.OrdinalIgnoreCase);
     private sealed class EvalState
     {
         public required PersistedExtensionRecord Record { get; init; }
@@ -364,6 +377,9 @@ internal static class ExtensionAvailabilityEvaluator
         {
             if (!byId.TryGetValue(depId, out var depState))
             {
+                if (ProvidedBuiltInExtensionIds.Contains(depId))
+                    continue;
+
                 reasons.Add(new ExtensionAvailabilityReason(
                     ExtensionAvailabilityReasonCode.MissingDependency,
                     $"Required dependency '{depId}' is not installed in this profile.",

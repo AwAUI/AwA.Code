@@ -646,6 +646,12 @@ public sealed partial class Workbench
         return null;
     }
 
+    internal void SetExtensionLanguageServer(string extensionId, ExtensionLanguageServerRequest request) =>
+        languageServices?.SetExtensionLanguageServer(extensionId, request);
+
+    internal void RemoveExtensionLanguageServers(string extensionId, string? id = null) =>
+        languageServices?.RemoveExtensionLanguageServers(extensionId, id);
+
     internal void ConfigureLanguageServicesForTesting(
         ILanguageServerTransport? transport = null,
         LanguageServerRestartPolicy? restartPolicy = null) =>

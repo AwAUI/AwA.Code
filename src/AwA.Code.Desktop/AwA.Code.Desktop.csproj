@@ -74,14 +74,14 @@
                       Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" />
     <PackageReference Include="AwAUI.WebView.Linux" Version="0.2.26"
                       Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" />
-    <PackageReference Include="AwAUI.Arc.Primitives" Version="0.1.15" />
-    <PackageReference Include="AwAUI.Arc.GradientMesh" Version="0.1.15" />
-    <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.1.15" />
-    <PackageReference Include="AwAUI.Arc.Editor" Version="0.1.15" />
-    <PackageReference Include="AwAUI.Arc.Editor.Controls" Version="0.1.15" />
-    <PackageReference Include="AwAUI.Arc.Editor.Lsp" Version="0.1.15" />
-    <PackageReference Include="AwAUI.Arc.Editor.Controls.Lsp" Version="0.1.15" />
-    <PackageReference Include="AwAUI.Arc.Terminal" Version="0.1.15" />
+    <PackageReference Include="AwAUI.Arc.Primitives" Version="0.1.16" />
+    <PackageReference Include="AwAUI.Arc.GradientMesh" Version="0.1.16" />
+    <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.1.16" />
+    <PackageReference Include="AwAUI.Arc.Editor" Version="0.1.16" />
+    <PackageReference Include="AwAUI.Arc.Editor.Controls" Version="0.1.16" />
+    <PackageReference Include="AwAUI.Arc.Editor.Lsp" Version="0.1.16" />
+    <PackageReference Include="AwAUI.Arc.Editor.Controls.Lsp" Version="0.1.16" />
+    <PackageReference Include="AwAUI.Arc.Terminal" Version="0.1.16" />
     <EmbeddedResource Include="Workbench.css" LogicalName="Workbench.css" />
     <EmbeddedResource Include="../../assets/app-icon-256.png" LogicalName="AwA.Code.app-icon.png" />
     <EmbeddedResource Include="../../assets/logo-128.png" LogicalName="AwA.Code.logo.png" />
@@ -111,6 +111,8 @@
     <_AwACodeExtHostInputs Include="$(_AwACodeExtHostSourceDir)/bridge.ts" />
     <_AwACodeExtHostInputs Include="$(_AwACodeExtHostSourceDir)/build.mjs" />
     <_AwACodeExtHostInputs Include="$(_AwACodeExtHostSourceDir)/typescript-language-features/*" />
+    <_AwACodeExtHostInputs Include="$(_AwACodeExtHostSourceDir)/git/*" />
+    <_AwACodeExtHostInputs Include="$(_AwACodeExtHostSourceDir)/git-base/*" />
     <_AwACodeExtHostInputs Include="$(_AwACodeExtHostSourceDir)/package.json" />
     <_AwACodeExtHostInputs Include="$(_AwACodeExtHostSourceDir)/THIRD_PARTY_NOTICES.md" />
   </ItemGroup>
@@ -119,7 +121,7 @@
           BeforeTargets="Build;Publish"
           Condition="'$(AwACodeBuildExtensionHost)' == 'true'"
           Inputs="@(_AwACodeExtHostInputs)"
-          Outputs="$(_AwACodeExtHostStageDir)/bridge.mjs;$(_AwACodeExtHostStageDir)/extHostProcess.mjs;$(_AwACodeExtHostStageDir)/manifest.json;$(_AwACodeExtHostStageDir)/node_modules/minimist/package.json;$(_AwACodeExtHostStageDir)/extensions/node_modules/typescript/lib/tsserver.js;$(_AwACodeExtHostStageDir)/extensions/typescript-language-features/dist/extension.js">
+          Outputs="$(_AwACodeExtHostStageDir)/bridge.mjs;$(_AwACodeExtHostStageDir)/extHostProcess.mjs;$(_AwACodeExtHostStageDir)/manifest.json;$(_AwACodeExtHostStageDir)/node_modules/minimist/package.json;$(_AwACodeExtHostStageDir)/extensions/node_modules/typescript/lib/tsserver.js;$(_AwACodeExtHostStageDir)/extensions/typescript-language-features/dist/extension.js;$(_AwACodeExtHostStageDir)/extensions/git/dist/extension.js;$(_AwACodeExtHostStageDir)/extensions/git-base/dist/extension.js">
     <Exec Command="node &quot;$(_AwACodeExtHostSourceDir)/build.mjs&quot; --out &quot;$(_AwACodeExtHostStageDir)&quot; --standalone"
           WorkingDirectory="$(_AwACodeExtHostSourceDir)" />
   </Target>

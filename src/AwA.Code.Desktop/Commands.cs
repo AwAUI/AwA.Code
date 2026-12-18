@@ -223,11 +223,63 @@ public sealed partial class Workbench
             return (opened, opened, false, opened ? null : "Could not open target URI via vscode.open.");
         }
 
+        if (command is "workbench.action.openSettings" or "workbench.action.openSettings2")
+        {
+            string? initialQuery = null;
+            if (arguments.Count > 0 && arguments[0].ValueKind == JsonValueKind.String)
+                initialQuery = arguments[0].GetString();
+
+            await InvokeOnUiAsync(() =>
+            {
+                if (initialQuery is not null)
+                    OpenSettingsModalOnUi(initialQuery: initialQuery);
+                else
+                    OpenSettingsOnUi();
+                return true;
+            }, cancellation).ConfigureAwait(false);
+            return (true, true, false, null);
+        }
+
+        if (command is "git.undoCommit")
+        {
+            string? targetRepoRoot = null;
+            if (arguments.Count > 0)
+            {
+                var arg0 = arguments[0];
+                if (arg0.ValueKind == JsonValueKind.String)
+                    targetRepoRoot = TryParseFilePathFromCommandArg(arg0.GetString());
+                else if (arg0.ValueKind == JsonValueKind.Object)
+                {
+                    if (arg0.TryGetProperty("fsPath", out var fp) && fp.ValueKind == JsonValueKind.String)
+                        targetRepoRoot = fp.GetString();
+                    else if (arg0.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String)
+                        targetRepoRoot = p.GetString();
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(targetRepoRoot))
+            {
+                var undoRes = await UndoLastGitCommitForRepositoryAsync(targetRepoRoot, cancellation).ConfigureAwait(false);
+                return (true, false, undoRes.Succeeded, undoRes.ErrorMessage);
+            }
+
+            var activeUndoRes = await UndoLastGitCommitAsync(cancellation).ConfigureAwait(false);
+            return (true, false, activeUndoRes.Succeeded, activeUndoRes.ErrorMessage);
+        }
+
         if (command is "workbench.action.focusFirstEditorGroup"
             or "workbench.action.focusSecondEditorGroup"
             or "workbench.action.closeActiveEditor"
             or "workbench.action.splitEditorRight"
-            or "workbench.action.splitEditorDown")
+            or "workbench.action.splitEditorDown"
+            or "workbench.view.scm"
+            or "git.refresh"
+            or "git.stageAll"
+            or "git.unstageAll"
+            or "git.commit"
+            or "git.push"
+            or "git.pull"
+            or "git.fetch")
         {
             var convertedArgs = arguments.Count > 0
                 ? arguments.Select(static a => (object?)a).ToArray()
@@ -811,7 +863,17 @@ public sealed partial class Workbench
             ["referenceSearchVisible"] = IsPeekViewOpenOnUi,
             ["config.editor.wordWrap"] = wrap.Peek() ? "on" : "off",
             ["config.editor.minimap.enabled"] = minimap.Peek(),
+            ["git.enabled"] = CurrentGitEnabled,
+            ["git.state"] = "initialized",
         };
+
+        var currentGitStatus = gitStatus.Peek();
+        var openRepoCount = gitRepositories.Peek().Count;
+        if (openRepoCount == 0 && currentGitStatus.IsRepository)
+            openRepoCount = 1;
+        values["gitOpenRepositoryCount"] = openRepoCount;
+        if (CurrentGitEnabled && openRepoCount > 0)
+            values["scmProvider"] = "git";
 
         if (Volatile.Read(ref commandService) is { } liveCmdService)
             liveCmdService.CopyConfigContextValuesInto(values);

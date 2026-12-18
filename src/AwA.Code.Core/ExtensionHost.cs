@@ -423,6 +423,12 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                         writer.WriteNull("initialConfiguration");
                     }
 
+                    if (options.InitialGitState is { } initialGitState)
+                    {
+                        writer.WritePropertyName("initialGitState");
+                        WriteGitStateSnapshot(writer, initialGitState);
+                    }
+
                     WriteNullableString(writer, "dataDir", dataDir);
                     WriteNullableString(writer, "extHostScript", extHostScript);
                     writer.WriteNumber("startupTimeoutMs", startupTimeoutMs);
@@ -1036,6 +1042,22 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             cancellation).ConfigureAwait(false);
 
         return result.TryGetProperty("changed", out var changedEl) && changedEl.ValueKind == JsonValueKind.True;
+    }
+
+    public async Task SyncGitStateAsync(
+        ExtensionGitStateSnapshot state,
+        CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        EnsureRunning();
+        if (options.HostKind != ExtensionHostKind.Node)
+            return;
+
+        await CallRawAsync(
+            "syncGitState",
+            writer => WriteGitStateSnapshotFields(writer, state),
+            options.RequestTimeout,
+            cancellation).ConfigureAwait(false);
     }
 
     public async Task<ExtensionInputBoxValidationMessage?> ValidateInputBoxAsync(
@@ -2862,6 +2884,38 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                     return;
                 }
 
+                case "registerLanguageServer":
+                {
+                    if (callbacks?.RegisterLanguageServerAsync is null)
+                    {
+                        await SendCallbackErrorAsync(
+                            callbackId,
+                            Generation,
+                            "UNSUPPORTED_HOST_CALLBACK",
+                            "No RegisterLanguageServerAsync callback handler is registered.").ConfigureAwait(false);
+                        return;
+                    }
+                    var request = ParseLanguageServerRequest(payload);
+                    string? rejection = await callbacks.RegisterLanguageServerAsync(request, ct).ConfigureAwait(false);
+                    await SendCallbackResultAsync(callbackId, writer =>
+                    {
+                        writer.WriteBoolean("registered", rejection is null);
+                        WriteNullableString(writer, "error", rejection);
+                    }).ConfigureAwait(false);
+                    return;
+                }
+
+                case "unregisterLanguageServer":
+                {
+                    if (callbacks?.UnregisterLanguageServerAsync is not null &&
+                        payload.TryGetProperty("id", out var idElement) && idElement.ValueKind == JsonValueKind.String)
+                    {
+                        await callbacks.UnregisterLanguageServerAsync(idElement.GetString()!, ct).ConfigureAwait(false);
+                    }
+                    await SendCallbackResultAsync(callbackId, static _ => { }).ConfigureAwait(false);
+                    return;
+                }
+
                 case "setSelections":
                 {
                     if (callbacks?.SetSelectionsAsync is null)
@@ -2908,6 +2962,83 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                         writer.WritePropertyName("result");
                         AotJson.WriteValue(writer, result.Result);
                         WriteNullableString(writer, "rejectionReason", result.RejectionReason);
+                    }).ConfigureAwait(false);
+                    return;
+                }
+
+                case "gitSetInputBox":
+                {
+                    if (callbacks?.GitSetInputBoxAsync is null)
+                    {
+                        await SendCallbackErrorAsync(
+                            callbackId,
+                            Generation,
+                            "UNSUPPORTED_HOST_CALLBACK",
+                            "No GitSetInputBoxAsync callback handler is registered.").ConfigureAwait(false);
+                        return;
+                    }
+                    var rootPath = payload.TryGetProperty("rootPath", out var rp) && rp.ValueKind == JsonValueKind.String
+                        ? rp.GetString() ?? ""
+                        : "";
+                    var value = payload.TryGetProperty("value", out var vp) && vp.ValueKind == JsonValueKind.String
+                        ? vp.GetString() ?? ""
+                        : "";
+                    await callbacks.GitSetInputBoxAsync(
+                        new ExtensionGitSetInputBoxRequest(Generation, rootPath, value), ct).ConfigureAwait(false);
+                    await SendCallbackResultAsync(callbackId, static writer => writer.WriteBoolean("ok", true)).ConfigureAwait(false);
+                    return;
+                }
+
+                case "gitExecuteAction":
+                {
+                    if (callbacks?.ExecuteGitActionAsync is null)
+                    {
+                        await SendCallbackErrorAsync(
+                            callbackId,
+                            Generation,
+                            "UNSUPPORTED_HOST_CALLBACK",
+                            "No ExecuteGitActionAsync callback handler is registered.").ConfigureAwait(false);
+                        return;
+                    }
+                    var rootPath = payload.TryGetProperty("rootPath", out var rp) && rp.ValueKind == JsonValueKind.String
+                        ? rp.GetString() ?? ""
+                        : "";
+                    var action = payload.TryGetProperty("action", out var ap) && ap.ValueKind == JsonValueKind.String
+                        ? ap.GetString() ?? ""
+                        : "";
+                    var paths = new List<string>();
+                    if (payload.TryGetProperty("paths", out var pp) && pp.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in pp.EnumerateArray())
+                        {
+                            if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
+                                paths.Add(s);
+                        }
+                    }
+                    string? message = payload.TryGetProperty("message", out var mp) && mp.ValueKind == JsonValueKind.String
+                        ? mp.GetString()
+                        : null;
+                    string? refName = payload.TryGetProperty("refName", out var rnp) && rnp.ValueKind == JsonValueKind.String
+                        ? rnp.GetString()
+                        : null;
+                    bool flag = payload.TryGetProperty("flag", out var fp) && fp.ValueKind == JsonValueKind.True;
+
+                    var result = await callbacks.ExecuteGitActionAsync(
+                        new ExtensionGitActionRequest(Generation, rootPath, action, paths, message, refName, flag), ct).ConfigureAwait(false);
+                    await SendCallbackResultAsync(callbackId, writer =>
+                    {
+                        writer.WriteBoolean("handled", result.Handled);
+                        writer.WriteBoolean("succeeded", result.Succeeded);
+                        WriteNullableString(writer, "errorMessage", result.ErrorMessage);
+                        if (result.UpdatedState is { } updated)
+                        {
+                            writer.WritePropertyName("updatedState");
+                            WriteGitStateSnapshot(writer, updated);
+                        }
+                        else
+                        {
+                            writer.WriteNull("updatedState");
+                        }
                     }).ConfigureAwait(false);
                     return;
                 }
@@ -3637,6 +3768,60 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         }
         writer.WriteEndArray();
         writer.WriteEndObject();
+    }
+
+    private static void WriteGitStateSnapshot(Utf8JsonWriter writer, ExtensionGitStateSnapshot snapshot)
+    {
+        writer.WriteStartObject();
+        WriteGitStateSnapshotFields(writer, snapshot);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteGitStateSnapshotFields(Utf8JsonWriter writer, ExtensionGitStateSnapshot snapshot)
+    {
+        WriteNullableString(writer, "gitPath", snapshot.GitExecutablePath);
+        WriteNullableString(writer, "activeRepositoryRoot", snapshot.ActiveRepositoryRoot);
+        writer.WritePropertyName("repositories");
+        writer.WriteStartArray();
+        for (int i = 0; i < snapshot.Repositories.Count; i++)
+        {
+            var repo = snapshot.Repositories[i];
+            writer.WriteStartObject();
+            writer.WriteString("rootPath", repo.RootPath);
+            WriteNullableString(writer, "branchName", repo.BranchName);
+            WriteNullableString(writer, "headOid", repo.HeadOid);
+            WriteNullableString(writer, "upstreamBranch", repo.UpstreamBranch);
+            writer.WriteNumber("aheadCount", repo.AheadCount);
+            writer.WriteNumber("behindCount", repo.BehindCount);
+            writer.WriteBoolean("isDetachedHead", repo.IsDetachedHead);
+            writer.WriteString("inputBoxValue", repo.InputBoxValue ?? string.Empty);
+            WriteGitFileChanges(writer, "indexChanges", repo.IndexChanges);
+            WriteGitFileChanges(writer, "workingTreeChanges", repo.WorkingTreeChanges);
+            WriteGitFileChanges(writer, "untrackedChanges", repo.UntrackedChanges);
+            WriteGitFileChanges(writer, "mergeChanges", repo.MergeChanges);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+    }
+
+    private static void WriteGitFileChanges(Utf8JsonWriter writer, string propertyName, IReadOnlyList<ExtensionGitFileChange> changes)
+    {
+        writer.WritePropertyName(propertyName);
+        writer.WriteStartArray();
+        for (int i = 0; i < changes.Count; i++)
+        {
+            var c = changes[i];
+            writer.WriteStartObject();
+            writer.WriteString("relativePath", c.RelativePath);
+            writer.WriteString("fullPath", c.FullPath);
+            WriteNullableString(writer, "originalRelativePath", c.OriginalRelativePath);
+            writer.WriteNumber("status", c.Status);
+            writer.WriteBoolean("isStaged", c.IsStaged);
+            writer.WriteBoolean("isUntracked", c.IsUntracked);
+            writer.WriteBoolean("isConflict", c.IsConflict);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
     }
 
     private static void WriteConfigurationSnapshot(Utf8JsonWriter writer, ExtensionConfigurationSnapshot snapshot)
@@ -4776,6 +4961,37 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         var name = ReadOptionalString(payload, "name");
         var configJson = ReadOptionalString(payload, "configJson");
         return new ExtensionDebugStartRequestedEvent(folderUri, name, configJson);
+    }
+
+    private static ExtensionLanguageServerRequest ParseLanguageServerRequest(JsonElement payload)
+    {
+        static string? Str(JsonElement obj, string name) =>
+            obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+        Dictionary<string, string>? environment = null;
+        if (payload.TryGetProperty("env", out var envElement) && envElement.ValueKind == JsonValueKind.Object)
+        {
+            environment = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var property in envElement.EnumerateObject())
+            {
+                if (property.Value.ValueKind == JsonValueKind.String)
+                    environment[property.Name] = property.Value.GetString()!;
+            }
+        }
+
+        string? initOptions = payload.TryGetProperty("initializationOptions", out var init) &&
+                              init.ValueKind is JsonValueKind.Object or JsonValueKind.Array
+            ? init.GetRawText()
+            : null;
+
+        return new ExtensionLanguageServerRequest(
+            Id: Str(payload, "id") ?? string.Empty,
+            Languages: ReadStringArray(payload, "languages"),
+            Command: Str(payload, "command") ?? string.Empty,
+            Args: ReadStringArray(payload, "args"),
+            Environment: environment,
+            InitializationOptionsJson: initOptions,
+            RootMarkers: payload.TryGetProperty("rootMarkers", out _) ? ReadStringArray(payload, "rootMarkers") : null);
     }
 
     private static IReadOnlyList<string> ReadStringArray(JsonElement obj, string propertyName)

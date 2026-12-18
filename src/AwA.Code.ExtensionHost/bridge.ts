@@ -281,6 +281,7 @@ interface InitializeParams {
 	workspaceFolder?: string;
 	workspaceFolders?: WireWorkspaceFolderData[];
 	initialConfiguration?: WireConfigurationSnapshot | null;
+	initialGitState?: Record<string, unknown> | null;
 	dataDir?: string;
 	extHostScript?: string;
 	startupTimeoutMs?: number;
@@ -2096,6 +2097,7 @@ class CodeOssHostSession {
 	private readonly cancelledRequests = new Set<number>();
 
 	private readonly registeredCommands = new Set<string>();
+	private gitState: Record<string, unknown> | null = null;
 	private readonly activatedExtensions = new Map<string, { activationCount: number; lastReason: unknown }>();
 	private workspaceFolderUris: readonly URI[] = [];
 	private readonly pendingLanguageActivationEvents = new Set<string>();
@@ -2375,14 +2377,14 @@ class CodeOssHostSession {
 				this.recordCall('MainThreadCommands', '$registerCommand');
 				const added = !this.registeredCommands.has(id);
 				this.registeredCommands.add(id);
-				if (added) {
+				if (added && !id.startsWith('_awacode.git.')) {
 					this.emitEvent('commandRegistered', { command: id });
 				}
 			},
 			$unregisterCommand: (id: string) => {
 				this.recordCall('MainThreadCommands', '$unregisterCommand');
 				const removed = this.registeredCommands.delete(id);
-				if (removed) {
+				if (removed && !id.startsWith('_awacode.git.')) {
 					this.emitEvent('commandUnregistered', { command: id });
 				}
 			},
@@ -2393,6 +2395,43 @@ class CodeOssHostSession {
 			},
 			$executeCommand: async <T>(id: string, args: unknown[], retry: boolean): Promise<T | undefined> => {
 				this.recordCall('MainThreadCommands', '$executeCommand');
+				if (id === '_awacode.git.getState') {
+					return this.gitState as T;
+				}
+				if (id === '_awacode.git.setInputBox') {
+					const rootPath = typeof args[0] === 'string' ? args[0] : '';
+					const value = typeof args[1] === 'string' ? args[1] : '';
+					if (this.gitState && Array.isArray(this.gitState.repositories)) {
+						for (const repo of this.gitState.repositories as Array<Record<string, unknown>>) {
+							if (typeof repo?.rootPath === 'string' && repo.rootPath.toLowerCase() === rootPath.toLowerCase()) {
+								repo.inputBoxValue = value;
+							}
+						}
+					}
+					try {
+						await this.invokeHostCallback('gitSetInputBox', { rootPath, value });
+					} catch (err) {
+						if (!(err instanceof HostCallbackError && err.code === 'UNSUPPORTED_HOST_CALLBACK')) {
+							throw err;
+						}
+					}
+					return undefined;
+				}
+				if (id === '_awacode.git.executeAction') {
+					const payload = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+					try {
+						const res = await this.invokeHostCallback<Record<string, unknown>>('gitExecuteAction', payload);
+						if (res && res.updatedState && typeof res.updatedState === 'object') {
+							this.gitState = res.updatedState as Record<string, unknown>;
+						}
+						return res as T;
+					} catch (err) {
+						if (err instanceof HostCallbackError && err.code === 'UNSUPPORTED_HOST_CALLBACK') {
+							return { handled: false, succeeded: false } as T;
+						}
+						throw err;
+					}
+				}
 				if (__AWA_CHAT_STAGE_B__ && this.chatStageB && (id === '_workbench.openWith' || id === 'vscode.openWith') && typeof args[1] === 'string') {
 					const uri = typeof args[0] === 'string' ? URI.parse(args[0], true) : URI.revive(args[0] as UriComponents);
 					if (uri && this.chatStageB.canOpen(uri, args[1])) {
@@ -5082,6 +5121,20 @@ class CodeOssHostSession {
 			builtin.description = { ...builtin.description, isBuiltin: true };
 			loadedExtensions.push(builtin);
 		}
+		if (!params.chatStageBProbe) {
+			for (const [builtinId, dirName] of [['vscode.git-base', 'git-base'], ['vscode.git', 'git']] as const) {
+				const bundledDir = join(dirname(extHostScript), 'extensions', dirName);
+				if (!loadedExtensions.some(e => ExtensionIdentifier.toKey(e.description.identifier) === builtinId)
+					&& existsSync(join(bundledDir, 'package.json'))) {
+					const builtin = loadExtensionDescription(bundledDir, false);
+					builtin.description = { ...builtin.description, isBuiltin: true };
+					loadedExtensions.push(builtin);
+				}
+			}
+		}
+		if (params.initialGitState && typeof params.initialGitState === 'object') {
+			this.gitState = params.initialGitState;
+		}
 		if (params.chatStageBProbe) {
 			if (!__AWA_CHAT_STAGE_B__ || prodPaths.length || !loadedDevelopment.length || loadedDevelopment.some(e => !stageBDevelopmentExtension(e.description))) {
 				throw new Error('Chat stage B requires a separate bundle and explicitly scoped development extensions');
@@ -5423,7 +5476,7 @@ class CodeOssHostSession {
 		return {
 			command,
 			result,
-			registeredCommands: [...this.registeredCommands],
+			registeredCommands: this.getPublicRegisteredCommands(),
 			activatedExtensions: Object.fromEntries(this.activatedExtensions.entries()),
 		};
 	}
@@ -5771,6 +5824,23 @@ class CodeOssHostSession {
 	async grantWorkspaceTrust(): Promise<void> {
 		const rpc = this.ensureConnectedRpc();
 		await rpc.getProxy(ExtHostContext.ExtHostWorkspace).$onDidGrantWorkspaceTrust();
+	}
+
+	private getPublicRegisteredCommands(): string[] {
+		return [...this.registeredCommands].filter(id => !id.startsWith('_awacode.git.'));
+	}
+
+	async syncGitState(state: Record<string, unknown>): Promise<Record<string, unknown>> {
+		this.gitState = state;
+		if (this.rpc && this.registeredCommands.has('_awacode.git.didChangeState')) {
+			try {
+				const extHostCommands = this.rpc.getProxy(ExtHostContext.ExtHostCommands);
+				await extHostCommands.$executeContributedCommand('_awacode.git.didChangeState', state);
+			} catch {
+				// Ignore transient delivery failures while shutting down or before git extension finishes activation.
+			}
+		}
+		return { ok: true };
 	}
 
 	async syncConfigurationChanged(params: {
@@ -6559,7 +6629,7 @@ class CodeOssHostSession {
 			capabilities: [...BRIDGE_CAPABILITIES],
 			hostPid: this.child?.pid ?? null,
 			disconnected: this.disconnected,
-			registeredCommands: [...this.registeredCommands],
+			registeredCommands: this.getPublicRegisteredCommands(),
 			statusBarEntryCount: this.statusBarEntries.size,
 			registeredTreeViews: [...this.registeredTreeViews.keys()],
 			activeProgressCount: this.activeProgress.size,
@@ -6721,6 +6791,9 @@ async function handleRequest(req: InboundRequestMessage): Promise<boolean> {
 						change?: WireConfigurationChange | null;
 					}
 				);
+				break;
+			case 'syncGitState':
+				result = await session.syncGitState((req.params ?? {}) as Record<string, unknown>);
 				break;
 			case 'inputBoxValidate':
 				result = await session.inputBoxValidate((req.params ?? {}) as unknown as { instance: number; value: string });

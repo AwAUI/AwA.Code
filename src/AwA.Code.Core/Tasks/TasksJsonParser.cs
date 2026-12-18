@@ -206,6 +206,7 @@ public static class TasksJsonParser
         bool hasTypeProperty = false;
         string? command = null;
         List<string> args = [];
+        List<TaskShellQuoting>? argQuotings = null;
         string? cwd = null;
         Dictionary<string, string>? env = null;
         string? shellExecutable = null;
@@ -220,7 +221,7 @@ public static class TasksJsonParser
         string? backgroundBeginsPattern = null;
         string? backgroundEndsPattern = null;
         List<TaskProblemMatcherSpec> problemMatchers = [];
-        TaskRevealKind revealKind = TaskRevealKind.Always;
+        TaskPresentationOptions presentation = TaskPresentationOptions.Default;
 
         // First pass: capture label so subsequent diagnostics can reference it.
         if (obj.TryGetProperty("label", out var labelFirst) && labelFirst.ValueKind == JsonValueKind.String)
@@ -309,7 +310,7 @@ public static class TasksJsonParser
                     break;
 
                 case "args":
-                    ParseArgs(prop.Value, taskLabelRef, args, diagnostics);
+                    ParseArgs(prop.Value, taskLabelRef, args, ref argQuotings, diagnostics);
                     break;
 
                 case "options":
@@ -349,7 +350,7 @@ public static class TasksJsonParser
                     break;
 
                 case "presentation":
-                    ParsePresentation(prop.Value, taskLabelRef, ref revealKind, diagnostics);
+                    ParsePresentation(prop.Value, taskLabelRef, ref presentation, diagnostics);
                     break;
 
                 default:
@@ -508,6 +509,7 @@ public static class TasksJsonParser
             ExecutionType = executionType,
             Command = command ?? string.Empty,
             Args = args.Count == 0 ? [] : args.AsReadOnly(),
+            ArgQuotings = argQuotings is { Count: > 0 } ? argQuotings.AsReadOnly() : null,
             WorkingDirectory = cwd,
             Environment = env is { Count: > 0 } ? env.AsReadOnly() : null,
             Group = group,
@@ -520,7 +522,8 @@ public static class TasksJsonParser
             BackgroundBeginsPattern = backgroundBeginsPattern,
             BackgroundEndsPattern = backgroundEndsPattern,
             ProblemMatchers = problemMatchers.Count == 0 ? [] : problemMatchers.AsReadOnly(),
-            RevealKind = revealKind,
+            RevealKind = presentation.Reveal,
+            Presentation = presentation,
             ShellExecutable = shellExecutable,
             ShellArgs = shellArgs is { Count: > 0 } ? shellArgs.AsReadOnly() : null,
             IsSupported = true,
@@ -546,6 +549,7 @@ public static class TasksJsonParser
         JsonElement argsElement,
         string taskLabel,
         List<string> args,
+        ref List<TaskShellQuoting>? argQuotings,
         List<TaskParseDiagnostic> diagnostics)
     {
         if (argsElement.ValueKind == JsonValueKind.Null)
@@ -568,24 +572,54 @@ public static class TasksJsonParser
             if (item.ValueKind == JsonValueKind.String)
             {
                 args.Add(item.GetString()!);
+                argQuotings?.Add(TaskShellQuoting.Default);
             }
             else if (item.ValueKind == JsonValueKind.Object &&
                      item.TryGetProperty("value", out var valueProp) &&
                      valueProp.ValueKind == JsonValueKind.String)
             {
-                args.Add(valueProp.GetString()!);
+                var quoting = TaskShellQuoting.Default;
                 foreach (var sub in item.EnumerateObject())
                 {
-                    if (sub.Name is not "value")
+                    if (sub.Name is "value")
+                        continue;
+
+                    if (sub.Name is "quoting")
                     {
-                        diagnostics.Add(new TaskParseDiagnostic(
-                            TaskParseDiagnosticSeverity.Warning,
-                            TaskParseDiagnosticCode.UnsupportedField,
-                            $"Argument object field 'args[{argIndex}].{sub.Name}' is not supported.",
-                            TaskLabel: taskLabel,
-                            FieldName: $"args[{argIndex}].{sub.Name}"));
+                        if (sub.Value.ValueKind == JsonValueKind.String &&
+                            TryParseShellQuoting(sub.Value.GetString(), out var parsedQuoting))
+                        {
+                            quoting = parsedQuoting;
+                        }
+                        else
+                        {
+                            diagnostics.Add(new TaskParseDiagnostic(
+                                TaskParseDiagnosticSeverity.Warning,
+                                TaskParseDiagnosticCode.InvalidFieldValue,
+                                $"Field 'args[{argIndex}].quoting' must be 'escape', 'strong', or 'weak'.",
+                                TaskLabel: taskLabel,
+                                FieldName: $"args[{argIndex}].quoting"));
+                        }
+                        continue;
                     }
+
+                    diagnostics.Add(new TaskParseDiagnostic(
+                        TaskParseDiagnosticSeverity.Warning,
+                        TaskParseDiagnosticCode.UnsupportedField,
+                        $"Argument object field 'args[{argIndex}].{sub.Name}' is not supported.",
+                        TaskLabel: taskLabel,
+                        FieldName: $"args[{argIndex}].{sub.Name}"));
                 }
+
+                if (quoting != TaskShellQuoting.Default && argQuotings is null)
+                {
+                    argQuotings = [with(capacity: args.Count + 1)];
+                    for (int prev = 0; prev < args.Count; prev++)
+                        argQuotings.Add(TaskShellQuoting.Default);
+                }
+
+                args.Add(valueProp.GetString()!);
+                argQuotings?.Add(quoting);
             }
             else
             {
@@ -599,6 +633,29 @@ public static class TasksJsonParser
 
             argIndex++;
         }
+    }
+
+    private static bool TryParseShellQuoting(string? value, out TaskShellQuoting quoting)
+    {
+        var trimmed = value?.Trim();
+        if (string.Equals(trimmed, "escape", StringComparison.OrdinalIgnoreCase))
+        {
+            quoting = TaskShellQuoting.Escape;
+            return true;
+        }
+        if (string.Equals(trimmed, "strong", StringComparison.OrdinalIgnoreCase))
+        {
+            quoting = TaskShellQuoting.Strong;
+            return true;
+        }
+        if (string.Equals(trimmed, "weak", StringComparison.OrdinalIgnoreCase))
+        {
+            quoting = TaskShellQuoting.Weak;
+            return true;
+        }
+
+        quoting = TaskShellQuoting.Default;
+        return false;
     }
 
     private static void ParseOptions(
@@ -1024,7 +1081,7 @@ public static class TasksJsonParser
     private static void ParsePresentation(
         JsonElement presentationElement,
         string taskLabel,
-        ref TaskRevealKind revealKind,
+        ref TaskPresentationOptions presentation,
         List<TaskParseDiagnostic> diagnostics)
     {
         if (presentationElement.ValueKind == JsonValueKind.Null)
@@ -1041,48 +1098,197 @@ public static class TasksJsonParser
             return;
         }
 
+        var reveal = presentation.Reveal;
+        var echo = presentation.Echo;
+        var focus = presentation.Focus;
+        var panel = presentation.Panel;
+        var showReuseMessage = presentation.ShowReuseMessage;
+        var clear = presentation.Clear;
+        var group = presentation.Group;
+        var close = presentation.Close;
+        var revealProblems = presentation.RevealProblems;
+
         foreach (var prop in presentationElement.EnumerateObject())
         {
-            if (prop.Name == "reveal")
+            var field = $"presentation.{prop.Name}";
+            switch (prop.Name)
             {
-                if (prop.Value.ValueKind == JsonValueKind.String)
-                {
-                    var val = prop.Value.GetString()?.Trim();
-                    if (string.Equals(val, "always", StringComparison.OrdinalIgnoreCase))
-                        revealKind = TaskRevealKind.Always;
-                    else if (string.Equals(val, "silent", StringComparison.OrdinalIgnoreCase))
-                        revealKind = TaskRevealKind.Silent;
-                    else if (string.Equals(val, "never", StringComparison.OrdinalIgnoreCase))
-                        revealKind = TaskRevealKind.Never;
+                case "reveal":
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                    {
+                        var val = prop.Value.GetString()?.Trim();
+                        if (string.Equals(val, "always", StringComparison.OrdinalIgnoreCase))
+                            reveal = TaskRevealKind.Always;
+                        else if (string.Equals(val, "silent", StringComparison.OrdinalIgnoreCase))
+                            reveal = TaskRevealKind.Silent;
+                        else if (string.Equals(val, "never", StringComparison.OrdinalIgnoreCase))
+                            reveal = TaskRevealKind.Never;
+                        else
+                        {
+                            diagnostics.Add(new TaskParseDiagnostic(
+                                TaskParseDiagnosticSeverity.Warning,
+                                TaskParseDiagnosticCode.InvalidFieldValue,
+                                $"Field 'presentation.reveal' value '{val}' is invalid. Expected 'always', 'silent', or 'never'.",
+                                TaskLabel: taskLabel,
+                                FieldName: field));
+                        }
+                    }
                     else
                     {
                         diagnostics.Add(new TaskParseDiagnostic(
                             TaskParseDiagnosticSeverity.Warning,
                             TaskParseDiagnosticCode.InvalidFieldValue,
-                            $"Field 'presentation.reveal' value '{val}' is invalid. Expected 'always', 'silent', or 'never'.",
+                            "Field 'presentation.reveal' must be a string.",
                             TaskLabel: taskLabel,
-                            FieldName: "presentation.reveal"));
+                            FieldName: field));
                     }
-                }
-                else
-                {
+                    break;
+
+                case "echo":
+                    TryReadPresentationBool(prop.Value, taskLabel, field, ref echo, diagnostics);
+                    break;
+
+                case "focus":
+                    TryReadPresentationBool(prop.Value, taskLabel, field, ref focus, diagnostics);
+                    break;
+
+                case "panel":
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                    {
+                        var val = prop.Value.GetString()?.Trim();
+                        if (string.Equals(val, "shared", StringComparison.OrdinalIgnoreCase))
+                            panel = TaskPanelKind.Shared;
+                        else if (string.Equals(val, "dedicated", StringComparison.OrdinalIgnoreCase))
+                            panel = TaskPanelKind.Dedicated;
+                        else if (string.Equals(val, "new", StringComparison.OrdinalIgnoreCase))
+                            panel = TaskPanelKind.New;
+                        else
+                        {
+                            diagnostics.Add(new TaskParseDiagnostic(
+                                TaskParseDiagnosticSeverity.Warning,
+                                TaskParseDiagnosticCode.InvalidFieldValue,
+                                $"Field 'presentation.panel' value '{val}' is invalid. Expected 'shared', 'dedicated', or 'new'.",
+                                TaskLabel: taskLabel,
+                                FieldName: field));
+                        }
+                    }
+                    else
+                    {
+                        diagnostics.Add(new TaskParseDiagnostic(
+                            TaskParseDiagnosticSeverity.Warning,
+                            TaskParseDiagnosticCode.InvalidFieldValue,
+                            "Field 'presentation.panel' must be a string.",
+                            TaskLabel: taskLabel,
+                            FieldName: field));
+                    }
+                    break;
+
+                case "showReuseMessage":
+                    TryReadPresentationBool(prop.Value, taskLabel, field, ref showReuseMessage, diagnostics);
+                    break;
+
+                case "clear":
+                    TryReadPresentationBool(prop.Value, taskLabel, field, ref clear, diagnostics);
+                    break;
+
+                case "group":
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                    {
+                        var val = prop.Value.GetString()?.Trim();
+                        group = string.IsNullOrEmpty(val) ? null : val;
+                    }
+                    else if (prop.Value.ValueKind == JsonValueKind.Null)
+                    {
+                        group = null;
+                    }
+                    else
+                    {
+                        diagnostics.Add(new TaskParseDiagnostic(
+                            TaskParseDiagnosticSeverity.Warning,
+                            TaskParseDiagnosticCode.InvalidFieldValue,
+                            "Field 'presentation.group' must be a string.",
+                            TaskLabel: taskLabel,
+                            FieldName: field));
+                    }
+                    break;
+
+                case "close":
+                    TryReadPresentationBool(prop.Value, taskLabel, field, ref close, diagnostics);
+                    break;
+
+                case "revealProblems":
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                    {
+                        var val = prop.Value.GetString()?.Trim();
+                        if (string.Equals(val, "always", StringComparison.OrdinalIgnoreCase))
+                            revealProblems = TaskRevealProblemsKind.Always;
+                        else if (string.Equals(val, "onProblem", StringComparison.OrdinalIgnoreCase))
+                            revealProblems = TaskRevealProblemsKind.OnProblem;
+                        else if (string.Equals(val, "never", StringComparison.OrdinalIgnoreCase))
+                            revealProblems = TaskRevealProblemsKind.Never;
+                        else
+                        {
+                            diagnostics.Add(new TaskParseDiagnostic(
+                                TaskParseDiagnosticSeverity.Warning,
+                                TaskParseDiagnosticCode.InvalidFieldValue,
+                                $"Field 'presentation.revealProblems' value '{val}' is invalid. Expected 'always', 'onProblem', or 'never'.",
+                                TaskLabel: taskLabel,
+                                FieldName: field));
+                        }
+                    }
+                    else
+                    {
+                        diagnostics.Add(new TaskParseDiagnostic(
+                            TaskParseDiagnosticSeverity.Warning,
+                            TaskParseDiagnosticCode.InvalidFieldValue,
+                            "Field 'presentation.revealProblems' must be a string.",
+                            TaskLabel: taskLabel,
+                            FieldName: field));
+                    }
+                    break;
+
+                default:
                     diagnostics.Add(new TaskParseDiagnostic(
                         TaskParseDiagnosticSeverity.Warning,
-                        TaskParseDiagnosticCode.InvalidFieldValue,
-                        "Field 'presentation.reveal' must be a string.",
+                        TaskParseDiagnosticCode.UnsupportedField,
+                        $"Field '{field}' is not supported.",
                         TaskLabel: taskLabel,
-                        FieldName: "presentation.reveal"));
-                }
+                        FieldName: field));
+                    break;
             }
-            else
-            {
-                diagnostics.Add(new TaskParseDiagnostic(
-                    TaskParseDiagnosticSeverity.Warning,
-                    TaskParseDiagnosticCode.UnsupportedField,
-                    $"Field 'presentation.{prop.Name}' is not supported.",
-                    TaskLabel: taskLabel,
-                    FieldName: $"presentation.{prop.Name}"));
-            }
+        }
+
+        presentation = new TaskPresentationOptions(
+            Reveal: reveal,
+            Echo: echo,
+            Focus: focus,
+            Panel: panel,
+            ShowReuseMessage: showReuseMessage,
+            Clear: clear,
+            Group: group,
+            Close: close,
+            RevealProblems: revealProblems);
+    }
+
+    private static void TryReadPresentationBool(
+        JsonElement value,
+        string taskLabel,
+        string fieldName,
+        ref bool target,
+        List<TaskParseDiagnostic> diagnostics)
+    {
+        if (value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            target = value.GetBoolean();
+        }
+        else
+        {
+            diagnostics.Add(new TaskParseDiagnostic(
+                TaskParseDiagnosticSeverity.Warning,
+                TaskParseDiagnosticCode.InvalidFieldValue,
+                $"Field '{fieldName}' must be a boolean.",
+                TaskLabel: taskLabel,
+                FieldName: fieldName));
         }
     }
 

@@ -1,0 +1,11 @@
+{
+  "name": "git",
+  "publisher": "vscode",
+  "displayName": "Git (AwA Code Built-in)",
+  "description": "Built-in vscode.git API v1 compatibility layer bridged to AwA Code's native Git/SCM service.",
+  "version": "1.0.0",
+  "engines": { "vscode": "^1.75.0" },
+  "main": "./dist/extension.js",
+  "extensionDependencies": ["vscode.git-base"],
+  "activationEvents": []
+}

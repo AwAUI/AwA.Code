@@ -117,6 +117,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     private HostSession? activeHost;
     private ExtensionConfigurationSnapshot? latestConfigurationSnapshot;
+    private ExtensionGitStateSnapshot? latestGitStateSnapshot;
     private CachedHostBundleResolution? cachedHostBundle;
     private string? lastHostError;
     private string? lastHostNotice;
@@ -183,6 +184,34 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         });
 
         await step.WaitAsync(cancellation).ConfigureAwait(false);
+    }
+
+    public void NotifyGitStateChanged(ExtensionGitStateSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        Volatile.Write(ref latestGitStateSnapshot, snapshot);
+
+        var host = Volatile.Read(ref activeHost);
+        if (host is null || host.Stopping || !host.Client.IsConnected)
+            return;
+
+        _ = EnqueueHostSync(host, async ct =>
+        {
+            if (host.Stopping || !host.Client.IsConnected)
+                return;
+
+            var latest = Volatile.Read(ref latestGitStateSnapshot);
+            if (latest is null)
+                return;
+
+            try
+            {
+                await host.Client.SyncGitStateAsync(latest, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch (ExtensionHostDisconnectedException) { }
+            catch (Exception) { }
+        });
     }
 
     public ExtensionRuntime(
@@ -1046,10 +1075,13 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
                 ShowInputBoxAsync = (session, ct) => HandleShowInputBoxAsync(createdSession, session, ct),
                 CreateOrUpdateQuickInputAsync = (handle, state, ct) => HandleCreateOrUpdateQuickInputAsync(createdSession, handle, state, ct),
                 DisposeQuickInputAsync = (gen, sid, ct) => HandleDisposeQuickInputAsync(createdSession, gen, sid, ct),
+                GitSetInputBoxAsync = (req, ct) => HandleGitSetInputBoxAsync(createdSession, req, ct),
+                ExecuteGitActionAsync = (req, ct) => HandleExecuteGitActionAsync(createdSession, req, ct),
             };
 
             var initialConfig = Volatile.Read(ref latestConfigurationSnapshot);
             CollectInitialConfiguration(ref initialConfig);
+            var initialGitState = Volatile.Read(ref latestGitStateSnapshot) ?? owner.CaptureExtensionGitStateSnapshot();
 
             var launchOptions = new ExtensionHostLaunchOptions
             {
@@ -1065,6 +1097,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
                 IsWorkspaceTrusted = workspace.IsWorkspaceTrusted,
                 RequiredCapabilities = [.. ExtensionHostCapabilities.CoreV2, ExtensionHostCapabilities.WorkspaceTrust],
                 InitialConfiguration = initialConfig,
+                InitialGitState = initialGitState,
                 DataDirectory = hostDataDir,
                 NodeExecutable = string.IsNullOrWhiteSpace(options.NodeExecutable) ? "node" : options.NodeExecutable!,
                 Callbacks = callbacks,
@@ -2045,6 +2078,34 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         }
 
         return ExtensionWorkbenchCommandResult.Ok();
+    }
+
+    private async Task HandleGitSetInputBoxAsync(
+        HostSession? host,
+        ExtensionGitSetInputBoxRequest request,
+        CancellationToken cancellation)
+    {
+        if (!IsCurrentHost(host, request.Generation))
+            return;
+
+        await owner.InvokeOnUiAsync(() =>
+        {
+            if (!IsCurrentHost(host, request.Generation))
+                return false;
+            owner.SetGitCommitMessageFromExtensionOnUi(request.RootPath, request.Value);
+            return true;
+        }, cancellation).ConfigureAwait(false);
+    }
+
+    private async Task<ExtensionGitActionResult> HandleExecuteGitActionAsync(
+        HostSession? host,
+        ExtensionGitActionRequest request,
+        CancellationToken cancellation)
+    {
+        if (!IsCurrentHost(host, request.Generation))
+            return ExtensionGitActionResult.Fail("Stale extension host generation.");
+
+        return await owner.ExecuteExtensionGitActionAsync(request, cancellation).ConfigureAwait(false);
     }
 
     private async Task<ExtensionQuickPickResult> HandleShowQuickPickAsync(

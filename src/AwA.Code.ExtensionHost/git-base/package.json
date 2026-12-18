@@ -1,0 +1,10 @@
+{
+  "name": "git-base",
+  "publisher": "vscode",
+  "displayName": "Git Base (AwA Code Built-in)",
+  "description": "Built-in Git Base compatibility extension for AwA Code.",
+  "version": "1.0.0",
+  "engines": { "vscode": "^1.75.0" },
+  "main": "./dist/extension.js",
+  "activationEvents": []
+}

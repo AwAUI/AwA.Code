@@ -236,29 +236,57 @@ internal static class ExtensionIconResolver
 }
 
 /// <summary>
+/// Flattened visible row entry produced by <see cref="ExtensionTreeView.FlattenVisibleRows"/>
+/// for O(1) viewport-virtualized rendering of large extension trees.
+/// </summary>
+internal readonly record struct ExtensionTreeFlatRow(
+    ExtensionTreeItem? Item,
+    string ParentHandle,
+    int Depth,
+    bool Collapsible,
+    bool IsExpanded,
+    bool IsLoadingPlaceholder);
+
+/// <summary>
 /// Generic VS Code <c>TreeView</c> UI component backed by <see cref="ExtensionRuntime.GetTreeViewChildrenAsync"/>.
 /// Reactively refreshes on <see cref="ExtensionRuntime.TreeViewVersions"/> bumps, lazily loads child nodes on expand,
-/// auto-expands <c>CollapsibleState == 2</c> nodes, renders crisp 22px Dark Modern rows with mapped ThemeIcons,
+/// auto-expands <c>CollapsibleState == 2</c> nodes with bounded parallelism and node caps, virtualizes large trees
+/// (> <see cref="VirtualizationThreshold"/> visible rows), renders crisp 22px Dark Modern rows with mapped ThemeIcons,
 /// and invokes row commands (including built-in <c>vscode.open</c>).
 /// </summary>
-internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Component
+internal sealed class ExtensionTreeView(Workbench owner, string treeViewId, double? maxHeightPx = null) : Component
 {
     private const string RootKey = "";
-    private const int MaxAutoExpandDepth = 3;
+    internal const int MaxAutoExpandDepth = 3;
+    internal const int MaxAutoExpandedNodes = 64;
+    internal const int MaxRefreshExpandedNodes = 256;
+    internal const int MaxExpandFetchConcurrency = 4;
+    internal const int MaxRenderDepth = 64;
+    internal const int VirtualizationThreshold = 120;
+    internal const double VirtualRowHeightPx = 22.0;
+    internal const double DefaultViewportHeightPx = 360.0;
+    internal const int OverscanRows = 20;
 
     private Workbench owner = owner;
     private string treeViewId = treeViewId;
+    private double? maxHeightPx = maxHeightPx;
 
     private readonly State<Dictionary<string, IReadOnlyList<ExtensionTreeItem>>> childrenByParent =
         new(new Dictionary<string, IReadOnlyList<ExtensionTreeItem>>(StringComparer.Ordinal));
     private readonly State<HashSet<string>> expandedHandles =
         new(new HashSet<string>(StringComparer.Ordinal));
-    private readonly State<HashSet<string>> userCollapsedHandles =
-        new(new HashSet<string>(StringComparer.Ordinal));
+    private readonly HashSet<string> userCollapsedHandles = new(StringComparer.Ordinal);
     private readonly State<HashSet<string>> loadingParents =
         new(new HashSet<string>(StringComparer.Ordinal));
     private readonly State<string?> loadError = new((string?)null);
     private readonly State<bool> hasLoadedRoot = new(false);
+    private readonly ScrollController scrollController = new();
+    private readonly State<double> scrollTopPx = new(0.0);
+
+    private Dictionary<string, IReadOnlyList<ExtensionTreeItem>>? lastFlatMap;
+    private HashSet<string>? lastFlatExpanded;
+    private HashSet<string>? lastFlatLoading;
+    private List<ExtensionTreeFlatRow>? cachedFlatRows;
 
     private CancellationTokenSource? activeFetchCts;
     private long fetchSequence;
@@ -274,6 +302,18 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
         var next = (ExtensionTreeView)other;
         owner = next.owner;
         treeViewId = next.treeViewId;
+        maxHeightPx = next.maxHeightPx;
+    }
+
+    private void HandleScroll(ScrollEvent e)
+    {
+        double nextY = Math.Max(0.0, e.Offset.Y);
+        double currentY = scrollTopPx.Peek();
+        if (Math.Abs(nextY - currentY) >= VirtualRowHeightPx * 2.0 ||
+            (nextY <= 1.0 && currentY > 1.0))
+        {
+            scrollTopPx.Value = nextY;
+        }
     }
 
     protected override void OnUnmount()
@@ -301,6 +341,7 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
         activeFetchCts = cts;
         var seq = Interlocked.Increment(ref fetchSequence);
         var currentExpanded = new HashSet<string>(expandedHandles.Peek(), StringComparer.Ordinal);
+        var collapsedSnapshot = new HashSet<string>(userCollapsedHandles, StringComparer.Ordinal);
 
         MarkParentLoadingOnUi(RootKey, loading: true);
         loadError.Value = null;
@@ -321,10 +362,12 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
                         return;
 
                     fetched[RootKey] = roots;
-                    await PopulateExpandedDescendantsAsync(
+                    await PopulateExpandedDescendantsCoreAsync(
                         roots,
-                        depth: 0,
+                        startDepth: 0,
                         currentExpanded,
+                        collapsedSnapshot,
+                        (handle, token) => owner.GetExtensionTreeViewChildrenAsync(treeViewId, handle, token),
                         fetched,
                         autoExpand,
                         cts.Token).ConfigureAwait(false);
@@ -344,11 +387,10 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
                         if (autoExpand.Count > 0)
                         {
                             var mergedExpanded = new HashSet<string>(expandedHandles.Peek(), StringComparer.Ordinal);
-                            var collapsedByUser = userCollapsedHandles.Peek();
                             bool changed = false;
                             foreach (var h in autoExpand)
                             {
-                                if (!collapsedByUser.Contains(h) && mergedExpanded.Add(h))
+                                if (!userCollapsedHandles.Contains(h) && mergedExpanded.Add(h))
                                     changed = true;
                             }
                             if (changed)
@@ -383,48 +425,117 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
             });
     }
 
-    private async Task PopulateExpandedDescendantsAsync(
+    internal static async Task PopulateExpandedDescendantsCoreAsync(
         IReadOnlyList<ExtensionTreeItem> items,
-        int depth,
-        HashSet<string> previouslyExpanded,
+        int startDepth,
+        IReadOnlySet<string> previouslyExpanded,
+        IReadOnlySet<string> collapsedByUser,
+        Func<string, CancellationToken, Task<IReadOnlyList<ExtensionTreeItem>>> fetchChildren,
         Dictionary<string, IReadOnlyList<ExtensionTreeItem>> fetched,
         HashSet<string> autoExpand,
-        CancellationToken ct)
+        CancellationToken ct,
+        int maxAutoExpandDepth = MaxAutoExpandDepth,
+        int maxAutoExpandedNodes = MaxAutoExpandedNodes,
+        int maxTotalExpandedFetches = MaxRefreshExpandedNodes,
+        int maxConcurrency = MaxExpandFetchConcurrency)
     {
-        if (depth >= MaxAutoExpandDepth || items.Count == 0)
+        if (startDepth >= maxAutoExpandDepth || items.Count == 0 || maxTotalExpandedFetches <= 0)
             return;
 
-        var collapsedByUser = userCollapsedHandles.Peek();
-        for (int i = 0; i < items.Count; i++)
+        int effectiveConcurrency = Math.Max(1, maxConcurrency);
+        int effectiveMaxAuto = Math.Max(0, maxAutoExpandedNodes);
+        using var gate = new SemaphoreSlim(effectiveConcurrency, effectiveConcurrency);
+        var sync = new Lock();
+        HashSet<string> scheduledHandles = [with(StringComparer.Ordinal)];
+        int autoExpandedCount = 0;
+        int totalFetchedCount = 0;
+
+        async Task PopulateLevelAsync(IReadOnlyList<ExtensionTreeItem> levelItems, int depth)
         {
-            ct.ThrowIfCancellationRequested();
-            var item = items[i];
-            if (item.CollapsibleState == 0 || string.IsNullOrEmpty(item.Handle))
-                continue;
+            if (depth >= maxAutoExpandDepth || levelItems.Count == 0)
+                return;
 
-            bool shouldExpand = previouslyExpanded.Contains(item.Handle) ||
-                (item.CollapsibleState == 2 && !collapsedByUser.Contains(item.Handle));
-            if (!shouldExpand)
-                continue;
-
-            if (item.CollapsibleState == 2)
-                autoExpand.Add(item.Handle);
-
-            var children = await owner.GetExtensionTreeViewChildrenAsync(treeViewId, item.Handle, ct)
-                .ConfigureAwait(false);
-            fetched[item.Handle] = children;
-
-            if (children.Count > 0)
+            List<string>? handlesToFetch = null;
+            for (int i = 0; i < levelItems.Count; i++)
             {
-                await PopulateExpandedDescendantsAsync(
-                    children,
-                    depth + 1,
-                    previouslyExpanded,
-                    fetched,
-                    autoExpand,
-                    ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                var item = levelItems[i];
+                if (item.CollapsibleState == 0 || string.IsNullOrEmpty(item.Handle))
+                    continue;
+
+                bool wasPreviouslyExpanded = previouslyExpanded.Contains(item.Handle);
+                bool wantsAutoExpand = !wasPreviouslyExpanded &&
+                    item.CollapsibleState == 2 &&
+                    !collapsedByUser.Contains(item.Handle);
+                if (!wasPreviouslyExpanded && !wantsAutoExpand)
+                    continue;
+
+                bool claimed = false;
+                lock (sync)
+                {
+                    if (totalFetchedCount < maxTotalExpandedFetches &&
+                        (!wantsAutoExpand || autoExpandedCount < effectiveMaxAuto) &&
+                        scheduledHandles.Add(item.Handle))
+                    {
+                        totalFetchedCount++;
+                        if (wantsAutoExpand)
+                        {
+                            autoExpandedCount++;
+                            autoExpand.Add(item.Handle);
+                        }
+                        else if (item.CollapsibleState == 2 && !collapsedByUser.Contains(item.Handle))
+                        {
+                            autoExpand.Add(item.Handle);
+                        }
+                        claimed = true;
+                    }
+                }
+
+                if (claimed)
+                {
+                    handlesToFetch ??= [with(capacity: Math.Min(levelItems.Count, maxTotalExpandedFetches))];
+                    handlesToFetch.Add(item.Handle);
+                }
             }
+
+            if (handlesToFetch is null || handlesToFetch.Count == 0)
+                return;
+
+            if (handlesToFetch.Count == 1)
+            {
+                await FetchAndDescendAsync(handlesToFetch[0], depth).ConfigureAwait(false);
+                return;
+            }
+
+            var tasks = new Task[handlesToFetch.Count];
+            for (int i = 0; i < handlesToFetch.Count; i++)
+            {
+                tasks[i] = FetchAndDescendAsync(handlesToFetch[i], depth);
+            }
+            await Task.WhenAll(tasks).ConfigureAwait(false);
         }
+
+        async Task FetchAndDescendAsync(string handle, int depth)
+        {
+            IReadOnlyList<ExtensionTreeItem> children;
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                children = await fetchChildren(handle, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                gate.Release();
+            }
+
+            lock (sync)
+                fetched[handle] = children;
+
+            if (children.Count > 0 && depth + 1 < maxAutoExpandDepth)
+                await PopulateLevelAsync(children, depth + 1).ConfigureAwait(false);
+        }
+
+        await PopulateLevelAsync(items, startDepth).ConfigureAwait(false);
     }
 
     private void ToggleNodeOnUi(ExtensionTreeItem item)
@@ -434,22 +545,19 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
 
         var handle = item.Handle;
         var nextExpanded = new HashSet<string>(expandedHandles.Peek(), StringComparer.Ordinal);
-        var nextCollapsed = new HashSet<string>(userCollapsedHandles.Peek(), StringComparer.Ordinal);
 
         if (nextExpanded.Remove(handle))
         {
-            nextCollapsed.Add(handle);
+            userCollapsedHandles.Add(handle);
             expandedHandles.Value = nextExpanded;
-            userCollapsedHandles.Value = nextCollapsed;
             return;
         }
 
         nextExpanded.Add(handle);
-        nextCollapsed.Remove(handle);
+        userCollapsedHandles.Remove(handle);
         expandedHandles.Value = nextExpanded;
-        userCollapsedHandles.Value = nextCollapsed;
 
-        if (!childrenByParent.Peek().ContainsKey(handle))
+        if (!childrenByParent.Peek().ContainsKey(handle) && !loadingParents.Peek().Contains(handle))
             FetchSingleParentOnUi(handle);
     }
 
@@ -460,6 +568,8 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
 
         var seq = Volatile.Read(ref fetchSequence);
         var ct = activeFetchCts?.Token ?? owner.WindowScope.LifetimeToken;
+        var previouslyExpandedSnapshot = new HashSet<string>(expandedHandles.Peek(), StringComparer.Ordinal);
+        var collapsedSnapshot = new HashSet<string>(userCollapsedHandles, StringComparer.Ordinal);
         MarkParentLoadingOnUi(parentHandle, loading: true);
 
         owner.Tasks.Run(
@@ -479,10 +589,12 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
                         [parentHandle] = children,
                     };
                     var autoExpand = new HashSet<string>(StringComparer.Ordinal);
-                    await PopulateExpandedDescendantsAsync(
+                    await PopulateExpandedDescendantsCoreAsync(
                         children,
-                        depth: 1,
-                        previouslyExpanded: new HashSet<string>(expandedHandles.Peek(), StringComparer.Ordinal),
+                        startDepth: 1,
+                        previouslyExpandedSnapshot,
+                        collapsedSnapshot,
+                        (handle, token) => owner.GetExtensionTreeViewChildrenAsync(treeViewId, handle, token),
                         extraFetched,
                         autoExpand,
                         ct).ConfigureAwait(false);
@@ -503,11 +615,10 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
                         if (autoExpand.Count > 0)
                         {
                             var nextExp = new HashSet<string>(expandedHandles.Peek(), StringComparer.Ordinal);
-                            var collapsed = userCollapsedHandles.Peek();
                             bool changed = false;
                             foreach (var h in autoExpand)
                             {
-                                if (!collapsed.Contains(h) && nextExp.Add(h))
+                                if (!userCollapsedHandles.Contains(h) && nextExp.Add(h))
                                     changed = true;
                             }
                             if (changed)
@@ -552,6 +663,95 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
         loadingParents.Value = next;
     }
 
+    internal static List<ExtensionTreeFlatRow> FlattenVisibleRows(
+        IReadOnlyList<ExtensionTreeItem> rootItems,
+        IReadOnlyDictionary<string, IReadOnlyList<ExtensionTreeItem>> map,
+        IReadOnlySet<string> expanded,
+        IReadOnlySet<string> loading)
+    {
+        List<ExtensionTreeFlatRow> rows = [with(capacity: Math.Max(rootItems.Count, 16))];
+        if (rootItems.Count == 0)
+            return rows;
+
+        HashSet<string> activeAncestors = [with(StringComparer.Ordinal)];
+        FlattenInto(rows, rootItems, depth: 0, map, expanded, loading, activeAncestors);
+        return rows;
+    }
+
+    private static void FlattenInto(
+        List<ExtensionTreeFlatRow> rows,
+        IReadOnlyList<ExtensionTreeItem> items,
+        int depth,
+        IReadOnlyDictionary<string, IReadOnlyList<ExtensionTreeItem>> map,
+        IReadOnlySet<string> expanded,
+        IReadOnlySet<string> loading,
+        HashSet<string> activeAncestors)
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            bool collapsible = item.CollapsibleState != 0 && !string.IsNullOrEmpty(item.Handle);
+            bool isExpanded = collapsible && expanded.Contains(item.Handle);
+
+            rows.Add(new ExtensionTreeFlatRow(
+                Item: item,
+                ParentHandle: item.ParentHandle ?? RootKey,
+                Depth: depth,
+                Collapsible: collapsible,
+                IsExpanded: isExpanded,
+                IsLoadingPlaceholder: false));
+
+            if (!isExpanded || depth + 1 >= MaxRenderDepth)
+                continue;
+
+            if (!activeAncestors.Add(item.Handle))
+                continue;
+
+            try
+            {
+                if (map.TryGetValue(item.Handle, out var children) && children.Count > 0)
+                {
+                    FlattenInto(rows, children, depth + 1, map, expanded, loading, activeAncestors);
+                }
+                else if (loading.Contains(item.Handle))
+                {
+                    rows.Add(new ExtensionTreeFlatRow(
+                        Item: null,
+                        ParentHandle: item.Handle,
+                        Depth: depth + 1,
+                        Collapsible: false,
+                        IsExpanded: false,
+                        IsLoadingPlaceholder: true));
+                }
+            }
+            finally
+            {
+                activeAncestors.Remove(item.Handle);
+            }
+        }
+    }
+
+    internal static (int FirstIndex, int LastIndex) ComputeVirtualWindow(
+        int totalRows,
+        double scrollTop,
+        double viewportHeight,
+        int overscanRows = OverscanRows)
+    {
+        if (totalRows <= 0)
+            return (0, 0);
+
+        double effectiveViewport = viewportHeight > 1.0 ? viewportHeight : DefaultViewportHeightPx;
+        double maxScrollTop = Math.Max(0.0, totalRows * VirtualRowHeightPx - effectiveViewport);
+        double clampedScrollTop = Math.Clamp(scrollTop, 0.0, maxScrollTop);
+        int visibleCount = Math.Max(1, (int)Math.Ceiling(effectiveViewport / VirtualRowHeightPx));
+        int firstIndex = Math.Clamp(
+            (int)Math.Floor(clampedScrollTop / VirtualRowHeightPx) - overscanRows,
+            0,
+            Math.Max(0, totalRows - 1));
+        int lastIndex = Math.Min(totalRows, firstIndex + visibleCount + overscanRows * 2);
+        return (firstIndex, lastIndex);
+    }
+
     protected override Node Build()
     {
         var versions = owner.ExtensionTreeViewVersionsState.Value;
@@ -574,6 +774,8 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
         }, treeViewId, version, manualRefresh, hostStatus.Generation, hostStatus.IsRunning);
 
         var bodyChildren = new NodeList();
+        bool virtualize = false;
+        int totalRows = 0;
 
         if (!string.IsNullOrWhiteSpace(registration?.Message))
         {
@@ -629,133 +831,186 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
         }
         else
         {
+            List<ExtensionTreeFlatRow> flatRows;
+            if (ReferenceEquals(lastFlatMap, map) &&
+                ReferenceEquals(lastFlatExpanded, expanded) &&
+                ReferenceEquals(lastFlatLoading, loading) &&
+                cachedFlatRows is not null)
+            {
+                flatRows = cachedFlatRows;
+            }
+            else
+            {
+                flatRows = FlattenVisibleRows(rootItems, map, expanded, loading);
+                lastFlatMap = map;
+                lastFlatExpanded = expanded;
+                lastFlatLoading = loading;
+                cachedFlatRows = flatRows;
+            }
+
+            totalRows = flatRows.Count;
+            virtualize = totalRows > VirtualizationThreshold;
+            int firstIdx = 0;
+            int lastIdx = totalRows;
+
+            if (virtualize)
+            {
+                double scrollTop = scrollTopPx.Value;
+                (firstIdx, lastIdx) = ComputeVirtualWindow(
+                    totalRows,
+                    scrollTop,
+                    scrollController.ViewportSize.Height);
+            }
+
+            if (virtualize && firstIdx > 0)
+            {
+                double topHeight = firstIdx * VirtualRowHeightPx;
+                var topSpacer = new Div
+                {
+                    Key = $"{treeViewId}:spacer-top",
+                    Style = string.Create(CultureInfo.InvariantCulture, $"height:{topHeight:0}px;flex-shrink:0;"),
+                };
+                topSpacer.Attributes["data-slot"] = "ext-tree-spacer-top";
+                bodyChildren.Add(topSpacer);
+            }
+
             var motionLevel = ArcThemeManager.MotionLevel;
-            AppendItems(bodyChildren, rootItems, depth: 0, map, expanded, loading, motionLevel);
+            for (int idx = firstIdx; idx < lastIdx; idx++)
+            {
+                bodyChildren.Add(BuildFlatRowNode(flatRows[idx], motionLevel));
+            }
+
+            if (virtualize && lastIdx < totalRows)
+            {
+                double bottomHeight = (totalRows - lastIdx) * VirtualRowHeightPx;
+                var bottomSpacer = new Div
+                {
+                    Key = $"{treeViewId}:spacer-bottom",
+                    Style = string.Create(CultureInfo.InvariantCulture, $"height:{bottomHeight:0}px;flex-shrink:0;"),
+                };
+                bottomSpacer.Attributes["data-slot"] = "ext-tree-spacer-bottom";
+                bodyChildren.Add(bottomSpacer);
+            }
         }
+
+        string containerStyle = maxHeightPx is { } maxH
+            ? string.Create(CultureInfo.InvariantCulture, $"flex:1;min-height:0;max-height:{maxH:0}px;overflow-y:auto;overflow-x:hidden;")
+            : "flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;";
 
         var container = new Div
         {
             Class = "wb-ext-tree",
+            Style = containerStyle,
+            ScrollController = virtualize ? scrollController : null,
+            OnScroll = virtualize ? HandleScroll : null,
             Children = bodyChildren,
         };
         container.Attributes["data-slot"] = "ext-tree-view";
         container.Attributes["data-tree-view-id"] = treeViewId;
         container.Attributes["data-tree-version"] = version.ToString(CultureInfo.InvariantCulture);
+        if (totalRows > 0)
+            container.Attributes["data-total-rows"] = totalRows.ToString(CultureInfo.InvariantCulture);
+        if (virtualize)
+            container.Attributes["data-virtualized"] = "true";
         return container;
     }
 
-    private void AppendItems(
-        NodeList rows,
-        IReadOnlyList<ExtensionTreeItem> items,
-        int depth,
-        Dictionary<string, IReadOnlyList<ExtensionTreeItem>> map,
-        HashSet<string> expanded,
-        HashSet<string> loading,
-        ArcMotionLevel motionLevel)
+    private Node BuildFlatRowNode(ExtensionTreeFlatRow flatRow, ArcMotionLevel motionLevel)
     {
-        for (int i = 0; i < items.Count; i++)
+        if (flatRow.IsLoadingPlaceholder || flatRow.Item is null)
         {
-            var item = items[i];
-            bool collapsible = item.CollapsibleState != 0;
-            bool isExpanded = collapsible && expanded.Contains(item.Handle);
-            bool isLoadingChildren = collapsible && loading.Contains(item.Handle);
-
-            var rowChildren = new NodeList();
-            if (collapsible)
+            return new Div
             {
-                var chevron = new Svg(ArcIcons.ChevronRight)
-                {
-                    Style = WorkbenchMotion.ChevronStyle(isExpanded, 13, motionLevel),
-                };
-                var toggleBtn = new Button
-                {
-                    Class = "wb-button wb-outline-node-toggle wb-ext-tree-chevron",
-                    OnClick = e =>
-                    {
-                        e.StopPropagation();
-                        ToggleNodeOnUi(item);
-                    },
-                    Children = [chevron],
-                };
-                toggleBtn.Attributes["type"] = "button";
-                toggleBtn.Attributes["aria-label"] = isExpanded
-                    ? owner.L("extensionView.collapse", item.Label)
-                    : owner.L("extensionView.expand", item.Label);
-                toggleBtn.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
-                toggleBtn.Attributes["data-slot"] = "ext-tree-chevron";
-                toggleBtn.Attributes["data-item-handle"] = item.Handle;
-                rowChildren.Add(toggleBtn);
-            }
-            else
-            {
-                rowChildren.Add(new Div { Style = "width:16px;height:16px;flex-shrink:0;" });
-            }
-
-            if (!string.IsNullOrWhiteSpace(item.IconId))
-            {
-                rowChildren.Add(ExtensionIconResolver.BuildThemeIconGlyph(item.IconId, 14));
-            }
-            else if (!string.IsNullOrWhiteSpace(item.ResourceUri) && !collapsible)
-            {
-                rowChildren.Add(Workbench.FileIcon(ExtractFileName(item.ResourceUri!)));
-            }
-
-            rowChildren.Add(new Text(item.Label) { Class = "wb-ext-tree-label wb-truncate" });
-
-            if (!string.IsNullOrWhiteSpace(item.Description))
-            {
-                rowChildren.Add(new Text(item.Description!) { Class = "wb-ext-tree-desc wb-truncate" });
-            }
-
-            var capturedItem = item;
-            var row = new Button
-            {
-                Key = $"{treeViewId}:{item.Handle}",
-                Class = "wb-button wb-file wb-ext-tree-row",
-                Style = $"padding-left:{4 + 14 * depth}px;",
-                OnClick = _ => OnItemClicked(capturedItem),
-                Children = rowChildren,
+                Key = $"{treeViewId}:{flatRow.ParentHandle}:loading",
+                Class = "wb-ext-tree-loading",
+                Style = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"height:22px;min-height:22px;padding-left:{20 + 14 * flatRow.Depth}px;box-sizing:border-box;"),
+                Children =
+                [
+                    Workbench.Glyph(ArcIcons.LoaderCircle, 11, spin: true),
+                    new Text(owner.L("extensionHost.loadingShort")),
+                ],
             };
-            row.Attributes["type"] = "button";
-            row.Attributes["title"] = !string.IsNullOrWhiteSpace(item.Tooltip)
-                ? item.Tooltip!
-                : string.IsNullOrWhiteSpace(item.Description) ? item.Label : $"{item.Label} — {item.Description}";
-            row.Attributes["aria-label"] = string.IsNullOrWhiteSpace(item.Description)
-                ? item.Label
-                : $"{item.Label} {item.Description}";
-            row.Attributes["data-slot"] = "ext-tree-item";
-            row.Attributes["data-tree-view-id"] = treeViewId;
-            row.Attributes["data-item-handle"] = item.Handle;
-            row.Attributes["data-depth"] = depth.ToString(CultureInfo.InvariantCulture);
-            if (!string.IsNullOrEmpty(item.ContextValue))
-                row.Attributes["data-context-value"] = item.ContextValue!;
-            if (collapsible)
-                row.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
-            rows.Add(row);
-
-            if (!isExpanded)
-                continue;
-
-            if (map.TryGetValue(item.Handle, out var children) && children.Count > 0)
-            {
-                AppendItems(rows, children, depth + 1, map, expanded, loading, motionLevel);
-            }
-            else if (isLoadingChildren)
-            {
-                var childLoading = new Div
-                {
-                    Key = $"{treeViewId}:{item.Handle}:loading",
-                    Class = "wb-ext-tree-loading",
-                    Style = $"padding-left:{20 + 14 * (depth + 1)}px;",
-                    Children =
-                    [
-                        Workbench.Glyph(ArcIcons.LoaderCircle, 11, spin: true),
-                        new Text(owner.L("extensionHost.loadingShort")),
-                    ],
-                };
-                rows.Add(childLoading);
-            }
         }
+
+        var item = flatRow.Item;
+        bool collapsible = flatRow.Collapsible;
+        bool isExpanded = flatRow.IsExpanded;
+        int depth = flatRow.Depth;
+
+        var rowChildren = new NodeList();
+        if (collapsible)
+        {
+            var chevron = new Svg(ArcIcons.ChevronRight)
+            {
+                Style = WorkbenchMotion.ChevronStyle(isExpanded, 13, motionLevel),
+            };
+            var toggleBtn = new Button
+            {
+                Class = "wb-button wb-outline-node-toggle wb-ext-tree-chevron",
+                OnClick = e =>
+                {
+                    e.StopPropagation();
+                    ToggleNodeOnUi(item);
+                },
+                Children = [chevron],
+            };
+            toggleBtn.Attributes["type"] = "button";
+            toggleBtn.Attributes["aria-label"] = isExpanded
+                ? owner.L("extensionView.collapse", item.Label)
+                : owner.L("extensionView.expand", item.Label);
+            toggleBtn.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
+            toggleBtn.Attributes["data-slot"] = "ext-tree-chevron";
+            toggleBtn.Attributes["data-item-handle"] = item.Handle;
+            rowChildren.Add(toggleBtn);
+        }
+        else
+        {
+            rowChildren.Add(new Div { Style = "width:16px;height:16px;flex-shrink:0;" });
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.IconId))
+        {
+            rowChildren.Add(ExtensionIconResolver.BuildThemeIconGlyph(item.IconId, 14));
+        }
+        else if (!string.IsNullOrWhiteSpace(item.ResourceUri) && !collapsible)
+        {
+            rowChildren.Add(Workbench.FileIcon(ExtractFileName(item.ResourceUri!)));
+        }
+
+        rowChildren.Add(new Text(item.Label) { Class = "wb-ext-tree-label wb-truncate" });
+
+        if (!string.IsNullOrWhiteSpace(item.Description))
+        {
+            rowChildren.Add(new Text(item.Description!) { Class = "wb-ext-tree-desc wb-truncate" });
+        }
+
+        var capturedItem = item;
+        var row = new Button
+        {
+            Key = $"{treeViewId}:{item.Handle}",
+            Class = "wb-button wb-file wb-ext-tree-row",
+            Style = string.Create(CultureInfo.InvariantCulture, $"padding-left:{4 + 14 * depth}px;"),
+            OnClick = _ => OnItemClicked(capturedItem),
+            Children = rowChildren,
+        };
+        row.Attributes["type"] = "button";
+        row.Attributes["title"] = !string.IsNullOrWhiteSpace(item.Tooltip)
+            ? item.Tooltip!
+            : string.IsNullOrWhiteSpace(item.Description) ? item.Label : $"{item.Label} — {item.Description}";
+        row.Attributes["aria-label"] = string.IsNullOrWhiteSpace(item.Description)
+            ? item.Label
+            : $"{item.Label} {item.Description}";
+        row.Attributes["data-slot"] = "ext-tree-item";
+        row.Attributes["data-tree-view-id"] = treeViewId;
+        row.Attributes["data-item-handle"] = item.Handle;
+        row.Attributes["data-depth"] = depth.ToString(CultureInfo.InvariantCulture);
+        if (!string.IsNullOrEmpty(item.ContextValue))
+            row.Attributes["data-context-value"] = item.ContextValue!;
+        if (collapsible)
+            row.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
+        return row;
     }
 
     private void OnItemClicked(ExtensionTreeItem item)
@@ -931,6 +1186,11 @@ internal sealed class ExplorerExtensionViewAccordion(
             ],
         };
 
+        bool fillContainerTree = isExpanded &&
+            descriptor.Kind == ExtensionViewKind.Tree &&
+            !enableDrag &&
+            !string.Equals(descriptor.Location, "explorer", StringComparison.OrdinalIgnoreCase);
+
         var sectionChildren = new NodeList { header };
         if (isExpanded)
         {
@@ -939,10 +1199,18 @@ internal sealed class ExplorerExtensionViewAccordion(
                 Class = descriptor.Kind == ExtensionViewKind.Webview
                     ? "wb-ext-webview-body"
                     : "wb-outline-tree wb-ext-view-body",
+                Style = descriptor.Kind == ExtensionViewKind.Tree
+                    ? (fillContainerTree
+                        ? "display:flex;flex-direction:column;flex:1;min-height:0;max-height:none;overflow:hidden;padding-bottom:0;"
+                        : "display:flex;flex-direction:column;overflow:hidden;padding-bottom:0;")
+                    : null,
                 Children = [descriptor.Kind switch
                 {
                     ExtensionViewKind.Webview => new Workbench.SidebarWebview(owner, descriptor) { Key = "webview:" + descriptor.ViewId },
-                    ExtensionViewKind.Tree => new ExtensionTreeView(owner, descriptor.ViewId) { Key = "tree:" + descriptor.ViewId },
+                    ExtensionViewKind.Tree => new ExtensionTreeView(
+                        owner,
+                        descriptor.ViewId,
+                        maxHeightPx: fillContainerTree ? null : 280.0) { Key = "tree:" + descriptor.ViewId },
                     _ => new Text(owner.L("extensionHost.unsupportedView")),
                 }],
             };
@@ -955,6 +1223,7 @@ internal sealed class ExplorerExtensionViewAccordion(
         var section = new Div
         {
             Class = BuildSectionClass(),
+            Style = fillContainerTree ? "flex:1 1 0;min-height:48px;overflow:hidden;" : null,
             Children = sectionChildren,
         };
         section.Attributes["data-slot"] = "explorer-ext-view-section";
