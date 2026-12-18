@@ -5,6 +5,27 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.12] - 2026-12-18
+
+### Added
+
+- **Native C# (NativeAOT) Extension Host & SDK (`AwA.Code.Extensibility`):** Added an out-of-process NativeAOT C# extension host runtime (`ExtensionRuntime.NativeHosts`, `VsixPackageInspector.NativeMain`) and the `AwA.Code.Extensibility` SDK (`AwaExtensionHost`, `ExtensionContext`, `ExtensionWindow`, `ExtensionWorkspace`, `HostConnection`) with a `hello-native` sample extension, dual-entry host selection (`extensions.native.enabled` and per-extension `extensions.preferredHost` overrides), and dedicated unit/integration tests.
+- **Multi-repository Git support & `git.repositoryScanMaxDepth` ([#19](https://github.com/AwAUI/AwA.Code/issues/19)):**
+  - Added built-in `git.repositoryScanMaxDepth` configuration (default `1`, range `-1..20`, with Settings UI support and live workspace rescanning) and bounded breadth-first multi-repository discovery (`DiscoverRepositoriesAsync`) supporting nested repositories, Git worktrees, and submodules while skipping symlinks and build/dependency directories.
+  - Added a collapsible **Repositories** section and active-repository QuickPick switcher in Source Control when two or more repositories are discovered in a workspace, synchronized Git Graph refresh on repository switch, longest-prefix repository resolution for editor gutter indicators and inline Git blame, merged Explorer Git status badges across all repositories, and aggregate Activity Bar change counts.
+- **Recent Commits right-click context menu & Git commit actions ([#25](https://github.com/AwAUI/AwA.Code/issues/25)):** Added a right-click context menu on Recent Commits rows with **Copy Commit Hash**, **Copy Short Hash**, **Copy Commit Message**, **View Commit Details** (opening and selecting the commit in Git Graph), **Create Branch from Commit...**, **Checkout Commit (Detached HEAD)**, **Cherry-Pick Commit**, **Revert Commit**, and **Reset Current Branch to Here** (**Soft** / **Mixed** / **Hard**, with explicit confirmation for hard resets).
+- **Linux AppImage release packaging ([#23](https://github.com/AwAUI/AwA.Code/issues/23)):** Added `.AppImage` generation (`linux-x64` and `linux-arm64`) to `scripts/package-release.mjs` and the GitHub Actions release workflow, included in `SHA256SUMS.txt` and `update-manifest.json`.
+
+### Changed
+
+- **Recent Commits UX & rich hover details ([#24](https://github.com/AwAUI/AwA.Code/issues/24)):** Expanded the **Recent Commits** section by default with automatic history loading, removed inline short commit hashes from rows so commit subjects have full horizontal width, and added an interactive hover card displaying the full commit subject and body, author and timestamp, on-demand `+X / -Y` diff line statistics (`git show --numstat`), full commit hash, and quick **Copy Hash** / **Copy Message** buttons.
+- **Diff viewer auto-scroll to first change ([#26](https://github.com/AwAUI/AwA.Code/issues/26)):** Automatically scrolls and focuses on the first diff hunk when opening a Git or saved-file diff view.
+
+### Fixed
+
+- **Windows Extension Host build SHA-256 mismatch on CRLF checkouts ([#30](https://github.com/AwAUI/AwA.Code/issues/30)):** Configured `src/AwA.Code.ExtensionHost/build.mjs` to enforce `core.autocrlf=false` and `core.eol=lf` when initializing and checking out the cached upstream Code OSS sparse clone, and added automatic LF re-checkout recovery for existing CRLF-polluted caches.
+- **Source Control toolbar hover tooltips ([#27](https://github.com/AwAUI/AwA.Code/issues/27)):** Wrapped the Git action buttons above the commit message input (Pull, Push, Fetch, Stash, Merge Branch, Amend, Undo Last Commit, and Abort Merge) in native `Tooltip` components so descriptive tooltips display on hover.
+
 ## [v0.1.11] - 2026-12-18
 
 ### Changed
