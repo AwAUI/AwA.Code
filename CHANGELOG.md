@@ -5,6 +5,31 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.14] - 2026-12-18
+
+### Added
+
+- **Built-in `vscode.git` & `vscode.git-base` extension compatibility layer ([#19](https://github.com/AwAUI/AwA.Code/issues/19)):**
+  - Bundled built-in `vscode.git` (API v1) and `vscode.git-base` compatibility extensions in the Node Extension Host and recognized built-in extension dependencies (`vscode.git`, `vscode.git-base`, `vscode.typescript-language-features`) in `ExtensionAvailabilityEvaluator` so Git and AI commit-message extensions (such as WTF Commit, Commit Sage, Commit Copilot, and GitLens) install and activate without `MissingDependency` errors.
+  - Added Native AOT-safe Host ↔ Extension Host Git/SCM synchronization (`syncGitState`, `gitSetInputBox`, `gitExecuteAction`) bridging open repositories, branch/upstream/ahead-behind metadata, `indexChanges`/`workingTreeChanges`/`untrackedChanges`/`mergeChanges`, bidirectional commit message `inputBox.value` streaming, and `status`/`diff`/`add`/`revert`/`commit`/`push`/`pull`/`fetch`/`checkout`/`log` operations.
+  - Added Source Control `scm/title` extension toolbar menu rendering (with command icon parsing), `scmProvider` / `gitOpenRepositoryCount` / `git.enabled` / `git.state` context keys, and extension command forwarding for `workbench.view.scm`, `workbench.action.openSettings` (with query), `git.undoCommit` (with repository URI), and core Git commands.
+- **Full VS Code `tasks.json` `presentation` & `ShellQuotedString` support ([#31](https://github.com/AwAUI/AwA.Code/issues/31)):**
+  - Added parsing and validation for all standard VS Code `presentation` properties (`reveal`, `echo`, `focus`, `panel`, `showReuseMessage`, `clear`, `group`, `close`, `revealProblems`) and `ShellQuotedString` argument objects (`{ value, quoting }`) without spurious unsupported-field warnings.
+
+### Changed
+
+- **AwAUI.Arc 0.1.16 ([#22](https://github.com/AwAUI/AwA.Code/issues/22), [#26](https://github.com/AwAUI/AwA.Code/issues/26), [#28](https://github.com/AwAUI/AwA.Code/issues/28), [#29](https://github.com/AwAUI/AwA.Code/issues/29), [#33](https://github.com/AwAUI/AwA.Code/issues/33)):** Upgraded all `AwAUI.Arc.*` packages from `0.1.15` to `0.1.16`, bringing:
+  - Code folding cache invalidation (`_viewLineCache`, `_indentGuidesCache`, `_activeGuideCache`) on fold/unfold and `cursor-pointer`/`cursor-default` gutter hover cursors ([#33](https://github.com/AwAUI/AwA.Code/issues/33)).
+  - Proportional-font ASCII advance uniformity verification in `CodeEditorTextMetrics` so non-monospace fonts no longer overlap ASCII characters ([#22](https://github.com/AwAUI/AwA.Code/issues/22)).
+  - Stronger contrast for the active Find match vs. other search highlights in default Dark Modern and Light themes without inactive-selection washout ([#28](https://github.com/AwAUI/AwA.Code/issues/28)), and responsive width clamping so the Find overlay is no longer clipped in narrow/split editors ([#29](https://github.com/AwAUI/AwA.Code/issues/29)).
+  - Clickable and draggable Diff Viewer overview ruler / scrollbar diff markers to jump directly to diff hunks ([#26](https://github.com/AwAUI/AwA.Code/issues/26)).
+- **Large extension TreeView virtualization & bounded expansion ([#32](https://github.com/AwAUI/AwA.Code/issues/32)):** Added flattened row memoization, viewport virtualization for large trees (>120 visible rows), and bounded concurrent auto-expand (`MaxAutoExpandedNodes = 64`) in `ExtensionTreeView` so massive test suites (paired with `awacode.csharp v0.3.1` in [AwA.Extensions v0.2.0](https://github.com/AwAUI/AwA.Extensions/releases/tag/v0.2.0)) expand and scroll smoothly without stalling the UI thread.
+
+### Fixed
+
+- **Windows shell tasks with PowerShell chaining and quoted MSBuild properties ([#31](https://github.com/AwAUI/AwA.Code/issues/31)):** Defaulted Windows `"type": "shell"` tasks to PowerShell (`pwsh.exe` / `powershell.exe -NoProfile -Command`, falling back to `cmd.exe` only when PowerShell is unavailable) and preserved `;` chaining and balanced-quoted arguments such as `-p:PublishDir="..."` without corrupting MSBuild invocations (`MSB1008`).
+- **Recent Commits hover card sizing and clipping ([#24](https://github.com/AwAUI/AwA.Code/issues/24)):** Applied explicit bounded width (`320px`, `max-width: 360px`) and scrollable height (`max-height: 460px; overflow-y: auto`) to the Recent Commits details hover card so long commit messages wrap cleanly and never get cut off.
+
 ## [v0.1.13] - 2026-12-18
 
 ### Added
