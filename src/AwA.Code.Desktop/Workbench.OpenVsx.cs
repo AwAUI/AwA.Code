@@ -196,7 +196,7 @@ public sealed partial class Workbench
                 if (Volatile.Read(ref latestOpenVsxSearchSequence) != seq)
                     return;
 
-                openVsxSearchResults.Value = result.Extensions;
+                openVsxSearchResults.Value = WithoutOfficialNamespace(result.Extensions);
                 openVsxNextOffset.Value = result.NextOffset;
                 openVsxOffset.Value = result.Offset;
                 openVsxSearching.Value = false;
@@ -425,6 +425,19 @@ public sealed partial class Workbench
         string trimmedName = name.Trim();
         string extensionId = $"{trimmedNs}.{trimmedName}";
         string? downloadedVsixPath = null;
+
+        // Official extensions are published only as GitHub Release assets; an Open VSX entry in that namespace is not ours.
+        if (OfficialExtensionCatalogOptions.IsOfficialPublisher(trimmedNs))
+        {
+            var officialOnly = L("openvsx.officialNamespaceReserved", extensionId);
+            await ReportOpenVsxErrorOnUiAsync(officialOnly).ConfigureAwait(false);
+            return new VsixOperationResult(
+                Succeeded: false,
+                FailureCode: VsixFailureCode.ExtensionNotFound,
+                FailureMessage: officialOnly,
+                Extension: null,
+                Snapshot: extensions.Manager.GetSnapshot());
+        }
 
         await SetInstallingStatusOnUiAsync(extensionId, L("openvsx.statusFetchingDetails"), ct).ConfigureAwait(false);
 
@@ -889,6 +902,17 @@ public sealed partial class Workbench
         EnsureOpenVsxLifecycleHooked();
         ArgumentNullException.ThrowIfNull(summary);
         OpenMarketplaceExtensionDetailOnUi(summary);
+    }
+
+    /// <summary>Hides registry entries that claim the official publisher namespace (official packages come from GitHub Releases).</summary>
+    private static IReadOnlyList<OpenVsxExtensionSummary> WithoutOfficialNamespace(IReadOnlyList<OpenVsxExtensionSummary> results)
+    {
+        for (int i = 0; i < results.Count; i++)
+        {
+            if (OfficialExtensionCatalogOptions.IsOfficialPublisher(results[i].Namespace))
+                return results.Where(static r => !OfficialExtensionCatalogOptions.IsOfficialPublisher(r.Namespace)).ToArray();
+        }
+        return results;
     }
 
     internal void TriggerInstallFromOpenVsxUi(string ns, string name, string? version = null, bool requireWorkbenchLanguagePack = false)

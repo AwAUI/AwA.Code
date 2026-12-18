@@ -531,10 +531,11 @@ public sealed partial class Workbench
 
             await ApplyOpenVsxUiUpdateAsync(() =>
             {
-                openVsxRecommendedResults.Value = res.Extensions;
+                var recommended = WithoutOfficialNamespace(res.Extensions);
+                openVsxRecommendedResults.Value = recommended;
                 openVsxRecommendedLoading.Value = false;
-                for (int i = 0; i < res.Extensions.Count; i++)
-                    EnsureRemoteIconLoadedOnUi(res.Extensions[i].IconUrl);
+                for (int i = 0; i < recommended.Count; i++)
+                    EnsureRemoteIconLoadedOnUi(recommended[i].IconUrl);
             }, CancellationToken.None).ConfigureAwait(false);
         }
         catch (OperationCanceledException)

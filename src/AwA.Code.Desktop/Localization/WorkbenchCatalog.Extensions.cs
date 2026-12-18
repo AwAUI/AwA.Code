@@ -47,6 +47,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("extrt.nativeExecutableChanged", ("The native executable of {0} no longer matches the one you trusted, so it will not be started. Reinstall the extension or trust it again.", "{0} 的原生可执行文件与信任时记录的不一致，已拒绝启动。请重新安装扩展或重新信任。"));
         map.Add("extrt.nativeHostFaulted", ("Native extension host for {0} crashed {1} times in 5 minutes and will not be restarted until the extension is reinstalled, re-enabled or the window reloads.", "{0} 的原生扩展宿主在 5 分钟内崩溃 {1} 次，已停止自动重启（重新安装、重新启用扩展或重新加载窗口后恢复）。"));
         map.Add("extrt.hostDisconnectedGeneration", ("Extension Host disconnected (generation #{0}): {1}", "扩展宿主已断开（代号 #{0}）：{1}"));
+        map.Add("openvsx.officialNamespaceReserved", ("{0} is an official AwA.Code extension. Official extensions are only distributed through GitHub Releases; install it from the Official section instead of Open VSX.", "{0} 是 AwA.Code 官方扩展，官方扩展只通过 GitHub Release 分发，请在“官方”分组中安装，不要从 Open VSX 安装。"));
         map.Add("openvsx.namespaceNameRequired", ("Extension namespace and name cannot be empty.", "扩展命名空间与名称不能为空。"));
         map.Add("openvsx.statusFetchingDetails", ("Fetching details…", "获取详情…"));
         map.Add("openvsx.extensionNotFound", ("Extension '{0}' was not found in the Open VSX marketplace.", "在 Open VSX 市场中未找到扩展“{0}”。"));

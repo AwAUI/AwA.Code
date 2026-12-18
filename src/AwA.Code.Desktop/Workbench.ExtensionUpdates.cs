@@ -1227,6 +1227,9 @@ public sealed partial class Workbench
     {
         if (string.IsNullOrWhiteSpace(installed.Publisher) || string.IsNullOrWhiteSpace(installed.Name))
             return null;
+        // Official extensions update only from the GitHub Release catalog, never from a same-named registry entry.
+        if (OfficialExtensionCatalogOptions.IsOfficialPublisher(installed.Publisher))
+            return null;
 
         await throttle.WaitAsync(ct).ConfigureAwait(false);
         try

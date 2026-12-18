@@ -15,6 +15,12 @@ namespace AwA.Code.Core.Extensions;
 public sealed record OfficialExtensionCatalogOptions
 {
     public const string DefaultRepository = "AwAUI/AwA.Extensions";
+
+    /// <summary>
+    /// Publisher of the official extensions. They ship only as GitHub Release assets of <see cref="DefaultRepository"/>
+    /// (never to Open VSX), so registry entries in this namespace are not trusted as official packages.
+    /// </summary>
+    public const string OfficialPublisher = "awacode";
     public const string DefaultGitHubApiBaseUrl = "https://api.github.com";
     public const long DefaultMaxPackageBytes = 512L * 1024 * 1024;
     public const int DefaultMaxRedirects = 5;
@@ -39,6 +45,10 @@ public sealed record OfficialExtensionCatalogOptions
     /// platform package (NativeAOT host) resolve to it; others use the universal package.
     /// </summary>
     public string TargetPlatform { get; init; } = ExtensionTargetPlatform.Current();
+
+    /// <summary>True for the official publisher namespace, whose packages are only distributed through GitHub Releases.</summary>
+    public static bool IsOfficialPublisher(string? publisher) =>
+        string.Equals(publisher?.Trim(), OfficialPublisher, StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>
