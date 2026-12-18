@@ -168,9 +168,476 @@ public sealed class NativeExtensionHostTests : IDisposable
         Assert.Equal("NOT_INITIALIZED", early.GetProperty("error").GetProperty("code").GetString());
 
         await harness.RequestAsync("initialize", w => w.WriteNumber("clientProtocolVersion", 2));
-        var unknown = await harness.RequestRawAsync("treeView/getChildren", static _ => { });
+        var unknown = await harness.RequestRawAsync("provideNotebookCellStatusBarItems", static _ => { });
         Assert.False(unknown.GetProperty("ok").GetBoolean());
         Assert.Equal("UNSUPPORTED_METHOD", unknown.GetProperty("error").GetProperty("code").GetString());
+
+        await harness.RequestAsync("shutdown", static _ => { });
+    }
+
+    [Fact]
+    public async Task SdkMirrorsDocumentsAndSendsOneBasedWorkspaceEdits()
+    {
+        await using var harness = await SdkHarness.StartAsync(() => new DocumentProbeExtension());
+        var init = await harness.RequestAsync("initialize", w => w.WriteNumber("clientProtocolVersion", 2));
+        var caps = init.GetProperty("capabilities").EnumerateArray().Select(static c => c.GetString()).ToArray();
+        Assert.Contains("documentsAndEditorsDelta", caps);
+        Assert.Contains("reverseWorkspaceEdit", caps);
+
+        const string uri = "file:///tmp/awacode-probe/A.cs";
+        await harness.RequestAsync("syncDocumentsAndEditorsDelta", w =>
+        {
+            w.WriteNull("removedDocuments");
+            w.WriteStartArray("addedDocuments");
+            w.WriteStartObject();
+            w.WriteString("uri", uri);
+            w.WriteString("languageId", "csharp");
+            w.WriteNumber("versionId", 1);
+            w.WriteStartArray("lines");
+            w.WriteStringValue("class A");
+            w.WriteStringValue("{");
+            w.WriteStringValue("}");
+            w.WriteEndArray();
+            w.WriteString("eol", "\n");
+            w.WriteBoolean("isDirty", false);
+            w.WriteString("encoding", "utf8");
+            w.WriteBoolean("isReadonly", false);
+            w.WriteEndObject();
+            w.WriteEndArray();
+            w.WriteNull("removedEditors");
+            w.WriteStartArray("addedEditors");
+            w.WriteStartObject();
+            w.WriteString("id", "editor-1");
+            w.WriteString("documentUri", uri);
+            w.WriteStartArray("selections");
+            w.WriteStartObject();
+            w.WriteNumber("selectionStartLineNumber", 1);
+            w.WriteNumber("selectionStartColumn", 1);
+            w.WriteNumber("positionLineNumber", 1);
+            w.WriteNumber("positionColumn", 6);
+            w.WriteEndObject();
+            w.WriteEndArray();
+            w.WriteStartArray("visibleRanges");
+            w.WriteEndArray();
+            w.WriteNumber("viewColumn", 1);
+            w.WriteStartObject("options");
+            w.WriteEndObject();
+            w.WriteEndObject();
+            w.WriteEndArray();
+            w.WriteBoolean("hasNewActiveEditor", true);
+            w.WriteString("newActiveEditor", "editor-1");
+        });
+
+        // "class A" -> "class AB" (1-based column 8 == 0-based character 7).
+        await harness.RequestAsync("syncDocumentChange", w =>
+        {
+            w.WriteString("uri", uri);
+            w.WriteNumber("versionId", 2);
+            w.WriteString("eol", "\n");
+            w.WriteBoolean("isDirty", true);
+            w.WriteBoolean("isUndoing", false);
+            w.WriteBoolean("isRedoing", false);
+            w.WriteBoolean("isFlush", false);
+            w.WriteBoolean("isEolChange", false);
+            w.WriteStartArray("changes");
+            w.WriteStartObject();
+            w.WriteStartObject("range");
+            w.WriteNumber("startLineNumber", 1);
+            w.WriteNumber("startColumn", 8);
+            w.WriteNumber("endLineNumber", 1);
+            w.WriteNumber("endColumn", 8);
+            w.WriteEndObject();
+            w.WriteNumber("rangeOffset", 7);
+            w.WriteNumber("rangeLength", 0);
+            w.WriteString("text", "B");
+            w.WriteEndObject();
+            w.WriteEndArray();
+        });
+
+        var info = await harness.RequestAsync("executeCommand", w =>
+        {
+            w.WriteString("command", "probe.doc.info");
+            w.WriteStartArray("args");
+            w.WriteEndArray();
+        });
+        Assert.Equal("csharp|2|True|class AB\n{\n}|5|1", info.GetProperty("result").GetString());
+
+        var edit = harness.SendRequest("executeCommand", w =>
+        {
+            w.WriteString("command", "probe.doc.edit");
+            w.WriteStartArray("args");
+            w.WriteEndArray();
+        });
+        var callback = await harness.NextAsync(m => m.GetProperty("kind").GetString() == "callback");
+        Assert.Equal("applyWorkspaceEdit", callback.GetProperty("method").GetString());
+        var textEdit = callback.GetProperty("params").GetProperty("textEdits")[0];
+        Assert.Equal(uri, textEdit.GetProperty("uri").GetString());
+        Assert.Equal(2, textEdit.GetProperty("versionId").GetInt32());
+        Assert.Equal("// x\n", textEdit.GetProperty("text").GetString());
+        var range = textEdit.GetProperty("range");
+        Assert.Equal(2, range.GetProperty("startLineNumber").GetInt32());
+        Assert.Equal(1, range.GetProperty("startColumn").GetInt32());
+        harness.SendCallbackResponse(callback.GetProperty("id").GetInt32(), static w =>
+        {
+            w.WriteBoolean("applied", true);
+            w.WriteNull("rejectionReason");
+        });
+        Assert.Equal("True", (await edit.WaitAsync(TimeSpan.FromSeconds(10))).GetProperty("result").GetString());
+
+        await harness.RequestAsync("syncDocumentClose", w => w.WriteString("uri", uri));
+        var closed = await harness.RequestAsync("executeCommand", w =>
+        {
+            w.WriteString("command", "probe.doc.info");
+            w.WriteStartArray("args");
+            w.WriteEndArray();
+        });
+        Assert.Equal("none|0", closed.GetProperty("result").GetString());
+
+        await harness.RequestAsync("shutdown", static _ => { });
+    }
+
+    [Fact]
+    public async Task SdkLanguageProvidersAndDiagnosticsUseWireFormat()
+    {
+        await using var harness = await SdkHarness.StartAsync(() => new LanguageProbeExtension());
+        var init = await harness.RequestAsync("initialize", w => w.WriteNumber("clientProtocolVersion", 2));
+        var caps = init.GetProperty("capabilities").EnumerateArray().Select(static c => c.GetString()).ToArray();
+        Assert.Contains("languageFeatures", caps);
+        Assert.Contains("diagnostics", caps);
+        await harness.RequestAsync("activate", static w => w.WriteString("reason", "*"));
+
+        var registered = new List<JsonElement>();
+        for (int i = 0; i < 3; i++)
+            registered.Add((await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "event" &&
+                m.GetProperty("event").GetString() == "languageFeatureRegistered")).GetProperty("params"));
+        Assert.Equal(["codeLens", "hover", "definition"], registered.Select(static r => r.GetProperty("kind").GetString()));
+        var selector = registered[0].GetProperty("selectors")[0];
+        Assert.Equal("csharp", selector.GetProperty("language").GetString());
+        Assert.Equal("file", selector.GetProperty("scheme").GetString());
+        int lensHandle = registered[0].GetProperty("handle").GetInt32();
+        int hoverHandle = registered[1].GetProperty("handle").GetInt32();
+        int definitionHandle = registered[2].GetProperty("handle").GetInt32();
+
+        const string uri = "file:///tmp/awacode-probe/B.cs";
+        await harness.RequestAsync("syncDocumentsAndEditorsDelta", w =>
+        {
+            w.WriteStartArray("addedDocuments");
+            w.WriteStartObject();
+            w.WriteString("uri", uri);
+            w.WriteString("languageId", "csharp");
+            w.WriteNumber("versionId", 1);
+            w.WriteStartArray("lines");
+            w.WriteStringValue("class Alpha { }");
+            w.WriteStringValue("// TODO");
+            w.WriteEndArray();
+            w.WriteString("eol", "\n");
+            w.WriteEndObject();
+            w.WriteEndArray();
+        });
+
+        // Opening the document makes the probe publish a diagnostic (0-based line 1 -> wire line 2, Warning -> 4).
+        var diagnostics = (await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "event" &&
+            m.GetProperty("event").GetString() == "diagnosticsChanged")).GetProperty("params");
+        Assert.Equal("probe", diagnostics.GetProperty("owner").GetString());
+        var marker = diagnostics.GetProperty("entries")[0].GetProperty("markers")[0];
+        Assert.Equal(4, marker.GetProperty("severity").GetInt32());
+        Assert.Equal(2, marker.GetProperty("startLineNumber").GetInt32());
+        Assert.Equal(4, marker.GetProperty("startColumn").GetInt32());
+        Assert.Equal("todo", marker.GetProperty("code").GetString());
+
+        var lenses = await harness.RequestAsync("provideCodeLenses", w =>
+        {
+            w.WriteNumber("handle", lensHandle);
+            w.WriteString("uri", uri);
+        });
+        var lens = lenses.GetProperty("lenses")[0];
+        Assert.Equal(1, lens.GetProperty("startLineNumber").GetInt32());
+        Assert.Equal("probe.run", lens.GetProperty("commandId").GetString());
+        Assert.Equal("Run Alpha", lens.GetProperty("commandTitle").GetString());
+        Assert.Equal("[\"Alpha\",2]", lens.GetProperty("commandArgumentsJson").GetString());
+
+        // Wire position (1, 8) is 0-based (0, 7): inside "Alpha".
+        var hover = await harness.RequestAsync("provideHover", w =>
+        {
+            w.WriteNumber("handle", hoverHandle);
+            w.WriteString("uri", uri);
+            w.WriteNumber("lineNumber", 1);
+            w.WriteNumber("column", 8);
+        });
+        Assert.Equal("word `Alpha`", hover.GetProperty("hover").GetProperty("contents")[0].GetString());
+        Assert.Equal(7, hover.GetProperty("hover").GetProperty("range").GetProperty("startColumn").GetInt32());
+
+        var definition = await harness.RequestAsync("provideDefinition", w =>
+        {
+            w.WriteNumber("handle", definitionHandle);
+            w.WriteString("uri", uri);
+            w.WriteNumber("lineNumber", 1);
+            w.WriteNumber("column", 8);
+        });
+        var location = definition.GetProperty("locations")[0];
+        Assert.Equal(uri, location.GetProperty("uri").GetString());
+        Assert.Equal(1, location.GetProperty("startLineNumber").GetInt32());
+
+        // Unknown documents and handles yield empty results instead of errors.
+        var missing = await harness.RequestAsync("provideCodeLenses", w =>
+        {
+            w.WriteNumber("handle", lensHandle);
+            w.WriteString("uri", "file:///tmp/awacode-probe/missing.cs");
+        });
+        Assert.Equal(0, missing.GetProperty("lenses").GetArrayLength());
+
+        await harness.RequestAsync("shutdown", static _ => { });
+        // Deactivation disposes subscriptions: the providers unregister and the collection is cleared.
+        await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "event" &&
+            m.GetProperty("event").GetString() == "diagnosticsCleared");
+        await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "event" &&
+            m.GetProperty("event").GetString() == "languageFeatureUnregistered");
+    }
+
+    [Fact]
+    public async Task SdkTreeViewServesStableHandlesAndQuickPickCoalescesUpdates()
+    {
+        await using var harness = await SdkHarness.StartAsync(() => new TreeAndQuickPickProbeExtension());
+        var init = await harness.RequestAsync("initialize", w => w.WriteNumber("clientProtocolVersion", 2));
+        var caps = init.GetProperty("capabilities").EnumerateArray().Select(static c => c.GetString()).ToArray();
+        Assert.Contains("treeViews", caps);
+        Assert.Contains("quickInputSessions", caps);
+        await harness.RequestAsync("activate", static w => w.WriteString("reason", "onView:probe.tree"));
+
+        var registered = (await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "event" &&
+            m.GetProperty("event").GetString() == "ui/treeViewRegister")).GetProperty("params");
+        Assert.Equal("probe.tree", registered.GetProperty("treeViewId").GetString());
+
+        var roots = (await harness.RequestAsync("treeView/getChildren", static w =>
+        {
+            w.WriteString("treeViewId", "probe.tree");
+            w.WriteNull("parentHandle");
+        })).GetProperty("items");
+        Assert.Equal(2, roots.GetArrayLength());
+        Assert.Equal("id:a", roots[0].GetProperty("handle").GetString());
+        Assert.Equal(1, roots[0].GetProperty("collapsibleState").GetInt32());
+        string second = roots[1].GetProperty("handle").GetString()!;
+        Assert.Equal("/1:b", second); // No Id: position-based handle.
+
+        var children = (await harness.RequestAsync("treeView/getChildren", static w =>
+        {
+            w.WriteString("treeViewId", "probe.tree");
+            w.WriteString("parentHandle", "id:a");
+        })).GetProperty("items");
+        var child = Assert.Single(children.EnumerateArray());
+        Assert.Equal("a.1", child.GetProperty("label").GetString());
+        Assert.Equal("id:a", child.GetProperty("parentHandle").GetString());
+        Assert.Equal("probe.open", child.GetProperty("commandId").GetString());
+        Assert.Equal("[\"a.1\"]", child.GetProperty("commandArgumentsJson").GetString());
+
+        var unknown = (await harness.RequestAsync("treeView/getChildren", static w =>
+        {
+            w.WriteString("treeViewId", "probe.tree");
+            w.WriteString("parentHandle", "id:missing");
+        })).GetProperty("items");
+        Assert.Equal(0, unknown.GetArrayLength());
+
+        // QuickPick: Title + Items + Show in one turn produce exactly one createOrUpdateQuickInput.
+        var pick = harness.SendRequest("executeCommand", static w =>
+        {
+            w.WriteString("command", "probe.pick");
+            w.WriteStartArray("args");
+            w.WriteEndArray();
+        });
+        var first = await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "callback");
+        Assert.Equal("createOrUpdateQuickInput", first.GetProperty("method").GetString());
+        var state = first.GetProperty("params").GetProperty("state");
+        int sessionId = state.GetProperty("sessionId").GetInt32();
+        Assert.True(state.GetProperty("visible").GetBoolean());
+        Assert.Equal("Probe", state.GetProperty("title").GetString());
+        Assert.Equal(3, state.GetProperty("items").GetArrayLength());
+        harness.SendCallbackResponse(first.GetProperty("id").GetInt32(), static w => w.WriteBoolean("ok", true));
+
+        await harness.RequestAsync("quickInputDidChangeValue", w =>
+        {
+            w.WriteNumber("sessionId", sessionId);
+            w.WriteString("value", "be");
+        });
+        var filtered = await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "callback");
+        var filteredState = filtered.GetProperty("params").GetProperty("state");
+        Assert.Equal("be", filteredState.GetProperty("value").GetString());
+        Assert.Equal("beta", Assert.Single(filteredState.GetProperty("items").EnumerateArray()).GetProperty("label").GetString());
+        Assert.True(filteredState.GetProperty("updateSequence").GetInt64() > state.GetProperty("updateSequence").GetInt64());
+        // The first show applies everything; later updates name only what the extension changed (not the echoed value).
+        Assert.Equal(0, first.GetProperty("params").GetProperty("changedProperties").GetArrayLength());
+        Assert.Equal(["items"], filtered.GetProperty("params").GetProperty("changedProperties").EnumerateArray().Select(static p => p.GetString()));
+        harness.SendCallbackResponse(filtered.GetProperty("id").GetInt32(), static w => w.WriteBoolean("ok", true));
+
+        await harness.RequestAsync("quickInputDidChangeSelection", w =>
+        {
+            w.WriteNumber("sessionId", sessionId);
+            w.WriteStartArray("handles");
+            w.WriteNumberValue(0);
+            w.WriteEndArray();
+        });
+        await harness.RequestAsync("quickInputDidAccept", w => w.WriteNumber("sessionId", sessionId));
+
+        // Accept → Hide (visible=false update) → command returns → Dispose.
+        var hidden = await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "callback");
+        Assert.False(hidden.GetProperty("params").GetProperty("state").GetProperty("visible").GetBoolean());
+        harness.SendCallbackResponse(hidden.GetProperty("id").GetInt32(), static w => w.WriteBoolean("ok", true));
+        var disposed = await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "callback");
+        Assert.Equal("disposeQuickInput", disposed.GetProperty("method").GetString());
+        harness.SendCallbackResponse(disposed.GetProperty("id").GetInt32(), static w => w.WriteBoolean("ok", true));
+        Assert.Equal("beta", (await pick.WaitAsync(TimeSpan.FromSeconds(10))).GetProperty("result").GetString());
+
+        await harness.RequestAsync("shutdown", static _ => { });
+    }
+
+    [Fact]
+    public async Task SdkDebugTerminalAndStateUseWireFormatAndPersist()
+    {
+        var dataDir = Directory.CreateTempSubdirectory("awacode-native-state-").FullName;
+        try
+        {
+            for (int run = 1; run <= 2; run++)
+            {
+                await using var harness = await SdkHarness.StartAsync(() => new DebugTerminalStateProbeExtension());
+                var init = await harness.RequestAsync("initialize", w =>
+                {
+                    w.WriteNumber("clientProtocolVersion", 2);
+                    w.WriteString("dataDir", dataDir);
+                    w.WriteString("workspaceFolder", "/tmp/awacode-probe-ws");
+                    w.WriteStartArray("extensionPaths");
+                    w.WriteStringValue(harness.ExtensionDirectory);
+                    w.WriteEndArray();
+                });
+                var caps = init.GetProperty("capabilities").EnumerateArray().Select(static c => c.GetString()).ToArray();
+                Assert.Contains("debugService", caps);
+                Assert.Contains("terminalService", caps);
+                await harness.RequestAsync("activate", static w => w.WriteString("reason", "*"));
+
+                var types = (await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "event" &&
+                    m.GetProperty("event").GetString() == "debugTypesRegistered")).GetProperty("params");
+                Assert.Equal("probe-dbg", types.GetProperty("debugTypes")[0].GetString());
+
+                var result = await harness.RequestAsync("executeCommand", static w =>
+                {
+                    w.WriteString("command", "probe.run");
+                    w.WriteStartArray("args");
+                    w.WriteEndArray();
+                });
+                // globalState counts across processes; workspaceState is keyed by the workspace folder.
+                Assert.Equal($"{run}|{run}", result.GetProperty("result").GetString());
+
+                var start = (await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "event" &&
+                    m.GetProperty("event").GetString() == "debugStartRequested")).GetProperty("params");
+                Assert.Equal("Probe launch", start.GetProperty("name").GetString());
+                using (var config = JsonDocument.Parse(start.GetProperty("configJson").GetString()!))
+                {
+                    Assert.Equal("probe-dbg", config.RootElement.GetProperty("type").GetString());
+                    Assert.Equal("launch", config.RootElement.GetProperty("request").GetString());
+                }
+
+                var created = (await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "event" &&
+                    m.GetProperty("event").GetString() == "terminalCreated")).GetProperty("params");
+                string id = created.GetProperty("id").GetString()!;
+                Assert.StartsWith("native:probe.sdk:", id, StringComparison.Ordinal);
+                Assert.Equal("Probe", created.GetProperty("name").GetString());
+                Assert.Equal("-l", created.GetProperty("shellArgs")[0].GetString());
+                var sent = (await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "event" &&
+                    m.GetProperty("event").GetString() == "terminalSendText")).GetProperty("params");
+                Assert.Equal(id, sent.GetProperty("id").GetString());
+                Assert.Equal("ls", sent.GetProperty("text").GetString());
+                var disposed = (await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "event" &&
+                    m.GetProperty("event").GetString() == "terminalDisposed")).GetProperty("params");
+                Assert.Equal(id, disposed.GetProperty("id").GetString());
+
+                await harness.RequestAsync("shutdown", static _ => { });
+            }
+            Assert.True(File.Exists(Path.Combine(dataDir, "probe.sdk", "state.json")));
+        }
+        finally
+        {
+            Directory.Delete(dataDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SdkInputValidatorMultiPickAndStatusBarColorsUseWireFormat()
+    {
+        await using var harness = await SdkHarness.StartAsync(() => new InputProbeExtension());
+        await harness.RequestAsync("initialize", w =>
+        {
+            w.WriteNumber("clientProtocolVersion", 2);
+            w.WriteStartArray("extensionPaths");
+            w.WriteStringValue(harness.ExtensionDirectory);
+            w.WriteEndArray();
+        });
+        await harness.RequestAsync("activate", static w => w.WriteString("reason", "*"));
+
+        var status = (await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "event" &&
+            m.GetProperty("event").GetString() == "ui/statusBarSet")).GetProperty("params");
+        Assert.Equal("statusBarItem.errorBackground", status.GetProperty("backgroundColor").GetString());
+        Assert.Equal("probe.ask", status.GetProperty("commandId").GetString());
+        Assert.Equal("[\"x\",1]", status.GetProperty("commandArgumentsJson").GetString());
+
+        // Input box with a validator: AwA.Code asks the host through inputBoxValidate while the user types.
+        var ask = harness.SendRequest("executeCommand", static w =>
+        {
+            w.WriteString("command", "probe.ask");
+            w.WriteStartArray("args");
+            w.WriteEndArray();
+        });
+        var box = await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "callback");
+        Assert.Equal("showInputBox", box.GetProperty("method").GetString());
+        var boxParams = box.GetProperty("params");
+        Assert.True(boxParams.GetProperty("options").GetProperty("hasValidator").GetBoolean());
+        int instance = boxParams.GetProperty("instance").GetInt32();
+
+        var invalid = await harness.RequestAsync("inputBoxValidate", w =>
+        {
+            w.WriteNumber("instance", instance);
+            w.WriteString("value", "1abc");
+        });
+        Assert.False(invalid.GetProperty("valid").GetBoolean());
+        Assert.Equal("Must start with a letter", invalid.GetProperty("message").GetString());
+        Assert.Equal(3, invalid.GetProperty("severity").GetInt32());
+        var valid = await harness.RequestAsync("inputBoxValidate", w =>
+        {
+            w.WriteNumber("instance", instance);
+            w.WriteString("value", "abc");
+        });
+        Assert.True(valid.GetProperty("valid").GetBoolean());
+
+        harness.SendCallbackResponse(box.GetProperty("id").GetInt32(), static w =>
+        {
+            w.WriteBoolean("accepted", true);
+            w.WriteString("value", "abc");
+        });
+        Assert.Equal("abc", (await ask.WaitAsync(TimeSpan.FromSeconds(10))).GetProperty("result").GetString());
+        // The validator is dropped with the input box.
+        var after = await harness.RequestAsync("inputBoxValidate", w =>
+        {
+            w.WriteNumber("instance", instance);
+            w.WriteString("value", "1abc");
+        });
+        Assert.True(after.GetProperty("valid").GetBoolean());
+
+        // canPickMany: the callback result carries selectedHandles.
+        var many = harness.SendRequest("executeCommand", static w =>
+        {
+            w.WriteString("command", "probe.many");
+            w.WriteStartArray("args");
+            w.WriteEndArray();
+        });
+        var pick = await harness.NextAsync(static m => m.GetProperty("kind").GetString() == "callback");
+        Assert.True(pick.GetProperty("params").GetProperty("options").GetProperty("canPickMany").GetBoolean());
+        harness.SendCallbackResponse(pick.GetProperty("id").GetInt32(), static w =>
+        {
+            w.WriteBoolean("accepted", true);
+            w.WriteNull("selectedHandle");
+            w.WriteStartArray("selectedHandles");
+            w.WriteNumberValue(0);
+            w.WriteNumberValue(2);
+            w.WriteEndArray();
+        });
+        Assert.Equal("a,c", (await many.WaitAsync(TimeSpan.FromSeconds(10))).GetProperty("result").GetString());
 
         await harness.RequestAsync("shutdown", static _ => { });
     }
@@ -378,6 +845,160 @@ public sealed class NativeExtensionHostTests : IDisposable
             });
             return Task.CompletedTask;
         }
+    }
+
+    /// <summary>Test extension: reports the mirrored active editor and inserts a line through workspace.applyEdit.</summary>
+    private sealed class DocumentProbeExtension : Sdk.IAwaExtension
+    {
+        public Task ActivateAsync(Sdk.ExtensionContext context, CancellationToken cancellation)
+        {
+            context.Commands.Register("probe.doc.info", (Sdk.CommandArgs _, CancellationToken _) =>
+            {
+                var editor = context.Window.ActiveTextEditor;
+                string text = editor is null
+                    ? $"none|{context.Workspace.TextDocuments.Count}"
+                    : $"{editor.Document.LanguageId}|{editor.Document.Version}|{editor.Document.IsDirty}|{editor.Document.GetText()}|" +
+                      $"{editor.Selection.Active.Character}|{context.Workspace.TextDocuments.Count}";
+                return Task.FromResult((JsonNode?)JsonValue.Create(text));
+            });
+            context.Commands.Register("probe.doc.edit", async (Sdk.CommandArgs _, CancellationToken ct) =>
+            {
+                var document = context.Window.ActiveTextEditor!.Document;
+                var edit = new Sdk.WorkspaceEdit();
+                edit.Insert(document.Uri, new Sdk.Position(1, 0), "// x\n");
+                bool applied = await context.Workspace.ApplyEditAsync(edit, ct);
+                return (JsonNode?)JsonValue.Create(applied.ToString());
+            });
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>Test extension: CodeLens/hover/definition providers for C# and a TODO diagnostic collection.</summary>
+    private sealed class LanguageProbeExtension : Sdk.IAwaExtension
+    {
+        public Task ActivateAsync(Sdk.ExtensionContext context, CancellationToken cancellation)
+        {
+            Sdk.DocumentFilter[] csharp = [Sdk.DocumentFilter.ForLanguage("csharp")];
+            var languages = context.Languages;
+            context.Subscriptions.Add(languages.RegisterCodeLensProvider(csharp, static (document, _) =>
+                Task.FromResult<IReadOnlyList<Sdk.CodeLens>>(
+                [
+                    new Sdk.CodeLens(document.LineAt(0).Range, new Sdk.Command("probe.run", "Run Alpha", [JsonValue.Create("Alpha"), JsonValue.Create(2)])),
+                ])));
+            context.Subscriptions.Add(languages.RegisterHoverProvider(csharp, static (document, position, _) =>
+            {
+                var word = document.GetWordRangeAtPosition(position);
+                return Task.FromResult<Sdk.Hover?>(word is { } r ? new Sdk.Hover($"word `{document.GetText(r)}`", r) : null);
+            }));
+            context.Subscriptions.Add(languages.RegisterDefinitionProvider(csharp, static (document, _, _) =>
+                Task.FromResult<IReadOnlyList<Sdk.Location>>([new Sdk.Location(document.Uri, new Sdk.TextRange(0, 6, 0, 11))])));
+
+            var collection = languages.CreateDiagnosticCollection("probe");
+            context.Subscriptions.Add(collection);
+            context.Workspace.DidOpenTextDocument += document =>
+            {
+                for (int i = 0; i < document.LineCount; i++)
+                {
+                    int at = document.LineAt(i).Text.IndexOf("TODO", StringComparison.Ordinal);
+                    if (at >= 0)
+                        collection.Set(document.Uri, [new Sdk.Diagnostic(new Sdk.TextRange(i, at, i, at + 4), "todo here", Sdk.DiagnosticSeverity.Warning) { Code = "todo" }]);
+                }
+            };
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>Test extension: a two-level tree and a filtering quick pick.</summary>
+    private sealed class TreeAndQuickPickProbeExtension : Sdk.IAwaExtension
+    {
+        public Task ActivateAsync(Sdk.ExtensionContext context, CancellationToken cancellation)
+        {
+            context.Subscriptions.Add(context.Window.CreateTreeView("probe.tree", new ProbeTree()));
+            context.Commands.Register("probe.pick", async (Sdk.CommandArgs _, CancellationToken ct) =>
+            {
+                Sdk.QuickPickItem[] all = [new("alpha"), new("beta"), new("gamma")];
+                var done = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var quickPick = context.Window.CreateQuickPick();
+                quickPick.Title = "Probe";
+                quickPick.Items = all;
+                quickPick.DidChangeValue += value => quickPick.Items = [.. all.Where(i => i.Label.StartsWith(value, StringComparison.Ordinal))];
+                quickPick.DidAccept += () =>
+                {
+                    done.TrySetResult(quickPick.SelectedItems.FirstOrDefault()?.Label);
+                    quickPick.Hide();
+                };
+                quickPick.Show();
+                return (JsonNode?)JsonValue.Create(await done.Task);
+            });
+            return Task.CompletedTask;
+        }
+
+        private sealed class ProbeTree : Sdk.TreeDataProvider<string>
+        {
+            public override Task<IReadOnlyList<string>> GetRootsAsync(CancellationToken cancellation) =>
+                Task.FromResult<IReadOnlyList<string>>(["a", "b"]);
+
+            public override Task<IReadOnlyList<string>> GetChildrenAsync(string element, CancellationToken cancellation) =>
+                Task.FromResult<IReadOnlyList<string>>(element == "a" ? ["a.1"] : []);
+
+            public override Sdk.TreeItem GetTreeItem(string element) => element switch
+            {
+                "a" => new Sdk.TreeItem("a") { Id = "a", CollapsibleState = Sdk.TreeItemCollapsibleState.Collapsed },
+                "b" => new Sdk.TreeItem("b"),
+                _ => new Sdk.TreeItem(element) { Command = new Sdk.Command("probe.open", "Open", [JsonValue.Create(element)]) },
+            };
+        }
+    }
+
+    /// <summary>Test extension: a debug provider, a debug start, a terminal round trip and two state counters.</summary>
+    private sealed class InputProbeExtension : Sdk.IAwaExtension
+    {
+        public Task ActivateAsync(Sdk.ExtensionContext context, CancellationToken cancellation)
+        {
+            var status = context.Window.CreateStatusBarItem("probe");
+            status.Text = "Probe";
+            status.Command = "probe.ask";
+            status.CommandArguments = [JsonValue.Create("x"), JsonValue.Create(1)];
+            status.BackgroundColor = "statusBarItem.errorBackground";
+            status.Show();
+            context.Subscriptions.Add(status);
+
+            context.Commands.Register("probe.ask", async (_, _) =>
+                (JsonNode?)JsonValue.Create(await context.Window.ShowInputBoxAsync(new Sdk.InputBoxOptions
+                {
+                    Prompt = "Name",
+                    ValidateInput = static value => Task.FromResult(value.Length > 0 && char.IsLetter(value[0]) ? null : "Must start with a letter"),
+                })));
+            context.Commands.Register("probe.many", async (_, _) =>
+            {
+                var picked = await context.Window.ShowQuickPickManyAsync([new Sdk.QuickPickItem("a"), new Sdk.QuickPickItem("b"), new Sdk.QuickPickItem("c")]);
+                return (JsonNode?)JsonValue.Create(picked is null ? null : string.Join(",", picked.Select(static p => p.Label)));
+            });
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class DebugTerminalStateProbeExtension : Sdk.IAwaExtension
+    {
+        public Task ActivateAsync(Sdk.ExtensionContext context, CancellationToken cancellation)
+        {
+            context.Subscriptions.Add(context.Debug.RegisterDebugConfigurationProvider("probe-dbg", new ProbeDebugProvider()));
+            context.Commands.Register("probe.run", async (Sdk.CommandArgs _, CancellationToken _) =>
+            {
+                int global = (int)context.GlobalState.GetNumber("n") + 1;
+                await context.GlobalState.UpdateAsync("n", JsonValue.Create(global));
+                int local = (int)context.WorkspaceState.GetNumber("n") + 1;
+                await context.WorkspaceState.UpdateAsync("n", JsonValue.Create(local));
+
+                await context.Debug.StartDebuggingAsync(new JsonObject { ["type"] = "probe-dbg", ["request"] = "launch", ["name"] = "Probe launch" });
+                using (var terminal = context.Window.CreateTerminal("Probe", "/bin/sh", ["-l"]))
+                    terminal.SendText("ls");
+                return (JsonNode?)JsonValue.Create($"{global}|{local}");
+            });
+            return Task.CompletedTask;
+        }
+
+        private sealed class ProbeDebugProvider : Sdk.DebugConfigurationProvider;
     }
 
     /// <summary>Runs <see cref="Sdk.NativeHostRuntime"/> in-process over anonymous pipes and records every frame it writes.</summary>

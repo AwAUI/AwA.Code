@@ -1172,6 +1172,12 @@ public sealed record ExtensionHostInfo(
     /// <summary>SDK version reported by native hosts (<c>sdkVersion</c>); <see langword="null"/> for the Node bridge.</summary>
     public string? SdkVersion { get; init; }
 
+    /// <summary>
+    /// Native hosts: which documents AwA.Code mirrors — <c>none</c>, <c>selector</c> (languages the extension declares)
+    /// or <c>all</c>. Node hosts always receive every document.
+    /// </summary>
+    public string DocumentSync { get; init; } = "all";
+
     public bool SupportsCapability(string capability) =>
         EffectiveCapabilities.Contains(capability, StringComparer.Ordinal);
 }

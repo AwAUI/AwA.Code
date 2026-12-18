@@ -8,11 +8,101 @@ public sealed record WorkspaceFolder(Uri Uri, string Name, int Index);
 public sealed class ExtensionWorkspace
 {
     private readonly Lock gate = new();
+    private readonly NativeHostRuntime runtime;
     private IReadOnlyList<WorkspaceFolder> folders = [];
     private JsonElement[] layers = [];
 
-    internal ExtensionWorkspace()
+    internal ExtensionWorkspace(NativeHostRuntime runtime) => this.runtime = runtime;
+
+    /// <summary>Documents mirrored into this extension (see <c>awa.nativeMain.documentSync</c>).</summary>
+    public IReadOnlyList<TextDocument> TextDocuments => runtime.Documents.Documents;
+
+    public event Action<TextDocument>? DidOpenTextDocument
     {
+        add => runtime.Documents.DocumentOpened += value;
+        remove => runtime.Documents.DocumentOpened -= value;
+    }
+
+    public event Action<TextDocument>? DidCloseTextDocument
+    {
+        add => runtime.Documents.DocumentClosed += value;
+        remove => runtime.Documents.DocumentClosed -= value;
+    }
+
+    public event Action<TextDocumentChangeEvent>? DidChangeTextDocument
+    {
+        add => runtime.Documents.DocumentChanged += value;
+        remove => runtime.Documents.DocumentChanged -= value;
+    }
+
+    public event Action<TextDocument>? DidSaveTextDocument
+    {
+        add => runtime.Documents.DocumentSaved += value;
+        remove => runtime.Documents.DocumentSaved -= value;
+    }
+
+    /// <summary>
+    /// Opens (or returns the already mirrored) document for <paramref name="uri"/> without showing it.
+    /// AwA.Code mirrors explicitly opened documents even when they do not match the extension's selector.
+    /// </summary>
+    public async Task<TextDocument> OpenTextDocumentAsync(Uri uri, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        if (runtime.Documents.Find(uri) is { } existing)
+            return existing;
+
+        var result = await runtime.Connection.InvokeCallbackAsync("openDocument", w =>
+        {
+            w.WriteString("uri", uri.AbsoluteUri);
+            w.WriteNull("encoding");
+        }, cancellation).ConfigureAwait(false);
+
+        if (result.TryGetProperty("rejectionReason", out var reason) && reason.ValueKind == JsonValueKind.String)
+            throw new InvalidOperationException(reason.GetString());
+
+        var resolved = result.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String ? new Uri(u.GetString()!) : uri;
+        return await runtime.Documents.WaitForDocumentAsync(resolved).WaitAsync(TimeSpan.FromSeconds(10), cancellation).ConfigureAwait(false);
+    }
+
+    public Task<TextDocument> OpenTextDocumentAsync(string path, CancellationToken cancellation = default) =>
+        OpenTextDocumentAsync(new Uri(Path.GetFullPath(path)), cancellation);
+
+    /// <summary>Applies <paramref name="edit"/> as one undoable transaction. Returns false when AwA.Code rejected it.</summary>
+    public async Task<bool> ApplyEditAsync(WorkspaceEdit edit, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(edit);
+        if (edit.Count == 0)
+            return true;
+
+        var result = await runtime.Connection.InvokeCallbackAsync("applyWorkspaceEdit", w =>
+        {
+            w.WriteStartArray("textEdits");
+            foreach (var (uri, range, text) in edit.Edits)
+            {
+                w.WriteStartObject();
+                w.WriteString("uri", uri.AbsoluteUri);
+                w.WritePropertyName("range");
+                range.WriteWire(w);
+                w.WriteString("text", text);
+                if (runtime.Documents.Find(uri) is { } doc)
+                    w.WriteNumber("versionId", doc.Version);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteStartArray("unsupportedOperations");
+            w.WriteEndArray();
+            w.WriteBoolean("isRefactoring", false);
+        }, cancellation).ConfigureAwait(false);
+
+        return result.TryGetProperty("applied", out var applied) && applied.ValueKind == JsonValueKind.True;
+    }
+
+    /// <summary>Saves an open document. Returns false when it was not saved.</summary>
+    public async Task<bool> SaveAsync(Uri uri, CancellationToken cancellation = default)
+    {
+        var result = await runtime.Connection.InvokeCallbackAsync("saveDocument", w => w.WriteString("uri", uri.AbsoluteUri), cancellation)
+            .ConfigureAwait(false);
+        return result.TryGetProperty("saved", out var saved) && saved.ValueKind == JsonValueKind.True;
     }
 
     public IReadOnlyList<WorkspaceFolder> Folders

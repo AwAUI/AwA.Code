@@ -42,6 +42,29 @@ internal sealed partial class ExtensionRuntime
     private readonly Dictionary<string, Dictionary<string, IReadOnlyList<ExtensionDecorationRange>>> editorDecorationsByUriKey = new(StringComparer.Ordinal);
 
     private long activeLangDiagGeneration;
+
+    /// <summary>Language features and diagnostics of native hosts (each its own handle space), guarded by <see cref="langDiagLock"/>.</summary>
+    private readonly Dictionary<HostSession, NativeLangDiagState> nativeLangDiag = new(ReferenceEqualityComparer.Instance);
+
+    private sealed class NativeLangDiagState(HostSession session)
+    {
+        public HostSession Session { get; } = session;
+        public Dictionary<int, ExtensionLanguageFeatureRegistration> Features { get; } = new();
+        /// <summary>Keyed by the namespaced owner (<c>publisher.name/owner</c>).</summary>
+        public Dictionary<string, Dictionary<Uri, IReadOnlyList<ExtensionDiagnosticMarker>>> Diagnostics { get; } = new(StringComparer.Ordinal);
+    }
+
+    /// <summary>True when any host (Node or native) can answer language feature queries.</summary>
+    public bool HasLanguageFeatureHosts
+    {
+        get
+        {
+            if (IsHostRunning)
+                return true;
+            lock (langDiagLock)
+                return nativeLangDiag.Count > 0;
+        }
+    }
     private long languageFeaturesRevisionCounter;
     private long decorationsRevisionCounter;
 
@@ -166,14 +189,11 @@ internal sealed partial class ExtensionRuntime
     {
         lock (langDiagLock)
         {
-            if (diagnosticsByOwner.Count == 0)
-                return new Dictionary<string, IReadOnlyDictionary<Uri, IReadOnlyList<ExtensionDiagnosticMarker>>>(StringComparer.Ordinal);
-
             var snapshot = new Dictionary<string, IReadOnlyDictionary<Uri, IReadOnlyList<ExtensionDiagnosticMarker>>>(
                 diagnosticsByOwner.Count,
                 StringComparer.Ordinal);
 
-            foreach (var (ownerId, byUri) in diagnosticsByOwner)
+            foreach (var (ownerId, byUri) in EnumerateAllDiagnosticOwnersLocked())
             {
                 var uriCopy = new Dictionary<Uri, IReadOnlyList<ExtensionDiagnosticMarker>>(
                     byUri.Count,
@@ -194,11 +214,8 @@ internal sealed partial class ExtensionRuntime
 
         lock (langDiagLock)
         {
-            if (diagnosticsByOwner.Count == 0)
-                return [];
-
             List<ExtensionDiagnosticMarker>? collected = null;
-            foreach (var byUri in diagnosticsByOwner.Values)
+            foreach (var (_, byUri) in EnumerateAllDiagnosticOwnersLocked())
             {
                 if (!byUri.TryGetValue(canonical, out var markers) || markers.Count == 0)
                     continue;
@@ -209,6 +226,17 @@ internal sealed partial class ExtensionRuntime
             }
 
             return collected is not null ? collected : [];
+        }
+    }
+
+    private IEnumerable<KeyValuePair<string, Dictionary<Uri, IReadOnlyList<ExtensionDiagnosticMarker>>>> EnumerateAllDiagnosticOwnersLocked()
+    {
+        foreach (var entry in diagnosticsByOwner)
+            yield return entry;
+        foreach (var state in nativeLangDiag.Values)
+        {
+            foreach (var entry in state.Diagnostics)
+                yield return entry;
         }
     }
 
@@ -380,24 +408,21 @@ internal sealed partial class ExtensionRuntime
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(uri);
-        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.Hover, uri, languageId, null, out var host, out var canonicalUri, out var handles))
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.Hover, uri, languageId, null, out var canonicalUri, out var targets))
             return null;
 
-        if (handles.Count == 1)
+        if (targets.Count == 1)
             return await InvokeSingleProviderSafeAsync(
-                host!,
-                handles[0],
+                targets[0],
                 (client, h, token) => client.ProvideHoverAsync(h, canonicalUri, lineNumber, column, token),
                 (ExtensionHoverResult?)null,
                 ct).ConfigureAwait(false);
 
-        var tasks = new Task<ExtensionHoverResult?>[handles.Count];
-        for (int i = 0; i < handles.Count; i++)
+        var tasks = new Task<ExtensionHoverResult?>[targets.Count];
+        for (int i = 0; i < targets.Count; i++)
         {
-            int handle = handles[i];
             tasks[i] = InvokeSingleProviderSafeAsync(
-                host!,
-                handle,
+                targets[i],
                 (client, h, token) => client.ProvideHoverAsync(h, canonicalUri, lineNumber, column, token),
                 (ExtensionHoverResult?)null,
                 ct);
@@ -429,15 +454,14 @@ internal sealed partial class ExtensionRuntime
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(uri);
-        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.DocumentFormatting, uri, languageId, null, out var host, out var canonicalUri, out var handles))
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.DocumentFormatting, uri, languageId, null, out var canonicalUri, out var targets))
             return [];
 
         // Query in registration order and return the first formatter that yields edits (VS Code semantics).
-        for (int i = 0; i < handles.Count; i++)
+        for (int i = 0; i < targets.Count; i++)
         {
             var edits = await InvokeSingleProviderSafeAsync(
-                host!,
-                handles[i],
+                targets[i],
                 (client, h, token) => client.ProvideDocumentFormattingEditsAsync(h, canonicalUri, tabSize, insertSpaces, token),
                 (IReadOnlyList<ExtensionTextEdit>)[],
                 ct).ConfigureAwait(false);
@@ -459,12 +483,11 @@ internal sealed partial class ExtensionRuntime
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(uri);
-        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.CodeActions, uri, languageId, null, out var host, out var canonicalUri, out var handles))
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.CodeActions, uri, languageId, null, out var canonicalUri, out var targets))
             return [];
 
         return await QueryAggregateProvidersAsync(
-            host!,
-            handles,
+            targets,
             (client, h, token) => client.ProvideCodeActionsAsync(h, canonicalUri, startLine, startCol, endLine, endCol, token),
             ct).ConfigureAwait(false);
     }
@@ -478,12 +501,11 @@ internal sealed partial class ExtensionRuntime
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(uri);
-        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.Completion, uri, languageId, triggerCharacter, out var host, out var canonicalUri, out var handles))
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.Completion, uri, languageId, triggerCharacter, out var canonicalUri, out var targets))
             return [];
 
         return await QueryAggregateProvidersAsync(
-            host!,
-            handles,
+            targets,
             (client, h, token) => client.ProvideCompletionItemsAsync(h, canonicalUri, lineNumber, column, triggerCharacter, token),
             ct).ConfigureAwait(false);
     }
@@ -496,12 +518,11 @@ internal sealed partial class ExtensionRuntime
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(uri);
-        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.Definition, uri, languageId, null, out var host, out var canonicalUri, out var handles))
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.Definition, uri, languageId, null, out var canonicalUri, out var targets))
             return [];
 
         return await QueryAggregateProvidersAsync(
-            host!,
-            handles,
+            targets,
             (client, h, token) => client.ProvideDefinitionAsync(h, canonicalUri, lineNumber, column, token),
             ct).ConfigureAwait(false);
     }
@@ -512,12 +533,11 @@ internal sealed partial class ExtensionRuntime
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(uri);
-        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.CodeLens, uri, languageId, null, out var host, out var canonicalUri, out var handles))
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.CodeLens, uri, languageId, null, out var canonicalUri, out var targets))
             return [];
 
         return await QueryAggregateProvidersAsync(
-            host!,
-            handles,
+            targets,
             (client, h, token) => client.ProvideCodeLensesAsync(h, canonicalUri, token),
             ct).ConfigureAwait(false);
     }
@@ -532,12 +552,11 @@ internal sealed partial class ExtensionRuntime
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(uri);
-        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.InlayHints, uri, languageId, null, out var host, out var canonicalUri, out var handles))
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.InlayHints, uri, languageId, null, out var canonicalUri, out var targets))
             return [];
 
         return await QueryAggregateProvidersAsync(
-            host!,
-            handles,
+            targets,
             (client, h, token) => client.ProvideInlayHintsAsync(h, canonicalUri, startLine, startCol, endLine, endCol, token),
             ct).ConfigureAwait(false);
     }
@@ -547,81 +566,91 @@ internal sealed partial class ExtensionRuntime
         Uri uri,
         string languageId,
         string? triggerCharacter,
-        out HostSession? host,
         out Uri canonicalUri,
-        out List<int> matchingHandles)
+        out List<ProviderTarget> targets)
     {
         canonicalUri = WorkspaceEditTransactionCoordinator.CanonicalizeUri(uri);
-        matchingHandles = [];
-        host = null;
+        targets = [];
 
         if (disposed)
             return false;
 
-        var currentHost = Volatile.Read(ref activeHost);
-        if (currentHost is null || currentHost.Stopping || !currentHost.Client.IsConnected)
-            return false;
-
-        if (!currentHost.Client.Info?.SupportsCapability(ExtensionHostCapabilities.LanguageFeatures) ?? true)
-            return false;
+        var nodeHost = Volatile.Read(ref activeHost);
+        if (nodeHost is not null && (nodeHost.Stopping || !nodeHost.Client.IsConnected ||
+            (!nodeHost.Client.Info?.SupportsCapability(ExtensionHostCapabilities.LanguageFeatures) ?? true)))
+        {
+            nodeHost = null;
+        }
 
         lock (langDiagLock)
         {
-            if (activeLangDiagGeneration != currentHost.Generation || languageFeaturesByHandle.Count == 0)
-                return false;
+            // Node host first (registration order), then native hosts.
+            if (nodeHost is not null && activeLangDiagGeneration == nodeHost.Generation)
+                CollectMatchingHandles(nodeHost, languageFeaturesByHandle, kind, languageId, canonicalUri, triggerCharacter, targets);
 
-            List<int>? collected = null;
-            foreach (var reg in languageFeaturesByHandle.Values)
+            foreach (var state in nativeLangDiag.Values)
             {
-                if (reg.Kind != kind)
-                    continue;
-                if (!MatchesSelector(reg, languageId, canonicalUri))
-                    continue;
-                if (kind == ExtensionLanguageFeatureKind.Completion
-                    && !string.IsNullOrEmpty(triggerCharacter)
-                    && reg.TriggerCharacters.Count > 0
-                    && !ContainsOrdinal(reg.TriggerCharacters, triggerCharacter))
-                {
-                    continue;
-                }
-
-                collected ??= [with(capacity: 4)];
-                collected.Add(reg.Handle);
+                if (!state.Session.Stopping && state.Session.Client.IsConnected)
+                    CollectMatchingHandles(state.Session, state.Features, kind, languageId, canonicalUri, triggerCharacter, targets);
             }
-
-            if (collected is null || collected.Count == 0)
-                return false;
-
-            collected.Sort();
-            matchingHandles = collected;
         }
 
-        host = currentHost;
-        return true;
+        return targets.Count > 0;
+    }
+
+    /// <summary>A provider handle together with the host that owns it (handles are only unique per host).</summary>
+    private readonly record struct ProviderTarget(HostSession Host, int Handle);
+
+    private static void CollectMatchingHandles(
+        HostSession host,
+        Dictionary<int, ExtensionLanguageFeatureRegistration> features,
+        ExtensionLanguageFeatureKind kind,
+        string languageId,
+        Uri canonicalUri,
+        string? triggerCharacter,
+        List<ProviderTarget> targets)
+    {
+        if (features.Count == 0)
+            return;
+
+        int start = targets.Count;
+        foreach (var reg in features.Values)
+        {
+            if (reg.Kind != kind)
+                continue;
+            if (!MatchesSelector(reg, languageId, canonicalUri))
+                continue;
+            if (kind == ExtensionLanguageFeatureKind.Completion
+                && !string.IsNullOrEmpty(triggerCharacter)
+                && reg.TriggerCharacters.Count > 0
+                && !ContainsOrdinal(reg.TriggerCharacters, triggerCharacter))
+            {
+                continue;
+            }
+
+            targets.Add(new ProviderTarget(host, reg.Handle));
+        }
+
+        targets.Sort(start, targets.Count - start, Comparer<ProviderTarget>.Create(static (a, b) => a.Handle.CompareTo(b.Handle)));
     }
 
     private static async Task<IReadOnlyList<T>> QueryAggregateProvidersAsync<T>(
-        HostSession host,
-        List<int> handles,
+        List<ProviderTarget> targets,
         Func<ExtensionHostClient, int, CancellationToken, Task<IReadOnlyList<T>>> invoke,
         CancellationToken ct)
     {
-        if (handles.Count == 1)
+        if (targets.Count == 1)
         {
             return await InvokeSingleProviderSafeAsync(
-                host,
-                handles[0],
+                targets[0],
                 invoke,
                 (IReadOnlyList<T>)[],
                 ct).ConfigureAwait(false);
         }
 
-        var tasks = new Task<IReadOnlyList<T>>[handles.Count];
-        for (int i = 0; i < handles.Count; i++)
-        {
-            int handle = handles[i];
-            tasks[i] = InvokeSingleProviderSafeAsync(host, handle, invoke, (IReadOnlyList<T>)[], ct);
-        }
+        var tasks = new Task<IReadOnlyList<T>>[targets.Count];
+        for (int i = 0; i < targets.Count; i++)
+            tasks[i] = InvokeSingleProviderSafeAsync(targets[i], invoke, (IReadOnlyList<T>)[], ct);
 
         var batches = await Task.WhenAll(tasks).ConfigureAwait(false);
         int totalCount = 0;
@@ -643,12 +672,12 @@ internal sealed partial class ExtensionRuntime
     }
 
     private static async Task<TResult> InvokeSingleProviderSafeAsync<TResult>(
-        HostSession host,
-        int handle,
+        ProviderTarget target,
         Func<ExtensionHostClient, int, CancellationToken, Task<TResult>> invoke,
         TResult fallback,
         CancellationToken ct)
     {
+        var host = target.Host;
         if (host.Stopping || !host.Client.IsConnected || ct.IsCancellationRequested)
             return fallback;
 
@@ -656,7 +685,10 @@ internal sealed partial class ExtensionRuntime
         timeoutCts.CancelAfter(LanguageFeatureQueryTimeout);
         try
         {
-            return await invoke(host.Client, handle, timeoutCts.Token).ConfigureAwait(false);
+            // Selector hosts only see documents once their sync step ran: publish pending sync first.
+            if (host.Kind == ExtensionHostKind.Native)
+                await FlushHostSyncAsync(host, timeoutCts.Token).ConfigureAwait(false);
+            return await invoke(host.Client, target.Handle, timeoutCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -866,9 +898,11 @@ internal sealed partial class ExtensionRuntime
 
     // ---- Zero-Allocation Document Selector & Glob Matching ----
 
-    internal static bool MatchesSelector(ExtensionLanguageFeatureRegistration registration, string languageId, Uri uri)
+    internal static bool MatchesSelector(ExtensionLanguageFeatureRegistration registration, string languageId, Uri uri) =>
+        MatchesSelector(registration.Selectors, languageId, uri);
+
+    internal static bool MatchesSelector(IReadOnlyList<ExtensionDocumentSelectorFilter> selectors, string languageId, Uri uri)
     {
-        var selectors = registration.Selectors;
         if (selectors.Count == 0)
             return false;
 

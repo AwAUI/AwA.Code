@@ -9,12 +9,12 @@
     "vscode": "^1.90.0"
   },
   "categories": ["Other"],
-  "activationEvents": ["onStartupFinished"],
+  "activationEvents": ["onStartupFinished", "onLanguage:markdown", "onView:helloNative.colors"],
   "awa": {
     "nativeMain": {
       "path": "dist/hello-native",
       "protocol": 2,
-      "documentSync": "none",
+      "documentSync": "selector",
       "dev": {
         "command": "dotnet",
         "args": ["run", "--project", "HelloNative.csproj", "--no-launch-profile"]
@@ -27,7 +27,28 @@
       { "command": "helloNative.pickColor", "title": "Pick a Color", "category": "Hello Native" },
       { "command": "helloNative.askName", "title": "Ask My Name", "category": "Hello Native" },
       { "command": "helloNative.runTask", "title": "Run a Long Task", "category": "Hello Native" },
-      { "command": "helloNative.echo", "title": "Echo Arguments", "category": "Hello Native" }
-    ]
+      { "command": "helloNative.echo", "title": "Echo Arguments", "category": "Hello Native" },
+      { "command": "helloNative.describeDocument", "title": "Describe Active Document", "category": "Hello Native" },
+      { "command": "helloNative.insertHeader", "title": "Insert Header Comment", "category": "Hello Native" },
+      { "command": "helloNative.openFile", "title": "Open File", "category": "Hello Native" },
+      { "command": "helloNative.searchColors", "title": "Search Colors", "category": "Hello Native" },
+      { "command": "helloNative.refreshColors", "title": "Refresh Colors", "category": "Hello Native", "icon": "$(refresh)" },
+      { "command": "helloNative.openTerminal", "title": "Open Terminal", "category": "Hello Native" },
+      { "command": "helloNative.closeTerminal", "title": "Close Terminal", "category": "Hello Native" },
+      { "command": "helloNative.countRuns", "title": "Count Runs (globalState)", "category": "Hello Native" }
+    ],
+    "debuggers": [
+      { "type": "hello-native", "label": "Hello Native (demo)" }
+    ],
+    "views": {
+      "explorer": [
+        { "id": "helloNative.colors", "name": "Native Colors" }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        { "command": "helloNative.refreshColors", "when": "view == helloNative.colors", "group": "navigation" }
+      ]
+    }
   }
 }

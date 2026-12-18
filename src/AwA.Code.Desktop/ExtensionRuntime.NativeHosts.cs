@@ -139,6 +139,12 @@ internal sealed partial class ExtensionRuntime
         CancellationToken cancellation)
     {
         var host = await EnsureNativeHostStartedAsync(ext, "onCommand:" + commandId, cancellation).ConfigureAwait(false);
+        if (host.DocumentSync != "none")
+        {
+            // Commands read activeTextEditor/selection: publish pending workbench state first.
+            await SyncWorkbenchStateAsync(host, cancellation).ConfigureAwait(false);
+            await FlushHostSyncAsync(host, cancellation).ConfigureAwait(false);
+        }
         try
         {
             // The SDK activates lazily on onCommand:<id> when the command is not registered yet.
@@ -196,12 +202,31 @@ internal sealed partial class ExtensionRuntime
             await StopNativeHostLockedAsync(ext.ExtensionId, notice: null).ConfigureAwait(false);
             var session = await StartNativeHostLockedAsync(ext, dev, signature, workspace, cancellation).ConfigureAwait(false);
 
+            // Mirror the relevant documents/editors before activate() so workspace.TextDocuments and
+            // window.ActiveTextEditor are populated when the extension's Activate runs.
+            if (session.DocumentSync != "none")
+            {
+                await SyncWorkbenchStateAsync(session, cancellation).ConfigureAwait(false);
+                await FlushHostSyncAsync(session, cancellation).ConfigureAwait(false);
+            }
+
             await ActivateNativeHostAsync(session, reason, cancellation).ConfigureAwait(false);
             return session;
         }
         finally
         {
             nativeLifecycleGate.Release();
+        }
+    }
+
+    /// <summary>Languages a <c>selector</c> host mirrors: every <c>onLanguage:X</c> activation event.</summary>
+    private static IEnumerable<string> NativeDocumentLanguages(InstalledExtensionDescriptor ext)
+    {
+        const string prefix = "onLanguage:";
+        foreach (var activationEvent in ext.Manifest.ActivationEvents)
+        {
+            if (activationEvent.StartsWith(prefix, StringComparison.Ordinal) && activationEvent.Length > prefix.Length)
+                yield return activationEvent[prefix.Length..];
         }
     }
 
@@ -242,6 +267,14 @@ internal sealed partial class ExtensionRuntime
             ExecuteWorkbenchCommandAsync = (req, ct) => HandleExecuteWorkbenchCommandAsync(createdSession, req, ct),
             ShowQuickPickAsync = (session, ct) => HandleShowQuickPickAsync(createdSession, session, ct),
             ShowInputBoxAsync = (session, ct) => HandleShowInputBoxAsync(createdSession, session, ct),
+            ApplyWorkspaceEditAsync = (req, ct) => HandleApplyWorkspaceEditAsync(createdSession, req, ct),
+            ApplyTextEditorEditsAsync = (req, ct) => HandleApplyTextEditorEditsAsync(createdSession, req, ct),
+            ShowTextDocumentAsync = (req, ct) => HandleShowTextDocumentAsync(createdSession, req, ct),
+            OpenDocumentAsync = (req, ct) => HandleOpenDocumentAsync(createdSession, req, ct),
+            SaveDocumentAsync = (uri, ct) => HandleSaveDocumentAsync(createdSession, uri, ct),
+            SetSelectionsAsync = (req, ct) => HandleSetSelectionsAsync(createdSession, req, ct),
+            CreateOrUpdateQuickInputAsync = (handle, state, ct) => HandleCreateOrUpdateQuickInputAsync(createdSession, handle, state, ct),
+            DisposeQuickInputAsync = (gen, sid, ct) => HandleDisposeQuickInputAsync(createdSession, gen, sid, ct),
         };
 
         var initialConfig = Volatile.Read(ref latestConfigurationSnapshot);
@@ -288,6 +321,8 @@ internal sealed partial class ExtensionRuntime
         lock (nativeHostsLock)
             nativeHosts[ext.ExtensionId] = session;
         AttachUiContributionBridge(session);
+        AttachNativeLanguageAndDiagnosticsBridge(session);
+        AttachNativeTerminalDebugBridge(session);
 
         owner.AppendOutputLine(
             Workbench.ExtensionHostOutputChannel,
@@ -297,10 +332,16 @@ internal sealed partial class ExtensionRuntime
         try
         {
             var info = await client.StartAsync(cancellation).ConfigureAwait(false);
+            session.DocumentSync = info.DocumentSync;
+            lock (session.StateLock)
+            {
+                foreach (var language in NativeDocumentLanguages(ext))
+                    session.DocumentLanguages.Add(language);
+            }
             var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(startedAt);
             owner.AppendOutputLine(
                 Workbench.ExtensionHostOutputChannel,
-                $"{logPrefix} Native extension host started (generation=#{info.Generation}, pid={info.HostPid}, sdk={info.SdkVersion ?? "?"}, protocol=v{info.ProtocolVersion}, startup={elapsed.TotalMilliseconds:0} ms).");
+                $"{logPrefix} Native extension host started (generation=#{info.Generation}, pid={info.HostPid}, sdk={info.SdkVersion ?? "?"}, protocol=v{info.ProtocolVersion}, documentSync={info.DocumentSync}, startup={elapsed.TotalMilliseconds:0} ms).");
         }
         catch (Exception ex)
         {
@@ -311,6 +352,8 @@ internal sealed partial class ExtensionRuntime
                     nativeHosts.Remove(ext.ExtensionId);
             }
             ResetUiContributionsForGeneration(session.Generation);
+            ResetNativeLanguageAndDiagnostics(session);
+            ResetNativeTerminalDebug(session);
             var capturedStderr = client.LastStderr.Trim();
             if (!string.IsNullOrWhiteSpace(capturedStderr) && !ex.Message.Contains(capturedStderr, StringComparison.Ordinal))
                 owner.AppendOutputLine(Workbench.ExtensionHostOutputChannel, $"{logPrefix} {capturedStderr}");
@@ -367,6 +410,8 @@ internal sealed partial class ExtensionRuntime
         owner.CancelQuickPicksForGeneration(evt.Generation);
         GetQuickInputUiAdapter()?.CancelQuickInputsForGeneration(evt.Generation);
         ResetUiContributionsForGeneration(evt.Generation);
+        ResetNativeLanguageAndDiagnostics(session);
+        ResetNativeTerminalDebug(session);
 
         if (!wasRegistered || intentional)
         {
@@ -488,11 +533,20 @@ internal sealed partial class ExtensionRuntime
         if (disposed || options.DisableExtensionHost || owner.IsTeardownStarted)
             return;
 
+        HashSet<string>? openLanguages = null;
         foreach (var ext in snapshot.AvailableExtensions)
         {
-            if (!IsNativeCandidate(ext) || GetEagerActivationEvent(ext) is not { } reason)
+            if (!IsNativeCandidate(ext) || IsNativeExtensionFaulted(ext.ExtensionId, out _))
                 continue;
-            if (IsNativeExtensionFaulted(ext.ExtensionId, out _))
+
+            var reason = GetEagerActivationEvent(ext);
+            if (reason is null && HasLanguageActivationEvent(ext))
+            {
+                openLanguages ??= await CaptureOpenLanguagesAsync(cancellation).ConfigureAwait(false);
+                reason = openLanguages.Select(language => MatchLanguageActivationEvent(ext, language)).FirstOrDefault(r => r is not null);
+            }
+            reason ??= MatchWorkspaceContains(ext, cancellation);
+            if (reason is null)
                 continue;
             try
             {
@@ -509,7 +563,104 @@ internal sealed partial class ExtensionRuntime
         }
     }
 
-    /// <summary>Starts eager (<c>*</c> / <c>onStartupFinished</c>) native extensions after the catalog loads.</summary>
+    private async Task<HashSet<string>> CaptureOpenLanguagesAsync(CancellationToken cancellation)
+    {
+        try
+        {
+            return await owner.InvokeOnUiAsync(() => owner.GetAllOpenSessions()
+                .Where(static s => !s.IsDisposed)
+                .Select(static s => s.Buffer.LanguageId)
+                .ToHashSet(StringComparer.Ordinal), cancellation).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+        {
+            return [];
+        }
+    }
+
+    private static bool HasLanguageActivationEvent(InstalledExtensionDescriptor ext) =>
+        ext.Manifest.ActivationEvents.Any(static e => e == "onLanguage" || e.StartsWith("onLanguage:", StringComparison.Ordinal));
+
+    /// <summary>The activation event (<c>onLanguage:X</c> or bare <c>onLanguage</c>) that <paramref name="languageId"/> triggers, if any.</summary>
+    private static string? MatchLanguageActivationEvent(InstalledExtensionDescriptor ext, string languageId)
+    {
+        const string prefix = "onLanguage:";
+        foreach (var activationEvent in ext.Manifest.ActivationEvents)
+        {
+            if (activationEvent == "onLanguage")
+                return prefix + languageId;
+            if (activationEvent.StartsWith(prefix, StringComparison.Ordinal) &&
+                activationEvent.AsSpan(prefix.Length).SequenceEqual(languageId))
+                return activationEvent;
+        }
+        return null;
+    }
+
+    /// <summary>Bounded scan of the workspace folder for <c>workspaceContains:</c> patterns (background thread only).</summary>
+    private string? MatchWorkspaceContains(InstalledExtensionDescriptor ext, CancellationToken cancellation)
+    {
+        var patterns = WorkspaceContainsScanner.GetPatterns(ext.Manifest.ActivationEvents);
+        if (patterns.Count == 0 || owner.WorkspaceFolderPath is not { Length: > 0 } folder)
+            return null;
+        try
+        {
+            return WorkspaceContainsScanner.FindFirstMatch(folder, patterns, cancellation: cancellation) is { } match
+                ? WorkspaceContainsScanner.ActivationPrefix + match
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// <c>onLanguage</c> dispatcher for native extensions: starts (or activates) every native candidate
+    /// whose activation events match <paramref name="languageId"/>. Called on the UI thread.
+    /// </summary>
+    private void DispatchNativeLanguageActivation(string languageId)
+    {
+        if (disposed || options.DisableExtensionHost || owner.IsTeardownStarted || string.IsNullOrEmpty(languageId))
+            return;
+
+        var snapshot = manager.GetSnapshot();
+        foreach (var ext in snapshot.AvailableExtensions)
+        {
+            if (!IsNativeCandidate(ext) || MatchLanguageActivationEvent(ext, languageId) is not { } reason)
+                continue;
+            if (IsNativeExtensionFaulted(ext.ExtensionId, out _))
+                continue;
+            if (FindLiveNativeHost(ext.ExtensionId) is { Activated: true })
+                continue;
+
+            var candidate = ext;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var session = await EnsureNativeHostStartedAsync(candidate, reason, CancellationToken.None).ConfigureAwait(false);
+                    // Already running (e.g. started by a command): activate explicitly; the SDK ignores repeats.
+                    await ActivateNativeHostAsync(session, reason, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    owner.AppendOutputLine(Workbench.ExtensionHostOutputChannel, $"[native:{candidate.ExtensionId}] Activation failed: {ex.Message}");
+                }
+            });
+        }
+    }
+
+    private HostSession? FindLiveNativeHost(string extensionId)
+    {
+        lock (nativeHostsLock)
+            return nativeHosts.TryGetValue(extensionId, out var session) && IsLiveSessionUnlocked(session) ? session : null;
+    }
+
+    /// <summary>
+    /// Starts native extensions after the catalog loads: eager ones (<c>*</c> / <c>onStartupFinished</c>), those whose
+    /// <c>onLanguage</c> matches an already open document and those whose <c>workspaceContains</c> pattern matches.
+    /// </summary>
     internal void ScheduleNativeStartupActivation(ExtensionCatalogSnapshot snapshot)
     {
         if (disposed || options.DisableExtensionHost)
@@ -553,6 +704,8 @@ internal sealed partial class ExtensionRuntime
         owner.CancelQuickPicksForGeneration(old.Generation);
         GetQuickInputUiAdapter()?.CancelQuickInputsForGeneration(old.Generation);
         ResetUiContributionsForGeneration(old.Generation);
+        ResetNativeLanguageAndDiagnostics(old);
+        ResetNativeTerminalDebug(old);
         if (!string.IsNullOrWhiteSpace(notice))
             owner.AppendOutputLine(Workbench.ExtensionHostOutputChannel, $"[native:{extensionId}] {notice}");
         owner.NotifyExtensionRuntimeChanged();

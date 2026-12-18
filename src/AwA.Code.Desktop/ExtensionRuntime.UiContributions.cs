@@ -284,6 +284,7 @@ internal sealed partial class ExtensionRuntime
     private readonly Dictionary<string, long> statusBarOwnerByEntryId = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> outputChannelOwnerById = new(StringComparer.Ordinal);
     private readonly Dictionary<int, long> progressOwnerByHandle = new();
+    private readonly Dictionary<string, long> treeViewOwnerById = new(StringComparer.Ordinal);
     // Native progress handles are remapped to negative desktop handles so they never collide with Node handles.
     private readonly Dictionary<(long Generation, int Handle), int> nativeProgressDesktopHandles = new();
     private readonly Dictionary<int, (HostSession Session, int Handle)> nativeProgressByDesktopHandle = new();
@@ -359,6 +360,18 @@ internal sealed partial class ExtensionRuntime
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(treeViewId);
 
+        if (await ResolveNativeTreeViewHostAsync(treeViewId, ct).ConfigureAwait(false) is { } nativeHost)
+        {
+            try
+            {
+                return await nativeHost.Client.GetTreeViewChildrenAsync(treeViewId, parentHandle, ct).ConfigureAwait(false);
+            }
+            catch (ExtensionHostDisconnectedException)
+            {
+                return [];
+            }
+        }
+
         var host = Volatile.Read(ref activeHost);
         if (host is null || host.Stopping || !host.Client.IsConnected)
         {
@@ -389,6 +402,35 @@ internal sealed partial class ExtensionRuntime
         {
             return [];
         }
+    }
+
+    /// <summary>
+    /// The native host serving <paramref name="treeViewId"/>: the live host that registered it, or the native extension
+    /// contributing it, started and activated with <c>onView:&lt;id&gt;</c>. Null when the view belongs to the Node host.
+    /// </summary>
+    private async Task<HostSession?> ResolveNativeTreeViewHostAsync(string treeViewId, CancellationToken ct)
+    {
+        long owner;
+        lock (uiContribLock)
+            owner = treeViewOwnerById.GetValueOrDefault(treeViewId);
+        if (owner != 0 && SnapshotLiveNativeHosts().FirstOrDefault(h => h.Generation == owner) is { } registered)
+            return registered;
+
+        if (options.DisableExtensionHost)
+            return null;
+
+        var snapshot = manager.GetSnapshot();
+        var onViewEvent = "onView:" + treeViewId;
+        var ext = snapshot.AvailableExtensions.FirstOrDefault(e =>
+            IsNativeCandidate(e) &&
+            (e.Manifest.Views.Any(v => string.Equals(v.Id, treeViewId, StringComparison.Ordinal)) ||
+             e.Manifest.ActivationEvents.Contains(onViewEvent, StringComparer.Ordinal)));
+        if (ext is null || IsNativeExtensionFaulted(ext.ExtensionId, out _))
+            return null;
+
+        var session = await EnsureNativeHostStartedAsync(ext, onViewEvent, ct).ConfigureAwait(false);
+        await ActivateNativeHostAsync(session, onViewEvent, ct).ConfigureAwait(false);
+        return session.Client.Info?.SupportsCapability(ExtensionHostCapabilities.TreeViews) == true ? session : null;
     }
 
     private bool HasTrustedEnabledTreeViewContribution(ExtensionCatalogSnapshot snapshot, string treeViewId)
@@ -522,9 +564,25 @@ internal sealed partial class ExtensionRuntime
         RemoveWhereOwnerLocked(statusBarByEntryId, statusBarOwnerByEntryId, owner => Array.IndexOf(native, owner) < 0);
         RemoveWhereOwnerLocked(activeProgressByHandle, progressOwnerByHandle, owner => Array.IndexOf(native, owner) < 0);
         RemoveWhereOwnerLocked(outputChannelsById, outputChannelOwnerById, owner => Array.IndexOf(native, owner) < 0);
-        treeViewsById.Clear();
-        treeViewVersionsById.Clear();
-        nextTreeViewOrder = 0;
+        RemoveTreeViewsLocked(owner => Array.IndexOf(native, owner) < 0);
+        if (treeViewsById.Count == 0)
+            nextTreeViewOrder = 0;
+    }
+
+    /// <summary>Removes tree views (and their versions) whose owner generation matches <paramref name="predicate"/>.</summary>
+    private bool RemoveTreeViewsLocked(Func<long, bool> predicate)
+    {
+        var ids = treeViewsById.Keys.Concat(treeViewVersionsById.Keys)
+            .Where(id => predicate(treeViewOwnerById.GetValueOrDefault(id)))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        foreach (var id in ids)
+        {
+            treeViewsById.Remove(id);
+            treeViewVersionsById.Remove(id);
+            treeViewOwnerById.Remove(id);
+        }
+        return ids.Length > 0;
     }
 
     private void RemoveEntriesOwnedByLocked(long generation)
@@ -532,6 +590,8 @@ internal sealed partial class ExtensionRuntime
         RemoveWhereOwnerLocked(statusBarByEntryId, statusBarOwnerByEntryId, owner => owner == generation);
         RemoveWhereOwnerLocked(activeProgressByHandle, progressOwnerByHandle, owner => owner == generation);
         RemoveWhereOwnerLocked(outputChannelsById, outputChannelOwnerById, owner => owner == generation);
+        if (RemoveTreeViewsLocked(owner => owner == generation))
+            treeViewRevisionCounter++;
         foreach (var key in nativeProgressDesktopHandles.Keys.Where(k => k.Generation == generation).ToArray())
         {
             nativeProgressByDesktopHandle.Remove(nativeProgressDesktopHandles[key]);
@@ -613,13 +673,14 @@ internal sealed partial class ExtensionRuntime
 
         lock (uiContribLock)
         {
-            if (!IsCurrentUiGeneration(session))
+            if (!IsCurrentUiGeneration(session) || !CanTouchLocked(treeViewOwnerById, registration.TreeViewId, session))
                 return;
 
             int order = treeViewsById.TryGetValue(registration.TreeViewId, out var existing)
                 ? existing.Order
                 : nextTreeViewOrder++;
             treeViewsById[registration.TreeViewId] = (order, registration);
+            treeViewOwnerById[registration.TreeViewId] = session.Generation;
             treeViewVersionsById[registration.TreeViewId] = treeViewVersionsById.GetValueOrDefault(registration.TreeViewId) + 1;
             treeViewRevisionCounter++;
         }
@@ -635,11 +696,12 @@ internal sealed partial class ExtensionRuntime
         bool changed;
         lock (uiContribLock)
         {
-            if (!IsCurrentUiGeneration(session))
+            if (!IsCurrentUiGeneration(session) || !CanTouchLocked(treeViewOwnerById, treeViewId, session))
                 return;
 
             changed = treeViewsById.Remove(treeViewId);
             treeViewVersionsById.Remove(treeViewId);
+            treeViewOwnerById.Remove(treeViewId);
             if (changed)
                 treeViewRevisionCounter++;
         }
@@ -655,7 +717,7 @@ internal sealed partial class ExtensionRuntime
 
         lock (uiContribLock)
         {
-            if (!IsCurrentUiGeneration(session))
+            if (!IsCurrentUiGeneration(session) || !CanTouchLocked(treeViewOwnerById, evt.TreeViewId, session))
                 return;
 
             treeViewVersionsById[evt.TreeViewId] = treeViewVersionsById.GetValueOrDefault(evt.TreeViewId) + 1;
@@ -672,13 +734,14 @@ internal sealed partial class ExtensionRuntime
 
         lock (uiContribLock)
         {
-            if (!IsCurrentUiGeneration(session))
+            if (!IsCurrentUiGeneration(session) || !CanTouchLocked(treeViewOwnerById, registration.TreeViewId, session))
                 return;
 
             int order = treeViewsById.TryGetValue(registration.TreeViewId, out var existing)
                 ? existing.Order
                 : nextTreeViewOrder++;
             treeViewsById[registration.TreeViewId] = (order, registration);
+            treeViewOwnerById[registration.TreeViewId] = session.Generation;
             treeViewVersionsById[registration.TreeViewId] = treeViewVersionsById.GetValueOrDefault(registration.TreeViewId) + 1;
             treeViewRevisionCounter++;
         }

@@ -504,6 +504,7 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                 {
                     HostKind = ExtensionHostKind.Native,
                     SdkVersion = ReadOptionalString(result, "sdkVersion"),
+                    DocumentSync = ReadOptionalString(result, "documentSync") is "selector" or "all" ? ReadOptionalString(result, "documentSync")! : "none",
                 };
 
             Info = info;

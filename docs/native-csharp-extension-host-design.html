@@ -250,7 +250,8 @@
 <ul>
   <li>推荐按平台打包：<code>darwin-arm64</code>、<code>darwin-x64</code>、<code>linux-x64</code>、<code>linux-arm64</code>、<code>win32-x64</code>、<code>win32-arm64</code>。现有 <code>ExtensionTargetPlatform.IsCompatible</code>（<code>VsixPackageInspector.cs:413</code>）已能过滤不匹配的平台，Open VSX 也支持平台专属包。</li>
   <li>也允许单个通用包，此时 <code>path</code> 写成按 target platform 索引的对象，例如 <code>{ "darwin-arm64": "bin/osx-arm64/awa-csharp" }</code>。体积更大，只建议开发阶段使用。</li>
-  <li>AwA.Extensions 的 <code>tools/pack-vsix.mjs</code> 增加 <code>--target &lt;platform&gt;</code>，打包对应 RID 的 <code>dotnet publish -p:PublishAot=true</code> 产物；<code>catalog.json</code> 为每个扩展列出各平台资源及其 SHA-256。</li>
+  <li>AwA.Extensions 的 <code>tools/pack-vsix.mjs</code> 增加 <code>native</code> 模式（<code>--extension</code>、<code>--target &lt;platform&gt;</code>、<code>--executable</code>），由 <code>tools/build-native.mjs</code>（<code>npm run pack:native</code>）先 <code>dotnet publish -r &lt;rid&gt;</code> 再打成 <code>&lt;id&gt;-&lt;version&gt;@&lt;platform&gt;.vsix</code>；<code>catalog.json</code> 为每个扩展列出各平台资源及其 SHA-256（待做）。</li>
+  <li>通用包（无 <code>@platform</code>）只含 Node 入口：打包时从清单里去掉 <code>awa.nativeMain</code>，因为 AwA.Code 拒绝安装声明了原生入口却缺少可执行文件的包。</li>
 </ul>
 
 <h3>安装期校验（在现有 VSIX 校验之上新增）</h3>
@@ -349,10 +350,10 @@ public sealed partial class CSharpExtension : IAwaExtension
   <thead><tr><th>分区</th><th>P1</th><th>P2</th></tr></thead>
   <tbody>
     <tr><td><code>Commands</code></td><td>注册、执行、执行 workbench 命令</td><td>—</td></tr>
-    <tr><td><code>Window</code></td><td>消息、QuickPick、InputBox、状态栏、输出通道、进度</td><td>TreeView、装饰、<code>ShowTextDocument</code></td></tr>
-    <tr><td><code>Workspace</code></td><td>配置读取与变更事件、工作区文件夹、Trust 状态</td><td>文档快照、<code>ApplyEdit</code>、文件事件</td></tr>
-    <tr><td><code>Languages</code></td><td>—</td><td>Completion、Hover、Definition、CodeAction、CodeLens、Formatting、InlayHints、Diagnostics</td></tr>
-    <tr><td><code>Tests</code> / <code>Debug</code> / <code>Terminal</code></td><td>—</td><td>对应 Protocol v2 已有的事件与请求</td></tr>
+    <tr><td><code>Window</code></td><td>消息、QuickPick、InputBox、状态栏、输出通道、进度</td><td>已交付：<code>CreateTreeView</code>、<code>CreateQuickPick</code>（属性按轮次合并、<code>changedProperties</code> 增量）、多选 QuickPick、InputBox <code>ValidateInput</code>、<code>ShowTextDocument</code>、活动编辑器与事件、状态栏颜色与命令参数、终端</td></tr>
+    <tr><td><code>Workspace</code></td><td>配置读取与变更事件、工作区文件夹、Trust 状态</td><td>已交付：文档镜像（按需同步）、<code>OpenTextDocument</code>、<code>ApplyEdit</code>、<code>Save</code>；<code>GlobalState</code> / <code>WorkspaceState</code>（<code>state.json</code>）。待做：文件事件</td></tr>
+    <tr><td><code>Languages</code></td><td>—</td><td>已交付：CodeLens、Hover、Definition、Diagnostics。待做：Completion、CodeAction、Formatting、InlayHints</td></tr>
+    <tr><td><code>Tests</code> / <code>Debug</code> / <code>Terminal</code></td><td>—</td><td>已交付：调试类型注册、<code>StartDebugging</code> / <code>StopDebugging</code>、调试控制台、终端。待做：<code>TestController</code>（awa-csharp 用自有 TreeView，不依赖它）</td></tr>
   </tbody>
 </table>
 
@@ -549,6 +550,12 @@ public sealed class NativeProcessLauncher : IExtensionHostLauncher { /* 可执�
 <figcaption>P0–P3 阶段与闸口</figcaption>
 </figure>
 <p>每个阶段结束都要过一个闸口，闸口里均包含“Node 路径无回归”。日期待排期后补充。</p>
+<p><strong>P2 进展（2026-12-18）：</strong>awa-csharp 原生版（<code>extensions/awa-csharp/native</code>，约 1.4 万行 C#）已移植全部 50 个命令、解决方案资源管理器、测试资源管理器、测试 CodeLens、<code>awa-coreclr</code> 调试配置提供程序、Hot Reload、NuGet 与 CPM 管理、项目向导和 Doctor。NativeAOT 可执行文件约 10 MB，<code>darwin-arm64</code> 平台 VSIX 为 4.7 MB（同时保留 <code>main</code>，供 VS Code 使用）。验证：</p>
+<ul>
+  <li>原生单元测试 126 项，其中解析器和生成器的期望值由 Node 运行 TS 源码产生，逐项对比。</li>
+  <li>AwA.Code 端到端测试 <code>NativeHost_AwaCSharpPlatformVsix_MatchesDevKitScenario</code> 安装平台 VSIX，在原生宿主中跑完与 TS 版相同的 Dev Kit 场景（状态栏、树视图、测试发现、重构命令、Doctor），并断言 Node 扩展宿主未启动。</li>
+  <li>Node 路径回归：AwA.Extensions <code>npm test</code> 31/31。</li>
+</ul>
 <table>
   <thead><tr><th>风险</th><th>影响</th><th>缓解</th></tr></thead>
   <tbody>

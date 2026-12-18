@@ -180,7 +180,7 @@ public sealed partial class Workbench
         }
 
         // 2. Query registered Extension Host hover providers when the host is running.
-        if (extensions.IsHostRunning)
+        if (extensions.HasLanguageFeatureHosts)
         {
             try
             {
@@ -229,7 +229,7 @@ public sealed partial class Workbench
         int column,
         CancellationToken ct = default)
     {
-        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.IsHostRunning || documentUri is null)
+        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.HasLanguageFeatureHosts || documentUri is null)
             return [];
 
         try
@@ -275,7 +275,7 @@ public sealed partial class Workbench
         string? triggerCharacter,
         CancellationToken ct = default)
     {
-        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.IsHostRunning || documentUri is null)
+        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.HasLanguageFeatureHosts || documentUri is null)
             return [];
 
         try
@@ -325,7 +325,7 @@ public sealed partial class Workbench
         string languageId,
         CancellationToken ct = default)
     {
-        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.IsHostRunning || documentUri is null)
+        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.HasLanguageFeatureHosts || documentUri is null)
             return [];
 
         try
@@ -382,7 +382,7 @@ public sealed partial class Workbench
         List<CodeEditorInlayHint>? results = null;
 
         // 1. Extension Host Inlay Hints providers.
-        if (extensions.IsHostRunning)
+        if (extensions.HasLanguageFeatureHosts)
         {
             try
             {
@@ -491,7 +491,7 @@ public sealed partial class Workbench
         string? onlyKind,
         CancellationToken ct = default)
     {
-        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.IsHostRunning || documentUri is null)
+        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.HasLanguageFeatureHosts || documentUri is null)
             return [];
 
         try
@@ -583,7 +583,7 @@ public sealed partial class Workbench
         bool insertSpaces,
         CancellationToken ct = default)
     {
-        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.IsHostRunning || documentUri is null)
+        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.HasLanguageFeatureHosts || documentUri is null)
             return [];
 
         try

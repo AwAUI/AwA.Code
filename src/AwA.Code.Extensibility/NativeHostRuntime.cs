@@ -27,12 +27,26 @@ internal sealed class NativeHostRuntime
         "progress",
         "outputChannels",
         "explicitActivation",
+        "documentsAndEditorsDelta",
+        "reverseWorkspaceEdit",
+        "reverseTextEditorEdit",
+        "showTextDocument",
+        "documentOpenCallback",
+        "languageFeatures",
+        "diagnostics",
+        "treeViews",
+        "quickInputSessions",
+        "terminalService",
+        "debugService",
     ];
 
     private readonly Func<IAwaExtension> factory;
     private readonly ExtensionSynchronizationContext extensionThread = new();
     private readonly ConcurrentDictionary<string, Func<CommandArgs, CancellationToken, Task<JsonNode?>>> commands = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, CancellationTokenSource> progress = new();
+    private readonly ConcurrentDictionary<string, ITreeViewEndpoint> treeViews = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<int, IQuickInputEndpoint> quickInputs = new();
+    private readonly ConcurrentDictionary<int, Func<string, Task<string?>>> inputValidators = new();
     private readonly TaskCompletionSource exitRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim activationGate = new(1, 1);
     private IAwaExtension? extension;
@@ -44,6 +58,10 @@ internal sealed class NativeHostRuntime
     {
         Connection = connection;
         this.factory = factory;
+        Documents = new DocumentStore(this);
+        Workspace = new ExtensionWorkspace(this);
+        Languages = new ExtensionLanguages(this);
+        Debug = new ExtensionDebug(this);
         connection.RequestHandler = HandleRequestAsync;
         connection.ResponseWritten = method =>
         {
@@ -53,7 +71,13 @@ internal sealed class NativeHostRuntime
     }
 
     public HostConnection Connection { get; }
-    public ExtensionWorkspace Workspace { get; } = new();
+    public ExtensionWorkspace Workspace { get; }
+    internal DocumentStore Documents { get; }
+    public ExtensionLanguages Languages { get; }
+    public ExtensionDebug Debug { get; }
+
+    /// <summary><c>awa.nativeMain.documentSync</c>: <c>none</c>, <c>selector</c> or <c>all</c>.</summary>
+    public string DocumentSync { get; private set; } = "none";
     public string ExtensionId { get; private set; } = "unknown.extension";
     public string DisplayName { get; private set; } = "extension";
     public string ExtensionPath { get; private set; } = AppContext.BaseDirectory;
@@ -115,16 +139,63 @@ internal sealed class NativeHostRuntime
                     try { cts.Cancel(); } catch (ObjectDisposedException) { }
                 }
                 return null;
-            case "quickPickItemSelected":
-            case "syncDocumentOpen":
-            case "syncDocumentChange":
-            case "syncDocumentSaved":
-            case "syncDocumentClose":
             case "syncDocumentsAndEditorsDelta":
+                await OnExtensionThreadAsync(() => Documents.ApplyDelta(request.Params)).ConfigureAwait(false);
+                return null;
+            case "syncDocumentOpen":
+                await OnExtensionThreadAsync(() => Documents.ApplyOpen(request.Params)).ConfigureAwait(false);
+                return null;
+            case "syncDocumentChange":
+                await OnExtensionThreadAsync(() => Documents.ApplyChange(request.Params)).ConfigureAwait(false);
+                return null;
+            case "syncDocumentSaved":
+                await OnExtensionThreadAsync(() => Documents.ApplySaved(request.Params)).ConfigureAwait(false);
+                return null;
+            case "syncDocumentClose":
+                await OnExtensionThreadAsync(() => Documents.ApplyClose(request.Params)).ConfigureAwait(false);
+                return null;
             case "syncEditorProperties":
+                await OnExtensionThreadAsync(() => Documents.ApplyEditorProperties(request.Params)).ConfigureAwait(false);
+                return null;
             case "syncEditorPositions":
+                await OnExtensionThreadAsync(() => Documents.ApplyEditorPositions(request.Params)).ConfigureAwait(false);
+                return null;
+            case "provideCodeLenses":
+                return await extensionThread.RunAsync(() => Languages.ProvideCodeLensesAsync(request.Params, cancellation)).ConfigureAwait(false);
+            case "provideHover":
+                return await extensionThread.RunAsync(() => Languages.ProvideHoverAsync(request.Params, cancellation)).ConfigureAwait(false);
+            case "provideDefinition":
+                return await extensionThread.RunAsync(() => Languages.ProvideDefinitionAsync(request.Params, cancellation)).ConfigureAwait(false);
+            case "treeView/getChildren":
+            {
+                string treeViewId = ReadString(request.Params, "treeViewId") ?? "";
+                if (!treeViews.TryGetValue(treeViewId, out var view))
+                    return static w => { w.WriteStartArray("items"); w.WriteEndArray(); };
+                string? parentHandle = ReadString(request.Params, "parentHandle");
+                return await extensionThread.RunAsync(() => view.GetChildrenAsync(parentHandle, cancellation)).ConfigureAwait(false);
+            }
+            case "quickInputDidChangeValue":
+                await OnQuickInputAsync(request.Params, (q, p) => q.OnDidChangeValue(ReadString(p, "value") ?? "")).ConfigureAwait(false);
+                return null;
+            case "quickInputDidAccept":
+                await OnQuickInputAsync(request.Params, static (q, _) => q.OnDidAccept()).ConfigureAwait(false);
+                return null;
+            case "quickInputDidChangeActive":
+                await OnQuickInputAsync(request.Params, static (q, p) => q.OnDidChangeActive(ReadInts(p, "handles"))).ConfigureAwait(false);
+                return null;
+            case "quickInputDidChangeSelection":
+                await OnQuickInputAsync(request.Params, static (q, p) => q.OnDidChangeSelection(ReadInts(p, "handles"))).ConfigureAwait(false);
+                return null;
+            case "quickInputDidHide":
+                await OnQuickInputAsync(request.Params, static (q, _) => q.OnDidHide()).ConfigureAwait(false);
+                return null;
+            case "quickInputDidTriggerButton":
+            case "quickInputDidTriggerItemButton":
+                return null; // Buttons are not exposed by the SDK yet.
+            case "inputBoxValidate":
+                return await ValidateInputAsync(request.Params).ConfigureAwait(false);
+            case "quickPickItemSelected":
             case "editorTabs/sync":
-                // documentSync = none in P1: document/editor state is not mirrored into native hosts yet.
                 return null;
             default:
                 throw new ExtensionProtocolException("UNSUPPORTED_METHOD", $"Native extension host does not implement '{request.Method}'.");
@@ -177,7 +248,7 @@ internal sealed class NativeHostRuntime
             w.WriteNumber("generation", generation);
             w.WriteString("hostKind", "native");
             w.WriteString("sdkVersion", SdkVersion);
-            w.WriteString("documentSync", "none");
+            w.WriteString("documentSync", DocumentSync);
             w.WriteStartArray("capabilities");
             foreach (var c in Capabilities) w.WriteStringValue(c);
             w.WriteEndArray();
@@ -209,6 +280,12 @@ internal sealed class NativeHostRuntime
             if (!string.IsNullOrWhiteSpace(publisher) && !string.IsNullOrWhiteSpace(name))
                 ExtensionId = $"{publisher}.{name}".ToLowerInvariant();
             DisplayName = ReadString(root, "displayName") ?? name ?? ExtensionId;
+            if (root.TryGetProperty("awa", out var awa) && awa.ValueKind == JsonValueKind.Object &&
+                awa.TryGetProperty("nativeMain", out var nativeMain) &&
+                ReadString(nativeMain, "documentSync") is { } sync && sync is "none" or "selector" or "all")
+            {
+                DocumentSync = sync;
+            }
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
@@ -317,6 +394,77 @@ internal sealed class NativeHostRuntime
             if (commands.TryRemove(command, out _))
                 _ = Connection.SendEventAsync("commandUnregistered", w => w.WriteString("command", command));
         });
+    }
+
+    // Payload elements are only valid during the request: callers copy what they keep (the store does).
+    private Task OnExtensionThreadAsync(Action action) =>
+        extensionThread.RunAsync(() =>
+        {
+            action();
+            return Task.CompletedTask;
+        });
+
+    internal void RegisterTreeView(string viewId, ITreeViewEndpoint view)
+    {
+        if (!treeViews.TryAdd(viewId, view))
+            throw new InvalidOperationException($"Tree view '{viewId}' is already registered.");
+    }
+
+    internal void UnregisterTreeView(string viewId, ITreeViewEndpoint view) =>
+        treeViews.TryRemove(new KeyValuePair<string, ITreeViewEndpoint>(viewId, view));
+
+    internal void RegisterQuickInput(int sessionId, IQuickInputEndpoint endpoint) => quickInputs[sessionId] = endpoint;
+
+    internal void UnregisterQuickInput(int sessionId) => quickInputs.TryRemove(sessionId, out _);
+
+    internal void RegisterInputValidator(int instance, Func<string, Task<string?>> validator) => inputValidators[instance] = validator;
+
+    internal void UnregisterInputValidator(int instance) => inputValidators.TryRemove(instance, out _);
+
+    private async Task<JsonObjectWriter?> ValidateInputAsync(JsonElement p)
+    {
+        if (ReadInt(p, "instance") is not { } instance || !inputValidators.TryGetValue(instance, out var validator))
+            return static w => w.WriteBoolean("valid", true);
+        string value = ReadString(p, "value") ?? "";
+        string? message;
+        try
+        {
+            message = await extensionThread.RunAsync(() => validator(value)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            HostConnection.Log($"Input box validator failed: {ex}");
+            message = null;
+        }
+        if (string.IsNullOrEmpty(message))
+            return static w => w.WriteBoolean("valid", true);
+        return w =>
+        {
+            w.WriteBoolean("valid", false);
+            w.WriteString("message", message);
+            w.WriteNumber("severity", 3); // Error
+        };
+    }
+
+    // Payload elements are only valid during the request: the handler reads what it needs synchronously on the extension thread.
+    private Task OnQuickInputAsync(JsonElement p, Action<IQuickInputEndpoint, JsonElement> handle)
+    {
+        if (ReadInt(p, "sessionId") is not { } sessionId || !quickInputs.TryGetValue(sessionId, out var endpoint))
+            return Task.CompletedTask;
+        return OnExtensionThreadAsync(() => handle(endpoint, p));
+    }
+
+    private static int[] ReadInts(JsonElement obj, string name)
+    {
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(name, out var arr) || arr.ValueKind != JsonValueKind.Array)
+            return [];
+        var list = new List<int>(arr.GetArrayLength());
+        foreach (var v in arr.EnumerateArray())
+        {
+            if (v.ValueKind == JsonValueKind.Number)
+                list.Add(v.GetInt32());
+        }
+        return [.. list];
     }
 
     internal int NextProgressHandle() => Interlocked.Increment(ref nextProgressHandle);

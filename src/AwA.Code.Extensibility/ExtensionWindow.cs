@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace AwA.Code.Extensibility;
 
@@ -40,6 +41,12 @@ public sealed record InputBoxOptions
     public string? PlaceHolder { get; init; }
     public bool Password { get; init; }
     public bool IgnoreFocusOut { get; init; }
+
+    /// <summary>
+    /// <c>validateInput</c>: returns an error message for an invalid value, or null when valid. Runs on the extension
+    /// thread while the user types; AwA.Code blocks accepting an invalid value.
+    /// </summary>
+    public Func<string, Task<string?>>? ValidateInput { get; init; }
 }
 
 public sealed record ProgressOptions(string Title)
@@ -58,6 +65,65 @@ public sealed class ExtensionWindow
     private readonly NativeHostRuntime runtime;
 
     internal ExtensionWindow(NativeHostRuntime runtime) => this.runtime = runtime;
+
+    /// <summary>The focused text editor, when its document is mirrored into this extension.</summary>
+    public TextEditor? ActiveTextEditor => runtime.Documents.ActiveEditor;
+
+    public IReadOnlyList<TextEditor> VisibleTextEditors => runtime.Documents.Editors;
+
+    public event Action<TextEditor?>? DidChangeActiveTextEditor
+    {
+        add => runtime.Documents.ActiveEditorChanged += value;
+        remove => runtime.Documents.ActiveEditorChanged -= value;
+    }
+
+    public event Action<IReadOnlyList<TextEditor>>? DidChangeVisibleTextEditors
+    {
+        add => runtime.Documents.VisibleEditorsChanged += value;
+        remove => runtime.Documents.VisibleEditorsChanged -= value;
+    }
+
+    public event Action<TextEditor>? DidChangeTextEditorSelection
+    {
+        add => runtime.Documents.SelectionChanged += value;
+        remove => runtime.Documents.SelectionChanged -= value;
+    }
+
+    /// <summary>Opens <paramref name="uri"/> in an editor and returns it once AwA.Code has published the editor.</summary>
+    public async Task<TextEditor> ShowTextDocumentAsync(Uri uri, ShowTextDocumentOptions? options = null, CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        options ??= new ShowTextDocumentOptions();
+        var result = await runtime.Connection.InvokeCallbackAsync("showTextDocument", w =>
+        {
+            w.WriteString("uri", uri.AbsoluteUri);
+            if (options.ViewColumn is { } column) w.WriteNumber("viewColumn", column);
+            else w.WriteNull("viewColumn");
+            w.WriteBoolean("preserveFocus", options.PreserveFocus);
+            if (options.Preview is { } preview) w.WriteBoolean("pinned", !preview);
+            else w.WriteNull("pinned");
+            if (options.Selection is { } selection)
+            {
+                w.WritePropertyName("selection");
+                selection.WriteWire(w);
+            }
+            else
+            {
+                w.WriteNull("selection");
+            }
+        }, cancellation).ConfigureAwait(false);
+
+        if (result.TryGetProperty("rejectionReason", out var reason) && reason.ValueKind == JsonValueKind.String)
+            throw new InvalidOperationException(reason.GetString());
+
+        string? editorId = result.TryGetProperty("editorId", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+        var editor = runtime.Documents.Editors.FirstOrDefault(e => e.Id == editorId)
+            ?? runtime.Documents.Editors.FirstOrDefault(e => e.Document.Uri == uri);
+        return editor ?? throw new InvalidOperationException($"AwA.Code did not publish an editor for {uri}.");
+    }
+
+    public Task<TextEditor> ShowTextDocumentAsync(TextDocument document, ShowTextDocumentOptions? options = null, CancellationToken cancellation = default) =>
+        ShowTextDocumentAsync(document.Uri, options, cancellation);
 
     public Task<string?> ShowInformationMessageAsync(string message, params string[] actions) =>
         ShowMessageAsync(MessageSeverity.Info, message, modal: false, actions, CancellationToken.None);
@@ -119,6 +185,26 @@ public sealed class ExtensionWindow
         QuickPickOptions? options = null,
         CancellationToken cancellation = default)
     {
+        var picked = await ShowQuickPickCoreAsync(items, options, canPickMany: false, cancellation);
+        return picked is { Count: > 0 } ? picked[0] : null;
+    }
+
+    /// <summary>
+    /// <c>showQuickPick(items, { canPickMany: true })</c>: returns the checked items (possibly empty), or
+    /// <see langword="null"/> when cancelled. Items with <see cref="QuickPickItem.Picked"/> start checked.
+    /// </summary>
+    public Task<IReadOnlyList<QuickPickItem>?> ShowQuickPickManyAsync(
+        IReadOnlyList<QuickPickItem> items,
+        QuickPickOptions? options = null,
+        CancellationToken cancellation = default) =>
+        ShowQuickPickCoreAsync(items, options, canPickMany: true, cancellation);
+
+    private async Task<IReadOnlyList<QuickPickItem>?> ShowQuickPickCoreAsync(
+        IReadOnlyList<QuickPickItem> items,
+        QuickPickOptions? options,
+        bool canPickMany,
+        CancellationToken cancellation)
+    {
         options ??= new QuickPickOptions();
         int instance = Interlocked.Increment(ref s_nextInstance);
 
@@ -133,7 +219,7 @@ public sealed class ExtensionWindow
             writer.WriteBoolean("matchOnDescription", options.MatchOnDescription);
             writer.WriteBoolean("matchOnDetail", options.MatchOnDetail);
             writer.WriteBoolean("ignoreFocusLost", options.IgnoreFocusLost);
-            writer.WriteBoolean("canPickMany", false);
+            writer.WriteBoolean("canPickMany", canPickMany);
             writer.WriteEndObject();
         }, CancellationToken.None);
 
@@ -166,11 +252,23 @@ public sealed class ExtensionWindow
             return null;
         }
 
-        return result.TryGetProperty("selectedHandle", out var handle) &&
+        var chosen = new List<QuickPickItem>();
+        if (canPickMany && result.TryGetProperty("selectedHandles", out var many) && many.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var h in many.EnumerateArray())
+            {
+                if (h.ValueKind == JsonValueKind.Number && h.GetInt32() is var i && i >= 0 && i < items.Count)
+                    chosen.Add(items[i]);
+            }
+            return chosen;
+        }
+        if (result.TryGetProperty("selectedHandle", out var handle) &&
             handle.ValueKind == JsonValueKind.Number &&
-            handle.GetInt32() is var index && index >= 0 && index < items.Count
-                ? items[index]
-                : null;
+            handle.GetInt32() is var index && index >= 0 && index < items.Count)
+        {
+            chosen.Add(items[index]);
+        }
+        return canPickMany || chosen.Count > 0 ? chosen : null;
     }
 
     /// <summary>Shows an input box; returns the entered text or <see langword="null"/> when cancelled.</summary>
@@ -178,6 +276,20 @@ public sealed class ExtensionWindow
     {
         options ??= new InputBoxOptions();
         int instance = Interlocked.Increment(ref s_nextInstance);
+        if (options.ValidateInput is { } validator)
+            runtime.RegisterInputValidator(instance, validator);
+        try
+        {
+            return await ShowInputBoxCoreAsync(instance, options, cancellation);
+        }
+        finally
+        {
+            runtime.UnregisterInputValidator(instance);
+        }
+    }
+
+    private async Task<string?> ShowInputBoxCoreAsync(int instance, InputBoxOptions options, CancellationToken cancellation)
+    {
         var pending = await runtime.Connection.SendCallbackAsync("showInputBox", writer =>
         {
             writer.WriteNumber("instance", instance);
@@ -188,7 +300,7 @@ public sealed class ExtensionWindow
             WriteNullable(writer, "placeHolder", options.PlaceHolder);
             writer.WriteBoolean("password", options.Password);
             writer.WriteBoolean("ignoreFocusOut", options.IgnoreFocusOut);
-            writer.WriteBoolean("hasValidator", false);
+            writer.WriteBoolean("hasValidator", options.ValidateInput is not null);
             writer.WriteEndObject();
         }, CancellationToken.None);
 
@@ -203,6 +315,33 @@ public sealed class ExtensionWindow
         }
         return result.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : "";
     }
+
+    /// <summary>
+    /// Creates a tree view for a view declared in <c>contributes.views</c> (declare <c>onView:&lt;id&gt;</c> to activate
+    /// lazily when the view is shown).
+    /// </summary>
+    public TreeView<T> CreateTreeView<T>(string viewId, TreeDataProvider<T> provider, TreeViewOptions? options = null) where T : notnull
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(viewId);
+        ArgumentNullException.ThrowIfNull(provider);
+        var view = new TreeView<T>(runtime, viewId, provider, options ?? new TreeViewOptions());
+        runtime.RegisterTreeView(viewId, view);
+        view.Announce();
+        return view;
+    }
+
+    /// <summary><c>vscode.window.registerTreeDataProvider</c>: a tree view without a handle to its metadata.</summary>
+    public IDisposable RegisterTreeDataProvider<T>(string viewId, TreeDataProvider<T> provider) where T : notnull =>
+        CreateTreeView(viewId, provider);
+
+    /// <summary>Creates an integrated terminal (shown with <see cref="Terminal.Show"/>).</summary>
+    public Terminal CreateTerminal(TerminalOptions? options = null) => new(runtime, options ?? new TerminalOptions());
+
+    public Terminal CreateTerminal(string name, string? shellPath = null, IReadOnlyList<string>? shellArgs = null) =>
+        CreateTerminal(new TerminalOptions(name) { ShellPath = shellPath, ShellArgs = shellArgs });
+
+    /// <summary>Creates an imperative quick pick; call <see cref="QuickPick.Show"/> to display it.</summary>
+    public QuickPick CreateQuickPick() => new(runtime);
 
     /// <summary>Creates a status bar item. It stays hidden until <see cref="StatusBarItem.Show"/> is called.</summary>
     public StatusBarItem CreateStatusBarItem(string id, StatusBarAlignment alignment = StatusBarAlignment.Left, double? priority = null)
@@ -302,6 +441,12 @@ public sealed class StatusBarItem : IDisposable
     public string Text { get; set { field = value; Update(); } } = "";
     public string? Tooltip { get; set { field = value; Update(); } }
     public string? Command { get; set { field = value; Update(); } }
+    /// <summary>Arguments passed to <see cref="Command"/>.</summary>
+    public IReadOnlyList<JsonNode?>? CommandArguments { get; set { field = value; Update(); } }
+    /// <summary>Theme color id for the text (e.g. <c>statusBarItem.warningForeground</c>).</summary>
+    public string? Color { get; set { field = value; Update(); } }
+    /// <summary>Theme color id for the background: <c>statusBarItem.errorBackground</c> or <c>statusBarItem.warningBackground</c>.</summary>
+    public string? BackgroundColor { get; set { field = value; Update(); } }
 
     public void Show()
     {
@@ -337,9 +482,9 @@ public sealed class StatusBarItem : IDisposable
             if (Priority is { } p) writer.WriteNumber("priority", p);
             else writer.WriteNull("priority");
             ExtensionWindow.WriteNullable(writer, "commandId", Command);
-            writer.WriteNull("commandArgumentsJson");
-            writer.WriteNull("color");
-            writer.WriteNull("backgroundColor");
+            ExtensionWindow.WriteNullable(writer, "commandArgumentsJson", CommandArguments is { } args ? ExtensionLanguages.SerializeArguments(args) : null);
+            ExtensionWindow.WriteNullable(writer, "color", Color);
+            ExtensionWindow.WriteNullable(writer, "backgroundColor", BackgroundColor);
             writer.WriteString("extensionId", runtime.ExtensionId);
         });
     }

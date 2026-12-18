@@ -23,6 +23,12 @@ public sealed class ExtensionContext
         Commands = new CommandRegistry(runtime);
         Window = new ExtensionWindow(runtime);
         Workspace = runtime.Workspace;
+        Languages = runtime.Languages;
+        Debug = runtime.Debug;
+        var state = new StateFile(runtime.GlobalStoragePath);
+        GlobalState = new Memento(state, "global");
+        var folder = runtime.Workspace.Folders.FirstOrDefault()?.Uri.LocalPath;
+        WorkspaceState = new Memento(state, "workspace:" + (folder ?? "(none)"));
     }
 
     internal NativeHostRuntime Runtime { get; }
@@ -45,6 +51,14 @@ public sealed class ExtensionContext
     public CommandRegistry Commands { get; }
     public ExtensionWindow Window { get; }
     public ExtensionWorkspace Workspace { get; }
+    public ExtensionLanguages Languages { get; }
+    public ExtensionDebug Debug { get; }
+
+    /// <summary>State shared by every workspace (<c>context.globalState</c>).</summary>
+    public Memento GlobalState { get; }
+
+    /// <summary>State of the current workspace folder (<c>context.workspaceState</c>).</summary>
+    public Memento WorkspaceState { get; }
 
     /// <summary>Disposed in reverse order when the extension is deactivated.</summary>
     public DisposableCollection Subscriptions { get; } = new();

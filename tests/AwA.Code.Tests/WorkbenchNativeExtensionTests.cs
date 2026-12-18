@@ -1,8 +1,12 @@
 using System.Collections.Concurrent;
 using System.IO.Compression;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using AwA.Arc.Tests;
+using AwA.Code.Core.Extensions;
+using AwA.Code.Core.LanguageServices;
 using AwA.Code.Desktop;
+using AwAUI.Platform;
 using AwAUI.Threading;
 using AwAUI.UI;
 
@@ -162,14 +166,379 @@ public sealed class WorkbenchNativeExtensionTests : IDisposable
         }
     }
 
-    private string CreateSampleVsix(bool withNodeMain = false)
+    [Fact]
+    public void SelectorHostMirrorsOnlyItsLanguagesAndAppliesEditorEdits()
+    {
+        var vsix = CreateSampleVsix();
+        var workspace = tempRoot.CreateSubdirectory("workspace-docs");
+        var readme = Path.Combine(workspace.FullName, "README.md");
+        var notes = Path.Combine(workspace.FullName, "notes.txt");
+        File.WriteAllText(readme, "# Title\nbody\n");
+        File.WriteAllText(notes, "plain\n");
+
+        using var host = new ArcTestHost(1280, 760);
+        var shell = CreateShell(workspace, "profile-docs");
+        host.Mount(shell);
+        DrainUi(host, shell);
+
+        try
+        {
+            Assert.True(RunAndPump(host, () => shell.InstallVsixAsync(vsix)).Succeeded);
+            Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(ExtensionId)).Succeeded);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Contains(ExtensionId));
+
+            // A plaintext editor is not mirrored to a selector host that only declares onLanguage:markdown.
+            OpenFile(host, shell, notes);
+            var none = Describe(host, shell);
+            Assert.Equal(JsonValueKind.Null, none.GetProperty("uri").ValueKind);
+            Assert.Equal(0, none.GetProperty("documents").GetArrayLength());
+
+            var readmeTab = OpenFile(host, shell, readme);
+            var described = Describe(host, shell);
+            Assert.EndsWith("/README.md", described.GetProperty("uri").GetString(), StringComparison.Ordinal);
+            Assert.Equal("markdown", described.GetProperty("languageId").GetString());
+            Assert.Equal("# Title", described.GetProperty("firstLine").GetString());
+            Assert.Equal(1, described.GetProperty("documents").GetArrayLength());
+            int version = described.GetProperty("version").GetInt32();
+
+            // TextEditor.EditAsync round-trips through applyTextEditorEdits and the change is mirrored back.
+            var inserted = RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.insertHeader"));
+            Assert.True(inserted.Result.GetBoolean());
+            Assert.StartsWith("<!-- Hello from native C# -->\n# Title", readmeTab.Session.Document.CaptureSnapshot().Text, StringComparison.Ordinal);
+            var edited = Describe(host, shell);
+            Assert.Equal("<!-- Hello from native C# -->", edited.GetProperty("firstLine").GetString());
+            Assert.True(edited.GetProperty("version").GetInt32() > version);
+
+            // Documents the extension opens itself are mirrored regardless of language.
+            var opened = RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.openFile", [notes]));
+            Assert.Equal("plaintext", opened.Result.GetProperty("languageId").GetString());
+            Assert.False(string.IsNullOrEmpty(opened.Result.GetProperty("editorId").GetString()));
+            var afterOpen = Describe(host, shell);
+            Assert.EndsWith("/notes.txt", afterOpen.GetProperty("uri").GetString(), StringComparison.Ordinal);
+            Assert.Equal(2, afterOpen.GetProperty("documents").GetArrayLength());
+        }
+        finally
+        {
+            RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+        }
+    }
+
+    [Fact]
+    public void NativeCodeLensHoverAndDiagnosticsReachTheWorkbenchAndClearOnDisable()
+    {
+        var vsix = CreateSampleVsix();
+        var workspace = tempRoot.CreateSubdirectory("workspace-lang-features");
+        var readme = Path.Combine(workspace.FullName, "README.md");
+        File.WriteAllText(readme, "# Title\none two three\nTODO fix\n## Next\n");
+
+        using var host = new ArcTestHost(1280, 760);
+        var shell = CreateShell(workspace, "profile-lang-features");
+        host.Mount(shell);
+        DrainUi(host, shell);
+
+        try
+        {
+            Assert.True(RunAndPump(host, () => shell.InstallVsixAsync(vsix)).Succeeded);
+            Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(ExtensionId)).Succeeded);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Contains(ExtensionId));
+            var tab = OpenFile(host, shell, readme);
+            var uri = tab.Session.CanonicalUri;
+
+            // Diagnostics published by a DiagnosticCollection land in the Problems store.
+            WaitUntil(host, () => shell.DiagnosticStore.GetSnapshot().FlatItems.Any(static i => i.Code == "todo"));
+            var todo = shell.DiagnosticStore.GetSnapshot().FlatItems.Single(static i => i.Code == "todo");
+            Assert.Equal("TODO left in document", todo.Message);
+            Assert.Equal(WorkspaceDiagnosticSeverity.Warning, todo.Severity);
+            Assert.Equal((3, 1, 3, 5), (todo.StartLineNumber, todo.StartColumn, todo.EndLineNumber, todo.EndColumn));
+
+            // CodeLens: one per heading; the command routes back to the native host.
+            var lenses = RunAndPump(host, () => shell.QueryExtensionCodeLensesAsync(uri, "markdown"));
+            Assert.Equal(2, lenses.Count);
+            Assert.Equal(1, lenses[0].Range.StartLineNumber);
+            Assert.Equal("$(zap) 5 words", lenses[0].Command!.Title);
+            Assert.Equal(4, lenses[1].Range.StartLineNumber);
+            var lensCommand = lenses[0].Command!;
+            var echoed = RunAndPump(host, () => shell.ExecuteExtensionCommandAsync(lensCommand.Id, lensCommand.Arguments?.ToArray()));
+            Assert.Equal("Title", echoed.Result.GetProperty("args")[0].GetString());
+
+            var hover = RunAndPump(host, () => shell.QueryExtensionHoverAndDecorationHoverAsync(uri, "markdown", 4, 2));
+            Assert.NotNull(hover);
+            Assert.Contains("heading level 2", hover.Markdown, StringComparison.Ordinal);
+
+            // An edit is mirrored to the host, which re-lints: the TODO diagnostic moves down one line.
+            Assert.True(RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.insertHeader")).Result.GetBoolean());
+            WaitUntil(host, () => shell.DiagnosticStore.GetSnapshot().FlatItems.Any(static i => i.Code == "todo" && i.StartLineNumber == 4));
+
+            // Disabling stops the host and removes its diagnostics and providers.
+            Assert.True(RunAndPump(host, () => shell.DisableExtensionAsync(ExtensionId)).Succeeded);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Count == 0);
+            WaitUntil(host, () => !shell.DiagnosticStore.GetSnapshot().FlatItems.Any(static i => i.Code == "todo"));
+            Assert.Empty(RunAndPump(host, () => shell.QueryExtensionCodeLensesAsync(uri, "markdown")));
+        }
+        finally
+        {
+            RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+        }
+    }
+
+    [Fact]
+    public void NativeTreeViewActivatesOnViewServesChildrenAndRefreshes()
+    {
+        const string ViewId = "helloNative.colors";
+        var vsix = CreateSampleVsix(activationEvents: "[\"onView:helloNative.colors\"]");
+        var workspace = tempRoot.CreateSubdirectory("workspace-tree");
+
+        using var host = new ArcTestHost(1280, 760);
+        var shell = CreateShell(workspace, "profile-tree");
+        host.Mount(shell);
+        DrainUi(host, shell);
+
+        try
+        {
+            Assert.True(RunAndPump(host, () => shell.InstallVsixAsync(vsix)).Succeeded);
+            Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(ExtensionId)).Succeeded);
+
+            // The Explorer primes onView trees: the first children query starts and activates the native host.
+            var roots = RunAndPump(host, () => shell.GetExtensionTreeViewChildrenAsync(ViewId, null, CancellationToken.None));
+            WaitUntil(host, () => shell.RunningNativeExtensions.Contains(ExtensionId));
+            Assert.Equal(["Red", "Green", "Blue", "Purple"], roots.Select(static r => r.Label));
+            Assert.All(roots, static r => Assert.Equal(1, r.CollapsibleState));
+            Assert.Equal("symbol-color", roots[0].IconId);
+            Assert.Equal("color", roots[0].ContextValue);
+            var echo = RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.echo"));
+            Assert.Equal("onView:helloNative.colors", echo.Result.GetProperty("activationReason").GetString());
+
+            var registration = Assert.Single(shell.RegisteredExtensionTreeViews, static r => r.TreeViewId == ViewId);
+            Assert.True(registration.ShowCollapseAll);
+            Assert.Equal("4 colors", registration.Description);
+
+            var shades = RunAndPump(host, () => shell.GetExtensionTreeViewChildrenAsync(ViewId, roots[2].Handle, CancellationToken.None));
+            Assert.Equal(["Light Blue", "Dark Blue"], shades.Select(static s => s.Label));
+            Assert.All(shades, s => Assert.Equal(roots[2].Handle, s.ParentHandle));
+            Assert.Equal("helloNative.echo", shades[1].CommandId);
+            object?[] clickArgs = [.. JsonDocument.Parse(shades[1].CommandArgumentsJson!).RootElement.EnumerateArray().Select(static e => (object?)e.GetString())];
+            var clicked = RunAndPump(host, () => shell.ExecuteExtensionCommandAsync(shades[1].CommandId!, clickArgs));
+            Assert.Equal("Dark Blue", clicked.Result.GetProperty("args")[0].GetString());
+
+            // TreeView.Refresh bumps the view version so the Explorer re-queries it.
+            long before = shell.ExtensionTreeViewVersionsState.Peek().GetValueOrDefault(ViewId);
+            RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.refreshColors"));
+            WaitUntil(host, () => shell.ExtensionTreeViewVersionsState.Peek().GetValueOrDefault(ViewId) > before);
+
+            Assert.True(RunAndPump(host, () => shell.DisableExtensionAsync(ExtensionId)).Succeeded);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Count == 0);
+            WaitUntil(host, () => shell.RegisteredExtensionTreeViews.All(static r => r.TreeViewId != ViewId));
+        }
+        finally
+        {
+            RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+        }
+    }
+
+    [Fact]
+    public void NativeCreateQuickPickUpdatesItemsWhileTypingAndReturnsAcceptedItem()
+    {
+        var vsix = CreateSampleVsix();
+        var workspace = tempRoot.CreateSubdirectory("workspace-quickpick");
+
+        using var host = new ArcTestHost(1280, 760);
+        var shell = CreateShell(workspace, "profile-quickpick");
+        host.Mount(shell);
+        DrainUi(host, shell);
+
+        try
+        {
+            Assert.True(RunAndPump(host, () => shell.InstallVsixAsync(vsix)).Succeeded);
+            Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(ExtensionId)).Succeeded);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Contains(ExtensionId));
+
+            var search = Task.Run(() => shell.ExecuteExtensionCommandAsync("helloNative.searchColors"));
+            WaitUntil(host, () => shell.IsQuickPickOpen && host.FindAllBySlot("quickpick-item").Count == 8);
+            Assert.Equal("Hello Native: search colors", shell.ActiveQuickPickTitle);
+            Assert.Equal("imperative", host.FindBySlot("quickpick")!.GetAttribute("data-quickinput-mode"));
+
+            // Each keystroke reaches the extension, which recomputes Items asynchronously (busy meanwhile).
+            var input = host.FindBySlot("quickpick-input")!;
+            input.Focus();
+            host.Frame();
+            host.TypeText("dark b");
+            WaitUntil(host, () => !shell.IsQuickInputBusy && host.FindAllBySlot("quickpick-item").Count == 1);
+
+            host.KeyDown(host.Focused, PhysicalKey.Enter);
+            WaitUntil(host, () => search.IsCompleted);
+            Assert.Equal("Dark Blue", search.GetAwaiter().GetResult().Result.GetString());
+            WaitUntil(host, () => !shell.IsQuickPickOpen && shell.ImperativeQuickPickCount == 0);
+        }
+        finally
+        {
+            RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+        }
+    }
+
+    [Fact]
+    public void NativeDebugTypesTerminalsAndGlobalStateWorkAcrossHostRestart()
+    {
+        var vsix = CreateSampleVsix();
+        var workspace = tempRoot.CreateSubdirectory("workspace-ttd");
+
+        using var host = new ArcTestHost(1280, 760);
+        var shell = CreateShell(workspace, "profile-ttd");
+        host.Mount(shell);
+        DrainUi(host, shell);
+
+        try
+        {
+            Assert.True(RunAndPump(host, () => shell.InstallVsixAsync(vsix)).Succeeded);
+            Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(ExtensionId)).Succeeded);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Contains(ExtensionId));
+
+            // DebugConfigurationProvider registration advertises the type to the workbench.
+            WaitUntil(host, () => shell.RegisteredExtensionDebugTypes.Contains("hello-native"));
+
+            Assert.Equal(1, RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.countRuns")).Result.GetInt32());
+            Assert.Equal(2, RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.countRuns")).Result.GetInt32());
+
+            // window.createTerminal opens a real workbench terminal; Dispose closes it.
+            RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.openTerminal"));
+            WaitUntil(host, () => shell.GetTerminalInstancesSnapshot().Any(static t => t.BaseTitle == "Hello Native"));
+            RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.closeTerminal"));
+            WaitUntil(host, () => shell.GetTerminalInstancesSnapshot().All(static t => t.BaseTitle != "Hello Native"));
+
+            // Stopping the host withdraws its debug types; globalState survives the restart.
+            Assert.True(RunAndPump(host, () => shell.DisableExtensionAsync(ExtensionId)).Succeeded);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Count == 0);
+            WaitUntil(host, () => !shell.RegisteredExtensionDebugTypes.Contains("hello-native"));
+            Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(ExtensionId)).Succeeded);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Contains(ExtensionId));
+            Assert.Equal(3, RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.countRuns")).Result.GetInt32());
+        }
+        finally
+        {
+            RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+        }
+    }
+
+    [Fact]
+    public void OnLanguageActivationStartsNativeHostWhenMatchingFileOpens()
+    {
+        var vsix = CreateSampleVsix(activationEvents: "[\"onLanguage:markdown\"]");
+        var workspace = tempRoot.CreateSubdirectory("workspace-lang");
+        var readme = Path.Combine(workspace.FullName, "README.md");
+        File.WriteAllText(readme, "# Lazy\n");
+
+        using var host = new ArcTestHost(1280, 760);
+        var shell = CreateShell(workspace, "profile-lang");
+        host.Mount(shell);
+        DrainUi(host, shell);
+
+        try
+        {
+            Assert.True(RunAndPump(host, () => shell.InstallVsixAsync(vsix)).Succeeded);
+            Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(ExtensionId)).Succeeded);
+            DrainUi(host, shell);
+            Assert.Empty(shell.RunningNativeExtensions);
+
+            OpenFile(host, shell, readme);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Contains(ExtensionId));
+            WaitUntil(host, () => shell.ExtensionStatusBarEntries.Any(static e => e.EntryId == StatusEntryId));
+
+            var echo = RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.echo"));
+            Assert.Equal("onLanguage:markdown", echo.Result.GetProperty("activationReason").GetString());
+            // The document that triggered activation was mirrored before activate() ran.
+            var described = Describe(host, shell);
+            Assert.EndsWith("/README.md", described.GetProperty("uri").GetString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+        }
+    }
+
+    [Fact]
+    public void WorkspaceContainsActivationStartsNativeHostForMatchingWorkspace()
+    {
+        var vsix = CreateSampleVsix(activationEvents: "[\"workspaceContains:**/*.awa-marker\"]");
+        var workspace = tempRoot.CreateSubdirectory("workspace-contains");
+        var nested = workspace.CreateSubdirectory("src").CreateSubdirectory("deep");
+        File.WriteAllText(Path.Combine(nested.FullName, "project.awa-marker"), "");
+
+        using var host = new ArcTestHost(1280, 760);
+        var shell = CreateShell(workspace, "profile-contains");
+        host.Mount(shell);
+        DrainUi(host, shell);
+
+        try
+        {
+            Assert.True(RunAndPump(host, () => shell.InstallVsixAsync(vsix)).Succeeded);
+            Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(ExtensionId)).Succeeded);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Contains(ExtensionId));
+
+            var echo = RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.echo"));
+            Assert.Equal("workspaceContains:**/*.awa-marker", echo.Result.GetProperty("activationReason").GetString());
+        }
+        finally
+        {
+            RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+        }
+    }
+
+    [Fact]
+    public void WorkspaceContainsScannerMatchesLiteralsAndGlobsAndSkipsExcludedFolders()
+    {
+        var root = tempRoot.CreateSubdirectory("scan");
+        File.WriteAllText(Path.Combine(root.FullName, "app.sln"), "");
+        Directory.CreateDirectory(Path.Combine(root.FullName, "node_modules", "pkg"));
+        File.WriteAllText(Path.Combine(root.FullName, "node_modules", "pkg", "hidden.csproj"), "");
+
+        Assert.Equal("app.sln", WorkspaceContainsScanner.FindFirstMatch(root.FullName, ["missing.txt", "app.sln"]));
+        Assert.Equal("**/*.sln", WorkspaceContainsScanner.FindFirstMatch(root.FullName, ["**/*.sln"]));
+        Assert.Null(WorkspaceContainsScanner.FindFirstMatch(root.FullName, ["**/*.csproj"]));
+        Assert.Null(WorkspaceContainsScanner.FindFirstMatch(root.FullName, ["../outside.txt"]));
+        Assert.Equal(
+            ["**/*.csproj", "global.json"],
+            WorkspaceContainsScanner.GetPatterns(["onStartupFinished", "workspaceContains:**/*.csproj", "workspaceContains:global.json"]));
+    }
+
+    private Workbench CreateShell(DirectoryInfo workspace, string profile) => new(new WorkbenchOptions
+    {
+        InitialPath = workspace.FullName,
+        ProfileDirectory = Path.Combine(tempRoot.FullName, profile),
+        DisplayLocaleOverride = "en",
+        DisableExtensionHost = false,
+        ExtensionHostDirectory = Path.Combine(tempRoot.FullName, "no-node-host"),
+    });
+
+    /// <summary>Opens <paramref name="path"/> on the UI (test) thread and pumps until the editor is shown.</summary>
+    private EditorTab OpenFile(ArcTestHost host, Workbench shell, string path)
+    {
+        var open = shell.OpenFileWithLifecycleAsync(new Uri(path), viewColumn: null, preserveFocus: false, selection: null, openAsPreview: false, CancellationToken.None);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        while (!open.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            if (queue.Actions.TryTake(out var action, TimeSpan.FromMilliseconds(20)))
+                action();
+            host.Frame();
+        }
+        Assert.True(open.IsCompleted, "Timed out opening " + path);
+        var tab = open.GetAwaiter().GetResult();
+        Assert.NotNull(tab);
+        DrainUi(host, shell);
+        return tab;
+    }
+
+    private JsonElement Describe(ArcTestHost host, Workbench shell) =>
+        RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.describeDocument")).Result;
+
+    private string CreateSampleVsix(bool withNodeMain = false, string? activationEvents = null)
     {
         var sample = NativeExtensionHostTests.LocateSampleBuild();
         var packageJson = File.ReadAllText(Path.Combine(sample.ExtensionDirectory, "package.json"));
         if (withNodeMain)
             packageJson = packageJson.Replace("\"activationEvents\"", "\"main\": \"./extension.cjs\",\n  \"activationEvents\"", StringComparison.Ordinal);
+        if (activationEvents is not null)
+            packageJson = Regex.Replace(packageJson, @"""activationEvents"":\s*\[[^\]]*\]", $"\"activationEvents\": {activationEvents}");
 
-        var path = Path.Combine(tempRoot.FullName, withNodeMain ? "hello-native-dual.vsix" : "hello-native.vsix");
+        var path = Path.Combine(tempRoot.FullName, $"hello-native-{Guid.NewGuid():N}.vsix");
         using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
         {
             VsixTestWorkspace.WriteTextEntry(zip, "extension/package.json", packageJson);

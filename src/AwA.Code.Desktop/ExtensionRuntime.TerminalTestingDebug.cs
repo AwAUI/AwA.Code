@@ -708,12 +708,13 @@ internal sealed partial class ExtensionRuntime
 
     private IReadOnlyList<string> BuildSortedDebugTypesLocked()
     {
-        if (registeredDebugTypes.Count == 0)
+        if (registeredDebugTypes.Count == 0 && nativeDebugTypes.Count == 0)
             return Array.Empty<string>();
 
-        List<string> list = [with(capacity: registeredDebugTypes.Count)];
-        foreach (var t in registeredDebugTypes)
-            list.Add(t);
+        var set = new HashSet<string>(registeredDebugTypes, StringComparer.Ordinal);
+        foreach (var types in nativeDebugTypes.Values)
+            set.UnionWith(types);
+        List<string> list = [.. set];
         list.Sort(StringComparer.Ordinal);
         return list;
     }

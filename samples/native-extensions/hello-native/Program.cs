@@ -82,7 +82,249 @@ namespace HelloNative
                 return Task.FromResult<JsonNode?>(result);
             }));
 
+            // Documents: with documentSync "selector" AwA.Code mirrors markdown files (onLanguage:markdown)
+            // plus every document this extension opens or shows itself.
+            context.Subscriptions.Add(context.Commands.Register("helloNative.describeDocument", (_, _) =>
+            {
+                var editor = window.ActiveTextEditor;
+                var documents = new JsonArray();
+                foreach (var document in context.Workspace.TextDocuments)
+                    documents.Add((JsonNode?)JsonValue.Create(document.Uri.ToString()));
+                var result = new JsonObject
+                {
+                    ["uri"] = editor?.Document.Uri.ToString(),
+                    ["languageId"] = editor?.Document.LanguageId,
+                    ["lineCount"] = editor?.Document.LineCount,
+                    ["version"] = editor?.Document.Version,
+                    ["firstLine"] = editor is { Document.LineCount: > 0 } ? editor.Document.LineAt(0).Text : null,
+                    ["selection"] = editor is null ? null : $"{editor.Selection.Active.Line}:{editor.Selection.Active.Character}",
+                    ["documents"] = documents,
+                };
+                return Task.FromResult<JsonNode?>(result);
+            }));
+
+            context.Subscriptions.Add(context.Commands.Register("helloNative.insertHeader", async (_, ct) =>
+            {
+                if (window.ActiveTextEditor is not { } editor)
+                {
+                    await window.ShowWarningMessageAsync("Hello Native: no active editor.");
+                    return (JsonNode?)JsonValue.Create(false);
+                }
+                var header = editor.Document.LanguageId == "markdown" ? "<!-- Hello from native C# -->" : "// Hello from native C#";
+                bool applied = await editor.EditAsync(edit => edit.Insert(new Position(0, 0), header + "\n"), ct);
+                output.AppendLine($"insertHeader({editor.Document.FileName}) → {applied}");
+                return (JsonNode?)JsonValue.Create(applied);
+            }));
+
+            context.Subscriptions.Add(context.Commands.Register("helloNative.openFile", async (args, ct) =>
+            {
+                string? path = args.Count > 0 ? args[0].GetString() : await window.ShowInputBoxAsync(new InputBoxOptions { Prompt = "File path" }, ct);
+                if (string.IsNullOrWhiteSpace(path))
+                    return null;
+                var document = await context.Workspace.OpenTextDocumentAsync(path, ct);
+                var editor = await window.ShowTextDocumentAsync(document, new ShowTextDocumentOptions { Selection = new TextRange(0, 0, 0, 0) }, ct);
+                return new JsonObject
+                {
+                    ["editorId"] = editor?.Id,
+                    ["languageId"] = document.LanguageId,
+                    ["lineCount"] = document.LineCount,
+                };
+            }));
+
+            // Language features for markdown: word-count CodeLens per heading, heading hover, TODO diagnostics.
+            DocumentFilter[] markdown = [DocumentFilter.ForLanguage("markdown")];
+            context.Subscriptions.Add(context.Languages.RegisterCodeLensProvider(markdown, (document, _) =>
+            {
+                var lenses = new List<CodeLens>();
+                for (int i = 0; i < document.LineCount; i++)
+                {
+                    var line = document.LineAt(i);
+                    if (!line.Text.StartsWith('#'))
+                        continue;
+                    var heading = line.Text.TrimStart('#', ' ');
+                    lenses.Add(new CodeLens(line.Range, new Command(
+                        "helloNative.echo",
+                        $"$(zap) {CountWords(document, i)} words",
+                        [JsonValue.Create(heading)])));
+                }
+                return Task.FromResult<IReadOnlyList<CodeLens>>(lenses);
+            }));
+
+            context.Subscriptions.Add(context.Languages.RegisterHoverProvider(markdown, (document, position, _) =>
+            {
+                var line = document.LineAt(position.Line);
+                int level = line.Text.TakeWhile(static c => c == '#').Count();
+                return Task.FromResult<Hover?>(level is > 0 and <= 6
+                    ? new Hover($"**Hello Native**: heading level {level}", line.Range)
+                    : null);
+            }));
+
+            var todos = context.Languages.CreateDiagnosticCollection("hello-native");
+            context.Subscriptions.Add(todos);
+            void Lint(TextDocument document)
+            {
+                if (document.LanguageId != "markdown")
+                    return;
+                var found = new List<Diagnostic>();
+                for (int i = 0; i < document.LineCount; i++)
+                {
+                    int at = document.LineAt(i).Text.IndexOf("TODO", StringComparison.Ordinal);
+                    if (at >= 0)
+                        found.Add(new Diagnostic(new TextRange(i, at, i, at + 4), "TODO left in document", DiagnosticSeverity.Warning)
+                        {
+                            Code = "todo",
+                            Source = "hello-native",
+                        });
+                }
+                todos.Set(document.Uri, found);
+            }
+            foreach (var document in context.Workspace.TextDocuments)
+                Lint(document);
+            context.Workspace.DidOpenTextDocument += Lint;
+            context.Workspace.DidChangeTextDocument += e => Lint(e.Document);
+            context.Workspace.DidCloseTextDocument += document => todos.Delete(document.Uri);
+
+            // Tree view in the Explorer (contributes.views + onView activation) with a refresh title action.
+            var colorsView = window.CreateTreeView("helloNative.colors", new ColorTree(), new TreeViewOptions { ShowCollapseAll = true });
+            colorsView.Description = $"{Colors.Length} colors";
+            context.Subscriptions.Add(colorsView);
+            context.Subscriptions.Add(context.Commands.Register("helloNative.refreshColors", _ =>
+            {
+                colorsView.Refresh();
+                return Task.CompletedTask;
+            }));
+
+            // Imperative quick pick: results are recomputed asynchronously while the user types.
+            context.Subscriptions.Add(context.Commands.Register("helloNative.searchColors", async (_, ct) =>
+            {
+                var result = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var quickPick = window.CreateQuickPick();
+                quickPick.Title = "Hello Native: search colors";
+                quickPick.Placeholder = "Type to filter shades";
+                quickPick.Items = Shades("");
+                int query = 0;
+                quickPick.DidChangeValue += async value =>
+                {
+                    int mine = ++query;
+                    quickPick.Busy = true;
+                    try
+                    {
+                        await Task.Delay(20, ct); // Stands in for a real asynchronous search.
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    if (mine != query)
+                        return; // A newer keystroke owns the result.
+                    quickPick.Items = Shades(value);
+                    quickPick.Busy = false;
+                };
+                quickPick.DidAccept += () =>
+                {
+                    var chosen = quickPick.SelectedItems.FirstOrDefault() ?? quickPick.ActiveItems.FirstOrDefault();
+                    result.TrySetResult(chosen?.Label);
+                    quickPick.Hide();
+                };
+                quickPick.DidHide += () => result.TrySetResult(null);
+                using var cancel = ct.Register(() => result.TrySetResult(null));
+                quickPick.Show();
+
+                var label = await result.Task;
+                output.AppendLine($"searchColors → {label ?? "(cancelled)"}");
+                return (JsonNode?)JsonValue.Create(label);
+            }));
+
+            // Terminal: one shared "Hello Native" terminal.
+            Terminal? terminal = null;
+            context.Subscriptions.Add(context.Commands.Register("helloNative.openTerminal", _ =>
+            {
+                terminal ??= window.CreateTerminal(new TerminalOptions("Hello Native") { Cwd = context.Workspace.Folders.FirstOrDefault()?.Uri.LocalPath });
+                terminal.Show();
+                terminal.SendText("echo hello from a native C# extension");
+                return Task.CompletedTask;
+            }));
+            context.Subscriptions.Add(context.Commands.Register("helloNative.closeTerminal", _ =>
+            {
+                terminal?.Dispose();
+                terminal = null;
+                return Task.CompletedTask;
+            }));
+
+            // globalState survives restarts: a run counter.
+            context.Subscriptions.Add(context.Commands.Register("helloNative.countRuns", async (_, _) =>
+            {
+                int runs = (int)context.GlobalState.GetNumber("runs") + 1;
+                await context.GlobalState.UpdateAsync("runs", JsonValue.Create(runs));
+                return (JsonNode?)JsonValue.Create(runs);
+            }));
+
+            // Advertises the "hello-native" debug type (contributes.debuggers) to the workbench.
+            context.Subscriptions.Add(context.Debug.RegisterDebugConfigurationProvider("hello-native", new DemoDebugProvider()));
+
+            window.DidChangeActiveTextEditor += editor =>
+                output.AppendLine($"active editor → {editor?.Document.FileName ?? "(none)"}");
+
             return Task.CompletedTask;
+        }
+
+        private static QuickPickItem[] Shades(string filter) =>
+            [.. Colors
+                .SelectMany(static c => new[] { $"Light {c}", $"Dark {c}" })
+                .Where(s => s.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                .Select(static s => new QuickPickItem(s))];
+
+        private sealed class DemoDebugProvider : DebugConfigurationProvider
+        {
+            public override Task<IReadOnlyList<JsonObject>> ProvideDebugConfigurationsAsync(WorkspaceFolder? folder, CancellationToken cancellation) =>
+                Task.FromResult<IReadOnlyList<JsonObject>>(
+                [
+                    new JsonObject { ["type"] = "hello-native", ["request"] = "launch", ["name"] = "Hello Native (demo)" },
+                ]);
+        }
+
+        private sealed record ColorNode(string Color, string? Shade);
+
+        /// <summary>Colors at the root, two shades below each; clicking a shade runs <c>helloNative.echo</c>.</summary>
+        private sealed class ColorTree : TreeDataProvider<ColorNode>
+        {
+            public override Task<IReadOnlyList<ColorNode>> GetRootsAsync(CancellationToken cancellation) =>
+                Task.FromResult<IReadOnlyList<ColorNode>>([.. Colors.Select(static c => new ColorNode(c, null))]);
+
+            public override Task<IReadOnlyList<ColorNode>> GetChildrenAsync(ColorNode element, CancellationToken cancellation) =>
+                Task.FromResult<IReadOnlyList<ColorNode>>(element.Shade is null
+                    ? [new ColorNode(element.Color, "Light"), new ColorNode(element.Color, "Dark")]
+                    : []);
+
+            public override TreeItem GetTreeItem(ColorNode element) => element.Shade is null
+                ? new TreeItem(element.Color)
+                {
+                    Id = element.Color,
+                    IconId = "symbol-color",
+                    ContextValue = "color",
+                    CollapsibleState = TreeItemCollapsibleState.Collapsed,
+                }
+                : new TreeItem($"{element.Shade} {element.Color}")
+                {
+                    Id = $"{element.Color}/{element.Shade}",
+                    IconId = "circle-filled",
+                    ContextValue = "shade",
+                    Command = new Command("helloNative.echo", "Echo shade", [JsonValue.Create($"{element.Shade} {element.Color}")]),
+                };
+        }
+
+        /// <summary>Words between heading line <paramref name="heading"/> and the next heading.</summary>
+        private static int CountWords(TextDocument document, int heading)
+        {
+            int words = 0;
+            for (int i = heading + 1; i < document.LineCount; i++)
+            {
+                var text = document.LineAt(i).Text;
+                if (text.StartsWith('#'))
+                    break;
+                words += text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+            }
+            return words;
         }
     }
 }

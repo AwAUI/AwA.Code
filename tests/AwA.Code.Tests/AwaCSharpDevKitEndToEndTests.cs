@@ -19,7 +19,7 @@ namespace AwA.Code.Tests;
 
 /// <summary>
 /// Wave 12C End-to-End tests proving:
-/// - Genuine <c>awacode.csharp-0.2.0.vsix</c> installs, enables, and activates inside a real mounted
+/// - Genuine <c>awacode.csharp-*.vsix</c> (newest artifact) installs, enables, and activates inside a real mounted
 ///   <see cref="Workbench"/> + MIT Code OSS Extension Host;
 /// - Live Status Bar items (<c>Debug Any CPU</c>, <c>解决方案: ...</c>, <c>C# Doctor</c>), Explorer accordion
 ///   (<c>C# 项目详细信息</c> with Solution -> Project -> 依赖项 -> 框架/包/分析器), Testing Activity Bar container
@@ -31,7 +31,26 @@ namespace AwA.Code.Tests;
 [Collection("Test collection for AwA.Code.Tests.WorkbenchTests")]
 public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
 {
-    private const string OfficialCSharpVsixPath = "/Users/token/code/AwA.Extensions/artifacts/awacode.csharp-0.2.0.vsix";
+    private const string OfficialArtifactsDirectory = "/Users/token/code/AwA.Extensions/artifacts";
+
+    /// <summary>The newest <c>awacode.csharp-*.vsix</c> built by the AwA.Extensions repo.</summary>
+    private static readonly string OfficialCSharpVsixPath = FindNewestCSharpVsix();
+
+    private static string FindNewestCSharpVsix()
+    {
+        if (!Directory.Exists(OfficialArtifactsDirectory))
+            return Path.Combine(OfficialArtifactsDirectory, "awacode.csharp-*.vsix");
+        // Platform packages (awacode.csharp-<version>@<platform>.vsix) carry the native host; this picks the universal one.
+        return Directory.EnumerateFiles(OfficialArtifactsDirectory, "awacode.csharp-*.vsix")
+            .Where(static path => !Path.GetFileName(path).Contains('@'))
+            .Select(static path => (path, version: Version.TryParse(Path.GetFileNameWithoutExtension(path)["awacode.csharp-".Length..], out var v) ? v : new Version()))
+            .OrderByDescending(static e => e.version)
+            .Select(static e => e.path)
+            .FirstOrDefault() ?? Path.Combine(OfficialArtifactsDirectory, "awacode.csharp-*.vsix");
+    }
+
+    // View names are localized through package.nls*.json; the raw manifest may carry the %key% placeholder.
+    private static bool IsViewName(string? name, string key, string zh) => name == zh || name == $"%{key}%";
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     private readonly DirectoryInfo tempRoot = Directory.CreateTempSubdirectory("awacode-csharp-e2e-");
@@ -49,12 +68,51 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
 
     [RealExtensionHostFact]
     public Task RealWorkbench_InstallsAndActivatesAwaCSharpDevKitVsix_RendersStatusBarTreeViewsRefactorsAndDoctor() =>
+        RunDevKitScenarioAsync(OfficialCSharpVsixPath, expectNativeHost: false);
+
+    /// <summary>
+    /// The same Dev Kit scenario against the platform VSIX whose <c>awa.nativeMain</c> is the NativeAOT port of
+    /// awacode.csharp: AwA.Code must run it in a native host (no Node) with identical results.
+    /// Build it with <c>npm run pack:native</c> in AwA.Extensions.
+    /// </summary>
+    [NativeCSharpVsixFact]
+    public Task NativeHost_AwaCSharpPlatformVsix_MatchesDevKitScenario() =>
+        RunDevKitScenarioAsync(FindNativeCSharpVsix()!, expectNativeHost: true);
+
+    /// <summary>Skips when no platform VSIX of the native port has been built (set AWACODE_REQUIRE_NATIVE_CSHARP=1 to require it).</summary>
+    private sealed class NativeCSharpVsixFactAttribute : FactAttribute
+    {
+        public NativeCSharpVsixFactAttribute()
+        {
+            bool required = Environment.GetEnvironmentVariable("AWACODE_REQUIRE_NATIVE_CSHARP") == "1";
+            if (!required && FindNativeCSharpVsix() is null)
+                Skip = $"No awacode.csharp-*@{CurrentTargetPlatform()}.vsix in {OfficialArtifactsDirectory} (run `npm run pack:native` in AwA.Extensions).";
+        }
+    }
+
+    internal static string CurrentTargetPlatform()
+    {
+        string os = OperatingSystem.IsMacOS() ? "darwin" : OperatingSystem.IsWindows() ? "win32" : "linux";
+        string arch = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64";
+        return $"{os}-{arch}";
+    }
+
+    internal static string? FindNativeCSharpVsix()
+    {
+        if (!Directory.Exists(OfficialArtifactsDirectory))
+            return null;
+        return Directory.EnumerateFiles(OfficialArtifactsDirectory, $"awacode.csharp-*@{CurrentTargetPlatform()}.vsix")
+            .OrderByDescending(static p => File.GetLastWriteTimeUtc(p))
+            .FirstOrDefault();
+    }
+
+    private Task RunDevKitScenarioAsync(string vsixPath, bool expectNativeHost) =>
         RunOnSingleUiThreadAsync(async ui =>
         {
-            var bundle = RequireRealHost();
+            var bundle = expectNativeHost ? null : RequireRealHost();
             Assert.True(
-                File.Exists(OfficialCSharpVsixPath),
-                $"Expected official VSIX artifact at '{OfficialCSharpVsixPath}'.");
+                File.Exists(vsixPath),
+                $"Expected official VSIX artifact at '{vsixPath}'.");
 
             var wsDir = Path.Combine(tempRoot.FullName, "csharp-ws");
             var profileDir = Path.Combine(tempRoot.FullName, "csharp-profile");
@@ -206,24 +264,24 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
                 ProfileDirectory = Path.Combine(tempRoot.FullName, "inspect-only-profile"),
             }))
             {
-                var inspection = await inspector.InspectVsixAsync(OfficialCSharpVsixPath, CancellationToken.None);
+                var inspection = await inspector.InspectVsixAsync(vsixPath, CancellationToken.None);
                 Assert.True(inspection.Succeeded, inspection.FailureMessage);
                 Assert.NotNull(inspection.Manifest);
                 var manifest = inspection.Manifest!;
                 Assert.Equal("awacode.csharp", manifest.ExtensionId);
                 Assert.Contains(manifest.ViewContainers, vc => vc.Location == "activitybar" && vc.Id == "awacode-csharp-testing");
-                Assert.Contains(manifest.Views, v => v.Location == "explorer" && v.Id == "awacode.csharp.solutionExplorer" && v.Name == "C# 项目详细信息");
-                Assert.Contains(manifest.Views, v => v.Location == "awacode-csharp-testing" && v.Id == "awacode.csharp.testExplorer" && v.Name == "C# 测试资源管理器");
+                Assert.Contains(manifest.Views, v => v.Location == "explorer" && v.Id == "awacode.csharp.solutionExplorer" && IsViewName(v.Name, "csharp.solutionExplorer.name", "C# 项目详细信息"));
+                Assert.Contains(manifest.Views, v => v.Location == "awacode-csharp-testing" && v.Id == "awacode.csharp.testExplorer" && IsViewName(v.Name, "csharp.testExplorer.name", "C# 测试资源管理器"));
             }
 
-            // 2. Mount real Workbench + REAL Code OSS Extension Host, install & trust-enable awacode.csharp-0.2.0.vsix!
+            // 2. Mount real Workbench + REAL Code OSS Extension Host, install & trust-enable the newest awacode.csharp VSIX!
             using var host = new ArcTestHost(1440, 900);
             var shell = new Workbench(new WorkbenchOptions
             {
                 DisplayLocaleOverride = "zh-CN",
                 InitialPath = wsDir,
                 ProfileDirectory = profileDir,
-                ExtensionHostDirectory = bundle.Directory,
+                ExtensionHostDirectory = bundle?.Directory,
                 DisableExtensionHost = false,
                 IsWorkspaceTrusted = true,
                 ConfigurationDebounceDelay = TimeSpan.FromMilliseconds(20),
@@ -237,7 +295,7 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
                 await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null, TimeSpan.FromSeconds(15));
                 await ui.DrainUiAsync(host, shell);
 
-                var installed = await ui.PumpWhileWaitingAsync(host, shell.InstallVsixAsync(OfficialCSharpVsixPath), TimeSpan.FromSeconds(20));
+                var installed = await ui.PumpWhileWaitingAsync(host, shell.InstallVsixAsync(vsixPath), TimeSpan.FromSeconds(20));
                 Assert.True(installed.Succeeded, installed.FailureMessage);
                 Assert.NotNull(installed.Extension);
 
@@ -250,13 +308,13 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
                     TimeSpan.FromSeconds(30));
                 Assert.True(enabled.Succeeded, enabled.FailureMessage);
 
-                // Verify all 22 awacode.csharp.* settings were registered into Configuration & appear in Settings Modal under 扩展!
+                // Verify the awacode.csharp.* settings (22+) were registered into Configuration & appear in Settings Modal under 扩展!
                 await ui.WaitUntilAsync(
                     host,
                     () => shell.ConfigurationSnapshot.Schema.Definitions.Keys.Count(k => k.StartsWith("awacode.csharp.", StringComparison.Ordinal)) >= 22,
                     TimeSpan.FromSeconds(10));
                 int csharpSettingCount = shell.ConfigurationSnapshot.Schema.Definitions.Keys.Count(k => k.StartsWith("awacode.csharp.", StringComparison.Ordinal));
-                Assert.Equal(22, csharpSettingCount);
+                Assert.True(csharpSettingCount >= 22, $"Expected >= 22 awacode.csharp settings, found {csharpSettingCount}.");
 
                 shell.OpenSettingsModalOnUi();
                 await ui.DrainUiAsync(host, shell);
@@ -268,8 +326,11 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
                 // Trigger activation / verify real Extension Host activates awacode.csharp with 0 errors and populates 3 Status Bar items!
                 await ui.WaitUntilAsync(
                     host,
-                    () => shell.IsExtensionHostRunning && shell.ExtensionStatusBarEntries.Count >= 3,
+                    () => (expectNativeHost ? shell.RunningNativeExtensions.Contains("awacode.csharp") : shell.IsExtensionHostRunning) &&
+                          shell.ExtensionStatusBarEntries.Count >= 3,
                     TimeSpan.FromSeconds(25));
+                if (expectNativeHost)
+                    Assert.False(shell.IsExtensionHostRunning, "The native awacode.csharp must not start the Node extension host.");
                 await ui.DrainUiAsync(host, shell);
 
                 var sbEntries = shell.ExtensionStatusBarEntries;

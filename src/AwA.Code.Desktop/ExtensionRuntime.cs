@@ -89,6 +89,14 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         /// <summary>The single extension hosted by a native session; null for the Node host.</summary>
         public string? NativeExtensionId { get; init; }
         public bool Activated { get; set; }
+        /// <summary>Native hosts: <c>none</c>, <c>selector</c> or <c>all</c> (Node: always <c>all</c>).</summary>
+        public string DocumentSync { get; set; } = "all";
+        /// <summary>Selector hosts: languages whose documents are mirrored (guarded by <see cref="StateLock"/>).</summary>
+        public HashSet<string> DocumentLanguages { get; } = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Selector hosts: documents the extension opened or showed itself (guarded by <see cref="StateLock"/>).</summary>
+        public HashSet<string> ExplicitDocumentKeys { get; } = new(StringComparer.Ordinal);
+        /// <summary>Selector hosts: document selectors of the language providers they registered (guarded by <see cref="StateLock"/>).</summary>
+        public List<ExtensionDocumentSelectorFilter> DocumentSelectors { get; } = [];
     }
 
     private readonly Workbench owner;
@@ -642,6 +650,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     public void NotifyLanguageEncountered(string languageId)
     {
+        DispatchNativeLanguageActivation(languageId);
         if (disposed || options.DisableExtensionHost || owner.IsTeardownStarted || IsHostRunning || Volatile.Read(ref languageHostStarting) != 0)
             return;
 
@@ -695,10 +704,12 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     public void NotifyWorkbenchLayoutChanged()
     {
-        var host = Volatile.Read(ref activeHost);
-        if (host is null || host.Stopping || !host.Client.IsConnected)
-            return;
+        foreach (var host in DocumentSyncTargets())
+            NotifyWorkbenchLayoutChanged(host);
+    }
 
+    private void NotifyWorkbenchLayoutChanged(HostSession host)
+    {
         lock (host.StateLock)
         {
             foreach (var doc in host.MirroredBySessionId.Values) doc.Changes.Seal();
@@ -716,14 +727,16 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     public void NotifySessionContentChanged(EditorSession session, EditorDocumentContentChangedEvent evt)
     {
-        var host = Volatile.Read(ref activeHost);
-        if (host is null || host.Stopping || !host.Client.IsConnected || session.IsDisposed)
+        if (session.IsDisposed)
             return;
 
-        lock (host.StateLock)
+        foreach (var host in DocumentSyncTargets())
         {
-            if (host.MirroredBySessionId.TryGetValue(session.SessionId, out var state))
-                QueueDocumentChange(host, state, evt);
+            lock (host.StateLock)
+            {
+                if (host.MirroredBySessionId.TryGetValue(session.SessionId, out var state))
+                    QueueDocumentChange(host, state, evt);
+            }
         }
     }
 
@@ -791,10 +804,12 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     public void NotifySessionSaved(EditorSession session, WorkingCopySave save)
     {
-        var host = Volatile.Read(ref activeHost);
-        if (host is null || host.Stopping || !host.Client.IsConnected)
-            return;
+        foreach (var host in DocumentSyncTargets())
+            NotifySessionSaved(host, session, save);
+    }
 
+    private void NotifySessionSaved(HostSession host, EditorSession session, WorkingCopySave save)
+    {
         lock (host.StateLock)
         {
             if (!host.MirroredBySessionId.TryGetValue(session.SessionId, out var state))
@@ -822,11 +837,13 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     public void NotifyTabSelectionsChanged(EditorTab tab, IReadOnlyList<ExtensionSelection> selections, string? source)
     {
-        var host = Volatile.Read(ref activeHost);
-        if (host is null || host.Stopping || !host.Client.IsConnected)
-            return;
-
         var copy = selections.ToArray();
+        foreach (var host in DocumentSyncTargets())
+            NotifyTabSelectionsChanged(host, tab, copy, source);
+    }
+
+    private void NotifyTabSelectionsChanged(HostSession host, EditorTab tab, ExtensionSelection[] copy, string? source)
+    {
         EnqueueHostSync(host, async ct =>
         {
             try
@@ -1316,8 +1333,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     private Task SyncWorkbenchStateAsync(HostSession host, CancellationToken cancellation)
     {
-        // Native hosts declare documentSync "none" in P1: no document/editor mirroring.
-        if (host.Kind == ExtensionHostKind.Native)
+        // Native hosts that declare documentSync "none" get no document/editor mirroring.
+        if (host.Kind == ExtensionHostKind.Native && host.DocumentSync == "none")
             return Task.CompletedTask;
 
         var step = EnqueueHostSync(host, ct => SyncWorkbenchStateCoreAsync(host, ct));
@@ -1355,7 +1372,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         if (host.Stopping || !host.Client.IsConnected)
             return;
 
-        var desired = await owner.InvokeOnUiAsync(() => CaptureDesiredWorkbenchSnapshot(), cancellation).ConfigureAwait(false);
+        var desired = FilterForHost(host, await owner.InvokeOnUiAsync(() => CaptureDesiredWorkbenchSnapshot(), cancellation).ConfigureAwait(false));
         if (host.Client.Info?.SupportsCapability(ExtensionHostCapabilities.EditorTabs) == true)
         {
             var groups = await owner.InvokeOnUiAsync(owner.CaptureExtensionTabs, cancellation).ConfigureAwait(false);
@@ -1526,6 +1543,53 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         }
     }
 
+    /// <summary>Every live host that mirrors documents: the Node host plus native hosts with documentSync != none.</summary>
+    private List<HostSession> DocumentSyncTargets()
+    {
+        var targets = new List<HostSession>(2);
+        var node = Volatile.Read(ref activeHost);
+        if (node is not null && !node.Stopping && node.Client.IsConnected)
+            targets.Add(node);
+        foreach (var native in SnapshotLiveNativeHosts())
+        {
+            if (native.DocumentSync != "none")
+                targets.Add(native);
+        }
+        return targets;
+    }
+
+    /// <summary>Selector hosts only see documents of their languages plus the ones they opened themselves.</summary>
+    private static DesiredWorkbenchSnapshot FilterForHost(HostSession host, DesiredWorkbenchSnapshot desired)
+    {
+        if (host.Kind != ExtensionHostKind.Native || host.DocumentSync == "all")
+            return desired;
+
+        HashSet<long> included;
+        lock (host.StateLock)
+        {
+            included = desired.Documents
+                .Where(d => host.DocumentSync == "selector" &&
+                            (host.DocumentLanguages.Contains(d.LanguageId) ||
+                             host.ExplicitDocumentKeys.Contains(d.CanonicalKey) ||
+                             (host.DocumentSelectors.Count > 0 && MatchesSelector(host.DocumentSelectors, d.LanguageId, d.CanonicalUri))))
+                .Select(static d => d.Session.SessionId)
+                .ToHashSet();
+        }
+
+        var docs = desired.Documents.Where(d => included.Contains(d.Session.SessionId)).ToArray();
+        var editors = desired.Editors.Where(e => included.Contains(e.Session.SessionId)).ToArray();
+        var active = desired.ActiveEditorId is { } id && editors.Any(e => e.Tab.EditorId == id) ? id : null;
+        return new DesiredWorkbenchSnapshot(docs, editors, active);
+    }
+
+    private static void MarkExplicitDocument(HostSession? host, Uri canonicalUri)
+    {
+        if (host is not { Kind: ExtensionHostKind.Native })
+            return;
+        lock (host.StateLock)
+            host.ExplicitDocumentKeys.Add(WorkspaceEditTransactionCoordinator.CanonicalUriKey(canonicalUri));
+    }
+
     private DesiredWorkbenchSnapshot CaptureDesiredWorkbenchSnapshot()
     {
         var openSessions = owner.GetAllOpenSessions();
@@ -1596,6 +1660,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             if (!IsCurrentHost(host, request.Generation))
                 return ExtensionOpenDocumentResult.Rejected("Extension host disconnected while opening document.");
 
+            MarkExplicitDocument(host, canonicalUri);
             await SyncWorkbenchStateAsync(host!, cancellation).ConfigureAwait(false);
             return ExtensionOpenDocumentResult.Opened(canonicalUri);
         }
@@ -1631,6 +1696,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
             // Publish document & editor delta (and any queued selection update from ShowDocumentFromExtensionAsync)
             // in strict FIFO order BEFORE returning editorId (extHostTextEditors.ts:85 invariant).
+            MarkExplicitDocument(host, canonicalUri);
             await SyncWorkbenchStateAsync(host!, cancellation).ConfigureAwait(false);
 
             bool published;
@@ -1649,7 +1715,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     private async Task<bool> HandleSaveDocumentAsync(HostSession? host, Uri uri, CancellationToken cancellation)
     {
-        if (host is null || host.Stopping || Volatile.Read(ref activeHost) != host || !uri.IsFile)
+        if (host is null || !IsCurrentHost(host, host.Generation) || !uri.IsFile)
             return false;
 
         var canonicalUri = WorkspaceEditTransactionCoordinator.CanonicalizeUri(uri);
