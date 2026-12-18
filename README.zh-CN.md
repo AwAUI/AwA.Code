@@ -115,6 +115,8 @@ GPU 初始化有问题时使用软件渲染：
 dotnet run --project src/AwA.Code.Desktop -- --software "$PWD"
 ```
 
+在 Linux 的 Wayland 会话中，默认优先使用可用的 GTK 宿主，供扩展内嵌 WebKitGTK。要测试原生后端，可设置 `AWAUI_LINUX_BACKEND=wayland` 或 `AWAUI_LINUX_BACKEND=x11` 后启动新进程。X11 需要可用的 `DISPLAY`。AwAUI 0.2.26 的原生 Wayland 后端尚不支持内嵌网页，使用这类扩展时请保留默认设置。
+
 ### 终端快捷命令（`awacode`）
 
 Windows 和 Linux 的安装包会自动注册 **`awacode`**。macOS 上，把应用拖进「应用程序」后，首次启动会尝试把命令链接到 `~/.local/bin`，不需要管理员权限，也不会覆盖已有命令或改写 shell 配置。如果终端尚未将该目录加入 `PATH`，请在 shell 配置中添加 `export PATH="$HOME/.local/bin:$PATH"`（zsh 可用 `~/.zshrc`），然后打开新终端。

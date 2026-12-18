@@ -7,6 +7,21 @@ namespace AwA.Code.Tests;
 
 public sealed class ShellEnvironmentBootstrapTests
 {
+    [Theory]
+    [InlineData(null, null, false)]
+    [InlineData("", "wayland", false)]
+    [InlineData("wayland-0", null, true)]
+    [InlineData("wayland-0", "", true)]
+    [InlineData("wayland-0", "other", true)]
+    [InlineData("wayland-0", "wayland", false)]
+    [InlineData("wayland-0", "Wayland", false)]
+    [InlineData("wayland-0", "x11", false)]
+    [InlineData("wayland-0", "X11", false)]
+    public void LinuxHostSelectionHonorsExplicitBackends(string? display, string? backend, bool preferGtk)
+    {
+        Assert.Equal(preferGtk, CodeApplication.ShouldPreferGtkHost(display, backend));
+    }
+
     [Fact]
     public void ExtensionShellDefaultsKeepCustomExportsAndRespectParentAndProbeBoundaries()
     {

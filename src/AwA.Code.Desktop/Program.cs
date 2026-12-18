@@ -119,19 +119,27 @@ public sealed class CodeApplication : Application
 
         try
         {
-            var builder = AwAppBuilder.Create()
-                .UseAppId("com.awa.code")
-                .UsePlatformDetect()
-                .UseGpuRenderer(!args.Contains("--software"));
 #if AWAUI_WEBVIEW_LINUX
-            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"))
-                && AwAUI.Linux.Gtk.GtkPlatform.IsAvailable)
-            {
-                builder.UsePlatform(new AwAUI.Linux.Gtk.GtkPlatform());
-            }
+            using var gtk = ShouldPreferGtkHost(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"),
+                Environment.GetEnvironmentVariable("AWAUI_LINUX_BACKEND")) && AwAUI.Linux.Gtk.GtkPlatform.IsAvailable
+                ? new AwAUI.Linux.Gtk.GtkPlatform() : null;
 #endif
-            builder
-                .UseWebView(web => web.RegisterCustomScheme("awaview"))
+            using var builder = AwAppBuilder.Create().UseAppId("com.awa.code");
+#if AWAUI_WEBVIEW_LINUX
+            if (gtk is not null)
+                builder.UsePlatform(gtk);
+            else
+                builder.UsePlatformDetect();
+#else
+            builder.UsePlatformDetect();
+#endif
+            builder.UseGpuRenderer(!args.Contains("--software"))
+                .UseWebView(static web =>
+                {
+                    // Keep the host chosen above. WebView registration can otherwise replace it with GTK.
+                    web.PreferGtkHostOnWayland = false;
+                    web.RegisterCustomScheme("awaview");
+                })
                 .UseDefaultTextEngine();
             return builder.RunApplication(app, args);
         }
@@ -142,6 +150,11 @@ public sealed class CodeApplication : Application
             _ = app.DrainShutdownOnExit(TimeSpan.FromSeconds(5));
         }
     }
+
+    internal static bool ShouldPreferGtkHost(string? waylandDisplay, string? backend) =>
+        !string.IsNullOrEmpty(waylandDisplay)
+        && !string.Equals(backend, "wayland", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(backend, "x11", StringComparison.OrdinalIgnoreCase);
 
 #if AWACODE_CHAT_STAGE_B_PROBE
     private static WorkbenchOptions ChatStageBStartup(string path)
