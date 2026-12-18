@@ -248,10 +248,17 @@
 
 <h3>VSIX 与平台</h3>
 <ul>
-  <li>推荐按平台打包：<code>darwin-arm64</code>、<code>darwin-x64</code>、<code>linux-x64</code>、<code>linux-arm64</code>、<code>win32-x64</code>、<code>win32-arm64</code>。现有 <code>ExtensionTargetPlatform.IsCompatible</code>（<code>VsixPackageInspector.cs:413</code>）已能过滤不匹配的平台，Open VSX 也支持平台专属包。</li>
+  <li>推荐按平台打包：<code>darwin-arm64</code>、<code>darwin-x64</code>、<code>linux-x64</code>、<code>linux-arm64</code>、<code>win32-x64</code>、<code>win32-arm64</code>。现有 <code>ExtensionTargetPlatform.IsCompatible</code>（<code>VsixPackageInspector.cs:413</code>）已能过滤不匹配的平台。官方扩展的平台包只放在 GitHub Release 中（见下方“分发渠道”）。</li>
   <li>也允许单个通用包，此时 <code>path</code> 写成按 target platform 索引的对象，例如 <code>{ "darwin-arm64": "bin/osx-arm64/awa-csharp" }</code>。体积更大，只建议开发阶段使用。</li>
   <li>AwA.Extensions 的 <code>tools/pack-vsix.mjs</code> 增加 <code>native</code> 模式（<code>--extension</code>、<code>--target &lt;platform&gt;</code>、<code>--executable</code>），由 <code>tools/build-native.mjs</code>（<code>npm run pack:native</code>）先 <code>dotnet publish -r &lt;rid&gt;</code> 再打成 <code>&lt;id&gt;-&lt;version&gt;-&lt;platform&gt;.vsix</code>（不用 <code>@</code>：GitHub Release 会改写资源名中的特殊字符）。<code>catalog.json</code> 的每个条目新增 <code>platforms</code> 数组，逐平台列出资源名、下载地址、SHA-256 和字节数；旧客户端忽略该字段，继续使用通用包。</li>
   <li>通用包（文件名无平台后缀）只含 Node 入口：打包时从清单里去掉 <code>awa.nativeMain</code>，因为 AwA.Code 拒绝安装声明了原生入口却缺少可执行文件的包。</li>
+</ul>
+
+<h3>分发渠道</h3>
+<div class="callout">已决定（2026-12-18）：官方扩展只通过 AwA.Extensions 的 GitHub Release 分发，不上传 Open VSX。AwA.Code 默认读取 <code>AwAUI/AwA.Extensions</code> 最新正式 Release 中的 <code>catalog.json</code>，并按本机平台选择平台包。</div>
+<ul>
+  <li>Open VSX 上 <code>awacode</code> 命名空间（<code>OfficialExtensionCatalogOptions.OfficialPublisher</code>）的条目一律不采信：不出现在搜索和推荐结果中，不能从 Open VSX 安装，也不参与已安装官方扩展的更新检查。这样可以防止同名抢注包替换掉 GitHub Release 中的版本，包括其中的原生平台包。</li>
+  <li>第三方扩展仍可通过 Open VSX 搜索、安装和更新，规则不变。</li>
 </ul>
 
 <h3>安装期校验（在现有 VSIX 校验之上新增）</h3>
@@ -544,7 +551,7 @@ public sealed class NativeProcessLauncher : IExtensionHostLauncher { /* 可执�
 
   <rect x="24" y="412" width="712" height="72" rx="8" class="box"/>
   <text x="40" y="442" font-weight="600" class="t-ink">P3 发布</text>
-  <text x="232" y="442" font-size="12" class="t-ink">平台 VSIX、签名校验、catalog 与 Open VSX；dotnet new 模板与文档</text>
+  <text x="232" y="442" font-size="12" class="t-ink">平台 VSIX、签名校验、GitHub Release catalog；dotnet new 模板与文档</text>
   <text x="232" y="464" font-size="12" class="t-quiet">awa-csharp 在 AwA.Code 中默认切到原生；VS Code 仍用 main</text>
 </svg>
 <figcaption>P0–P3 阶段与闸口</figcaption>
@@ -559,11 +566,11 @@ public sealed class NativeProcessLauncher : IExtensionHostLauncher { /* 可执�
 <p><strong>P3 进展（2026-12-18）：</strong></p>
 <ul>
   <li><strong>平台包与 catalog</strong>：平台 VSIX 命名改为 <code>&lt;id&gt;-&lt;version&gt;-&lt;platform&gt;.vsix</code>。<code>catalog.json</code> 新增 <code>platforms</code>，<code>SHA256SUMS</code> 和 <code>verify</code> 覆盖平台包。AwA.Code 的 catalog 客户端按本机平台选择平台包；catalog 不可用时，从 Release 资源名回退推断，并跳过其他平台的包。</li>
-  <li><strong>CI 与发布</strong>：AwA.Extensions <code>release.yml</code> 增加 6 平台原生构建矩阵（macOS、Linux、Windows 各 x64 / arm64），产物汇入同一个 Release。<code>publish-ovsx.mjs</code> 对每个 (版本, targetPlatform) 分别上传。<code>ci.yml</code> 编译并测试原生移植。</li>
+  <li><strong>CI 与发布</strong>：AwA.Extensions <code>release.yml</code> 增加 6 平台原生构建矩阵（macOS、Linux、Windows 各 x64 / arm64），产物汇入同一个 Release。<code>ci.yml</code> 编译并测试原生移植。</li>
   <li><strong>信任与校验</strong>：已实现信任时记录二进制摘要、启动前复核、篡改后拒绝启动、重新信任后恢复；信任弹窗会披露原生可执行文件。</li>
   <li><strong>模板</strong>：<code>dotnet new awaext</code>。CI 的端到端测试 <code>NativeExtensionTemplateTests</code> 依次执行：打包 SDK 与模板、生成扩展、NativeAOT 发布为本机平台 VSIX、在真实 workbench 中安装并信任、执行命令激活原生宿主。</li>
   <li><strong>默认宿主</strong>：awa-csharp 是双入口扩展，在 AwA.Code 中默认走原生宿主，VS Code 继续使用 <code>main</code>。</li>
-  <li><strong>待用户确认的对外操作</strong>：把 SDK 与模板包发布到 nuget.org、发布 GitHub Release、上传 Open VSX。</li>
+  <li><strong>待用户确认的对外操作</strong>：把 SDK 与模板包发布到 nuget.org，发布 GitHub Release。</li>
 </ul>
 <table>
   <thead><tr><th>风险</th><th>影响</th><th>缓解</th></tr></thead>

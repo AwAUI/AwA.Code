@@ -634,14 +634,14 @@ public sealed class Wave30ExtensionUpdatesTests : IDisposable
 
             // Ext A: installed 0.1.0 -> local catalog 0.3.0 (verified) vs Open VSX 0.4.0 -> Open VSX wins!
             var extAInstalled = workspace.CreateStandardVsix(
-                "pkgs/awacode.exta-0.1.0.vsix",
-                publisher: "awacode",
+                "pkgs/contoso.exta-0.1.0.vsix",
+                publisher: "contoso",
                 name: "exta",
                 version: "0.1.0",
                 displayName: "Ext A");
             var extALocal = workspace.CreateStandardVsix(
-                "merge-awa-extensions/artifacts/awacode.exta-0.3.0.vsix",
-                publisher: "awacode",
+                "merge-awa-extensions/artifacts/contoso.exta-0.3.0.vsix",
+                publisher: "contoso",
                 name: "exta",
                 version: "0.3.0",
                 displayName: "Ext A");
@@ -649,34 +649,55 @@ public sealed class Wave30ExtensionUpdatesTests : IDisposable
 
             // Ext B: installed 0.1.0 -> local catalog 0.3.0 (verified) vs Open VSX 0.3.0 -> tie prefers LocalOfficialCatalog!
             var extBInstalled = workspace.CreateStandardVsix(
-                "pkgs/awacode.extb-0.1.0.vsix",
-                publisher: "awacode",
+                "pkgs/contoso.extb-0.1.0.vsix",
+                publisher: "contoso",
                 name: "extb",
                 version: "0.1.0",
                 displayName: "Ext B");
             var extBLocal = workspace.CreateStandardVsix(
-                "merge-awa-extensions/artifacts/awacode.extb-0.3.0.vsix",
-                publisher: "awacode",
+                "merge-awa-extensions/artifacts/contoso.extb-0.3.0.vsix",
+                publisher: "contoso",
                 name: "extb",
                 version: "0.3.0",
                 displayName: "Ext B");
             var extBLocalSha = VsixTestWorkspace.ComputeFileSha256(extBLocal);
 
+            // Ext C (official publisher): local catalog 0.3.0 vs a same-named Open VSX entry 0.9.0 -> the registry is ignored,
+            // because official extensions are only distributed through GitHub Releases.
+            var extCInstalled = workspace.CreateStandardVsix(
+                "pkgs/awacode.extc-0.1.0.vsix",
+                publisher: "awacode",
+                name: "extc",
+                version: "0.1.0",
+                displayName: "Ext C");
+            var extCLocal = workspace.CreateStandardVsix(
+                "merge-awa-extensions/artifacts/awacode.extc-0.3.0.vsix",
+                publisher: "awacode",
+                name: "extc",
+                version: "0.3.0",
+                displayName: "Ext C");
+            var extCLocalSha = VsixTestWorkspace.ComputeFileSha256(extCLocal);
+            int officialRegistryRequests = 0;
+
             var catalogPath = Path.Combine(registryDir, "catalog.json");
             WriteLocalCatalogJson(
                 catalogPath,
                 [
-                    ("awacode.exta", "awacode", "exta", "0.3.0", "Ext A", "artifacts/awacode.exta-0.3.0.vsix", extALocalSha),
-                    ("awacode.extb", "awacode", "extb", "0.3.0", "Ext B", "artifacts/awacode.extb-0.3.0.vsix", extBLocalSha),
+                    ("contoso.exta", "contoso", "exta", "0.3.0", "Ext A", "artifacts/contoso.exta-0.3.0.vsix", extALocalSha),
+                    ("contoso.extb", "contoso", "extb", "0.3.0", "Ext B", "artifacts/contoso.extb-0.3.0.vsix", extBLocalSha),
+                    ("awacode.extc", "awacode", "extc", "0.3.0", "Ext C", "artifacts/awacode.extc-0.3.0.vsix", extCLocalSha),
                 ]);
 
             using var handler = new StubHttpMessageHandler((req, _) =>
             {
                 var path = req.RequestUri!.AbsolutePath;
+                if (path.StartsWith("/api/awacode/", StringComparison.Ordinal))
+                    Interlocked.Increment(ref officialRegistryRequests);
                 return Task.FromResult(path switch
                 {
-                    "/api/awacode/exta" => JsonResponse(BuildDetailJson("awacode", "exta", "0.4.0", "Ext A")),
-                    "/api/awacode/extb" => JsonResponse(BuildDetailJson("awacode", "extb", "0.3.0", "Ext B")),
+                    "/api/contoso/exta" => JsonResponse(BuildDetailJson("contoso", "exta", "0.4.0", "Ext A")),
+                    "/api/contoso/extb" => JsonResponse(BuildDetailJson("contoso", "extb", "0.3.0", "Ext B")),
+                    "/api/awacode/extc" => JsonResponse(BuildDetailJson("awacode", "extc", "0.9.0", "Ext C")),
                     _ => new HttpResponseMessage(HttpStatusCode.NotFound),
                 });
             });
@@ -696,6 +717,7 @@ public sealed class Wave30ExtensionUpdatesTests : IDisposable
 
             Assert.True((await ui.PumpWhileWaitingAsync(host, shell.InstallVsixAsync(extAInstalled))).Succeeded);
             Assert.True((await ui.PumpWhileWaitingAsync(host, shell.InstallVsixAsync(extBInstalled))).Succeeded);
+            Assert.True((await ui.PumpWhileWaitingAsync(host, shell.InstallVsixAsync(extCInstalled))).Succeeded);
 
             // Explicitly disable extensions.autoCheckUpdates -> ScheduleAutoCheckExtensionUpdatesIfEnabledOnUi must be a no-op.
             await File.WriteAllTextAsync(
@@ -718,25 +740,31 @@ public sealed class Wave30ExtensionUpdatesTests : IDisposable
             shell.ScheduleAutoCheckExtensionUpdatesIfEnabledOnUi();
             await ui.WaitUntilAsync(
                 host,
-                () => shell.ExtensionUpdatesLastCheckedUtc is not null && shell.GetExtensionsUpdateBadgeCountOnUi() == 2,
+                () => shell.ExtensionUpdatesLastCheckedUtc is not null && shell.GetExtensionsUpdateBadgeCountOnUi() == 3,
                 TimeSpan.FromSeconds(8));
             await ui.DrainUiAsync(host, shell);
 
             // Silent check emits ZERO notifications!
             Assert.Empty(shell.ActiveToastNotifications);
 
-            // Merge verification: Ext A -> OpenVsx 0.4.0; Ext B -> LocalOfficialCatalog 0.3.0.
-            var candA = shell.ExtensionUpdateCandidates["awacode.exta"];
+            // Merge verification: Ext A -> OpenVsx 0.4.0; Ext B -> LocalOfficialCatalog 0.3.0; Ext C never asks Open VSX.
+            var candA = shell.ExtensionUpdateCandidates["contoso.exta"];
             Assert.Equal(ExtensionUpdateSource.OpenVsx, candA.Source);
             Assert.Equal("0.4.0", candA.AvailableVersion);
 
-            var candB = shell.ExtensionUpdateCandidates["awacode.extb"];
+            var candB = shell.ExtensionUpdateCandidates["contoso.extb"];
             Assert.Equal(ExtensionUpdateSource.LocalOfficialCatalog, candB.Source);
             Assert.Equal("0.3.0", candB.AvailableVersion);
 
+            var candC = shell.ExtensionUpdateCandidates["awacode.extc"];
+            Assert.Equal(ExtensionUpdateSource.LocalOfficialCatalog, candC.Source);
+            Assert.Equal("0.3.0", candC.AvailableVersion);
+            Assert.Equal(0, Volatile.Read(ref officialRegistryRequests));
+
             // Legacy OpenVsxAvailableUpdates mirrors only OpenVSX-sourced candidates.
-            Assert.True(shell.OpenVsxAvailableUpdates.ContainsKey("awacode.exta"));
-            Assert.False(shell.OpenVsxAvailableUpdates.ContainsKey("awacode.extb"));
+            Assert.True(shell.OpenVsxAvailableUpdates.ContainsKey("contoso.exta"));
+            Assert.False(shell.OpenVsxAvailableUpdates.ContainsKey("contoso.extb"));
+            Assert.False(shell.OpenVsxAvailableUpdates.ContainsKey("awacode.extc"));
 
             Assert.Empty(host.Diagnostics);
 

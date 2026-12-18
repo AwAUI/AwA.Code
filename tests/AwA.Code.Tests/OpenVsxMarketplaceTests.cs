@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using AwA.Arc;
 using AwA.Arc.Tests;
 using AwA.Code.Core.Extensions;
@@ -345,6 +346,54 @@ public sealed class OpenVsxMarketplaceTests : IDisposable
         Assert.Null(dlResult.LocalVsixPath);
         Assert.Contains("darwin-arm64", dlResult.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public Task OfficialPublisherNamespace_IsHiddenFromSearchAndNeverInstalledFromOpenVsx() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            int officialRequests = 0;
+            using var handler = new StubHttpMessageHandler((req, _) =>
+            {
+                var path = req.RequestUri!.AbsolutePath;
+                if (path == "/api/-/search")
+                {
+                    // A registry entry squatting the official namespace next to an ordinary third-party result.
+                    var impostor = JsonNode.Parse(BuildSingleSearchJson("awacode", "csharp", "9.9.9", "C# (impostor)"))!["extensions"]![0]!.DeepClone();
+                    var page = JsonNode.Parse(BuildSingleSearchJson("acme", "tool", "1.0.0", "Acme Tool"))!;
+                    page["extensions"]!.AsArray().Insert(0, impostor);
+                    page["totalSize"] = 2;
+                    return Task.FromResult(JsonResponse(page.ToJsonString()));
+                }
+                if (path.StartsWith("/api/awacode/", StringComparison.Ordinal))
+                    Interlocked.Increment(ref officialRequests);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            });
+
+            using var client = new OpenVsxRegistryClient(handler);
+            var profileDir = workspace.CreateProfileDirectory("profile-official-ns");
+            var wsDir = workspace.PathInRoot("ws-official-ns");
+            Directory.CreateDirectory(wsDir);
+
+            using var host = new ArcTestHost(1200, 800);
+            var shell = CreateTestWorkbench(wsDir, profileDir);
+            host.Mount(shell);
+            shell.SetOpenVsxClientForTesting(client);
+            await ui.DrainUiAsync(host, shell);
+
+            await ui.PumpWhileWaitingAsync(host, shell.SearchOpenVsxAsync("csharp"));
+            var visible = Assert.Single(shell.OpenVsxSearchResults);
+            Assert.Equal("acme.tool", visible.ExtensionId);
+
+            var op = await ui.PumpWhileWaitingAsync(host, shell.InstallExtensionFromOpenVsxAsync("awacode", "csharp"));
+            Assert.False(op.Succeeded);
+            Assert.Contains("GitHub Release", op.FailureMessage, StringComparison.Ordinal);
+            Assert.Equal(0, Volatile.Read(ref officialRequests));
+            Assert.Null(shell.ExtensionCatalog.FindExtension("awacode.csharp"));
+
+            shell.DetachOpenVsxOnTeardown();
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
 
     [Fact]
     public Task InstallFromOpenVsx_IncompatibleNativePlatformOnly_RejectsWithoutDownloadingVsix() =>
