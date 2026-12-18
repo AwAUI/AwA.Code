@@ -474,7 +474,7 @@ public sealed partial class Workbench
                 var loadingNode = new Div
                 {
                     Class = "wb-qp-loading",
-                    Children = [Glyph(ArcIcons.LoaderCircle, 14), new Text(controller.Owner.L("quickPick.loading"))],
+                    Children = [Glyph(ArcIcons.LoaderCircle, 14, spin: true), new Text(controller.Owner.L("quickPick.loading"))],
                 };
                 loadingNode.Attributes["data-slot"] = "quickpick-loading";
                 rows.Add(loadingNode);

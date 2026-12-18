@@ -130,7 +130,7 @@ internal sealed class OutlineView(Workbench owner, bool enableDrag = true) : Com
                 {
                     Class = "wb-qp-loading",
                     Style = "padding:6px 14px;font-size:12px;",
-                    Children = [Workbench.Glyph(ArcIcons.LoaderCircle, 13), new Text(owner.L("outline.loading"))],
+                    Children = [Workbench.Glyph(ArcIcons.LoaderCircle, 13, spin: true), new Text(owner.L("outline.loading"))],
                 };
                 loading.Attributes["data-slot"] = "outline-loading";
                 bodyRows.Add(loading);

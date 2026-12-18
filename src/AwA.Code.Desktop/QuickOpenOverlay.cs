@@ -129,7 +129,7 @@ internal sealed class QuickOpenOverlay(Workbench owner, Workbench.QuickOpenSessi
             var loadingRow = new Div
             {
                 Class = "wb-qp-loading",
-                Children = [Workbench.Glyph(ArcIcons.LoaderCircle, 14), new Text(owner.L("quickOpen.loading"))],
+                Children = [Workbench.Glyph(ArcIcons.LoaderCircle, 14, spin: true), new Text(owner.L("quickOpen.loading"))],
             };
             loadingRow.Attributes["data-slot"] = "quickopen-loading";
             rows.Add(loadingRow);

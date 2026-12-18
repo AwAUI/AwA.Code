@@ -799,7 +799,7 @@ public sealed partial class Workbench
 
         // Top action bar: 检查更新, @outdated filter pill, and primary 全部更新 (N) when updates exist.
         bool checkDisabled = isChecking || isUpdatingAll;
-        var checkIcon = Glyph(isChecking ? ArcIcons.LoaderCircle : ArcIcons.RefreshCw, 12);
+        var checkIcon = Glyph(isChecking ? ArcIcons.LoaderCircle : ArcIcons.RefreshCw, 12, spin: isChecking);
         var checkBtn = CreateUpdatePanelButton(
             label: isChecking ? L("extupd.checkingShort") : L("extupd.checkForUpdates"),
             cls: "wb-ext-btn",
@@ -849,7 +849,7 @@ public sealed partial class Workbench
                 onClick: TriggerUpdateAllExtensionsFromUi,
                 disabled: updateAllDisabled,
                 style: BuildPrimaryButtonStyle(palette),
-                Glyph(isUpdatingAll ? ArcIcons.LoaderCircle : ArcIcons.Download, 12),
+                Glyph(isUpdatingAll ? ArcIcons.LoaderCircle : ArcIcons.Download, 12, spin: isUpdatingAll),
                 new Text(updateAllLabel));
             updateAllBtn.Attributes["data-slot"] = "extensions-update-all-btn";
             toolbarChildren.Add(updateAllBtn);
@@ -978,7 +978,7 @@ public sealed partial class Workbench
             onClick: () => TriggerUpdateSingleExtensionFromUi(capturedId),
             disabled: singleDisabled,
             style: BuildPrimaryButtonStyle(palette),
-            Glyph(singleDisabled ? ArcIcons.LoaderCircle : ArcIcons.ArrowUp, 11),
+            Glyph(singleDisabled ? ArcIcons.LoaderCircle : ArcIcons.ArrowUp, 11, spin: singleDisabled),
             new Text(singleBtnText));
         singleBtn.Attributes["data-slot"] = "extension-update-single-btn";
         singleBtn.Attributes["data-extension-id"] = cand.ExtensionId;

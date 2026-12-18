@@ -826,7 +826,7 @@ public sealed partial class Workbench
                 Disabled = !enabled,
                 Invalid = validation is { IsBlocking: true },
                 Leading = Glyph(ArcIcons.Search, 14),
-                Trailing = busy ? Glyph(ArcIcons.LoaderCircle, 14) : null,
+                Trailing = busy ? Glyph(ArcIcons.LoaderCircle, 14, spin: true) : null,
                 Rest = inputAttrs,
                 ValueChanged = text => controller.OnUserValueChangedOnUi(text),
             };
@@ -868,7 +868,7 @@ public sealed partial class Workbench
                 var loadingNode = new Div
                 {
                     Class = "wb-qp-loading",
-                    Children = [Glyph(ArcIcons.LoaderCircle, 14), new Text(controller.Owner.L("quickPick.loading"))],
+                    Children = [Glyph(ArcIcons.LoaderCircle, 14, spin: true), new Text(controller.Owner.L("quickPick.loading"))],
                 };
                 loadingNode.Attributes["data-slot"] = "quickpick-loading";
                 rows.Add(loadingNode);

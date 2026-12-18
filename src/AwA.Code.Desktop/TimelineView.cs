@@ -124,7 +124,7 @@ internal sealed class TimelineView(Workbench owner, bool enableDrag = true) : Co
                 {
                     Class = "wb-qp-loading",
                     Style = "padding:6px 14px;font-size:12px;",
-                    Children = [Workbench.Glyph(ArcIcons.LoaderCircle, 13), new Text(owner.L("timeline.loading"))],
+                    Children = [Workbench.Glyph(ArcIcons.LoaderCircle, 13, spin: true), new Text(owner.L("timeline.loading"))],
                 };
                 loading.Attributes["data-slot"] = "timeline-loading";
                 bodyRows.Add(loading);

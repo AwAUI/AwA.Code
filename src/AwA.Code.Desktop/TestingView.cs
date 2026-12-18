@@ -123,7 +123,7 @@ internal sealed class TestingView(Workbench owner) : Component
         bool isRunning,
         TestingThemePalette palette)
     {
-        var refreshIcon = Workbench.Glyph(isDiscovering ? ArcIcons.LoaderCircle : ArcIcons.RefreshCw, 14);
+        var refreshIcon = Workbench.Glyph(isDiscovering ? ArcIcons.LoaderCircle : ArcIcons.RefreshCw, 14, spin: isDiscovering);
         var refreshBtn = Workbench.ActionButton(
             owner.L("testing.toolbar.refresh"),
             "wb-tool wb-testing-action",
@@ -664,7 +664,7 @@ internal sealed class TestingView(Workbench owner) : Component
             _ => (ArcIcons.Circle, palette.IdleColor),
         };
 
-        var glyph = Workbench.Glyph(iconDoc, 13);
+        var glyph = Workbench.Glyph(iconDoc, 13, spin: state is WorkspaceTestRunState.Running or WorkspaceTestRunState.Queued);
         glyph.Style = $"width:13px;height:13px;flex-shrink:0;pointer-events:none;color:{color};";
         glyph.Attributes["data-slot"] = "testing-node-status-icon";
         glyph.Attributes["data-test-state"] = state.ToString();

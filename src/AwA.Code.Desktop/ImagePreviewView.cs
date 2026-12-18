@@ -1009,7 +1009,7 @@ internal sealed partial class ImagePreviewView : Component
             Style = $"display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px 32px;border-radius:8px;background-color:{palette.CardBg};border:1px solid {palette.Border};max-width:460px;",
             Children =
             [
-                new Svg(icon) { Style = $"width:28px;height:28px;flex-shrink:0;pointer-events:none;color:{color};" },
+                new Svg(icon) { Class = isError ? null : "wb-spin", Style = $"width:28px;height:28px;flex-shrink:0;pointer-events:none;color:{color};" },
                 new Text(message) { Style = $"font-size:13px;line-height:20px;color:{color};text-align:center;" },
             ],
         };

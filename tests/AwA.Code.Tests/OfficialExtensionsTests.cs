@@ -366,6 +366,47 @@ public sealed class OfficialExtensionsTests : IDisposable
             Assert.False(wsOverrideAttempt.Succeeded);
         });
 
+    [Fact]
+    public Task ExtensionDetail_LoadingStates_RenderAnimatedSpinningGlyph() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var profileDir = workspace.CreateProfileDirectory("profile-ext-detail-spinner");
+
+            using var host = new ArcTestHost(1360, 840);
+            var shell = new Workbench(new WorkbenchOptions
+            {
+                StartEmptyWindow = true,
+                ProfileDirectory = profileDir,
+                DisableExtensionHost = true,
+                DisplayLocaleOverride = "zh-CN",
+            });
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+
+            shell.ExtensionDetailExtensionIdState.Value = "awacode.csharp";
+            shell.ExtensionDetailTabOpenState.Value = true;
+            shell.OfficialExtensionDetailLoadingState.Value = true;
+            host.Frame();
+
+            var readmeLoading = host.FindBySlot("ext-detail-loading-readme");
+            Assert.NotNull(readmeLoading);
+            var readmeSpinner = Assert.Single(readmeLoading!.Children, child => child.Classes.Contains("wb-spin"));
+            host.AdvanceClock(125);
+            var firstTransform = readmeSpinner.ComputedStyle!.Transform;
+            host.AdvanceClock(250);
+            Assert.NotEqual(firstTransform, readmeSpinner.ComputedStyle!.Transform);
+
+            shell.SetExtensionDetailSubTabOnUi(ExtensionDetailSubTab.Changelog);
+            host.Frame();
+
+            var changelogLoading = host.FindBySlot("ext-detail-loading-changelog");
+            Assert.NotNull(changelogLoading);
+            Assert.Single(changelogLoading!.Children, child => child.Classes.Contains("wb-spin"));
+
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
     private static HttpResponseMessage JsonResponse(string json) =>
         new(HttpStatusCode.OK)
         {

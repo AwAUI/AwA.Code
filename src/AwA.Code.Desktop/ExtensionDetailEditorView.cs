@@ -600,15 +600,7 @@ internal static partial class ExtensionDetailEditorView
 
         if (loading && string.IsNullOrWhiteSpace(markdown))
         {
-            children.Add(new Div
-            {
-                Class = "wb-ext-detail-loading",
-                Children =
-                [
-                    Workbench.Glyph(ArcIcons.RefreshCw, 14),
-                    new Text(owner.L("extensionDetail.loadingReadme")),
-                ],
-            });
+            children.Add(BuildLoadingIndicator(owner.L("extensionDetail.loadingReadme"), "ext-detail-loading-readme"));
         }
         else if (!string.IsNullOrWhiteSpace(markdown))
         {
@@ -752,7 +744,7 @@ internal static partial class ExtensionDetailEditorView
         }
         else if (loading)
         {
-            children.Add(new Text(owner.L("extensionDetail.loadingChangelog")) { Class = "wb-ext-detail-muted" });
+            children.Add(BuildLoadingIndicator(owner.L("extensionDetail.loadingChangelog"), "ext-detail-loading-changelog"));
         }
         else
         {
@@ -942,6 +934,21 @@ internal static partial class ExtensionDetailEditorView
             Class = "wb-ext-detail-aside",
             Children = sections,
         };
+    }
+
+    private static Node BuildLoadingIndicator(string message, string slot)
+    {
+        var row = new Div
+        {
+            Class = "wb-ext-detail-loading",
+            Children =
+            [
+                Workbench.Glyph(ArcIcons.LoaderCircle, 14, spin: true),
+                new Text(message),
+            ],
+        };
+        row.Attributes["data-slot"] = slot;
+        return row;
     }
 
     private static Node BuildAsideSection(string heading, NodeList content)

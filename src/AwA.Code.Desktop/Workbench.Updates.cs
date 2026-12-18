@@ -933,7 +933,7 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
 
                 owner.TriggerPrimaryUpdateActionFromUi();
             },
-            Workbench.Glyph(updateBtnIcon, 13),
+            Workbench.Glyph(updateBtnIcon, 13, spin: ReferenceEquals(updateBtnIcon, ArcIcons.LoaderCircle)),
             new Text(updateLabel));
         updateBtn.Attributes["data-slot"] = "about-check-updates";
         if (isBusyUpdate)
@@ -1104,7 +1104,7 @@ internal sealed class AboutDialogOverlay(Workbench owner) : Component
             new Div
             {
                 Class = "wb-about-status-icon",
-                Children = [Workbench.Glyph(info.icon, 14)],
+                Children = [Workbench.Glyph(info.icon, 14, spin: ReferenceEquals(info.icon, ArcIcons.LoaderCircle))],
             },
             new Text(info.message)
             {

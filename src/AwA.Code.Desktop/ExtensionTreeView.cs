@@ -611,7 +611,7 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
                 Class = "wb-ext-tree-loading",
                 Children =
                 [
-                    Workbench.Glyph(ArcIcons.LoaderCircle, 12),
+                    Workbench.Glyph(ArcIcons.LoaderCircle, 12, spin: true),
                     new Text(owner.L("extensionHost.loadingView")),
                 ],
             };
@@ -749,7 +749,7 @@ internal sealed class ExtensionTreeView(Workbench owner, string treeViewId) : Co
                     Style = $"padding-left:{20 + 14 * (depth + 1)}px;",
                     Children =
                     [
-                        Workbench.Glyph(ArcIcons.LoaderCircle, 11),
+                        Workbench.Glyph(ArcIcons.LoaderCircle, 11, spin: true),
                         new Text(owner.L("extensionHost.loadingShort")),
                     ],
                 };

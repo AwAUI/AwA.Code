@@ -56,7 +56,7 @@ internal sealed class StatusBarTaskIndicator(Workbench owner) : Component
             tooltip,
             "wb-changes wb-status-tasks",
             owner.HandleStatusBarTaskIndicatorClickOnUi,
-            Workbench.Glyph(icon, 13),
+            Workbench.Glyph(icon, 13, spin: hasInProgress),
             new Text(labelText) { Class = "wb-truncate" });
 
         button.Style = "height:100%;padding:0 6px;gap:5px;font-size:12px;color:#cccccc;max-width:220px;";
@@ -333,7 +333,7 @@ internal static class TasksView
 
         var children = new NodeList
         {
-            new Div { Class = string.IsNullOrEmpty(stateClass) ? "wb-sev-icon" : $"wb-sev-icon {stateClass}", Children = [Workbench.Glyph(stateIcon, 13)] },
+            new Div { Class = string.IsNullOrEmpty(stateClass) ? "wb-sev-icon" : $"wb-sev-icon {stateClass}", Children = [Workbench.Glyph(stateIcon, 13, spin: ReferenceEquals(stateIcon, ArcIcons.LoaderCircle))] },
             new Text(run.Label) { Class = "wb-truncate" },
             new Text(FormatRunStateLabel(owner, run.State)) { Class = "wb-problem-source" },
         };

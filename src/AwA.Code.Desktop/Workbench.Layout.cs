@@ -236,22 +236,28 @@ public sealed partial class Workbench
         return sb.ToString();
     }
 
-    internal static Svg Glyph(SvgDocument icon, int size = 16) => new(icon)
+    internal static Svg Glyph(SvgDocument icon, int size = 16, bool spin = false)
     {
-        Style = size switch
+        var svg = new Svg(icon)
         {
-            12 => "width:12px;height:12px;flex-shrink:0;pointer-events:none",
-            13 => "width:13px;height:13px;flex-shrink:0;pointer-events:none",
-            14 => "width:14px;height:14px;flex-shrink:0;pointer-events:none",
-            15 => "width:15px;height:15px;flex-shrink:0;pointer-events:none",
-            16 => "width:16px;height:16px;flex-shrink:0;pointer-events:none",
-            18 => "width:18px;height:18px;flex-shrink:0;pointer-events:none",
-            20 => "width:20px;height:20px;flex-shrink:0;pointer-events:none",
-            22 => "width:22px;height:22px;flex-shrink:0;pointer-events:none",
-            24 => "width:24px;height:24px;flex-shrink:0;pointer-events:none",
-            _ => $"width:{size}px;height:{size}px;flex-shrink:0;pointer-events:none",
-        },
-    };
+            Style = size switch
+            {
+                12 => "width:12px;height:12px;flex-shrink:0;pointer-events:none",
+                13 => "width:13px;height:13px;flex-shrink:0;pointer-events:none",
+                14 => "width:14px;height:14px;flex-shrink:0;pointer-events:none",
+                15 => "width:15px;height:15px;flex-shrink:0;pointer-events:none",
+                16 => "width:16px;height:16px;flex-shrink:0;pointer-events:none",
+                18 => "width:18px;height:18px;flex-shrink:0;pointer-events:none",
+                20 => "width:20px;height:20px;flex-shrink:0;pointer-events:none",
+                22 => "width:22px;height:22px;flex-shrink:0;pointer-events:none",
+                24 => "width:24px;height:24px;flex-shrink:0;pointer-events:none",
+                _ => $"width:{size}px;height:{size}px;flex-shrink:0;pointer-events:none",
+            },
+        };
+        if (spin)
+            svg.Class = "wb-spin";
+        return svg;
+    }
 
     internal static Button ActionButton(string label, string cls, Action click, params Node[] children)
     {
@@ -1472,7 +1478,7 @@ public sealed partial class Workbench
                 hasExtensionHostError ? L("extensionHost.errorWithReason", host.ErrorMessage) : L("extensionHost.loading"),
                 hasExtensionHostError ? "wb-changes wb-status-item wb-status-ext-error" : "wb-changes wb-status-item",
                 () => DispatchUiCommand("workbench.view.extensions", CommandOrigin.Toolbar),
-                Glyph(hasExtensionHostError ? ArcIcons.TriangleAlert : ArcIcons.LoaderCircle, 13),
+                Glyph(hasExtensionHostError ? ArcIcons.TriangleAlert : ArcIcons.LoaderCircle, 13, spin: !hasExtensionHostError),
                 new Text(hasExtensionHostError ? L("extensionHost.error") : L("extensionHost.loading")));
             extStatusBtn.Attributes["data-slot"] = "status-extension-host";
             statusChildren.Add(extStatusBtn);

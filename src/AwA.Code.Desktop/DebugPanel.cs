@@ -1200,7 +1200,7 @@ internal static class DebugPanel
                     "wb-ext-btn wb-ext-btn-primary",
                     () => owner.TriggerInstallNetCoreDbgFromUi(autoStartDebugAfterInstall: true),
                     disabled: isInstallingNetCoreDbg,
-                    Workbench.Glyph(isInstallingNetCoreDbg ? ArcIcons.LoaderCircle : ArcIcons.Download, 12),
+                    Workbench.Glyph(isInstallingNetCoreDbg ? ArcIcons.LoaderCircle : ArcIcons.Download, 12, spin: isInstallingNetCoreDbg),
                     new Text(isInstallingNetCoreDbg ? owner.L("debug.installingNetcoredbg") : owner.L("debug.installNetcoredbg")));
                 installBtn.Style = isInstallingNetCoreDbg
                     ? "height:22px;padding:0 8px;gap:5px;opacity:0.7;cursor:default;"

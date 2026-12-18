@@ -671,7 +671,7 @@ public sealed partial class Workbench
                 Disabled = !enabled,
                 Invalid = validation is { IsBlocking: true },
                 Leading = password ? Glyph(ArcIcons.Lock, 14) : null,
-                Trailing = isValidating ? Glyph(ArcIcons.LoaderCircle, 14) : null,
+                Trailing = isValidating ? Glyph(ArcIcons.LoaderCircle, 14, spin: true) : null,
                 Rest = inputAttrs,
                 ValueChanged = text => controller.OnUserValueChangedOnUi(text),
             };

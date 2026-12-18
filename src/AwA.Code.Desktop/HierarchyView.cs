@@ -125,7 +125,7 @@ internal sealed class HierarchyView(Workbench owner) : Component
             ],
         };
 
-        var refreshIcon = Workbench.Glyph(isLoading ? ArcIcons.LoaderCircle : ArcIcons.RefreshCw, 13);
+        var refreshIcon = Workbench.Glyph(isLoading ? ArcIcons.LoaderCircle : ArcIcons.RefreshCw, 13, spin: isLoading);
         var refreshBtn = Workbench.ActionButton(
             owner.L("hierarchy.refresh"),
             "wb-tool wb-hierarchy-action",
@@ -424,7 +424,7 @@ internal sealed class HierarchyView(Workbench owner) : Component
             var chevronIconDoc = isNodeLoading
                 ? ArcIcons.LoaderCircle
                 : (isExpanded ? ArcIcons.ChevronDown : ArcIcons.ChevronRight);
-            var chevron = Workbench.Glyph(chevronIconDoc, 13);
+            var chevron = Workbench.Glyph(chevronIconDoc, 13, spin: isNodeLoading);
             chevron.Style = $"width:13px;height:13px;flex-shrink:0;pointer-events:none;color:{palette.MutedForeground};";
 
             var toggleBtn = new Button
