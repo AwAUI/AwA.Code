@@ -5288,6 +5288,16 @@ public sealed partial class Workbench
             CategoryId: "extensions", EnglishTitle: "Auto Check Updates", CategoryPrefix: "Extensions"),
 
         new(
+            Key: "extensions.native.enabled",
+            Title: "原生扩展宿主",
+            Description: "为提供原生（C# NativeAOT）入口的扩展使用独立原生宿主运行；关闭后双入口扩展改用 Node 宿主。",
+            Category: "扩展",
+            ControlKind: SettingControlKind.Boolean,
+            FallbackDefaultValue: AotJson.Element(true),
+            AllowsWorkspaceScope: false,
+            CategoryId: "extensions", EnglishTitle: "Native: Enabled", CategoryPrefix: "Extensions"),
+
+        new(
             Key: "awacode.extensions.openVsxUrl",
             Title: "Open VSX 注册表地址",
             Description: "指定 Open VSX 扩展市场服务的基础 URL（仅用户级生效）。",

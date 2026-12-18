@@ -310,6 +310,12 @@ public sealed partial class Workbench
     public Task StopExtensionHostAsync(CancellationToken cancellation = default) =>
         extensions.StopHostAsync(L("extensions.hostStopped"), cancellation);
 
+    /// <summary>Which runtime executes <paramref name="ext"/>: native host, Node host, or none (declarative).</summary>
+    internal string ExtensionHostKindLabel(InstalledExtensionDescriptor ext) =>
+        extensions.ShouldRunInNativeHost(ext) ? L("extensions.nativeHost")
+        : ext.HasNodeMainEntry ? L("extensions.nodeHost")
+        : L("extensions.declarative");
+
     public bool IsExtensionTrusted(string extensionId) =>
         extensionCatalog.Peek().FindExtension(extensionId) is { } ext && extensions.IsTrusted(ext);
 

@@ -186,8 +186,15 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     public ExtensionHostClient(ExtensionHostLaunchOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        if (string.IsNullOrWhiteSpace(options.BridgeScriptPath))
+        if (options.Native is { } native)
+        {
+            if (string.IsNullOrWhiteSpace(native.ExecutablePath))
+                throw new ArgumentException("Native.ExecutablePath is required.", nameof(options));
+        }
+        else if (string.IsNullOrWhiteSpace(options.BridgeScriptPath))
+        {
             throw new ArgumentException("BridgeScriptPath is required.", nameof(options));
+        }
         if (options.Generation is <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "Generation must be positive when specified.");
         if (options.MinimumProtocolVersion < 1)
@@ -199,6 +206,9 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
     public long Generation { get; }
     public ExtensionHostInfo? Info { get; private set; }
+    public ExtensionHostKind HostKind => options.HostKind;
+    /// <summary>Hosted extension id for native hosts; <see langword="null"/> for the shared Node host.</summary>
+    public string? NativeExtensionId => options.Native?.ExtensionId;
     public string? ResolvedNodeExecutable { get; private set; }
     public string LastStderr => GetStderr();
     public int? BridgePid => process?.HasExited == false ? process.Id : Info?.BridgePid;
@@ -326,32 +336,12 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             throw new InvalidOperationException("ExtensionHostClient has already been started.");
 
         var requiredCapabilities = ResolveRequiredCapabilities();
-        var bridgeFullPath = Path.GetFullPath(options.BridgeScriptPath);
-        var resolvedNodeExecutable = ShellEnvironmentBootstrap.ResolveNodeExecutable(options.NodeExecutable, options.Localizer);
-        ResolvedNodeExecutable = resolvedNodeExecutable;
-        var workingDirectory = ResolveExtensionHostWorkingDirectory(options.WorkspaceFolder, bridgeFullPath);
-
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = resolvedNodeExecutable,
-            WorkingDirectory = workingDirectory,
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            StandardInputEncoding = new UTF8Encoding(false),
-            StandardOutputEncoding = new UTF8Encoding(false),
-            StandardErrorEncoding = new UTF8Encoding(false),
-        };
-        ShellEnvironmentBootstrap.PrepareExtensionHostEnvironment(startInfo.Environment, options.ChatStageBProbe);
-        var enrichedPath = ShellEnvironmentBootstrap.BuildEnrichedPathForChildProcess(resolvedNodeExecutable);
-        if (!string.IsNullOrEmpty(enrichedPath))
-            startInfo.Environment["PATH"] = enrichedPath;
-        startInfo.ArgumentList.Add(bridgeFullPath);
+        var startInfo = options.Native is { } native
+            ? CreateNativeStartInfo(native)
+            : CreateNodeBridgeStartInfo();
 
         process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException($"Failed to start extension host bridge: {options.BridgeScriptPath}");
+            ?? throw new InvalidOperationException($"Failed to start extension host process: {startInfo.FileName}");
 
         eventPumpTask = Task.Run(PumpEventsAsync);
         readerTask = Task.Run(() => ReadMessagesAsync(process.StandardOutput));
@@ -473,19 +463,48 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
                     $"Bridge returned generation {negotiatedGeneration}, expected {Generation}.");
             }
 
-            var info = new ExtensionHostInfo(
-                protocolVersion,
-                result.GetProperty("hostPid").GetInt32(),
-                result.GetProperty("bridgePid").GetInt32(),
-                result.GetProperty("commit").GetString() ?? "",
-                result.GetProperty("version").GetString() ?? "",
-                result.GetProperty("nodeVersion").GetString() ?? "",
-                result.GetProperty("nodeModulesAbi").GetString() ?? "",
-                result.GetProperty("proxyIdentifierCount").GetInt32(),
-                ReadStringArray(result, "observedMainThreadCalls"),
-                ReadStringArray(result, "unsupportedMainThreadCalls"),
-                Generation,
-                capabilities);
+            var reportedKind = string.Equals(ReadOptionalString(result, "hostKind"), "native", StringComparison.Ordinal)
+                ? ExtensionHostKind.Native
+                : ExtensionHostKind.Node;
+            if (reportedKind != options.HostKind)
+            {
+                throw new ExtensionHostBridgeException(
+                    "HOST_KIND_MISMATCH",
+                    $"Extension host reported kind '{reportedKind}', expected '{options.HostKind}'.");
+            }
+
+            // Node-only fields stay mandatory for the bridge; native hosts may omit them.
+            var info = options.Native is null
+                ? new ExtensionHostInfo(
+                    protocolVersion,
+                    result.GetProperty("hostPid").GetInt32(),
+                    result.GetProperty("bridgePid").GetInt32(),
+                    result.GetProperty("commit").GetString() ?? "",
+                    result.GetProperty("version").GetString() ?? "",
+                    result.GetProperty("nodeVersion").GetString() ?? "",
+                    result.GetProperty("nodeModulesAbi").GetString() ?? "",
+                    result.GetProperty("proxyIdentifierCount").GetInt32(),
+                    ReadStringArray(result, "observedMainThreadCalls"),
+                    ReadStringArray(result, "unsupportedMainThreadCalls"),
+                    Generation,
+                    capabilities)
+                : new ExtensionHostInfo(
+                    protocolVersion,
+                    ReadOptionalInt32(result, "hostPid") ?? process.Id,
+                    process.Id,
+                    ReadOptionalString(result, "commit") ?? "",
+                    ReadOptionalString(result, "version") ?? "",
+                    NodeVersion: "",
+                    NodeModulesAbi: "",
+                    ProxyIdentifierCount: 0,
+                    ObservedMainThreadCalls: [],
+                    UnsupportedMainThreadCalls: [],
+                    Generation,
+                    capabilities)
+                {
+                    HostKind = ExtensionHostKind.Native,
+                    SdkVersion = ReadOptionalString(result, "sdkVersion"),
+                };
 
             Info = info;
             return info;
@@ -496,6 +515,50 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             CleanupProcess();
             throw;
         }
+    }
+
+    private static ProcessStartInfo CreateRedirectedStartInfo(string fileName, string workingDirectory) => new()
+    {
+        FileName = fileName,
+        WorkingDirectory = workingDirectory,
+        UseShellExecute = false,
+        RedirectStandardInput = true,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        CreateNoWindow = true,
+        StandardInputEncoding = new UTF8Encoding(false),
+        StandardOutputEncoding = new UTF8Encoding(false),
+        StandardErrorEncoding = new UTF8Encoding(false),
+    };
+
+    /// <summary>Node launcher: <c>node &lt;bridge.mjs&gt;</c>. Unchanged behaviour of the original single-host start path.</summary>
+    private ProcessStartInfo CreateNodeBridgeStartInfo()
+    {
+        var bridgeFullPath = Path.GetFullPath(options.BridgeScriptPath);
+        var resolvedNodeExecutable = ShellEnvironmentBootstrap.ResolveNodeExecutable(options.NodeExecutable, options.Localizer);
+        ResolvedNodeExecutable = resolvedNodeExecutable;
+        var workingDirectory = ResolveExtensionHostWorkingDirectory(options.WorkspaceFolder, bridgeFullPath);
+
+        var startInfo = CreateRedirectedStartInfo(resolvedNodeExecutable, workingDirectory);
+        ShellEnvironmentBootstrap.PrepareExtensionHostEnvironment(startInfo.Environment, options.ChatStageBProbe);
+        var enrichedPath = ShellEnvironmentBootstrap.BuildEnrichedPathForChildProcess(resolvedNodeExecutable);
+        if (!string.IsNullOrEmpty(enrichedPath))
+            startInfo.Environment["PATH"] = enrichedPath;
+        startInfo.ArgumentList.Add(bridgeFullPath);
+        return startInfo;
+    }
+
+    /// <summary>Native launcher: the extension's NativeAOT executable speaking Protocol v2 directly on stdio.</summary>
+    private static ProcessStartInfo CreateNativeStartInfo(NativeExtensionHostLaunch native)
+    {
+        var extensionDirectory = Path.GetFullPath(native.ExtensionDirectory);
+        // Development commands (e.g. "dotnet run --project …") resolve against PATH; installed binaries are absolute.
+        var fileName = Path.IsPathRooted(native.ExecutablePath) ? Path.GetFullPath(native.ExecutablePath) : native.ExecutablePath;
+        var startInfo = CreateRedirectedStartInfo(fileName, extensionDirectory);
+        ShellEnvironmentBootstrap.PrepareNativeExtensionHostEnvironment(startInfo.Environment);
+        for (int i = 0; i < native.Arguments.Count; i++)
+            startInfo.ArgumentList.Add(native.Arguments[i]);
+        return startInfo;
     }
 
     private static string ResolveExtensionHostWorkingDirectory(string? workspaceFolder, string bridgeFullPath)
@@ -554,6 +617,32 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             result.GetProperty("command").GetString() ?? command,
             value,
             commands);
+    }
+
+    /// <summary>
+    /// Native hosts only (<see cref="ExtensionHostCapabilities.ExplicitActivation"/>): activates the hosted extension
+    /// for <paramref name="reason"/> (e.g. <c>onCommand:x</c>) and returns the commands it registered. Idempotent.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> ActivateAsync(string reason, CancellationToken cancellation = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.ExplicitActivation);
+
+        var result = await CallRawAsync(
+            "activate",
+            writer => writer.WriteString("reason", reason),
+            options.RequestTimeout,
+            cancellation,
+            pauseDuringInteractiveUi: true).ConfigureAwait(false);
+
+        var commands = ReadStringArray(result, "registeredCommands");
+        lock (stateLock)
+        {
+            foreach (var cmd in commands)
+                registeredCommands.Add(cmd);
+        }
+        return commands;
     }
 
     public async Task SyncDocumentOpenAsync(

@@ -122,6 +122,8 @@ internal sealed partial class WorkbenchCatalog
         map.Add("settings.description.security.workspace.trust.startupPrompt", ("Controls when the Workspace Trust prompt appears for new workspaces.", "控制打开新工作区时何时显示工作区信任启动提示。"));
         map.Add("settings.description.extensions.autoUpdate", ("Controls whether extensions are updated automatically.", "控制扩展的自动更新行为。"));
         map.Add("settings.description.extensions.autoCheckUpdates", ("Automatically checks installed extensions for updates.", "启用后，自动检查已安装的扩展是否有新版本。"));
+        map.Add("settings.description.extensions.native.enabled", ("Runs extensions that ship a native (C# NativeAOT) entry point in their own native host. When disabled, dual-entry extensions use the Node host.", "为提供原生（C# NativeAOT）入口的扩展使用独立原生宿主运行；关闭后双入口扩展改用 Node 宿主。"));
+        map.Add("settings.description.extensions.preferredHost", ("Per-extension host override, for example { \"publisher.name\": \"node\" }. Values: \"native\" or \"node\".", "按扩展指定宿主，例如 { \"publisher.name\": \"node\" }；取值为 \"native\" 或 \"node\"。"));
         map.Add("settings.description.awacode.extensions.openVsxUrl", ("Base URL of the Open VSX registry. Only applies in User settings.", "指定 Open VSX 扩展市场服务的基础 URL（仅用户级生效）。"));
         map.Add("settings.description.awacode.extensions.officialFeedUrl", ("Optional official extensions catalog URL (GitHub Releases API or catalog.json). Leave empty to use AwAUI/AwA.Extensions GitHub Releases. Only applies in User settings.", "可选的官方扩展目录 URL（GitHub Releases API 或 catalog.json，留空则使用 AwAUI/AwA.Extensions 官方 GitHub Releases，仅用户级生效）。"));
         map.Add("settings.description.awacode.motion.level", ("Controls the amount of interface animation: full, reduced, or off.", "控制界面过渡动效与弹簧动画的强度级别（full / reduced / off）。"));

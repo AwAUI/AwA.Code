@@ -1,0 +1,33 @@
+{
+  "name": "hello-native",
+  "displayName": "Hello Native (C#)",
+  "description": "Sample AwA.Code extension written in C# and compiled with NativeAOT.",
+  "version": "0.1.0",
+  "publisher": "awacode-samples",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": ["Other"],
+  "activationEvents": ["onStartupFinished"],
+  "awa": {
+    "nativeMain": {
+      "path": "dist/hello-native",
+      "protocol": 2,
+      "documentSync": "none",
+      "dev": {
+        "command": "dotnet",
+        "args": ["run", "--project", "HelloNative.csproj", "--no-launch-profile"]
+      }
+    }
+  },
+  "contributes": {
+    "commands": [
+      { "command": "helloNative.sayHello", "title": "Say Hello", "category": "Hello Native" },
+      { "command": "helloNative.pickColor", "title": "Pick a Color", "category": "Hello Native" },
+      { "command": "helloNative.askName", "title": "Ask My Name", "category": "Hello Native" },
+      { "command": "helloNative.runTask", "title": "Run a Long Task", "category": "Hello Native" },
+      { "command": "helloNative.echo", "title": "Echo Arguments", "category": "Hello Native" }
+    ]
+  }
+}

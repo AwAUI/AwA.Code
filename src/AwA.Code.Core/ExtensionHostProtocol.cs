@@ -41,6 +41,17 @@ public static class ExtensionHostCapabilities
     public const string TerminalService = "terminalService";
     public const string Testing = "testing";
     public const string DebugService = "debugService";
+    /// <summary>Native hosts: AwA.Code evaluates activation events and sends <c>activate</c>.</summary>
+    public const string ExplicitActivation = "explicitActivation";
+
+    /// <summary>Capabilities a native extension host must support to be started (P1 minimum).</summary>
+    public static readonly IReadOnlyList<string> NativeRequired =
+    [
+        BidirectionalCallbacks,
+        CommandLifecycleEvents,
+        RequestCancellation,
+        ExplicitActivation,
+    ];
 
     public static readonly IReadOnlyList<string> CoreV2 =
     [
@@ -1080,9 +1091,35 @@ public sealed record ExtensionHostDisconnectedEvent(
     string? Signal,
     IReadOnlyList<string> ClearedCommands);
 
+/// <summary>Kind of extension host process behind an <see cref="ExtensionHostClient"/>.</summary>
+public enum ExtensionHostKind
+{
+    /// <summary><c>node bridge.mjs</c> + locked Code OSS ExtHost; hosts every Node extension of the window.</summary>
+    Node = 0,
+    /// <summary>NativeAOT executable built on AwA.Code.Extensibility; hosts exactly one extension.</summary>
+    Native = 1,
+}
+
+/// <summary>Native extension host process to launch instead of the Node bridge.</summary>
+/// <param name="ExtensionId">Canonical <c>publisher.name</c> of the single hosted extension.</param>
+/// <param name="ExecutablePath">Absolute path of the native executable (or the development command).</param>
+/// <param name="Arguments">Command-line arguments (empty for installed extensions).</param>
+/// <param name="ExtensionDirectory">Absolute extension directory containing <c>package.json</c>.</param>
+/// <param name="IsDevelopment">True when launched from <c>awa.nativeMain.dev</c> via <c>--native-extension-dev</c>.</param>
+public sealed record NativeExtensionHostLaunch(
+    string ExtensionId,
+    string ExecutablePath,
+    IReadOnlyList<string> Arguments,
+    string ExtensionDirectory,
+    bool IsDevelopment);
+
 public sealed record ExtensionHostLaunchOptions
 {
-    public required string BridgeScriptPath { get; init; }
+    /// <summary>Node bridge script. Required unless <see cref="Native"/> is set.</summary>
+    public string BridgeScriptPath { get; init; } = "";
+    /// <summary>When set, the client launches this native extension host instead of the Node bridge.</summary>
+    public NativeExtensionHostLaunch? Native { get; init; }
+    public ExtensionHostKind HostKind => Native is null ? ExtensionHostKind.Node : ExtensionHostKind.Native;
     /// <summary>
     /// Installed/production extension directories (loaded with ExtensionMode.Production, isUnderDevelopment = false).
     /// </summary>
@@ -1128,6 +1165,12 @@ public sealed record ExtensionHostInfo(
     IReadOnlyList<string>? Capabilities = null)
 {
     public IReadOnlyList<string> EffectiveCapabilities => Capabilities ?? [];
+
+    /// <summary>Host kind reported by <c>initialize</c> (<c>hostKind</c>); absent means <see cref="ExtensionHostKind.Node"/>.</summary>
+    public ExtensionHostKind HostKind { get; init; }
+
+    /// <summary>SDK version reported by native hosts (<c>sdkVersion</c>); <see langword="null"/> for the Node bridge.</summary>
+    public string? SdkVersion { get; init; }
 
     public bool SupportsCapability(string capability) =>
         EffectiveCapabilities.Contains(capability, StringComparer.Ordinal);

@@ -2,6 +2,10 @@
   <Folder Name="/src/">
     <Project Path="src/AwA.Code.Core/AwA.Code.Core.csproj" />
     <Project Path="src/AwA.Code.Desktop/AwA.Code.Desktop.csproj" />
+    <Project Path="src/AwA.Code.Extensibility/AwA.Code.Extensibility.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/native-extensions/hello-native/HelloNative.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AwA.Code.Tests/AwA.Code.Tests.csproj" />

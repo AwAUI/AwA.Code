@@ -788,7 +788,7 @@ internal static class OpenVsxMarketplaceView
         };
         if (ext.Commands.Count > 0)
             tooltipLines.Add(owner.L("extensions.commandCount", ext.Commands.Count,
-                ext.HasNodeMainEntry ? owner.L("extensions.nodeHost") : owner.L("extensions.declarative")));
+                owner.ExtensionHostKindLabel(ext)));
         if (ext.RollbackTarget is { } rb)
         {
             var rbSha = rb.PackageSha256.Length > 12 ? rb.PackageSha256[..12] : rb.PackageSha256;

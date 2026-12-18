@@ -137,6 +137,8 @@ public sealed partial class Workbench : Component
     public string ProfileDirectory => extensions.ProfileDirectory;
     public ExtensionCatalogSnapshot ExtensionCatalog => extensionCatalog.Peek();
     public bool IsExtensionHostRunning => extensions.IsHostRunning;
+    /// <summary>Extension ids running in a live native (C#) extension host.</summary>
+    public IReadOnlyList<string> RunningNativeExtensions => extensions.RunningNativeExtensions;
     public long ActiveExtensionHostGeneration => extensions.ActiveGeneration;
     public IReadOnlyList<string> RegisteredDynamicCommands => extensions.DynamicCommands;
     public string? LastError => error.Peek();

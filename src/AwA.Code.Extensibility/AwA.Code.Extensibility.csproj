@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    AwA.Code native extension SDK (P1 prototype).
+    Native extensions are NativeAOT executables that speak AwA.Code Protocol v2 (NDJSON over stdio)
+    directly, without Node. See docs/native-csharp-extension-host-design.html.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <RootNamespace>AwA.Code.Extensibility</RootNamespace>
+    <PackageId>AwA.Code.Extensibility</PackageId>
+    <Description>SDK for writing AwA.Code extensions in C# as NativeAOT executables.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AwA.Code.Tests" />
+  </ItemGroup>
+</Project>

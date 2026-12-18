@@ -12,5 +12,8 @@
     <Using Include="Xunit" />
     <ProjectReference Include="../../src/AwA.Code.Core/AwA.Code.Core.csproj" />
     <ProjectReference Include="../../src/AwA.Code.Desktop/AwA.Code.Desktop.csproj" />
+    <ProjectReference Include="../../src/AwA.Code.Extensibility/AwA.Code.Extensibility.csproj" />
+    <!-- Built (not referenced) so native host end-to-end tests can launch the sample extension. -->
+    <ProjectReference Include="../../samples/native-extensions/hello-native/HelloNative.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

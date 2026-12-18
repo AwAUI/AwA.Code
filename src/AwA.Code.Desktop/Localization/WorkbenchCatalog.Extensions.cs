@@ -44,6 +44,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("extrt.hostStoppedConfigChanged", ("Extension configuration changed; the old host has stopped (it will start with the new configuration on the next command).", "扩展配置已变更，旧宿主已停止（下次执行命令时按新配置启动）。"));
         map.Add("extrt.noActivatableExtensions", ("There are no trusted, activatable Node extensions.", "当前没有已信任且可激活的 Node 扩展。"));
         map.Add("extrt.hostBundleNotFound", ("No usable Extension Host bundle was found (bridge.mjs / extHostProcess.mjs). Editor features are not affected.", "未找到可用的扩展宿主包（bridge.mjs / extHostProcess.mjs）。编辑器功能不受影响。"));
+        map.Add("extrt.nativeHostFaulted", ("Native extension host for {0} crashed {1} times in 5 minutes and will not be restarted until the extension is reinstalled, re-enabled or the window reloads.", "{0} 的原生扩展宿主在 5 分钟内崩溃 {1} 次，已停止自动重启（重新安装、重新启用扩展或重新加载窗口后恢复）。"));
         map.Add("extrt.hostDisconnectedGeneration", ("Extension Host disconnected (generation #{0}): {1}", "扩展宿主已断开（代号 #{0}）：{1}"));
         map.Add("openvsx.namespaceNameRequired", ("Extension namespace and name cannot be empty.", "扩展命名空间与名称不能为空。"));
         map.Add("openvsx.statusFetchingDetails", ("Fetching details…", "获取详情…"));

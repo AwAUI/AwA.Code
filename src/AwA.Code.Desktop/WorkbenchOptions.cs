@@ -46,6 +46,13 @@ public sealed record WorkbenchOptions
     public bool DisableExtensionHost { get; init; }
     public string? InitialSidebarView { get; init; }
     public string? NodeExecutable { get; init; }
+    /// <summary>
+    /// Development source directory of a native (C#) extension (<c>--native-extension-dev</c> /
+    /// <c>AWACODE_NATIVE_EXT_DEV</c>). When the installed extension with the same id is activated in the native host,
+    /// its <c>awa.nativeMain.dev</c> command (for example <c>dotnet run</c>) is launched from this directory instead of
+    /// the packaged executable, with a relaxed startup timeout.
+    /// </summary>
+    public string? NativeExtensionDevelopmentPath { get; init; }
     public ITextFiles? Files { get; init; }
     public ILocalExtensionManager? ExtensionManager { get; init; }
     public Func<ExtensionHostLaunchOptions, ExtensionHostClient>? HostClientFactory { get; init; }
@@ -116,6 +123,7 @@ public sealed record WorkbenchOptions
         string? extHostDir = Environment.GetEnvironmentVariable("AWACODE_EXTHOST_DIR");
         string? initialView = Environment.GetEnvironmentVariable("AWACODE_INITIAL_VIEW");
         string? nodeExe = Environment.GetEnvironmentVariable("AWACODE_NODE_EXECUTABLE");
+        string? nativeExtDev = Environment.GetEnvironmentVariable("AWACODE_NATIVE_EXT_DEV");
         bool disableExtHost = IsTruthy(Environment.GetEnvironmentVariable("AWACODE_DISABLE_EXTHOST"));
         bool isWorkspaceTrusted = IsTruthy(Environment.GetEnvironmentVariable("AWACODE_TRUST_WORKSPACE"));
         bool disableTrustPrompt = IsTruthy(Environment.GetEnvironmentVariable("AWACODE_DISABLE_TRUST_PROMPT"));
@@ -200,6 +208,14 @@ public sealed record WorkbenchOptions
             else if (!endOfOptions && arg == "--node" && i + 1 < args.Length)
             {
                 nodeExe = args[++i];
+            }
+            else if (!endOfOptions && arg == "--native-extension-dev" && i + 1 < args.Length)
+            {
+                nativeExtDev = args[++i];
+            }
+            else if (!endOfOptions && arg.StartsWith("--native-extension-dev=", StringComparison.Ordinal))
+            {
+                nativeExtDev = arg["--native-extension-dev=".Length..];
             }
             else if (!endOfOptions && arg == "--no-ext-host")
             {
@@ -288,6 +304,7 @@ public sealed record WorkbenchOptions
             InvalidDisplayLocaleArgument = invalidDisplayLocale,
             InitialSidebarView = string.IsNullOrWhiteSpace(initialView) ? null : initialView.Trim(),
             NodeExecutable = string.IsNullOrWhiteSpace(nodeExe) ? null : nodeExe.Trim(),
+            NativeExtensionDevelopmentPath = string.IsNullOrWhiteSpace(nativeExtDev) ? null : Path.GetFullPath(nativeExtDev.Trim()),
             IsWorkspaceTrusted = isWorkspaceTrusted,
             EnableWorkspaceTrustStartupPrompt = !disableTrustPrompt,
             EnableFirstRunImportPrompt = !disableFirstRunImport,
@@ -324,6 +341,7 @@ public sealed record WorkbenchOptions
               --view <id>                    Initial view (files, search, changes, debug, testing, extensions, settings-modal).
               --trust-workspace              Mark the opened workspace as trusted.
               --no-ext-host                  Disable the external extension host.
+              --native-extension-dev <dir>   Run an installed native (C#) extension from its source directory.
               --native-frame                 Use the OS native window frame.
               --software                     Use the CPU software renderer.
 

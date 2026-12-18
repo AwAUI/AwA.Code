@@ -85,6 +85,10 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         public string? ActiveEditorId { get; set; }
         public Task SyncTail { get; set; } = Task.CompletedTask;
         public bool Stopping { get; set; }
+        public ExtensionHostKind Kind { get; init; } = ExtensionHostKind.Node;
+        /// <summary>The single extension hosted by a native session; null for the Node host.</summary>
+        public string? NativeExtensionId { get; init; }
+        public bool Activated { get; set; }
     }
 
     private readonly Workbench owner;
@@ -142,6 +146,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         Volatile.Write(ref latestConfigurationSnapshot, snapshot);
+
+        await SyncNativeConfigurationChangedAsync(snapshot, change, cancellation).ConfigureAwait(false);
 
         var host = Volatile.Read(ref activeHost);
         if (host is null || host.Stopping || !host.Client.IsConnected)
@@ -268,6 +274,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
     {
         await trustStore.LoadAsync(cancellation).ConfigureAwait(false);
         var snapshot = await manager.LoadAsync(cancellation).ConfigureAwait(false);
+        ScheduleNativeStartupActivation(snapshot);
         return snapshot;
     }
 
@@ -275,7 +282,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     public IReadOnlyList<InstalledExtensionDescriptor> GetTrustedActivatableNodeExtensions(ExtensionCatalogSnapshot snapshot) =>
         snapshot.ActivatableNodeExtensions
-            .Where(ext => ext.IsEnabled && IsTrusted(ext) &&
+            .Where(ext => ext.IsEnabled && IsTrusted(ext) && !ShouldRunInNativeHost(ext) &&
                 (owner.IsWorkspaceTrusted || !ext.Manifest.Views.Any(v => v.Kind == ExtensionViewKind.Webview)))
             .ToArray();
 
@@ -611,6 +618,9 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         if (validation != ExtensionCommandValidationStatus.Valid)
             throw new InvalidOperationException(failureMessage ?? owner.L("extrt.commandNotExecutable", commandId, validation));
 
+        if (ResolveNativeCommandOwner(snapshot, commandId, expectedBinding) is { } nativeOwner)
+            return await ExecuteNativeCommandAsync(nativeOwner, commandId, args, cancellation).ConfigureAwait(false);
+
         var host = await EnsureHostStartedAsync(snapshot, cancellation).ConfigureAwait(false);
         await SyncWorkbenchStateAsync(host, cancellation).ConfigureAwait(false);
         await FlushHostSyncAsync(host, cancellation).ConfigureAwait(false);
@@ -647,7 +657,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
     {
         foreach (var ext in snapshot.ActivatableNodeExtensions)
         {
-            if (!ext.IsEnabled || !IsTrusted(ext) ||
+            if (!ext.IsEnabled || !IsTrusted(ext) || ShouldRunInNativeHost(ext) ||
                 (!owner.IsWorkspaceTrusted && ext.Manifest.Views.Any(v => v.Kind == ExtensionViewKind.Webview)))
                 continue;
 
@@ -854,6 +864,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     public async Task SyncWorkspaceTrustAsync()
     {
+        await SyncNativeWorkspaceTrustAsync().ConfigureAwait(false);
+
         // Serialize trust transitions with startup, including a host still handshaking.
         await lifecycleGate.WaitAsync().ConfigureAwait(false);
         try
@@ -906,6 +918,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
     {
         // Prime presentation metadata while reconciling, before posting the catalog to the UI.
         _ = ProjectDisplayCatalog(snapshot);
+        await ReconcileNativeHostsAsync(snapshot, cancellation).ConfigureAwait(false);
         await lifecycleGate.WaitAsync(cancellation).ConfigureAwait(false);
         try
         {
@@ -1149,7 +1162,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     private void OnHostCommandRegistered(HostSession session, ExtensionCommandRegistrationEvent evt)
     {
-        if (evt.Generation != session.Generation || session.Stopping || Volatile.Read(ref activeHost) != session)
+        if (evt.Generation != session.Generation || session.Stopping ||
+            (Volatile.Read(ref activeHost) != session && !IsLiveNativeSession(session)))
             return;
 
         lock (session.StateLock)
@@ -1159,7 +1173,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     private void OnHostCommandUnregistered(HostSession session, ExtensionCommandRegistrationEvent evt)
     {
-        if (evt.Generation != session.Generation || session.Stopping || Volatile.Read(ref activeHost) != session)
+        if (evt.Generation != session.Generation || session.Stopping ||
+            (Volatile.Read(ref activeHost) != session && !IsLiveNativeSession(session)))
             return;
 
         lock (session.StateLock)
@@ -1301,6 +1316,10 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
 
     private Task SyncWorkbenchStateAsync(HostSession host, CancellationToken cancellation)
     {
+        // Native hosts declare documentSync "none" in P1: no document/editor mirroring.
+        if (host.Kind == ExtensionHostKind.Native)
+            return Task.CompletedTask;
+
         var step = EnqueueHostSync(host, ct => SyncWorkbenchStateCoreAsync(host, ct));
         return step.WaitAsync(cancellation);
     }
@@ -2019,7 +2038,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         && host is not null
         && !host.Stopping
         && host.Generation == generation
-        && Volatile.Read(ref activeHost) == host
+        && (Volatile.Read(ref activeHost) == host || IsLiveNativeSession(host))
         && host.Client.IsConnected;
 
     private void SetHostError(string message)
@@ -2103,10 +2122,12 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         if (disposed)
             return;
         disposed = true;
+        await StopAllNativeHostsAsync().ConfigureAwait(false);
         await StopHostAsync(null).ConfigureAwait(false);
         if (ownsManager && manager is IDisposable disposableManager)
             disposableManager.Dispose();
         lifecycleGate.Dispose();
+        nativeLifecycleGate.Dispose();
     }
 
     private sealed class WorkbenchEditTargetResolver(

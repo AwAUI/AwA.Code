@@ -351,6 +351,42 @@ public sealed record ExtensionManifestInfo(
     public IReadOnlyList<ExtensionViewContainerContribution> ViewContainers { get; init; } = ViewContainers ?? [];
     public IReadOnlyList<ExtensionViewContribution> Views { get; init; } = Views ?? [];
     public IReadOnlyList<ExtensionLanguageServerContribution> LanguageServers { get; init; } = LanguageServers ?? [];
+
+    /// <summary>Optional <c>awa.nativeMain</c> entry (native C# extension host). Independent of <see cref="EntryPointKind"/>.</summary>
+    public ExtensionNativeEntryPoint? NativeMain { get; init; }
+}
+
+/// <summary>One platform-specific native executable of <c>awa.nativeMain.path</c>.</summary>
+/// <param name="TargetPlatform">VS Code target platform (<c>darwin-arm64</c>…) or <c>universal</c> for a single path.</param>
+/// <param name="RelativePath">Normalized path inside <c>extension/</c> (forward slashes, no <c>./</c>).</param>
+public sealed record ExtensionNativeExecutable(string TargetPlatform, string RelativePath);
+
+/// <summary>Parsed <c>awa.nativeMain</c> declaration of a package.json.</summary>
+/// <param name="Executables">Single <c>universal</c> entry for a string path, or one entry per platform for an object map.</param>
+/// <param name="Protocol">Minimum Protocol version the executable speaks.</param>
+/// <param name="DocumentSync"><c>none</c>, <c>selector</c> or <c>all</c>.</param>
+/// <param name="DevCommand">Optional <c>dev.command</c> used only for <c>--native-extension-dev</c> folders.</param>
+/// <param name="DevArguments">Arguments of <see cref="DevCommand"/>.</param>
+public sealed record ExtensionNativeEntryPoint(
+    IReadOnlyList<ExtensionNativeExecutable> Executables,
+    int Protocol,
+    string DocumentSync,
+    string? DevCommand = null,
+    IReadOnlyList<string>? DevArguments = null)
+{
+    /// <summary>Picks the executable for <paramref name="hostTargetPlatform"/>, falling back to <c>universal</c>.</summary>
+    public ExtensionNativeExecutable? ResolveFor(string hostTargetPlatform)
+    {
+        ExtensionNativeExecutable? universal = null;
+        foreach (var exe in Executables)
+        {
+            if (string.Equals(exe.TargetPlatform, hostTargetPlatform, StringComparison.OrdinalIgnoreCase))
+                return exe;
+            if (string.Equals(exe.TargetPlatform, ExtensionTargetPlatform.Universal, StringComparison.OrdinalIgnoreCase))
+                universal = exe;
+        }
+        return universal;
+    }
 }
 
 public sealed record VsixArchiveMetrics(
@@ -410,6 +446,11 @@ public sealed record InstalledExtensionDescriptor(
     public bool HasNodeMainEntry => ResolvedMainEntryPath is not null;
     public bool IsLanguagePack => Manifest.LanguagePack is not null;
     public bool CanActivateInNodeHost => IsAvailable && HasNodeMainEntry && !IsLanguagePack;
+
+    /// <summary>Absolute path of the <c>awa.nativeMain</c> executable for the current platform, when declared and present.</summary>
+    public string? ResolvedNativeEntryPath { get; init; }
+    public bool HasNativeMainEntry => ResolvedNativeEntryPath is not null;
+    public bool CanActivateInNativeHost => IsAvailable && HasNativeMainEntry && !IsLanguagePack;
 }
 
 public sealed record ExtensionCatalogSnapshot(

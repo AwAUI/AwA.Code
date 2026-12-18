@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AwA.Code 原生 C# 扩展宿主设计</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --border: #d1d9e0; --code-bg: #f6f8fa;
+    --accent: #2f6fdb; --accent-soft: rgba(47, 111, 219, .12); --edge: #a8a29e; --grid: #e7e5e4;
+    --callout: #fff8e6; --callout-border: #e8b931;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115; --fg: #e6edf3; --muted: #9198a1; --border: #30363d; --code-bg: #161b22;
+      --accent: #5b9cff; --accent-soft: rgba(91, 156, 255, .16); --edge: #6e7681; --grid: #30363d;
+      --callout: #2a2410; --callout-border: #9e7c1c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 15px/1.7 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  .layout { display: grid; grid-template-columns: 240px minmax(0, 860px); gap: 48px; max-width: 1180px; margin: 0 auto; padding: 48px 32px 96px; }
+  nav { position: sticky; top: 32px; align-self: start; font-size: 13px; }
+  nav .nav-title { font-weight: 600; margin-bottom: 8px; color: var(--muted); }
+  nav ol { list-style: none; padding: 0; margin: 0; }
+  nav li { margin: 4px 0; }
+  nav a { color: var(--muted); text-decoration: none; }
+  nav a:hover { color: var(--accent); }
+  @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } nav { position: static; } }
+  h1 { font-size: 28px; line-height: 1.3; margin: 0 0 8px; }
+  .byline { color: var(--muted); font-size: 13px; margin-bottom: 32px; }
+  h2 { font-size: 21px; margin: 48px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+  h3 { font-size: 16px; margin: 28px 0 8px; }
+  p { margin: 10px 0; }
+  ul, ol.body { padding-left: 22px; }
+  li { margin: 4px 0; }
+  code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; overflow-x: auto; }
+  pre code { background: none; padding: 0; font-size: 12.5px; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--code-bg); font-weight: 600; }
+  figure { margin: 18px 0; }
+  figure svg { width: 100%; height: auto; display: block; }
+  figcaption { color: var(--muted); font-size: 12.5px; margin-top: 6px; text-align: center; }
+  .callout { background: var(--callout); border: 1px solid var(--callout-border); border-radius: 8px; padding: 10px 14px; margin: 14px 0; }
+  .tasks { list-style: none; padding-left: 4px; }
+  .tasks li::before { content: "☐ "; color: var(--muted); }
+
+  /* SVG */
+  .t-ink { fill: var(--fg); }
+  .t-quiet { fill: var(--muted); }
+  .box { fill: none; stroke: var(--edge); stroke-width: 1.25; }
+  .box-hot { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
+  .box-dash { fill: none; stroke: var(--edge); stroke-width: 1.25; stroke-dasharray: 4 4; }
+  .zone-hot { fill: var(--accent-soft); fill-opacity: .4; stroke: var(--accent); stroke-width: 1.5; }
+  .ln { fill: none; stroke: var(--edge); stroke-width: 1.25; }
+  .ln-hot { fill: none; stroke: var(--accent); stroke-width: 2; }
+  .mk { fill: var(--edge); }
+  .mk-hot { fill: var(--accent); }
+  .gate { fill: var(--accent); stroke: var(--accent); }
+  svg text { font-family: inherit; }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <div class="nav-title">目录</div>
+  <ol>
+    <li><a href="#goals">1. 背景与目标</a></li>
+    <li><a href="#current">2. 现状架构</a></li>
+    <li><a href="#target">3. 总体架构</a></li>
+    <li><a href="#manifest">4. 扩展清单与打包</a></li>
+    <li><a href="#protocol">5. 原生宿主协议</a></li>
+    <li><a href="#sdk">6. C# SDK</a></li>
+    <li><a href="#host-changes">7. AwA.Code 侧改造</a></li>
+    <li><a href="#security">8. 安全与信任</a></li>
+    <li><a href="#devex">9. 开发、调试与测试</a></li>
+    <li><a href="#compat">10. 兼容性与迁移</a></li>
+    <li><a href="#plan">11. 分阶段计划与风险</a></li>
+    <li><a href="#open">12. 待决问题</a></li>
+  </ol>
+</nav>
+
+<main>
+<h1>AwA.Code 原生 C# 扩展宿主设计</h1>
+<div class="byline">2026-12-18 · 状态：草案</div>
+
+<!-- 1 -->
+<h2 id="goals">1. 背景与目标</h2>
+<p>本设计为 AwA.Code 新增<strong>原生 C# 扩展宿主</strong>：扩展编译为 NativeAOT 可执行文件，作为独立进程直接说 AwA.Code 的 Protocol v2，无需 Node。现有 Node 宿主（bridge.ts + Code OSS 1.150.0 ExtHost）<strong>完整保留</strong>，两种宿主并存。</p>
+<p>现状问题：官方扩展（AwA.Extensions 中的 awa-csharp、awa-go 等）均为 TypeScript，经 Node 运行。AwA.Code 本体是 .NET 11 NativeAOT，C# 团队写扩展需要切换语言、依赖 Node，且无法复用 AwA.Code.Core 的解析、MSBuild、Roslyn 周边能力。</p>
+
+<h3>目标</h3>
+<ul>
+  <li>用 C# 15 / .NET 11 编写扩展，发布为 NativeAOT 可执行文件，零运行时依赖。</li>
+  <li>复用 Protocol v2 与 <code>ExtensionHostClient</code>，workbench 侧 UI 集成（命令、状态栏、树视图、语言特性、诊断、测试、调试）不重写。</li>
+  <li>每个原生扩展一个进程：崩溃隔离、可单独重启、可单独限权。</li>
+  <li>与现有 VSIX 生命周期（安装、升级回滚、启用/禁用、信任、Open VSX、官方 catalog）共用一套流程。</li>
+  <li>Node 扩展行为、性能、兼容性证据范围零回归。</li>
+</ul>
+
+<h3>非目标</h3>
+<ul>
+  <li>不在 AwA.Code 主进程内加载任何扩展代码（托管 DLL 或原生动态库）。</li>
+  <li>不追求原生扩展覆盖完整 <code>vscode.*</code> API；只暴露 Protocol v2 已协商的能力，按需扩展。</li>
+  <li>不让原生扩展在 VS Code 中运行；需要跨编辑器时走双入口（见第 10 节）。</li>
+  <li>首期不支持原生扩展的 Webview、认证、Chat/LM API 和远程宿主。</li>
+</ul>
+
+<!-- 2 -->
+<h2 id="current">2. 现状架构</h2>
+<figure>
+<svg viewBox="0 0 760 492" role="img" aria-label="workbench 只依赖 Protocol v2，Node 链路全部在它的另一侧" font-size="13">
+  <defs>
+    <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker>
+    <marker id="a1h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-hot"/></marker>
+  </defs>
+  <text x="24" y="32" font-size="15" font-weight="600" class="t-ink">workbench 只依赖 Protocol v2，Node 链路全部在它的另一侧</text>
+  <path d="M380 120V176" class="ln-hot" marker-end="url(#a1h)"/>
+  <path d="M380 236V292" class="ln" marker-end="url(#a1)"/>
+  <path d="M380 352V408" class="ln" marker-end="url(#a1)"/>
+
+  <rect x="180" y="60" width="400" height="60" rx="8" class="box-hot"/>
+  <text x="380" y="85" text-anchor="middle" font-weight="600" class="t-ink">AwA.Code 主进程（.NET 11 NativeAOT）</text>
+  <text x="380" y="105" text-anchor="middle" font-size="11.5" class="t-quiet">ExtensionRuntime · ExtensionHostClient · workbench UI</text>
+
+  <rect x="180" y="176" width="400" height="60" rx="8" class="box"/>
+  <text x="380" y="201" text-anchor="middle" font-weight="600" class="t-ink">bridge.ts（Node 进程）</text>
+  <text x="380" y="221" text-anchor="middle" font-size="11.5" class="t-quiet">把 Protocol v2 翻译成 Code OSS MainThread 调用</text>
+
+  <rect x="180" y="292" width="400" height="60" rx="8" class="box"/>
+  <text x="380" y="317" text-anchor="middle" font-weight="600" class="t-ink">Code OSS ExtHost 1.150.0（Node 进程）</text>
+  <text x="380" y="337" text-anchor="middle" font-size="11.5" class="t-quiet">vscode.* API · 激活事件判定 · 加载扩展</text>
+
+  <rect x="180" y="408" width="400" height="60" rx="8" class="box"/>
+  <text x="380" y="433" text-anchor="middle" font-weight="600" class="t-ink">扩展 JS（package.json main）</text>
+  <text x="380" y="453" text-anchor="middle" font-size="11.5" class="t-quiet">awa-csharp、awa-go 等官方扩展与第三方 VSIX</text>
+
+  <text x="394" y="152" font-size="11.5" font-weight="600" class="t-ink">Protocol v2 · stdio NDJSON</text>
+  <text x="394" y="268" font-size="11.5" class="t-quiet">Code OSS RPCProtocol · IPC socket</text>
+  <text x="394" y="384" font-size="11.5" class="t-quiet">进程内加载</text>
+</svg>
+<figcaption>现状：AwA.Code → bridge.ts → Code OSS ExtHost → 扩展 JS</figcaption>
+</figure>
+<p>当前一次扩展调用要穿过 3 个进程、2 种协议。workbench（<code>ExtensionRuntime.cs</code>、<code>ExtensionHostClient</code>）只认识 Protocol v2，不知道另一端是 Node：这正是原生宿主可以直接接入的位置。bridge.ts 约 7000 行，负责把 v2 翻译成 Code OSS 的 MainThread 调用；激活事件由 Code OSS ExtHost 判定。</p>
+
+<!-- 3 -->
+<h2 id="target">3. 总体架构</h2>
+<figure>
+<svg viewBox="0 0 760 520" role="img" aria-label="原生扩展直连 Protocol v2，Node 链路原样保留" font-size="13">
+  <defs>
+    <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker>
+    <marker id="a2h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-hot"/></marker>
+  </defs>
+  <text x="24" y="32" font-size="15" font-weight="600" class="t-ink">原生扩展直连 Protocol v2，Node 链路原样保留</text>
+
+  <rect x="24" y="48" width="712" height="116" rx="8" class="box"/>
+  <text x="40" y="72" font-weight="600" class="t-ink">AwA.Code 主进程（NativeAOT）</text>
+
+  <rect x="40" y="92" width="216" height="56" rx="8" class="box-hot"/>
+  <text x="148" y="116" text-anchor="middle" font-weight="600" class="t-ink">HostRegistry（新）</text>
+  <text x="148" y="134" text-anchor="middle" font-size="11.5" class="t-quiet">Node 会话 ×1 · 原生会话 ×N · 路由</text>
+
+  <rect x="272" y="92" width="216" height="56" rx="8" class="box-hot"/>
+  <text x="380" y="116" text-anchor="middle" font-weight="600" class="t-ink">激活事件分发器（新）</text>
+  <text x="380" y="134" text-anchor="middle" font-size="11.5" class="t-quiet">NativeActivationDispatcher</text>
+
+  <rect x="504" y="92" width="216" height="56" rx="8" class="box"/>
+  <text x="612" y="116" text-anchor="middle" font-weight="600" class="t-ink">ExtensionHostClient</text>
+  <text x="612" y="134" text-anchor="middle" font-size="11.5" class="t-quiet">每个会话一个 · 协议处理复用</text>
+
+  <rect x="24" y="208" width="328" height="288" rx="8" class="box-dash"/>
+  <text x="40" y="232" font-weight="600" class="t-ink">Node 宿主（不改动）</text>
+  <rect x="408" y="208" width="328" height="288" rx="8" class="zone-hot"/>
+  <text x="424" y="232" font-weight="600" class="t-ink">原生宿主（新增）</text>
+
+  <path d="M188 164V248" class="ln" marker-end="url(#a2)"/>
+  <path d="M188 304V336" class="ln" marker-end="url(#a2)"/>
+  <path d="M188 392V424" class="ln" marker-end="url(#a2)"/>
+  <path d="M716 164V452" class="ln-hot"/>
+  <path d="M716 276H698" class="ln-hot" marker-end="url(#a2h)"/>
+  <path d="M716 364H698" class="ln-hot" marker-end="url(#a2h)"/>
+  <path d="M716 452H698" class="ln-hot" marker-end="url(#a2h)"/>
+  <text x="200" y="194" font-size="11.5" class="t-quiet">Protocol v2</text>
+  <text x="704" y="194" text-anchor="end" font-size="11.5" font-weight="600" class="t-ink">Protocol v2 直连，每扩展一条</text>
+
+  <rect x="40" y="248" width="296" height="56" rx="8" class="box"/>
+  <text x="188" y="272" text-anchor="middle" font-weight="600" class="t-ink">bridge.ts</text>
+  <text x="188" y="290" text-anchor="middle" font-size="11.5" class="t-quiet">v2 ↔ Code OSS RPC</text>
+  <rect x="40" y="336" width="296" height="56" rx="8" class="box"/>
+  <text x="188" y="360" text-anchor="middle" font-weight="600" class="t-ink">Code OSS ExtHost 1.150.0</text>
+  <text x="188" y="378" text-anchor="middle" font-size="11.5" class="t-quiet">完整 vscode.* API · 自判激活事件</text>
+  <rect x="40" y="424" width="296" height="56" rx="8" class="box"/>
+  <text x="188" y="448" text-anchor="middle" font-weight="600" class="t-ink">扩展 JS（main）</text>
+  <text x="188" y="466" text-anchor="middle" font-size="11.5" class="t-quiet">第三方 VSIX、Webview、Claude Code</text>
+
+  <rect x="424" y="248" width="272" height="56" rx="8" class="box"/>
+  <text x="560" y="272" text-anchor="middle" font-weight="600" class="t-ink">awa-csharp（AOT 进程）</text>
+  <text x="560" y="290" text-anchor="middle" font-size="11.5" class="t-quiet">C# SDK · 崩溃只影响自己</text>
+  <rect x="424" y="336" width="272" height="56" rx="8" class="box"/>
+  <text x="560" y="360" text-anchor="middle" font-weight="600" class="t-ink">MyExt（AOT 进程）</text>
+  <text x="560" y="378" text-anchor="middle" font-size="11.5" class="t-quiet">按激活事件懒启动</text>
+  <rect x="424" y="424" width="272" height="56" rx="8" class="box-dash"/>
+  <text x="560" y="448" text-anchor="middle" class="t-quiet">… 更多原生扩展</text>
+  <text x="560" y="466" text-anchor="middle" font-size="11.5" class="t-quiet">各自启动、重启、停止</text>
+</svg>
+<figcaption>目标：Node 会话 ×1 + 原生会话 ×N，共用 Protocol v2</figcaption>
+</figure>
+<p>AwA.Code 同时管理两类宿主会话：至多 1 个 Node 会话（现状链路，原样保留），和每个原生扩展各 1 个的原生会话。两类会话说同一种 Protocol v2，由同一个 <code>ExtensionHostClient</code> 处理；新增的只有会话注册表、路由和原生扩展的激活判定。</p>
+
+<!-- 4 -->
+<h2 id="manifest">4. 扩展清单与打包</h2>
+<p>原生入口放在 <code>package.json</code> 的 <code>awa.nativeMain</code> 下，与 <code>main</code> / <code>browser</code> 互不干扰；VS Code 会忽略未知的 <code>awa</code> 字段，因此同一份清单可以同时服务两个编辑器。</p>
+<pre><code>{
+  "publisher": "awacode",
+  "name": "csharp",
+  "version": "0.4.0",
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./dist/extension.js",          // 可选：Node 宿主 / VS Code 回退
+  "awa": {
+    "nativeMain": {
+      "path": "bin/awa-csharp",            // 相对 extension/，Windows 自动补 .exe
+      "protocol": 2,                        // 最低协议版本
+      "documentSync": "selector"           // none | selector | all
+    }
+  },
+  "activationEvents": ["onLanguage:csharp", "workspaceContains:**/*.csproj"],
+  "contributes": { "commands": [], "views": {} }
+}</code></pre>
+
+<h3>入口类型</h3>
+<p><code>ExtensionEntryPointKind</code>（<code>src/AwA.Code.Core/Extensions/ExtensionContracts.cs:6</code>）保持不变，继续只描述 JS 入口。原生入口作为清单记录上独立的 <code>NativeEntryPoint?</code> 字段，避免枚举组合爆炸（Node × Browser × Native）。</p>
+<table>
+  <thead><tr><th>清单包含</th><th>AwA.Code 选择的宿主</th><th>VS Code 行为</th></tr></thead>
+  <tbody>
+    <tr><td>仅 <code>main</code></td><td>Node（现状不变）</td><td>正常运行</td></tr>
+    <tr><td>仅 <code>awa.nativeMain</code></td><td>原生</td><td>视为纯声明式扩展</td></tr>
+    <tr><td><code>main</code> + <code>awa.nativeMain</code></td><td>原生（可由设置改为 Node）</td><td>运行 <code>main</code></td></tr>
+    <tr><td>都没有</td><td>不启动进程（纯声明式）</td><td>纯声明式</td></tr>
+  </tbody>
+</table>
+<p><strong>一个扩展同一时刻只在一个宿主中运行</strong>，从源头上避免命令和 provider 被重复注册。</p>
+<div class="callout">已决定（2026-12-18）：双入口扩展在 AwA.Code 中默认走原生宿主；可通过 <code>extensions.native.enabled</code> 或 <code>extensions.preferredHost</code> 改回 Node。</div>
+
+<h3>VSIX 与平台</h3>
+<ul>
+  <li>推荐按平台打包：<code>darwin-arm64</code>、<code>darwin-x64</code>、<code>linux-x64</code>、<code>linux-arm64</code>、<code>win32-x64</code>、<code>win32-arm64</code>。现有 <code>ExtensionTargetPlatform.IsCompatible</code>（<code>VsixPackageInspector.cs:413</code>）已能过滤不匹配的平台，Open VSX 也支持平台专属包。</li>
+  <li>也允许单个通用包，此时 <code>path</code> 写成按 target platform 索引的对象，例如 <code>{ "darwin-arm64": "bin/osx-arm64/awa-csharp" }</code>。体积更大，只建议开发阶段使用。</li>
+  <li>AwA.Extensions 的 <code>tools/pack-vsix.mjs</code> 增加 <code>--target &lt;platform&gt;</code>，打包对应 RID 的 <code>dotnet publish -p:PublishAot=true</code> 产物；<code>catalog.json</code> 为每个扩展列出各平台资源及其 SHA-256。</li>
+</ul>
+
+<h3>安装期校验（在现有 VSIX 校验之上新增）</h3>
+<ul>
+  <li><code>path</code> 必须位于 <code>extension/</code> 内，且是普通文件（沿用现有越界、链接检查）。</li>
+  <li>读取文件头，确认二进制格式和 CPU 架构与目标平台一致：Mach-O / ELF / PE，arm64 或 x64。</li>
+  <li>解压后在 Unix 上设置可执行位：Windows 上打出的 zip 不带 Unix 权限位，不能依赖归档属性。</li>
+  <li>记录二进制自身的 SHA-256，供启动前复核（见第 8 节）。</li>
+</ul>
+
+<!-- 5 -->
+<h2 id="protocol">5. 原生宿主协议</h2>
+<p>原生宿主沿用 Protocol v2，不新起协议：同样是 stdio 上的 UTF-8 NDJSON，同样的 6 种消息 kind 和 <code>generation</code> 防串话机制。差异只有 4 处新增，全部以能力位协商，Node bridge 不需要改动。</p>
+
+<h3>消息 kind（现状，两种宿主共用）</h3>
+<table>
+  <thead><tr><th>kind</th><th>方向</th><th>用途</th></tr></thead>
+  <tbody>
+    <tr><td><code>request</code> / <code>response</code></td><td>AwA.Code → 宿主</td><td><code>initialize</code>、<code>executeCommand</code>、<code>provide*</code>、<code>sync*</code> 等</td></tr>
+    <tr><td><code>callback</code> / 回包</td><td>宿主 → AwA.Code</td><td><code>applyWorkspaceEdit</code>、<code>showTextDocument</code>、<code>showQuickPick</code> 等需要返回值的反向调用</td></tr>
+    <tr><td><code>event</code></td><td>宿主 → AwA.Code</td><td><code>commandRegistered</code>、<code>ui/statusBarSet</code>、<code>diagnosticsChanged</code> 等单向通知</td></tr>
+    <tr><td><code>notification</code></td><td>AwA.Code → 宿主</td><td>无需回包的通知</td></tr>
+    <tr><td><code>cancel</code></td><td>双向</td><td>按 <code>id</code> 取消进行中的请求</td></tr>
+  </tbody>
+</table>
+<p>现有方法清单以 <code>ExtensionHost.cs</code> 与 <code>bridge.ts</code> 为准：请求约 35 个（文档/编辑器/配置同步、7 类 language provider、quick input、tree view、测试），事件约 45 个，回调 11 个。P0 会把它们整理成机器可读的规范文件 <code>protocol/v2.json</code>，作为两种宿主的共同契约。</p>
+
+<h3>新增 1：宿主身份</h3>
+<p><code>initialize</code> 的结果增加可选字段 <code>hostKind: "node" | "native"</code> 和 <code>sdkVersion</code>。缺省视为 <code>node</code>，旧 bridge 无需改动。原生宿主的 <code>extensionPaths</code> 恒为 1 项。</p>
+
+<h3>新增 2：显式激活（能力位 <code>explicitActivation</code>）</h3>
+<p>Node 宿主由 Code OSS ExtHost 自己判断激活事件；原生宿主没有这一层。因此由 AwA.Code 判断激活条件，再发送请求：</p>
+<pre><code>{"kind":"request","id":7,"generation":3,"method":"activate","params":{"reason":"onCommand:awa.csharp.build"}}</code></pre>
+<p>宿主在 <code>ActivateAsync</code> 完成后回包；对应的 <code>deactivate</code> 在 <code>shutdown</code> 内完成。</p>
+
+<h3>新增 3：按需文档同步（能力位 <code>documentSyncFilter</code>）</h3>
+<p>每多一个原生进程，全量文档同步就多一份流量。宿主在 <code>initialize</code> 结果里声明 <code>documentSync</code>：<code>none</code> 不同步；<code>selector</code> 只同步匹配 <code>documentSelector</code> 的文档（取所有已注册 provider 与清单 <code>activationEvents</code> 中语言的并集）；<code>all</code> 全量同步。Node 宿主不声明，等价于 <code>all</code>。</p>
+
+<h3>新增 4：能力降级而非失败</h3>
+<p>Node 宿主启动时要求 <code>CoreV2</code> 全部能力。原生宿主只强制要求 <code>bidirectionalCallbacks</code>、<code>commandLifecycleEvents</code>、<code>requestCancellation</code>；其余能力未声明时，对应 UI 功能对该扩展不可用，而不是拒绝启动。</p>
+
+<h3>生命周期</h3>
+<ol class="body">
+  <li>激活条件满足 → 启动进程，环境变量经过与 Node 宿主相同的清洗。</li>
+  <li><code>initialize</code>：超时 5 秒（AOT 启动通常远低于此；Node 宿主仍为 20 秒）。</li>
+  <li><code>activate</code> → 扩展通过 event 注册命令、provider、视图。</li>
+  <li>运行期：request / callback / event 往返。</li>
+  <li><code>shutdown</code>：宽限 5 秒后结束整个进程树。</li>
+  <li>异常退出：指数退避重启；5 分钟内崩溃 3 次则标记为 <code>Faulted</code>（复用 <code>ExtensionAvailabilityStatus.Faulted</code>），等待用户手动重启。</li>
+</ol>
+<p><strong>stdout 专用于协议。</strong>SDK 在启动时把 <code>Console.Out</code> 重定向到 stderr，避免扩展里一行 <code>Console.WriteLine</code> 破坏消息流；stderr 进入该扩展的输出通道。</p>
+
+<!-- 6 -->
+<h2 id="sdk">6. C# SDK</h2>
+<p>SDK 以 NuGet 包发布，命名空间对齐 <code>vscode.*</code> 的分区，降低 TS 扩展作者的迁移成本；全部 AOT 与裁剪安全，满足 AGENTS.md 的零 IL2026/IL3050 要求。</p>
+<table>
+  <thead><tr><th>包</th><th>内容</th></tr></thead>
+  <tbody>
+    <tr><td><code>AwA.Code.Extensibility.Protocol</code></td><td>Protocol v2 DTO 与 source-generated <code>JsonSerializerContext</code>；AwA.Code.Core 与 SDK 共同引用，消除两端定义漂移</td></tr>
+    <tr><td><code>AwA.Code.Extensibility</code></td><td>宿主主循环、消息分发、<code>ExtensionContext</code> 与各 API 分区</td></tr>
+    <tr><td><code>AwA.Code.Extensibility.Generators</code></td><td>源生成器与分析器：<code>[Command]</code> 绑定、清单一致性校验</td></tr>
+    <tr><td><code>AwA.Code.Extensibility.Testing</code></td><td>内存中的假 workbench，用于单元测试</td></tr>
+    <tr><td><code>AwA.Code.Extensibility.Templates</code></td><td><code>dotnet new awaext</code> 模板</td></tr>
+  </tbody>
+</table>
+
+<h3>入口与激活</h3>
+<pre><code>// Program.cs
+return await AwaExtensionHost.RunAsync&lt;CSharpExtension&gt;(args);
+
+public sealed partial class CSharpExtension : IAwaExtension
+{
+    public async Task ActivateAsync(ExtensionContext ctx, CancellationToken ct)
+    {
+        var status = ctx.Window.CreateStatusBarItem("awa.csharp.status", StatusBarAlignment.Left);
+        status.Text = "$(check) .NET 11";
+        status.Show();
+
+        ctx.Subscriptions.Add(ctx.Languages.RegisterCompletionProvider(
+            DocumentSelector.Language("csharp"), new SnippetCompletionProvider(), triggerCharacters: ["."]));
+
+        ctx.Subscriptions.Add(ctx.Window.RegisterTreeDataProvider("awa.csharp.solution", new SolutionTree(ctx)));
+    }
+
+    [Command("awa.csharp.build")]   // 源生成器生成注册代码，并校验 package.json 中已声明
+    private async Task BuildAsync(ExtensionContext ctx, CommandArgs args, CancellationToken ct)
+    {
+        var picked = await ctx.Window.ShowQuickPickAsync(["Debug", "Release"], new() { Title = "配置" }, ct);
+        if (picked is null) return;
+        await ctx.Tasks.RunAsync("dotnet", ["build", "-c", picked], ct);
+    }
+}</code></pre>
+
+<h3>API 分区（P1 / P2 覆盖范围）</h3>
+<table>
+  <thead><tr><th>分区</th><th>P1</th><th>P2</th></tr></thead>
+  <tbody>
+    <tr><td><code>Commands</code></td><td>注册、执行、执行 workbench 命令</td><td>—</td></tr>
+    <tr><td><code>Window</code></td><td>消息、QuickPick、InputBox、状态栏、输出通道、进度</td><td>TreeView、装饰、<code>ShowTextDocument</code></td></tr>
+    <tr><td><code>Workspace</code></td><td>配置读取与变更事件、工作区文件夹、Trust 状态</td><td>文档快照、<code>ApplyEdit</code>、文件事件</td></tr>
+    <tr><td><code>Languages</code></td><td>—</td><td>Completion、Hover、Definition、CodeAction、CodeLens、Formatting、InlayHints、Diagnostics</td></tr>
+    <tr><td><code>Tests</code> / <code>Debug</code> / <code>Terminal</code></td><td>—</td><td>对应 Protocol v2 已有的事件与请求</td></tr>
+  </tbody>
+</table>
+
+<h3>关键设计约束</h3>
+<ul>
+  <li><strong>无反射激活</strong>：泛型 <code>RunAsync&lt;TExtension&gt;() where TExtension : IAwaExtension, new()</code>；命令通过源生成器绑定，不扫描程序集。</li>
+  <li><strong>单线程调度</strong>：默认所有回调跑在宿主专属的 <code>SynchronizationContext</code> 上，语义等同 Node 事件循环，扩展作者无需处理并发。provider 可通过 <code>[Concurrent]</code> 显式改为并行。</li>
+  <li><strong>取消</strong>：每个请求的 <code>CancellationToken</code> 与协议 <code>cancel</code> 消息联动。</li>
+  <li><strong>文档模型</strong>：SDK 维护 <code>TextDocument</code> 快照与版本号，根据 <code>syncDocument*</code> 增量更新；provider 拿到的是不可变快照。</li>
+  <li><strong>清单一致性</strong>：分析器比对 <code>package.json</code> 的 <code>contributes.commands</code> 与 <code>[Command]</code>，未实现的已声明命令直接编译报错。</li>
+  <li><strong>资源释放</strong>：<code>ctx.Subscriptions</code> 在 <code>shutdown</code> 时统一 <code>DisposeAsync</code>，对应发送 <code>*Dispose</code> / <code>*Unregistered</code> 事件。</li>
+</ul>
+
+<!-- 7 -->
+<h2 id="host-changes">7. AwA.Code 侧改造</h2>
+<p>核心改造有三处：把“怎么启动进程”从 <code>ExtensionHostClient</code> 里抽出来，把单个 <code>activeHost</code> 扩成宿主注册表，并在 C# 侧实现原生扩展的激活事件。协议处理、文档镜像和 workbench UI 继续复用。</p>
+
+<h3>7.1 启动器抽象（AwA.Code.Core）</h3>
+<p>现状：<code>ExtensionHost.cs:331</code> 固定以 <code>node &lt;bridge.ts&gt;</code> 启动，<code>ExtensionHostLaunchOptions.BridgeScriptPath</code> 为必填。</p>
+<pre><code>public interface IExtensionHostLauncher
+{
+    string HostKind { get; }                        // "node" | "native"
+    ProcessStartInfo CreateStartInfo(ExtensionHostLaunchOptions options);
+    IReadOnlyCollection&lt;string&gt; RequiredCapabilities { get; }
+}
+
+public sealed class NodeBridgeLauncher : IExtensionHostLauncher { /* 现有逻辑原样搬入 */ }
+public sealed class NativeProcessLauncher : IExtensionHostLauncher { /* 可执行文件 + 参数 */ }</code></pre>
+<p><code>BridgeScriptPath</code>、<code>NodeExecutable</code>、<code>ExtHostScriptPath</code> 移到 <code>NodeBridgeLauncher</code> 的选项里。为了兼容，旧构造方式保留，内部自动包一层 <code>NodeBridgeLauncher</code>，现有测试与 <code>HostClientFactory</code> 无需修改。</p>
+
+<h3>7.2 多宿主注册表（AwA.Code.Desktop）</h3>
+<p>现状：<code>ExtensionRuntime.cs:106</code> 只有一个 <code>HostSession? activeHost</code>；受信任扩展集合变化时，按签名整体重启宿主（<code>ExtensionRuntime.cs:919</code>）。</p>
+<p>改为 <code>HostRegistry</code>：</p>
+<ul>
+  <li><strong>Node 会话 0..1 个</strong>：承载所有选择 Node 的扩展，签名重启语义不变。签名只由 Node 扩展集合计算，原生扩展的安装、卸载不会触发 Node 宿主重启。</li>
+  <li><strong>原生会话 0..N 个</strong>：按扩展 ID 索引，各自启动、重启、停止。</li>
+  <li><code>HostSession</code> 增加 <code>HostKind</code> 和 <code>ExtensionIds</code>；现有回调处理器（<code>HandleApplyWorkspaceEditAsync</code> 等）已经按 <code>HostSession</code> 传参，可以直接复用。</li>
+</ul>
+
+<h3>7.3 路由表</h3>
+<p>各宿主的句柄独立编号，可能冲突，因此 workbench 侧一律使用 <code>(session, 宿主内句柄)</code> 复合键。</p>
+<table>
+  <thead><tr><th>对象</th><th>路由键</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td>命令</td><td>command id → session</td><td>后注册者与已有命令冲突时拒绝并报告，沿用 <code>CommandConflict</code></td></tr>
+    <tr><td>language provider</td><td>(session, handle)</td><td>completion、codeLens 等多宿主结果在 <code>Workbench.ExtensionLanguageBridge.cs</code> 并发请求后合并</td></tr>
+    <tr><td>TreeView / Webview</td><td>view id → session</td><td>view id 在清单中全局唯一</td></tr>
+    <tr><td>状态栏、输出通道、装饰</td><td>(session, id)</td><td>UI 层加前缀区分</td></tr>
+    <tr><td>诊断</td><td>(session, collection)</td><td>宿主退出时只清空该 session 的诊断</td></tr>
+    <tr><td>测试、调试类型、终端</td><td>(session, id)</td><td>调试类型重名则按扩展优先级选取</td></tr>
+    <tr><td>QuickInput 会话</td><td>(session, sessionId)</td><td>已有 <code>generation</code> 校验，继续按客户端划分</td></tr>
+  </tbody>
+</table>
+
+<h3>7.4 激活事件分发器</h3>
+<p>新增 <code>NativeActivationDispatcher</code>，只服务原生扩展；Node 扩展仍由 Code OSS ExtHost 处理。支持的事件如下：</p>
+<ul>
+  <li><code>*</code>、<code>onStartupFinished</code>：启动后拉起，后者延迟到 workbench 就绪。</li>
+  <li><code>onCommand:&lt;id&gt;</code>：执行尚未注册的已声明命令时，先启动并激活，再等待 <code>commandRegistered</code>（超时 10 秒）后转发。</li>
+  <li><code>onLanguage:&lt;id&gt;</code>：首次打开该语言文档；复用 <code>IncludeImplicitLanguageActivationEvents</code> 的隐式推导。</li>
+  <li><code>workspaceContains:&lt;glob&gt;</code>：打开工作区时做有上限的 glob 扫描，复用全文搜索的忽略规则。</li>
+  <li><code>onView:&lt;id&gt;</code>、<code>onDebug</code>、<code>onDebugResolve:&lt;type&gt;</code>、<code>onTaskType:&lt;type&gt;</code>。</li>
+  <li>其余事件（<code>onFileSystem</code>、<code>onUri</code>、<code>onAuthenticationRequest</code> 等）首期不支持，在安装时给出警告。</li>
+</ul>
+
+<h3>7.5 设置与 UI</h3>
+<ul>
+  <li><code>extensions.native.enabled</code>（默认 <code>true</code>）：总开关；关闭后双入口扩展回退到 Node。</li>
+  <li><code>extensions.preferredHost</code>：按扩展 ID 指定 <code>node</code> 或 <code>native</code>，只对双入口扩展生效。</li>
+  <li>扩展视图显示宿主标识（Node / 原生）、进程 PID、内存，并提供“重启此扩展”操作。</li>
+</ul>
+
+<!-- 8 -->
+<h2 id="security">8. 安全与信任</h2>
+<p>原生扩展和 Node 扩展同样以用户权限执行任意代码，风险等级相同。因此沿用现有信任模型，只在“可执行文件被替换”和“用户是否知情”两点上加强。</p>
+<ul>
+  <li><strong>信任绑定不变</strong>：<code>TrustedExtensionRecord</code> 仍绑定扩展 ID、包 SHA-256、入口目录（<code>ExtensionTrustStore.cs:9</code>），默认安装后禁用。</li>
+  <li><strong>启动前复核</strong>：安装时记录原生二进制的 SHA-256，每次启动进程前重新计算并比对；不一致时拒绝启动，并标记为 <code>Faulted</code>。</li>
+  <li><strong>信任提示</strong>：弹窗明确写出“该扩展包含原生可执行程序，将以你的用户权限运行”，并显示目标平台和二进制大小。</li>
+  <li><strong>Workspace Trust</strong>：未受信任工作区中，原生扩展只有在清单声明 <code>capabilities.untrustedWorkspaces.supported: true</code> 时才启动，与 VS Code 语义一致。</li>
+  <li><strong>环境清洗</strong>：复用 <code>ShellEnvironmentBootstrap.PrepareExtensionHostEnvironment</code>，额外移除 <code>DYLD_*</code>、<code>LD_PRELOAD</code>、<code>DOTNET_STARTUP_HOOKS</code> 等注入类变量。</li>
+  <li><strong>进程隔离</strong>：不在主进程加载任何扩展代码。原生扩展崩溃、死锁或内存泄漏只影响自身进程；可选设置 <code>extensions.native.maxMemoryMB</code>，超限即结束进程。</li>
+  <li><strong>平台签名</strong>：macOS arm64 要求可执行文件至少带 ad-hoc 签名，打包脚本需校验签名存在。官方扩展建议使用 Developer ID 签名，Windows 建议 Authenticode 签名。由 AwA.Code 自行解压的文件不带隔离属性（quarantine / MOTW），需实测确认不会触发 Gatekeeper 或 SmartScreen。</li>
+</ul>
+
+<!-- 9 -->
+<h2 id="devex">9. 开发、调试与测试</h2>
+<p>开发时用 JIT 运行以便挂调试器，发布时才编译 AOT。两种模式走同一套协议，行为差异只来自 AOT 裁剪，由分析器在编译期拦截。</p>
+
+<h3>开发模式</h3>
+<ul>
+  <li><code>dotnet new awaext -n MyExt</code> 生成项目：<code>csproj</code>（<code>PublishAot=true</code>）、<code>package.json</code>、示例命令、测试项目。</li>
+  <li>开发扩展目录（<code>developmentExtensionPaths</code>）里可以声明 <code>awa.nativeMain.dev</code>，只在开发模式下生效：</li>
+</ul>
+<pre><code>"awa": { "nativeMain": {
+  "path": "bin/MyExt",
+  "dev": { "command": "dotnet", "args": ["run", "--project", "src/MyExt.csproj", "--"] }
+} }</code></pre>
+<ul>
+  <li>设置 <code>AWA_EXT_WAIT_FOR_DEBUGGER=1</code> 后，SDK 在 <code>initialize</code> 前等待调试器附加；AwA.Code 已有的 <code>coreclr</code>（netcoredbg）调试配置可以直接附加到该进程。</li>
+  <li>命令“重新加载原生扩展”只重启该扩展的进程，不影响 Node 宿主和其他扩展。</li>
+  <li>每个原生扩展有独立的输出通道，收集 stderr 和 SDK 日志。</li>
+</ul>
+
+<h3>测试</h3>
+<ul>
+  <li><strong>协议一致性测试</strong>：同一组用例分别跑 <code>bridge.ts</code> 和一个示例原生扩展，用来防止两种宿主在 Protocol v2 上出现分歧。放在 <code>tests/AwA.Code.Tests</code>。</li>
+  <li><strong>SDK 单元测试</strong>：<code>AwA.Code.Extensibility.Testing</code> 提供假 workbench，扩展作者不启动 AwA.Code 也能测试命令和 provider。</li>
+  <li><strong>AOT 门禁</strong>：SDK 与示例扩展在 CI 中以 <code>EnableAotAnalyzer</code>、<code>EnableTrimAnalyzer</code> 编译，要求 0 警告。</li>
+  <li><strong>进程泄漏检查</strong>：沿用 AGENTS.md 规则，测试结束后不得残留扩展进程。</li>
+  <li><strong>回归基线</strong>：README 中列出的同 VSIX 兼容性证据（<code>Tyriar.sort-lines</code>、<code>wmaurer.change-case</code> 等），以及 Claude Code 扩展的手动场景，在每个阶段结束时重跑。</li>
+</ul>
+
+<h3>性能目标（待 P1 原型实测）</h3>
+<table>
+  <thead><tr><th>指标</th><th>目标</th></tr></thead>
+  <tbody>
+    <tr><td>进程启动到 <code>initialize</code> 返回</td><td>&lt; 150 ms</td></tr>
+    <tr><td>空闲常驻内存</td><td>&lt; 30 MB</td></tr>
+    <tr><td>单个 AOT 二进制大小</td><td>&lt; 20 MB</td></tr>
+  </tbody>
+</table>
+
+<!-- 10 -->
+<h2 id="compat">10. 兼容性与迁移</h2>
+<p>Node 宿主会长期支持，地位与原生宿主相同，不是过渡方案：第三方 VSIX 生态、Webview 扩展、Claude Code 扩展都依赖它。原生宿主是新增的第二条路径，不替代 Node。</p>
+
+<h3>Node 支持的保留承诺</h3>
+<ul>
+  <li><code>bridge.ts</code>、Code OSS 1.150.0 锁定提交、构建与哈希校验流程不改动。</li>
+  <li>启动器重构对 Node 路径是纯搬移，没有行为变化：启动参数、环境变量、超时、能力要求逐项保持一致，由现有测试覆盖。</li>
+  <li>Node 宿主的重启只由 Node 扩展集合决定，原生扩展的任何变化都不会让 Node 宿主重启。</li>
+  <li>没有安装原生扩展时，运行时行为与当前版本完全一致：不启动额外进程，不运行激活扫描。</li>
+  <li><code>extensions.native.enabled = false</code> 可以一键回到纯 Node 行为。</li>
+</ul>
+
+<h3>跨宿主交互的边界</h3>
+<table>
+  <thead><tr><th>场景</th><th>是否支持</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td>跨宿主执行命令</td><td>支持</td><td><code>executeCommand</code> 经 AwA.Code 路由，调用方不感知对方宿主</td></tr>
+    <tr><td><code>extensionDependencies</code> 跨宿主</td><td>支持</td><td>先激活依赖方，无论它在哪个宿主</td></tr>
+    <tr><td><code>getExtension(id).exports</code> 跨宿主</td><td>不支持</td><td>对象无法跨进程传递；返回 <code>undefined</code> 并记录警告，推荐改用命令</td></tr>
+    <tr><td>跨宿主共享配置、文档、诊断</td><td>支持</td><td>状态统一由 AwA.Code 持有，并分别同步给各宿主</td></tr>
+  </tbody>
+</table>
+
+<h3>官方扩展迁移</h3>
+<ol class="body">
+  <li>awa-csharp 作为首个试点：保留现有 TS 版本，新增 <code>awa.nativeMain</code>，形成双入口包。</li>
+  <li>用同一组场景对比 Node 入口与原生入口的行为，达到对等后，把 AwA.Code 中该扩展的默认宿主切换为原生。</li>
+  <li>VS Code 用户继续使用 <code>main</code>，不受影响。</li>
+  <li>awa-go、awa-python、awa-rust、awa-typescript 暂不迁移，是否迁移视试点的收益决定。</li>
+</ol>
+
+<!-- 11 -->
+<h2 id="plan">11. 分阶段计划与风险</h2>
+<figure>
+<svg viewBox="0 0 760 508" role="img" aria-label="四个阶段，每个闸口都先验证 Node 不回归" font-size="13">
+  <text x="24" y="32" font-size="15" font-weight="600" class="t-ink">四个阶段，每个闸口都先验证 Node 不回归</text>
+
+  <rect x="24" y="52" width="712" height="72" rx="8" class="box"/>
+  <text x="40" y="82" font-weight="600" class="t-ink">P0 协议契约</text>
+  <text x="232" y="82" font-size="12" class="t-ink">protocol/v2.json 规范；抽出 AwA.Code.Extensibility.Protocol</text>
+  <text x="232" y="104" font-size="12" class="t-quiet">一致性测试先只跑 bridge.ts，建立 Node 基线</text>
+
+  <line x1="60" y1="124" x2="60" y2="172" class="ln"/>
+  <path d="M60 138L70 148L60 158L50 148z" class="gate"/>
+  <text x="84" y="152" font-size="11.5" class="t-ink">闸口：Node 现有测试与同 VSIX 证据集全绿</text>
+
+  <rect x="24" y="172" width="712" height="72" rx="8" class="box"/>
+  <text x="40" y="202" font-weight="600" class="t-ink">P1 最小原生宿主</text>
+  <text x="232" y="202" font-size="12" class="t-ink">启动器抽象；HostRegistry（Node + 原生）；awa.nativeMain 清单</text>
+  <text x="232" y="224" font-size="12" class="t-quiet">SDK：命令、消息、QuickPick、状态栏、输出；开发模式与调试</text>
+
+  <line x1="60" y1="244" x2="60" y2="292" class="ln"/>
+  <path d="M60 258L70 268L60 278L50 268z" class="gate"/>
+  <text x="84" y="272" font-size="11.5" class="t-ink">闸口：示例扩展端到端可用；Node 回归全绿；启动 &lt; 150 ms</text>
+
+  <rect x="24" y="292" width="712" height="72" rx="8" class="box"/>
+  <text x="40" y="322" font-weight="600" class="t-ink">P2 能力对齐</text>
+  <text x="232" y="322" font-size="12" class="t-ink">全量路由表；激活事件分发器；按需文档同步</text>
+  <text x="232" y="344" font-size="12" class="t-quiet">Languages、TreeView、诊断、测试、调试；awa-csharp 原生版</text>
+
+  <line x1="60" y1="364" x2="60" y2="412" class="ln"/>
+  <path d="M60 378L70 388L60 398L50 388z" class="gate"/>
+  <text x="84" y="392" font-size="11.5" class="t-ink">闸口：awa-csharp 原生版与 TS 版场景对等；Node 回归全绿</text>
+
+  <rect x="24" y="412" width="712" height="72" rx="8" class="box"/>
+  <text x="40" y="442" font-weight="600" class="t-ink">P3 发布</text>
+  <text x="232" y="442" font-size="12" class="t-ink">平台 VSIX、签名校验、catalog 与 Open VSX；dotnet new 模板与文档</text>
+  <text x="232" y="464" font-size="12" class="t-quiet">awa-csharp 在 AwA.Code 中默认切到原生；VS Code 仍用 main</text>
+</svg>
+<figcaption>P0–P3 阶段与闸口</figcaption>
+</figure>
+<p>每个阶段结束都要过一个闸口，闸口里均包含“Node 路径无回归”。日期待排期后补充。</p>
+<table>
+  <thead><tr><th>风险</th><th>影响</th><th>缓解</th></tr></thead>
+  <tbody>
+    <tr><td>启动器重构让 Node 路径出现回归</td><td>现有扩展失效</td><td>P0 先建立 Node 基线，每个闸口都重跑；重构只搬移不改逻辑</td></tr>
+    <tr><td>两种宿主对 Protocol v2 的理解不一致</td><td>同一功能在两种宿主下表现不同</td><td><code>protocol/v2.json</code> + 双宿主一致性测试</td></tr>
+    <tr><td>多宿主合并 provider 结果，改变了原有排序</td><td>Node 扩展的补全、CodeLens 顺序变化</td><td>只有一个宿主时走原路径，不经过合并逻辑</td></tr>
+    <tr><td>C# 实现的激活事件与 Code OSS 语义不同</td><td>扩展激活时机偏差</td><td>只支持列出的子集，对照 Code OSS 源码写测试</td></tr>
+    <tr><td>原生扩展增多后进程和内存膨胀</td><td>每个扩展约 30 MB 常驻（待实测）</td><td>懒启动、按需文档同步；共享进程组列为待决问题</td></tr>
+    <tr><td>系统安全机制拦截未签名二进制</td><td>原生扩展无法启动</td><td>打包期校验签名；P1 在 macOS、Windows、Linux 实测</td></tr>
+  </tbody>
+</table>
+
+<!-- 12 -->
+<h2 id="open">12. 待决问题</h2>
+<ul class="tasks">
+  <li>是否支持通用（多 RID）VSIX 作为正式发布形态，还是只用于开发？</li>
+  <li>原生扩展的 Webview 支持放在哪个阶段？它依赖 <code>webviews</code> 能力位和资源作用域模型。</li>
+  <li>第三方原生扩展是否要求代码签名？还是只对官方 catalog 强制？</li>
+  <li>SDK 的 NuGet 包与 Protocol 包是否放在 AwA.Code 仓库内发布，还是单独建 <code>AwA.Code.Extensibility</code> 仓库？</li>
+  <li>多个原生扩展是否允许声明“共享进程组”来节省内存？本文首期只做一扩展一进程。</li>
+</ul>
+</main>
+</div>
+</body>
+</html>

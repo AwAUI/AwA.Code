@@ -9,6 +9,7 @@ internal static class ExtensionAvailabilityEvaluator
         public required string EntryDirectory { get; init; }
         public string? ResolvedMainEntryPath { get; init; }
         public string? ResolvedBrowserEntryPath { get; init; }
+        public string? ResolvedNativeEntryPath { get; init; }
         public InstalledExtensionRollbackInfo? RollbackInfo { get; init; }
         public ExtensionAvailabilityStatus Status { get; set; }
         public List<ExtensionAvailabilityReason> Reasons { get; } = [];
@@ -159,7 +160,10 @@ internal static class ExtensionAvailabilityEvaluator
                     UpdatedAtUtc: e.Record.UpdatedAtUtc,
                     Keybindings: stampedKeybindings,
                     Menus: stampedMenus,
-                    Submenus: stampedSubmenus);
+                    Submenus: stampedSubmenus)
+                {
+                    ResolvedNativeEntryPath = e.ResolvedNativeEntryPath,
+                };
             })
             .ToArray();
 
@@ -229,6 +233,11 @@ internal static class ExtensionAvailabilityEvaluator
             ? null
             : VsixPackageInspector.ResolveAndVerifyInside(entryDir, record.RelativeBrowserEntry);
 
+        var nativeExecutable = record.Manifest.NativeMain?.ResolveFor(hostEnvironment.TargetPlatform);
+        string? resolvedNative = nativeExecutable is null
+            ? null
+            : VsixPackageInspector.ResolveNativeExecutableInside(entryDir, nativeExecutable.RelativePath, hostEnvironment.TargetPlatform);
+
         InstalledExtensionRollbackInfo? rollbackInfo = null;
         if (record.RollbackTarget is not null)
         {
@@ -256,6 +265,7 @@ internal static class ExtensionAvailabilityEvaluator
             EntryDirectory = entryDir,
             ResolvedMainEntryPath = resolvedMain,
             ResolvedBrowserEntryPath = resolvedBrowser,
+            ResolvedNativeEntryPath = resolvedNative is not null && File.Exists(resolvedNative) ? resolvedNative : null,
             RollbackInfo = rollbackInfo,
             Status = ExtensionAvailabilityStatus.Available,
         };
@@ -289,6 +299,16 @@ internal static class ExtensionAvailabilityEvaluator
                 ExtensionAvailabilityReasonCode.EntryPointMissing,
                 $"Declared browser entry '{record.Manifest.Browser}' is missing on disk.",
                 Detail: record.Manifest.Browser));
+            return eval;
+        }
+
+        if (nativeExecutable is not null && (resolvedNative is null || !File.Exists(resolvedNative)))
+        {
+            eval.Status = ExtensionAvailabilityStatus.Faulted;
+            eval.Reasons.Add(new ExtensionAvailabilityReason(
+                ExtensionAvailabilityReasonCode.EntryPointMissing,
+                $"Declared awa.nativeMain executable '{nativeExecutable.RelativePath}' is missing on disk.",
+                Detail: nativeExecutable.RelativePath));
             return eval;
         }
 

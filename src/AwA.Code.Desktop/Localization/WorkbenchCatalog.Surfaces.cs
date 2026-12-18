@@ -573,6 +573,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("extensions.commandCount", ("Commands: {0} ({1})", "命令：{0} 项（{1}）"));
         map.Add("extensions.nodeHost", ("Node Host", "Node 宿主"));
         map.Add("extensions.declarative", ("Declarative", "声明式"));
+        map.Add("extensions.nativeHost", ("Native Host (C#)", "原生宿主（C#）"));
         map.Add("extensions.rollbackVersion", ("Rollback version: v{0} (#{1})", "可回退版本：v{0}（#{1}）"));
         map.Add("extensions.trustEnableNamed", ("Trust and Enable {0}", "信任并启用 {0}"));
         map.Add("extensions.trustEnable", ("Trust and Enable", "信任并启用"));

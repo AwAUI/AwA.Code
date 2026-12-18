@@ -243,6 +243,36 @@ public static class ShellEnvironmentBootstrap
         }
     }
 
+    /// <summary>
+    /// Environment for native (NativeAOT) extension hosts: the same shell defaults and Node scrubbing as the bridge,
+    /// plus removal of dynamic-loader and .NET injection hooks (<c>DYLD_*</c>, <c>LD_PRELOAD</c>,
+    /// <c>DOTNET_STARTUP_HOOKS</c>, CoreCLR profiler variables).
+    /// </summary>
+    internal static void PrepareNativeExtensionHostEnvironment(IDictionary<string, string?> environment)
+    {
+        PrepareExtensionHostEnvironment(environment, isolated: false);
+        List<string>? keysToRemove = null;
+        foreach (var key in environment.Keys)
+        {
+            var span = key.AsSpan();
+            if (span.StartsWith("DYLD_", StringComparison.OrdinalIgnoreCase) ||
+                span.Equals("LD_PRELOAD", StringComparison.OrdinalIgnoreCase) ||
+                span.Equals("LD_AUDIT", StringComparison.OrdinalIgnoreCase) ||
+                span.Equals("DOTNET_STARTUP_HOOKS", StringComparison.OrdinalIgnoreCase) ||
+                span.StartsWith("CORECLR_ENABLE_PROFILING", StringComparison.OrdinalIgnoreCase) ||
+                span.StartsWith("CORECLR_PROFILER", StringComparison.OrdinalIgnoreCase) ||
+                span.StartsWith("DOTNET_PROFILER", StringComparison.OrdinalIgnoreCase))
+            {
+                (keysToRemove ??= [with(capacity: 4)]).Add(key);
+            }
+        }
+        if (keysToRemove is not null)
+        {
+            for (int i = 0; i < keysToRemove.Count; i++)
+                environment.Remove(keysToRemove[i]);
+        }
+    }
+
     private static bool IsDangerousNodeEnvKey(ReadOnlySpan<char> key) =>
         key.Equals("DEBUG", StringComparison.OrdinalIgnoreCase) ||
         key.Equals("NODE_OPTIONS", StringComparison.OrdinalIgnoreCase) ||

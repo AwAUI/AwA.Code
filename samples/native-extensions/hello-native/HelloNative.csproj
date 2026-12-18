@@ -1,0 +1,67 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Sample native AwA.Code extension.
+
+      dotnet publish -c Release -r osx-arm64 -p:PackVsix=true
+        → bin/Release/net11.0/osx-arm64/vsix/awacode-samples.hello-native-0.1.0@darwin-arm64.vsix
+
+    Development loop (no packaging): install the VSIX once, then start AwA.Code with
+      the native-extension-dev option pointing at this folder
+    which launches awa.nativeMain.dev (dotnet run) instead of the packaged executable.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>hello-native</AssemblyName>
+    <RootNamespace>HelloNative</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <StripSymbols>true</StripSymbols>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/AwA.Code.Extensibility/AwA.Code.Extensibility.csproj" />
+  </ItemGroup>
+
+  <!-- Packages the published NativeAOT executable as a platform-specific VSIX. -->
+  <Target Name="PackVsix" AfterTargets="Publish" Condition="'$(PackVsix)' == 'true'">
+    <PropertyGroup>
+      <_VsixPlatform Condition="'$(RuntimeIdentifier)' == 'osx-arm64'">darwin-arm64</_VsixPlatform>
+      <_VsixPlatform Condition="'$(RuntimeIdentifier)' == 'osx-x64'">darwin-x64</_VsixPlatform>
+      <_VsixPlatform Condition="'$(RuntimeIdentifier)' == 'linux-x64'">linux-x64</_VsixPlatform>
+      <_VsixPlatform Condition="'$(RuntimeIdentifier)' == 'linux-arm64'">linux-arm64</_VsixPlatform>
+      <_VsixPlatform Condition="'$(RuntimeIdentifier)' == 'win-x64'">win32-x64</_VsixPlatform>
+      <_VsixPlatform Condition="'$(RuntimeIdentifier)' == 'win-arm64'">win32-arm64</_VsixPlatform>
+      <_ExeExt Condition="$(RuntimeIdentifier.StartsWith('win'))">.exe</_ExeExt>
+      <_VsixStage>$(IntermediateOutputPath)vsix-stage/</_VsixStage>
+      <_VsixOutDir>$(OutputPath)vsix/</_VsixOutDir>
+      <_VsixFile>$(_VsixOutDir)awacode-samples.hello-native-0.1.0@$(_VsixPlatform).vsix</_VsixFile>
+      <_ContentTypes><![CDATA[<?xml version="1.0" encoding="utf-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension=".json" ContentType="application/json"/><Default Extension=".vsixmanifest" ContentType="text/xml"/><Default Extension="" ContentType="application/octet-stream"/><Default Extension=".exe" ContentType="application/octet-stream"/></Types>]]></_ContentTypes>
+      <_VsixManifest><![CDATA[<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
+  <Metadata>
+    <Identity Language="en-US" Id="hello-native" Version="0.1.0" Publisher="awacode-samples" TargetPlatform="$(_VsixPlatform)"/>
+    <DisplayName>Hello Native (C#)</DisplayName>
+    <Description xml:space="preserve">Sample AwA.Code extension written in C# and compiled with NativeAOT.</Description>
+  </Metadata>
+  <Installation><InstallationTarget Id="Microsoft.VisualStudio.Code"/></Installation>
+  <Dependencies/>
+  <Assets><Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/></Assets>
+</PackageManifest>]]></_VsixManifest>
+    </PropertyGroup>
+    <Error Condition="'$(_VsixPlatform)' == ''" Text="PackVsix needs a RuntimeIdentifier (osx-arm64, osx-x64, linux-x64, linux-arm64, win-x64, win-arm64)." />
+    <RemoveDir Directories="$(_VsixStage)" />
+    <Copy SourceFiles="package.json" DestinationFolder="$(_VsixStage)extension/" />
+    <Copy SourceFiles="$(PublishDir)$(AssemblyName)$(_ExeExt)" DestinationFolder="$(_VsixStage)extension/dist/" />
+    <WriteLinesToFile File="$(_VsixStage)[Content_Types].xml" Lines="$(_ContentTypes)" Overwrite="true" />
+    <WriteLinesToFile File="$(_VsixStage)extension.vsixmanifest" Lines="$(_VsixManifest)" Overwrite="true" />
+    <MakeDir Directories="$(_VsixOutDir)" />
+    <Delete Files="$(_VsixFile)" />
+    <ZipDirectory SourceDirectory="$(_VsixStage)" DestinationFile="$(_VsixFile)" />
+    <Message Importance="high" Text="VSIX: $([System.IO.Path]::GetFullPath('$(_VsixFile)'))" />
+  </Target>
+</Project>

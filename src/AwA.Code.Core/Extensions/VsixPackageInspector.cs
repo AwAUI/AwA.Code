@@ -363,6 +363,13 @@ internal static partial class VsixPackageInspector
                 }
             }
 
+            var (nativeCode, nativeError) = PrepareExtractedNativeExecutables(entryDirectory, package.Manifest.NativeMain, package.Manifest.TargetPlatform);
+            if (nativeCode != VsixFailureCode.None)
+            {
+                SafeDeleteDirectory(stagingDir);
+                return (null, nativeCode, nativeError);
+            }
+
             return (new StagedVsixExtraction(stagingFullPath, entryDirectory, resolvedMain, resolvedBrowser), VsixFailureCode.None, null);
         }
         catch (OperationCanceledException)
@@ -1801,6 +1808,16 @@ internal static partial class VsixPackageInspector
                 resolvedRelBrowser = browserCheck.RelativePathInsideExtension;
             }
 
+            if (!TryReadNativeMain(
+                    root,
+                    rel => fileEntries.ContainsKey($"extension/{rel}"),
+                    out var nativeMain,
+                    out var nativeFailure,
+                    out var nativeError))
+            {
+                return new ManifestParseResult(false, nativeFailure, nativeError, null, null, null);
+            }
+
             var entryPointKind = (resolvedRelMain is not null, resolvedRelBrowser is not null) switch
             {
                 (true, true) => ExtensionEntryPointKind.Dual,
@@ -1856,7 +1873,10 @@ internal static partial class VsixPackageInspector
                 ViewContainers: parsedContributes.ViewContainers,
                 Views: parsedContributes.Views,
                 LanguageServers: parsedContributes.LanguageServers,
-                LanguagePack: languagePack);
+                LanguagePack: languagePack)
+            {
+                NativeMain = nativeMain,
+            };
 
             return new ManifestParseResult(true, VsixFailureCode.None, null, manifest, resolvedRelMain, resolvedRelBrowser);
         }

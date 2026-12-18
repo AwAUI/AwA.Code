@@ -279,6 +279,15 @@ internal sealed partial class ExtensionRuntime
     private readonly Dictionary<string, MutableOutputChannel> outputChannelsById = new(StringComparer.Ordinal);
 
     private long activeUiGeneration;
+    // Native hosts run beside the Node host; each owns only the entries it created.
+    private long[] nativeUiGenerations = [];
+    private readonly Dictionary<string, long> statusBarOwnerByEntryId = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> outputChannelOwnerById = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, long> progressOwnerByHandle = new();
+    // Native progress handles are remapped to negative desktop handles so they never collide with Node handles.
+    private readonly Dictionary<(long Generation, int Handle), int> nativeProgressDesktopHandles = new();
+    private readonly Dictionary<int, (HostSession Session, int Handle)> nativeProgressByDesktopHandle = new();
+    private int nextNativeProgressHandle;
     private long treeViewRevisionCounter;
     private int nextTreeViewOrder;
     private int outputChannelsPublishScheduled;
@@ -409,6 +418,17 @@ internal sealed partial class ExtensionRuntime
             return;
 
         var host = Volatile.Read(ref activeHost);
+        int hostHandle = handle;
+        if (handle < 0)
+        {
+            lock (uiContribLock)
+            {
+                if (!nativeProgressByDesktopHandle.TryGetValue(handle, out var native))
+                    return;
+                (host, hostHandle) = native;
+            }
+        }
+
         if (host is null || host.Stopping || !host.Client.IsConnected)
             return;
 
@@ -417,7 +437,7 @@ internal sealed partial class ExtensionRuntime
 
         try
         {
-            await host.Client.CancelProgressAsync(handle, ct).ConfigureAwait(false);
+            await host.Client.CancelProgressAsync(hostHandle, ct).ConfigureAwait(false);
         }
         catch (ExtensionHostDisconnectedException)
         {
@@ -427,13 +447,21 @@ internal sealed partial class ExtensionRuntime
 
     partial void AttachUiContributionBridge(HostSession session)
     {
-        lock (uiContribLock)
+        if (session.Kind == ExtensionHostKind.Native)
         {
-            activeUiGeneration = session.Generation;
-            ClearUiContributionMapsLocked();
+            lock (uiContribLock)
+                Volatile.Write(ref nativeUiGenerations, [.. nativeUiGenerations, session.Generation]);
         }
+        else
+        {
+            lock (uiContribLock)
+            {
+                activeUiGeneration = session.Generation;
+                ClearUiContributionMapsLocked();
+            }
 
-        PublishAllUiSnapshotsOnUi();
+            PublishAllUiSnapshotsOnUi();
+        }
 
         var client = session.Client;
         client.WebviewChanged += change => DispatchToUi("exthost.ui.webview", () =>
@@ -453,6 +481,23 @@ internal sealed partial class ExtensionRuntime
 
     partial void ResetUiContributionsForGeneration(long generation)
     {
+        bool wasNative;
+        lock (uiContribLock)
+        {
+            wasNative = Array.IndexOf(nativeUiGenerations, generation) >= 0;
+            if (wasNative)
+            {
+                Volatile.Write(ref nativeUiGenerations, nativeUiGenerations.Where(g => g != generation).ToArray());
+                RemoveEntriesOwnedByLocked(generation);
+            }
+        }
+
+        if (wasNative)
+        {
+            PublishAllUiSnapshotsOnUi();
+            return;
+        }
+
         bool hadTrees;
         lock (uiContribLock)
         {
@@ -470,20 +515,62 @@ internal sealed partial class ExtensionRuntime
         PublishAllUiSnapshotsOnUi();
     }
 
+    /// <summary>Clears the Node host's UI state; entries owned by live native hosts survive.</summary>
     private void ClearUiContributionMapsLocked()
     {
-        statusBarByEntryId.Clear();
+        var native = nativeUiGenerations;
+        RemoveWhereOwnerLocked(statusBarByEntryId, statusBarOwnerByEntryId, owner => Array.IndexOf(native, owner) < 0);
+        RemoveWhereOwnerLocked(activeProgressByHandle, progressOwnerByHandle, owner => Array.IndexOf(native, owner) < 0);
+        RemoveWhereOwnerLocked(outputChannelsById, outputChannelOwnerById, owner => Array.IndexOf(native, owner) < 0);
         treeViewsById.Clear();
         treeViewVersionsById.Clear();
-        activeProgressByHandle.Clear();
-        outputChannelsById.Clear();
         nextTreeViewOrder = 0;
+    }
+
+    private void RemoveEntriesOwnedByLocked(long generation)
+    {
+        RemoveWhereOwnerLocked(statusBarByEntryId, statusBarOwnerByEntryId, owner => owner == generation);
+        RemoveWhereOwnerLocked(activeProgressByHandle, progressOwnerByHandle, owner => owner == generation);
+        RemoveWhereOwnerLocked(outputChannelsById, outputChannelOwnerById, owner => owner == generation);
+        foreach (var key in nativeProgressDesktopHandles.Keys.Where(k => k.Generation == generation).ToArray())
+        {
+            nativeProgressByDesktopHandle.Remove(nativeProgressDesktopHandles[key]);
+            nativeProgressDesktopHandles.Remove(key);
+        }
+    }
+
+    /// <summary>Removes entries whose owner generation matches <paramref name="predicate"/> (entries without an owner are treated as owner 0).</summary>
+    private static void RemoveWhereOwnerLocked<TKey, TValue>(
+        Dictionary<TKey, TValue> entries,
+        Dictionary<TKey, long> owners,
+        Func<long, bool> predicate)
+        where TKey : notnull
+    {
+        List<TKey>? remove = null;
+        foreach (var key in entries.Keys)
+        {
+            if (predicate(owners.GetValueOrDefault(key)))
+                (remove ??= []).Add(key);
+        }
+        if (remove is null)
+            return;
+        foreach (var key in remove)
+        {
+            entries.Remove(key);
+            owners.Remove(key);
+        }
     }
 
     private bool IsCurrentUiGeneration(HostSession session) =>
         !disposed
         && !session.Stopping
-        && Volatile.Read(ref activeUiGeneration) == session.Generation;
+        && (Volatile.Read(ref activeUiGeneration) == session.Generation ||
+            Array.IndexOf(Volatile.Read(ref nativeUiGenerations), session.Generation) >= 0);
+
+    /// <summary>True when <paramref name="key"/> is unowned or owned by <paramref name="session"/>.</summary>
+    private static bool CanTouchLocked<TKey>(Dictionary<TKey, long> owners, TKey key, HostSession session)
+        where TKey : notnull =>
+        !owners.TryGetValue(key, out var ownerGeneration) || ownerGeneration == session.Generation;
 
     private void OnHostStatusBarEntryChanged(HostSession session, ExtensionStatusBarEntry entry)
     {
@@ -492,9 +579,10 @@ internal sealed partial class ExtensionRuntime
 
         lock (uiContribLock)
         {
-            if (!IsCurrentUiGeneration(session))
+            if (!IsCurrentUiGeneration(session) || !CanTouchLocked(statusBarOwnerByEntryId, entry.EntryId, session))
                 return;
             statusBarByEntryId[entry.EntryId] = entry;
+            statusBarOwnerByEntryId[entry.EntryId] = session.Generation;
         }
 
         PublishStatusBarOnUi();
@@ -508,9 +596,10 @@ internal sealed partial class ExtensionRuntime
         bool removed;
         lock (uiContribLock)
         {
-            if (!IsCurrentUiGeneration(session))
+            if (!IsCurrentUiGeneration(session) || !CanTouchLocked(statusBarOwnerByEntryId, entryId, session))
                 return;
             removed = statusBarByEntryId.Remove(entryId);
+            statusBarOwnerByEntryId.Remove(entryId);
         }
 
         if (removed)
@@ -607,10 +696,35 @@ internal sealed partial class ExtensionRuntime
             if (!IsCurrentUiGeneration(session))
                 return;
 
+            if (session.Kind == ExtensionHostKind.Native)
+            {
+                var key = (session.Generation, update.Handle);
+                if (!nativeProgressDesktopHandles.TryGetValue(key, out var desktopHandle))
+                {
+                    if (update.Completed)
+                        return;
+                    desktopHandle = --nextNativeProgressHandle;
+                    nativeProgressDesktopHandles[key] = desktopHandle;
+                    nativeProgressByDesktopHandle[desktopHandle] = (session, update.Handle);
+                }
+                else if (update.Completed)
+                {
+                    nativeProgressDesktopHandles.Remove(key);
+                    nativeProgressByDesktopHandle.Remove(desktopHandle);
+                }
+                update = update with { Handle = desktopHandle };
+            }
+
             if (update.Completed)
+            {
                 activeProgressByHandle.Remove(update.Handle);
+                progressOwnerByHandle.Remove(update.Handle);
+            }
             else
+            {
                 activeProgressByHandle[update.Handle] = update;
+                progressOwnerByHandle[update.Handle] = session.Generation;
+            }
         }
 
         PublishProgressOnUi();
@@ -631,8 +745,12 @@ internal sealed partial class ExtensionRuntime
 
         lock (uiContribLock)
         {
-            if (!IsCurrentUiGeneration(session))
+            if (!IsCurrentUiGeneration(session) || !CanTouchLocked(outputChannelOwnerById, update.ChannelId, session))
                 return;
+            if (update.Kind is "register" or "append")
+                outputChannelOwnerById[update.ChannelId] = session.Generation;
+            else if (update.Kind == "dispose")
+                outputChannelOwnerById.Remove(update.ChannelId);
 
             switch (update.Kind)
             {

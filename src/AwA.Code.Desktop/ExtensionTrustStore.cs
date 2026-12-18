@@ -155,6 +155,13 @@ internal sealed class ExtensionTrustStore
                 return false;
         }
 
+        if (extension.HasNativeMainEntry)
+        {
+            var fullNative = Path.GetFullPath(extension.ResolvedNativeEntryPath!);
+            if (!IsPathWithin(fullNative, fullEntryDir) || !File.Exists(fullNative))
+                return false;
+        }
+
         return true;
     }
 
