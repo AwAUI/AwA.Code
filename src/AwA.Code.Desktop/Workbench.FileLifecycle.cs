@@ -2206,6 +2206,134 @@ public sealed partial class Workbench
         HandleExternalDroppedPathsOnUi(droppedPaths);
     }
 
+    internal bool IsEmptyForExternalWorkspaceOpenOnUi =>
+        string.IsNullOrWhiteSpace(folder.Peek()) &&
+        CurrentCodeWorkspace is null &&
+        tabs.Peek().Length == 0;
+
+    private static List<string> NormalizeExistingExternalFilePaths(IReadOnlyList<string> filePaths)
+    {
+        List<string> normalized = [with(capacity: filePaths.Count)];
+        for (int i = 0; i < filePaths.Count; i++)
+        {
+            var raw = filePaths[i];
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+            try
+            {
+                var full = Path.GetFullPath(raw.Trim());
+                if (File.Exists(full))
+                    normalized.Add(full);
+            }
+            catch
+            {
+                // Skip malformed paths from external OS payloads.
+            }
+        }
+        return normalized;
+    }
+
+    internal void OpenExternalFilesOnUi(IReadOnlyList<string> filePaths)
+    {
+        if (filePaths is null || filePaths.Count == 0 || !WindowScope.IsActive || IsTeardownStarted)
+            return;
+
+        var normalized = NormalizeExistingExternalFilePaths(filePaths);
+        if (normalized.Count == 0)
+            return;
+
+        MarkExternalFileActivated();
+        DismissFirstRunWelcomeForExternalOpenOnUi();
+
+        DispatchBackgroundUiWork(
+            DiagnosticCategories.Workspace,
+            "external_activation.open_files",
+            ct => OpenExternalFilesCoreAsync(normalized, ct),
+            epoch: WindowEpoch);
+    }
+
+    internal async Task<int> OpenExternalFilesAsync(IReadOnlyList<string> filePaths, CancellationToken ct = default)
+    {
+        if (filePaths is null || filePaths.Count == 0 || !WindowScope.IsActive || IsTeardownStarted)
+            return 0;
+
+        var normalized = NormalizeExistingExternalFilePaths(filePaths);
+        if (normalized.Count == 0)
+            return 0;
+
+        MarkExternalFileActivated();
+        if (uiDispatcher.IsAlive)
+        {
+            await InvokeOnUiAsync(() =>
+            {
+                DismissFirstRunWelcomeForExternalOpenOnUi();
+                return true;
+            }, ct).ConfigureAwait(false);
+        }
+
+        return await OpenExternalFilesCoreAsync(normalized, ct).ConfigureAwait(false);
+    }
+
+    private async Task<int> OpenExternalFilesCoreAsync(IReadOnlyList<string> fullPaths, CancellationToken ct)
+    {
+        int openedCount = 0;
+        for (int i = 0; i < fullPaths.Count; i++)
+        {
+            if (ct.IsCancellationRequested || !WindowScope.IsActive || IsTeardownStarted || !uiDispatcher.IsAlive)
+                break;
+
+            var full = fullPaths[i];
+            Uri canonicalUri;
+            try
+            {
+                canonicalUri = WorkspaceEditTransactionCoordinator.CanonicalizeUri(new Uri(full));
+            }
+            catch
+            {
+                continue;
+            }
+
+            try
+            {
+                if (openedCount == 0)
+                {
+                    await InvokeOnUiAsync(() =>
+                    {
+                        if (gitDiff.Peek() is not null)
+                            CloseGitDiff();
+                        return true;
+                    }, ct).ConfigureAwait(false);
+                }
+
+                var openedTab = await OpenFileWithLifecycleAsync(
+                    canonicalUri,
+                    viewColumn: null,
+                    preserveFocus: false,
+                    selection: null,
+                    openAsPreview: false,
+                    cancellation: ct).ConfigureAwait(false);
+                if (openedTab is not null)
+                    openedCount++;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested || IsTeardownStarted)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.RecordException(
+                    DiagnosticCategories.Workspace,
+                    "external_activation.open_file_failed",
+                    ex,
+                    WindowId.Value,
+                    WindowEpoch,
+                    anonymousTargetId: DiagnosticSanitizer.AnonymizePath(full));
+            }
+        }
+
+        return openedCount;
+    }
+
     internal void HandleExternalDroppedPathsOnUi(IReadOnlyList<string> rawPaths)
     {
         if (rawPaths is null || rawPaths.Count == 0 || !WindowScope.IsActive || IsTeardownStarted)
@@ -2216,31 +2344,38 @@ public sealed partial class Workbench
             var single = rawPaths[0];
             if (!string.IsNullOrWhiteSpace(single))
             {
-                var full = Path.GetFullPath(single);
-                if (Directory.Exists(full))
+                string? full = null;
+                try
                 {
-                    SwitchWorkspaceLeaseForFolder(full);
-                    LoadWorkspace(full);
-                    return;
+                    full = Path.GetFullPath(single.Trim());
                 }
-                if (IsCodeWorkspaceFile(full) && File.Exists(full))
+                catch
                 {
-                    _ = OpenCodeWorkspaceFileAsync(full);
-                    return;
+                    // Skip malformed dropped paths without throwing on the UI thread.
+                }
+
+                if (full is not null)
+                {
+                    if (Directory.Exists(full))
+                    {
+                        MarkExternalFileActivated();
+                        DismissFirstRunWelcomeForExternalOpenOnUi();
+                        SwitchWorkspaceLeaseForFolder(full);
+                        LoadWorkspace(full);
+                        return;
+                    }
+                    if (IsCodeWorkspaceFile(full) && File.Exists(full))
+                    {
+                        MarkExternalFileActivated();
+                        DismissFirstRunWelcomeForExternalOpenOnUi();
+                        _ = OpenCodeWorkspaceFileAsync(full);
+                        return;
+                    }
                 }
             }
         }
 
-        for (int i = 0; i < rawPaths.Count; i++)
-        {
-            var raw = rawPaths[i];
-            if (string.IsNullOrWhiteSpace(raw))
-                continue;
-
-            var full = Path.GetFullPath(raw);
-            if (File.Exists(full))
-                OpenDocumentWithLifecycleOnUi(full, explicitGroup: null, openAsPreview: false);
-        }
+        OpenExternalFilesOnUi(rawPaths);
     }
 
     private static bool HasExternalDropPayload(DataTransfer data)

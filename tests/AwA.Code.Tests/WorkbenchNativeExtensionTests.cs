@@ -599,6 +599,141 @@ public sealed class WorkbenchNativeExtensionTests : IDisposable
         }
     }
 
+    [Fact]
+    public void DocumentWhoseLanguageChangesAfterOpenBindsToTheNewLanguagesServer()
+    {
+        const string ServerId = ExtensionId + "/hello-lsp";
+        var vsix = CreateSampleVsix();
+        var workspace = tempRoot.CreateSubdirectory("workspace-relang");
+        var notes = Path.Combine(workspace.FullName, "notes.txt");
+        File.WriteAllText(notes, "# Notes\n");
+        // The session opens as plaintext; the association turns it into markdown afterwards.
+        var profile = Directory.CreateDirectory(Path.Combine(tempRoot.FullName, "profile-relang"));
+        File.WriteAllText(Path.Combine(profile.FullName, "settings.json"), """{ "files.associations": { "*.txt": "markdown" } }""");
+
+        using var host = new ArcTestHost(1280, 760);
+        var shell = new Workbench(new WorkbenchOptions
+        {
+            InitialPath = workspace.FullName,
+            ProfileDirectory = profile.FullName,
+            DisplayLocaleOverride = "en",
+            DisableExtensionHost = false,
+            IsWorkspaceTrusted = true,
+            ExtensionHostDirectory = Path.Combine(tempRoot.FullName, "no-node-host"),
+        });
+        var transport = new RecordingLspTransport();
+        shell.ConfigureLanguageServicesForTesting(transport);
+        host.Mount(shell);
+        DrainUi(host, shell);
+
+        try
+        {
+            Assert.True(RunAndPump(host, () => shell.InstallVsixAsync(vsix)).Succeeded);
+            Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(ExtensionId)).Succeeded);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Contains(ExtensionId));
+            var registered = RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("helloNative.registerLanguageServer", ["hello-lsp", Environment.ProcessPath!])).Result;
+            Assert.True(registered.GetProperty("registered").GetBoolean(), registered.ToString());
+            WaitUntil(host, () => shell.GetLanguageServerStatuses().Any(static s => s.ServerId == ServerId));
+
+            var tab = OpenFile(host, shell, notes);
+            WaitUntil(host, () => tab.Language == "markdown");
+            WaitUntil(host, () => transport.Started.Any(static d => d.Id == ServerId));
+        }
+        finally
+        {
+            RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+        }
+    }
+
+    /// <summary>
+    /// The official AwAUI Studio platform VSIX (awacode.awaui, NativeAOT host + bundled awaui-lsp): opening a .awaui
+    /// file activates it, it registers its bundled language server, and AwA.Code's own LSP client starts and
+    /// initializes the real awaui-lsp. Build it with <c>node tools/stage-awaui-lsp.mjs &amp;&amp; npm run pack:native</c> in AwA.Extensions.
+    /// </summary>
+    [AwaUiStudioVsixFact]
+    public void AwaUiStudioPlatformVsixRunsTheBundledAwaUiLanguageServer()
+    {
+        const string StudioId = "awacode.awaui";
+        const string ServerId = StudioId + "/awaui";
+        var workspace = tempRoot.CreateSubdirectory("workspace-awaui");
+        var pages = Directory.CreateDirectory(Path.Combine(workspace.FullName, "App", "Pages"));
+        File.WriteAllText(Path.Combine(workspace.FullName, "App", "App.csproj"),
+            """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="AwAUI" Version="0.2.26" /></ItemGroup></Project>""");
+        var page = Path.Combine(pages.FullName, "Home.awaui");
+        File.WriteAllText(page, "<div class=\"p-4\">\n    <span>Hello</span>\n</div>\n");
+
+        // AwA.Code maps .awaui to its built-in xml language; the association gives the documents the awaui id the
+        // extension's server is registered for.
+        var profile = Directory.CreateDirectory(Path.Combine(tempRoot.FullName, "profile-awaui"));
+        File.WriteAllText(Path.Combine(profile.FullName, "settings.json"), """{ "files.associations": { "*.awaui": "awaui" } }""");
+
+        using var host = new ArcTestHost(1280, 760);
+        var shell = new Workbench(new WorkbenchOptions
+        {
+            InitialPath = workspace.FullName,
+            ProfileDirectory = profile.FullName,
+            DisplayLocaleOverride = "en",
+            DisableExtensionHost = false,
+            IsWorkspaceTrusted = true,
+            ExtensionHostDirectory = Path.Combine(tempRoot.FullName, "no-node-host"),
+        });
+        host.Mount(shell);
+        DrainUi(host, shell);
+
+        try
+        {
+            var installed = RunAndPump(host, () => shell.InstallVsixAsync(FindAwaUiStudioVsix()!));
+            Assert.True(installed.Succeeded, installed.FailureMessage);
+            Assert.True(installed.Extension!.HasNativeMainEntry);
+            Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(StudioId)).Succeeded);
+
+            // workspaceContains:**/*.awaui activates the native host, which registers its bundled server.
+            WaitUntil(host, () => shell.RunningNativeExtensions.Contains(StudioId));
+            WaitUntil(host, () => shell.ExtensionStatusBarEntries.Any(static e => e.ExtensionId == StudioId && e.Text.Contains("AwAUI", StringComparison.Ordinal)));
+            WaitUntil(host, () => shell.GetLanguageServerStatuses().Any(static s => s.ServerId == ServerId));
+
+            // Opening markup starts the real awaui-lsp through AwA.Code's LSP client.
+            var tab = OpenFile(host, shell, page);
+            Assert.Equal("awaui", tab.Language);
+            WaitUntil(host, () => shell.GetLanguageServerStatuses().Any(static s =>
+                s.ServerId == ServerId && s.State == LanguageServerSessionState.Ready && s.SupportsCompletion && s.SupportsHover));
+            var log = string.Join("\n", shell.GetOutputLines(Workbench.ExtensionHostOutputChannel));
+            Assert.Contains("[native:awacode.awaui] Registered language server 'awaui' for awaui.", log, StringComparison.Ordinal);
+
+            // Disabling the extension withdraws the server it registered.
+            Assert.True(RunAndPump(host, () => shell.DisableExtensionAsync(StudioId)).Succeeded);
+            WaitUntil(host, () => shell.RunningNativeExtensions.Count == 0);
+            WaitUntil(host, () => shell.GetLanguageServerStatuses().All(static s => s.ServerId != ServerId));
+        }
+        finally
+        {
+            RunAndPump(host, async () => { await shell.BeginTeardownAsync(); return true; });
+        }
+    }
+
+    /// <summary>Skips when no awacode.awaui platform VSIX was built (set AWACODE_REQUIRE_AWAUI_STUDIO=1 to require it).</summary>
+    private sealed class AwaUiStudioVsixFactAttribute : FactAttribute
+    {
+        public AwaUiStudioVsixFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("AWACODE_REQUIRE_AWAUI_STUDIO") != "1" && FindAwaUiStudioVsix() is null)
+                Skip = $"No awacode.awaui-*-{ExtensionTargetPlatform.Current()}.vsix in ../AwA.Extensions/artifacts (run `node tools/stage-awaui-lsp.mjs && npm run pack:native` there).";
+        }
+    }
+
+    private static string? FindAwaUiStudioVsix()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "AwA.Code.slnx")))
+            dir = dir.Parent;
+        var artifacts = dir?.Parent is { } parent ? Path.Combine(parent.FullName, "AwA.Extensions", "artifacts") : null;
+        if (artifacts is null || !Directory.Exists(artifacts))
+            return null;
+        return Directory.EnumerateFiles(artifacts, $"awacode.awaui-*-{ExtensionTargetPlatform.Current()}.vsix")
+            .OrderByDescending(static p => File.GetLastWriteTimeUtc(p))
+            .FirstOrDefault();
+    }
+
     /// <summary>Records which servers the LSP client tried to start; the start itself fails, so no process is spawned.</summary>
     private sealed class RecordingLspTransport : ILanguageServerTransport
     {

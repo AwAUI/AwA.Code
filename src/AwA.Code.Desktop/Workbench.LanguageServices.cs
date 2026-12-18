@@ -723,6 +723,22 @@ public sealed partial class Workbench
             registry.SessionSaved -= OnLanguageServiceSessionSaved;
         }
 
+        KeyValuePair<EditorSession, Action<string>>[] languageHandlersSnapshot;
+        lock (languageServiceLanguageHandlersLock)
+        {
+            languageHandlersSnapshot = languageServiceLanguageHandlers.Count == 0
+                ? []
+                : [.. languageServiceLanguageHandlers];
+            languageServiceLanguageHandlers.Clear();
+        }
+
+        for (int i = 0; i < languageHandlersSnapshot.Length; i++)
+        {
+            var (session, handler) = languageHandlersSnapshot[i];
+            try { session.Buffer.LanguageChanged -= handler; }
+            catch (ObjectDisposedException) { }
+        }
+
         if (languageServices is { } mgr)
         {
             mgr.DiagnosticsChanged -= OnLanguageServicesDiagnosticsChanged;
@@ -756,11 +772,56 @@ public sealed partial class Workbench
             languageServices?.OnConfigurationOrTrustChanged();
     }
 
-    private void OnLanguageServiceSessionCreated(EditorSession session) =>
-        languageServices?.OnDocumentSessionOpened(session);
+    // Language changes after open (files.associations, "Change Language Mode") rebind the document's server.
+    private readonly Lock languageServiceLanguageHandlersLock = new();
+    private readonly Dictionary<EditorSession, Action<string>> languageServiceLanguageHandlers = new(ReferenceEqualityComparer.Instance);
 
-    private void OnLanguageServiceSessionDisposed(EditorSession session) =>
+    private void OnLanguageServiceSessionCreated(EditorSession session)
+    {
+        if (Volatile.Read(ref languageServicesDetached) != 0 || session.IsDisposed)
+            return;
+
+        Action<string> handler = _ => languageServices?.OnDocumentSessionLanguageChanged(session);
+        try
+        {
+            session.Buffer.LanguageChanged += handler;
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        bool shouldUnsubscribe = false;
+        lock (languageServiceLanguageHandlersLock)
+        {
+            if (Volatile.Read(ref languageServicesDetached) != 0 || session.IsDisposed)
+                shouldUnsubscribe = true;
+            else
+                languageServiceLanguageHandlers[session] = handler;
+        }
+
+        if (shouldUnsubscribe)
+        {
+            try { session.Buffer.LanguageChanged -= handler; }
+            catch (ObjectDisposedException) { }
+            return;
+        }
+
+        languageServices?.OnDocumentSessionOpened(session);
+    }
+
+    private void OnLanguageServiceSessionDisposed(EditorSession session)
+    {
+        Action<string>? handler;
+        lock (languageServiceLanguageHandlersLock)
+            languageServiceLanguageHandlers.Remove(session, out handler);
+        if (handler is not null)
+        {
+            try { session.Buffer.LanguageChanged -= handler; }
+            catch (ObjectDisposedException) { }
+        }
         languageServices?.OnDocumentSessionDisposed(session);
+    }
 
     private void OnLanguageServiceSessionSaved(EditorSession session, WorkingCopySave save)
     {

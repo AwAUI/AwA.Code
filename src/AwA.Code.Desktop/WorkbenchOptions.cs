@@ -17,6 +17,7 @@ public sealed record WorkbenchOptions
     /// Additional file paths passed on the command line (e.g. <c>awacode a.cs b.cs</c>) to open in editor tabs.
     /// </summary>
     public IReadOnlyList<string> AdditionalPaths { get; init; } = Array.Empty<string>();
+    internal IReadOnlyList<string> RawCliArgs { get; init; } = Array.Empty<string>();
     /// <summary>Optional 1-based line number from <c>-g</c> / <c>--goto file:line[:col]</c>.</summary>
     public int? InitialGotoLine { get; init; }
     /// <summary>Optional 1-based column number from <c>-g</c> / <c>--goto file:line:col</c>.</summary>
@@ -288,6 +289,7 @@ public sealed record WorkbenchOptions
         {
             InitialPath = initialPath,
             AdditionalPaths = additionalPaths is null ? Array.Empty<string>() : additionalPaths.ToArray(),
+            RawCliArgs = args.Length == 0 ? Array.Empty<string>() : (string[])args.Clone(),
             InitialGotoLine = gotoLine,
             InitialGotoColumn = gotoColumn,
             InitialDiffFiles = diffFiles,

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using AwA.Code.Core;
 using AwA.Code.Core.Foundation;
 using AwAUI;
 using AwAUI.Graphics;
@@ -172,15 +173,35 @@ public sealed class MultiWindowCoordinator
     /// profile, extension host, chrome, and diagnostics settings while assigning an independent window identity
     /// and optional <paramref name="requestedPath"/>.
     /// </summary>
-    public WorkbenchOptions CreateChildWorkbenchOptions(string? requestedPath = null)
+    public WorkbenchOptions CreateChildWorkbenchOptions(string? requestedPath = null) =>
+        CreateChildWorkbenchOptions(requestedPath, additionalPaths: null);
+
+    internal WorkbenchOptions CreateChildWorkbenchOptions(
+        string? requestedPath,
+        IReadOnlyList<string>? additionalPaths)
     {
         string? normalizedPath = null;
         if (!string.IsNullOrWhiteSpace(requestedPath))
             normalizedPath = Path.GetFullPath(requestedPath.Trim());
 
+        string[] normalizedAdditional = Array.Empty<string>();
+        if (additionalPaths is { Count: > 0 })
+        {
+            List<string> list = [with(capacity: additionalPaths.Count)];
+            for (int i = 0; i < additionalPaths.Count; i++)
+            {
+                var p = additionalPaths[i];
+                if (!string.IsNullOrWhiteSpace(p))
+                    list.Add(Path.GetFullPath(p.Trim()));
+            }
+            if (list.Count > 0)
+                normalizedAdditional = list.ToArray();
+        }
+
         return new WorkbenchOptions
         {
             InitialPath = normalizedPath,
+            AdditionalPaths = normalizedAdditional,
             ProfileDirectory = baseOptions.ProfileDirectory,
             ExtensionHostDirectory = baseOptions.ExtensionHostDirectory,
             DisableExtensionHost = baseOptions.DisableExtensionHost,
@@ -214,13 +235,19 @@ public sealed class MultiWindowCoordinator
     /// or via the live <see cref="DesktopApplicationLifetime"/>). Returns <see langword="null"/> gracefully
     /// if the application scope is inactive or no desktop lifetime / spawner override is available.
     /// </summary>
-    public async Task<Workbench?> OpenNewWindowAsync(string? requestedPath = null, CancellationToken ct = default)
+    public Task<Workbench?> OpenNewWindowAsync(string? requestedPath = null, CancellationToken ct = default) =>
+        OpenNewWindowAsync(requestedPath, additionalPaths: null, ct);
+
+    internal async Task<Workbench?> OpenNewWindowAsync(
+        string? requestedPath,
+        IReadOnlyList<string>? additionalPaths,
+        CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         if (!applicationScope.IsActive)
             return null;
 
-        var childOptions = CreateChildWorkbenchOptions(requestedPath);
+        var childOptions = CreateChildWorkbenchOptions(requestedPath, additionalPaths);
 
         if (WindowSpawnerOverride is { } customSpawner)
         {
@@ -312,6 +339,460 @@ public sealed class MultiWindowCoordinator
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Routes external OS file/folder/workspace activation requests (such as macOS Finder
+    /// "Open With" / Dock drop <c>application:openURLs:</c> or single-instance forwarding)
+    /// to the most appropriate existing workbench window or spawns a new window for folders/workspaces.
+    /// </summary>
+    internal async Task<bool> HandleExternalActivationPathsAsync(
+        IReadOnlyList<string> rawPaths,
+        Window? preferredActiveWindow = null,
+        Workbench? preferredFallbackWorkbench = null,
+        bool allowReplacingStartupRestoredWorkspaceForFolder = false,
+        CancellationToken ct = default)
+    {
+        if (rawPaths is null || rawPaths.Count == 0 || !applicationScope.IsActive)
+            return false;
+
+        var seen = new HashSet<string>(Documents.PathComparer);
+        List<string> workspaceTargets = [];
+        List<string> fileTargets = [];
+
+        for (int i = 0; i < rawPaths.Count; i++)
+        {
+            var raw = rawPaths[i];
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+
+            string full;
+            try
+            {
+                full = Path.GetFullPath(raw.Trim());
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (Directory.Exists(full))
+            {
+                var trimmedDir = Path.TrimEndingDirectorySeparator(full);
+                if (trimmedDir.Length > 0)
+                    full = trimmedDir;
+                if (seen.Add(full))
+                    workspaceTargets.Add(full);
+                continue;
+            }
+
+            if (!File.Exists(full))
+                continue;
+
+            if (!seen.Add(full))
+                continue;
+
+            if (Workbench.IsCodeWorkspaceFile(full))
+                workspaceTargets.Add(full);
+            else
+                fileTargets.Add(full);
+        }
+
+        if (workspaceTargets.Count == 0 && fileTargets.Count == 0)
+            return false;
+
+        bool handledAny = false;
+        bool reusedTargetWindowForWorkspace = false;
+        List<(string TargetPath, TrackedWindowEntry Entry)> batchWorkspaceWindows = [];
+        bool[] consumedFileTargets = fileTargets.Count == 0 ? Array.Empty<bool>() : new bool[fileTargets.Count];
+
+        for (int i = 0; i < workspaceTargets.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var targetPath = workspaceTargets[i];
+
+            if (FindTrackedWindowForWorkspace(targetPath) is { } existing)
+            {
+                BringWindowToFront(existing.Window);
+                batchWorkspaceWindows.Add((targetPath, existing));
+                handledAny = true;
+                continue;
+            }
+
+            if (!reusedTargetWindowForWorkspace &&
+                ResolvePreferredTrackedWindow(preferredActiveWindow, preferredFallbackWorkbench) is { } candidate &&
+                ShouldReuseWindowForExternalWorkspace(candidate.Workbench, preferredFallbackWorkbench, allowReplacingStartupRestoredWorkspaceForFolder))
+            {
+                reusedTargetWindowForWorkspace = true;
+                candidate.Workbench.MarkExternalFileActivated();
+                if (candidate.Workbench.UiDispatcher.IsAlive && !candidate.Workbench.IsTeardownStarted)
+                {
+                    await candidate.Workbench.InvokeOnUiAsync(() =>
+                    {
+                        candidate.Workbench.DismissFirstRunWelcomeForExternalOpenOnUi();
+                        return true;
+                    }, ct).ConfigureAwait(false);
+                }
+                await candidate.Workbench.OpenCodeWorkspaceFileAsync(targetPath, ct).ConfigureAwait(false);
+                // Flush the deferred workspace.switch UI callback (ResetTransientWorkspaceUiStateOnUi + LoadWorkspace kickoff)
+                // before opening any same-batch files so files never race against transient UI resets.
+                if (candidate.Workbench.UiDispatcher.IsAlive && !candidate.Workbench.IsTeardownStarted)
+                {
+                    await candidate.Workbench.InvokeOnUiAsync(() => true, ct).ConfigureAwait(false);
+                }
+                BringWindowToFront(candidate.Window);
+                batchWorkspaceWindows.Add((targetPath, candidate));
+                handledAny = true;
+                continue;
+            }
+
+            List<string>? initialFilesForSpawned = null;
+            List<int>? initialFileIndices = null;
+            if (fileTargets.Count > 0 && !Workbench.IsCodeWorkspaceFile(targetPath))
+            {
+                for (int f = 0; f < fileTargets.Count; f++)
+                {
+                    if (!consumedFileTargets[f] && IsPathWithinDirectory(fileTargets[f], targetPath))
+                    {
+                        initialFilesForSpawned ??= [];
+                        initialFileIndices ??= [];
+                        initialFilesForSpawned.Add(fileTargets[f]);
+                        initialFileIndices.Add(f);
+                    }
+                }
+            }
+
+            var spawned = await OpenNewWindowAsync(targetPath, initialFilesForSpawned, ct).ConfigureAwait(false);
+            if (spawned is not null)
+            {
+                if (initialFileIndices is not null)
+                {
+                    for (int k = 0; k < initialFileIndices.Count; k++)
+                        consumedFileTargets[initialFileIndices[k]] = true;
+                }
+                TryGetTrackedWindow(spawned, out var spawnedWindow);
+                BringWindowToFront(spawnedWindow);
+                batchWorkspaceWindows.Add((targetPath, new TrackedWindowEntry(spawnedWindow, spawned)));
+                handledAny = true;
+            }
+        }
+
+        List<string> remainingFileTargets = [];
+        for (int i = 0; i < fileTargets.Count; i++)
+        {
+            if (!consumedFileTargets[i])
+                remainingFileTargets.Add(fileTargets[i]);
+        }
+
+        if (remainingFileTargets.Count > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            List<(TrackedWindowEntry Entry, List<string> Files)> routedGroups = [];
+            List<string> unmatchedFiles = [];
+
+            for (int i = 0; i < remainingFileTargets.Count; i++)
+            {
+                var filePath = remainingFileTargets[i];
+                var target = ResolveTargetWindowForExternalFile(
+                    filePath,
+                    batchWorkspaceWindows,
+                    preferredActiveWindow,
+                    preferredFallbackWorkbench);
+                if (target is { } resolved)
+                {
+                    int groupIndex = -1;
+                    for (int g = 0; g < routedGroups.Count; g++)
+                    {
+                        if (ReferenceEquals(routedGroups[g].Entry.Workbench, resolved.Workbench))
+                        {
+                            groupIndex = g;
+                            break;
+                        }
+                    }
+
+                    if (groupIndex >= 0)
+                        routedGroups[groupIndex].Files.Add(filePath);
+                    else
+                        routedGroups.Add((resolved, [filePath]));
+                }
+                else
+                {
+                    unmatchedFiles.Add(filePath);
+                }
+            }
+
+            for (int g = 0; g < routedGroups.Count; g++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var (entry, filesForWindow) = routedGroups[g];
+                int opened = await entry.Workbench.OpenExternalFilesAsync(filesForWindow, ct).ConfigureAwait(false);
+                BringWindowToFront(entry.Window);
+                if (opened > 0)
+                    handledAny = true;
+            }
+
+            if (unmatchedFiles.Count > 0 && applicationScope.IsActive)
+            {
+                string[]? extraFiles = null;
+                if (unmatchedFiles.Count > 1)
+                {
+                    extraFiles = new string[unmatchedFiles.Count - 1];
+                    for (int i = 1; i < unmatchedFiles.Count; i++)
+                        extraFiles[i - 1] = unmatchedFiles[i];
+                }
+
+                var spawned = await OpenNewWindowAsync(unmatchedFiles[0], extraFiles, ct).ConfigureAwait(false);
+                if (spawned is not null)
+                {
+                    handledAny = true;
+                    if (TryGetTrackedWindow(spawned, out var spawnedWindow))
+                        BringWindowToFront(spawnedWindow);
+                }
+            }
+        }
+
+        return handledAny;
+    }
+
+    private bool TryGetTrackedWindow(Workbench workbench, out Window? window)
+    {
+        lock (gate)
+        {
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (ReferenceEquals(entries[i].Workbench, workbench))
+                {
+                    window = entries[i].Window;
+                    return true;
+                }
+            }
+        }
+
+        window = null;
+        return false;
+    }
+
+    private TrackedWindowEntry? FindTrackedWindowForWorkspace(string normalizedWorkspacePath)
+    {
+        bool isWorkspaceFile = Workbench.IsCodeWorkspaceFile(normalizedWorkspacePath);
+        lock (gate)
+        {
+            for (int i = entries.Count - 1; i >= 0; i--)
+            {
+                var entry = entries[i];
+                if (!IsEntryAlive(entry))
+                    continue;
+
+                if (isWorkspaceFile)
+                {
+                    if (entry.Workbench.CurrentCodeWorkspace?.FilePath is { Length: > 0 } loadedWs &&
+                        Documents.PathComparer.Equals(Path.GetFullPath(loadedWs), normalizedWorkspacePath))
+                    {
+                        return entry;
+                    }
+                }
+                else if (entry.Workbench.WorkspaceFolderPath is { Length: > 0 } folderPath &&
+                    Documents.PathComparer.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folderPath)), normalizedWorkspacePath))
+                {
+                    return entry;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private TrackedWindowEntry? ResolveTargetWindowForExternalFile(
+        string filePath,
+        IReadOnlyList<(string TargetPath, TrackedWindowEntry Entry)> batchWorkspaceWindows,
+        Window? preferredActiveWindow,
+        Workbench? preferredFallbackWorkbench)
+    {
+        // Prefer a workspace window opened or reused in the same activation batch when it owns the file,
+        // even if its background LoadWorkspace() has not finished updating WorkspaceFolderPath yet.
+        for (int i = batchWorkspaceWindows.Count - 1; i >= 0; i--)
+        {
+            var (targetPath, entry) = batchWorkspaceWindows[i];
+            if (!IsEntryAlive(entry))
+                continue;
+
+            if (MatchesBatchWorkspaceTarget(targetPath, entry.Workbench, filePath))
+                return entry;
+        }
+
+        TrackedWindowEntry[] snapshot;
+        lock (gate)
+            snapshot = entries.ToArray();
+
+        if (snapshot.Length == 0)
+            return null;
+
+        TrackedWindowEntry? matchingFallback = null;
+        for (int i = snapshot.Length - 1; i >= 0; i--)
+        {
+            var entry = snapshot[i];
+            if (!IsEntryAlive(entry))
+                continue;
+
+            if (!WorkspaceContainsPath(entry.Workbench, filePath))
+                continue;
+
+            if (preferredActiveWindow is not null && ReferenceEquals(entry.Window, preferredActiveWindow))
+                return entry;
+
+            matchingFallback ??= entry;
+        }
+
+        if (matchingFallback is { } matched)
+            return matched;
+
+        // If this batch opened/reused a workspace window and no existing window owns the file,
+        // open the file in the batch's workspace window rather than jumping back to an older window.
+        for (int i = batchWorkspaceWindows.Count - 1; i >= 0; i--)
+        {
+            if (IsEntryAlive(batchWorkspaceWindows[i].Entry))
+                return batchWorkspaceWindows[i].Entry;
+        }
+
+        return ResolvePreferredTrackedWindowFromSnapshot(snapshot, preferredActiveWindow, preferredFallbackWorkbench);
+    }
+
+    private static bool MatchesBatchWorkspaceTarget(string targetPath, Workbench workbench, string fullFilePath)
+    {
+        if (WorkspaceContainsPath(workbench, fullFilePath))
+            return true;
+
+        if (!Workbench.IsCodeWorkspaceFile(targetPath))
+            return IsPathWithinDirectory(fullFilePath, targetPath);
+
+        var parentDir = Path.GetDirectoryName(targetPath);
+        return !string.IsNullOrWhiteSpace(parentDir) && IsPathWithinDirectory(fullFilePath, parentDir);
+    }
+
+    private TrackedWindowEntry? ResolvePreferredTrackedWindow(
+        Window? preferredActiveWindow,
+        Workbench? preferredFallbackWorkbench)
+    {
+        TrackedWindowEntry[] snapshot;
+        lock (gate)
+            snapshot = entries.ToArray();
+
+        return ResolvePreferredTrackedWindowFromSnapshot(snapshot, preferredActiveWindow, preferredFallbackWorkbench);
+    }
+
+    private static TrackedWindowEntry? ResolvePreferredTrackedWindowFromSnapshot(
+        TrackedWindowEntry[] snapshot,
+        Window? preferredActiveWindow,
+        Workbench? preferredFallbackWorkbench)
+    {
+        if (preferredActiveWindow is not null)
+        {
+            for (int i = snapshot.Length - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(snapshot[i].Window, preferredActiveWindow) && IsEntryAlive(snapshot[i]))
+                    return snapshot[i];
+            }
+        }
+
+        if (preferredFallbackWorkbench is not null)
+        {
+            for (int i = snapshot.Length - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(snapshot[i].Workbench, preferredFallbackWorkbench) && IsEntryAlive(snapshot[i]))
+                    return snapshot[i];
+            }
+        }
+
+        for (int i = snapshot.Length - 1; i >= 0; i--)
+        {
+            if (IsEntryAlive(snapshot[i]))
+                return snapshot[i];
+        }
+
+        return null;
+    }
+
+    private static bool IsEntryAlive(TrackedWindowEntry entry) =>
+        !entry.Workbench.IsTeardownStarted &&
+        entry.Workbench.WindowScope.IsActive &&
+        (entry.Window is null || !entry.Window.IsClosed);
+
+    private static bool ShouldReuseWindowForExternalWorkspace(
+        Workbench candidate,
+        Workbench? startupPrimaryWorkbench,
+        bool allowReplacingStartupRestoredWorkspaceForFolder)
+    {
+        if (candidate.IsEmptyForExternalWorkspaceOpenOnUi)
+            return true;
+
+        return allowReplacingStartupRestoredWorkspaceForFolder &&
+            startupPrimaryWorkbench is not null &&
+            ReferenceEquals(candidate, startupPrimaryWorkbench) &&
+            candidate.TabCount == 0;
+    }
+
+    private static bool WorkspaceContainsPath(Workbench workbench, string fullFilePath)
+    {
+        if (workbench.CurrentCodeWorkspace is { Folders.Count: > 0 } codeWorkspace)
+        {
+            for (int i = 0; i < codeWorkspace.Folders.Count; i++)
+            {
+                var root = codeWorkspace.Folders[i].ResolvedPath;
+                if (!string.IsNullOrWhiteSpace(root) && IsPathWithinDirectory(fullFilePath, root))
+                    return true;
+            }
+        }
+
+        var folderPath = workbench.WorkspaceFolderPath;
+        return !string.IsNullOrWhiteSpace(folderPath) && IsPathWithinDirectory(fullFilePath, folderPath);
+    }
+
+    internal static bool IsPathWithinDirectory(string fullPath, string directoryPath)
+    {
+        try
+        {
+            var normalizedDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directoryPath));
+            var normalizedPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(fullPath));
+            if (normalizedDir.Length == 0)
+                return false;
+            if (Documents.PathComparer.Equals(normalizedPath, normalizedDir))
+                return true;
+
+            var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+            if (Path.EndsInDirectorySeparator(normalizedDir))
+                return normalizedPath.StartsWith(normalizedDir, comparison);
+
+            return normalizedPath.Length > normalizedDir.Length &&
+                normalizedPath.StartsWith(normalizedDir, comparison) &&
+                (normalizedPath[normalizedDir.Length] == Path.DirectorySeparatorChar ||
+                 normalizedPath[normalizedDir.Length] == Path.AltDirectorySeparatorChar);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void BringWindowToFront(Window? window)
+    {
+        if (window is null || window.IsClosed)
+            return;
+
+        var dispatcher = Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+        {
+            dispatcher.Post(() =>
+            {
+                if (!window.IsClosed)
+                    window.BringToFront();
+            });
+        }
+        else
+        {
+            window.BringToFront();
+        }
     }
 
     private Workbench SpawnDesktopWindowOnUi(DesktopApplicationLifetime desktop, WorkbenchOptions childOptions)

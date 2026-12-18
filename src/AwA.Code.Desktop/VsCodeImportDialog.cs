@@ -87,7 +87,9 @@ public sealed partial class Workbench
 
         // An explicit file open (including Explorer/Finder associations) should show the file,
         // not take over the window. Setup stays pending until an ordinary launch.
-        if ((File.Exists(initialPath) && !IsCodeWorkspaceFile(initialPath)) || GetFirstRunOnboardingStore().IsCompleted())
+        if ((File.Exists(initialPath) && !IsCodeWorkspaceFile(initialPath))
+            || Volatile.Read(ref externalFileActivated) != 0
+            || GetFirstRunOnboardingStore().IsCompleted())
             return false;
 
         var detected = VsCodeProfileImporter.DetectInstalledEditorProfiles(
@@ -107,6 +109,7 @@ public sealed partial class Workbench
                 if (!WindowScope.IsActive
                     || IsTeardownStarted
                     || WorkspaceEpoch != expectedWorkspaceEpoch
+                    || Volatile.Read(ref externalFileActivated) != 0
                     || IsWorkspaceTrustPromptOpenOnUi
                     || IsFirstRunWelcomeOpenOnUi
                     || vsCodeImportDialogOpen.Peek()

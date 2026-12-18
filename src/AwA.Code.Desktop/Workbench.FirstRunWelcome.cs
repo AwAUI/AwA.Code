@@ -68,6 +68,7 @@ public sealed partial class Workbench
     private string firstRunSystemLanguage = UiLocaleResolver.English;
     private (string Id, string Name, string Path)? firstRunImport;
     private readonly State<bool> firstRunLanguageChanged = new(false);
+    private int externalFileActivated;
 
     internal bool IsFirstRunWelcomeOpenOnUi => firstRunStep.Peek().HasValue;
     private string FirstRunPreviewLanguage => firstRunLanguage.Value switch
@@ -182,6 +183,25 @@ public sealed partial class Workbench
         firstRunSources = [];
         firstRunStep.Value = null;
         FlushPendingPostOnboardingTrustEvaluation();
+    }
+
+    internal void MarkExternalFileActivated() => Volatile.Write(ref externalFileActivated, 1);
+
+    internal void DismissFirstRunWelcomeForExternalOpenOnUi()
+    {
+        MarkExternalFileActivated();
+        if (!firstRunStep.Peek().HasValue && !(vsCodeImportDialogOpen.Peek() && vsCodeImportIsFirstRun.Peek()))
+            return;
+
+        firstRunSources = [];
+        firstRunError.Value = null;
+        firstRunStep.Value = null;
+        if (vsCodeImportIsFirstRun.Peek())
+        {
+            vsCodeImportDialogOpen.Value = false;
+            vsCodeImportIsFirstRun.Value = false;
+        }
+        Interlocked.Exchange(ref pendingPostOnboardingTrustEvaluation, null);
     }
 
     private Node BuildFirstRunWindowChrome()

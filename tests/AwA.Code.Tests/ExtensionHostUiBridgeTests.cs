@@ -367,14 +367,11 @@ public sealed class ExtensionHostUiBridgeTests : IDisposable
     [Fact]
     public async Task VsixPackageInspectorParsesAwaCodeCSharpArtifactIfPresent()
     {
-        string[] candidates =
-        [
-            "/Users/token/code/AwA.Extensions/artifacts/awacode.csharp-0.3.0.vsix",
-            "/Users/token/code/AwA.Extensions/artifacts/awacode.csharp-0.2.0.vsix",
-            "/Users/token/code/AwA.Extensions/artifacts/awacode.csharp-0.1.0.vsix",
-        ];
-
-        var vsixPath = candidates.FirstOrDefault(File.Exists);
+        // Any awacode.csharp package built by ../AwA.Extensions (universal declarative package or a platform package).
+        const string artifacts = "/Users/token/code/AwA.Extensions/artifacts";
+        var vsixPath = Directory.Exists(artifacts)
+            ? Directory.EnumerateFiles(artifacts, "awacode.csharp-*.vsix").OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault()
+            : null;
         if (vsixPath is null)
             return;
 
@@ -1040,62 +1037,6 @@ public sealed class ExtensionHostUiBridgeTests : IDisposable
                 return true;
             });
         }
-    }
-
-    [RealExtensionHostFact]
-    public async Task RealHostActivatesAwaCodeCSharpVsixUiContributionsIfPresent()
-    {
-        string[] candidates =
-        [
-            "/Users/token/code/AwA.Extensions/artifacts/awacode.csharp-0.3.0.vsix",
-            "/Users/token/code/AwA.Extensions/artifacts/awacode.csharp-0.2.0.vsix",
-        ];
-        var vsixPath = candidates.FirstOrDefault(File.Exists);
-        if (vsixPath is null)
-            return;
-
-        var bundle = RequireRealHost();
-        var extractRoot = Path.Combine(tempRoot.FullName, "csharp-ext");
-        ZipFile.ExtractToDirectory(vsixPath, extractRoot);
-        var extDir = Path.Combine(extractRoot, "extension");
-        var dataDir = Path.Combine(tempRoot.FullName, "host-data-csharp");
-
-        var workspaceDir = Path.Combine(tempRoot.FullName, "csharp-ws");
-        Directory.CreateDirectory(workspaceDir);
-        File.WriteAllText(Path.Combine(workspaceDir, "Demo.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>");
-        File.WriteAllText(Path.Combine(workspaceDir, "Program.cs"), "Console.WriteLine(\"Hello\");\n");
-
-        var registeredTrees = new ConcurrentQueue<ExtensionTreeViewRegistration>();
-        var statusBarItems = new ConcurrentQueue<ExtensionStatusBarEntry>();
-        var outputChannels = new ConcurrentQueue<ExtensionOutputChannelUpdate>();
-
-        await using var client = new ExtensionHostClient(new ExtensionHostLaunchOptions
-        {
-            BridgeScriptPath = bundle.BridgeScriptPath,
-            ExtHostScriptPath = bundle.ExtHostScriptPath,
-            ExtensionPaths = [extDir],
-            WorkspaceFolder = workspaceDir,
-            DataDirectory = dataDir,
-        });
-
-        client.TreeViewRegistered += r => registeredTrees.Enqueue(r);
-        client.StatusBarEntryChanged += e => statusBarItems.Enqueue(e);
-        client.OutputChannelUpdated += o => outputChannels.Enqueue(o);
-        client.MessageRequestHandler = (_, _) => Task.FromResult<int?>(null);
-
-        await client.StartAsync();
-
-        // Trigger activation via a lightweight command
-        await client.ExecuteCommandAsync("awacode.csharp.solutionExplorer.refresh");
-
-        await WaitUntilAsync(() => registeredTrees.Any(r => r.TreeViewId == "awacode.csharp.solutionExplorer"));
-        var roots = await client.GetTreeViewChildrenAsync("awacode.csharp.solutionExplorer", null);
-        Assert.NotNull(roots);
-
-        await WaitUntilAsync(() => statusBarItems.Any(s => !string.IsNullOrWhiteSpace(s.Text)));
-        await WaitUntilAsync(() => outputChannels.Any(o => o.Kind == "register"));
-
-        await client.ShutdownAsync();
     }
 
     private static string CreateInlineUiTestExtension(string extDir)

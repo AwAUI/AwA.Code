@@ -74,6 +74,56 @@ public sealed class WorkbenchLspIntegrationTests : IDisposable
         });
 
     [Fact]
+    public Task LanguageService_MultiLanguageServer_RebindsWithDidCloseAndDidOpenOnLanguageChange() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (profileDir, wsDir, filePath) = CreateWorkspaceFixture("relang-multi", "app.js", "const x = 1;\n");
+            WriteUserLspConfig(profileDir, "multi-js-ts", ["javascript", "typescript"], wsDir);
+
+            var transport = new InMemoryLspTestTransport();
+            using var host = new ArcTestHost(1360, 814);
+            var shell = CreateWorkbench(profileDir, wsDir, isTrusted: true, transport);
+            host.Mount(shell);
+            try
+            {
+                await ui.DrainUiAsync(host, shell);
+
+                var docUri = WorkspaceEditTransactionCoordinator.CanonicalizeUri(new Uri(filePath));
+                var session = await ui.PumpWhileWaitingAsync(host, shell.OpenDocumentLeaseCoreAsync(docUri, CancellationToken.None));
+                shell.ShowSessionInGroupCore(session, shell.CurrentGroupForTest());
+                await ui.DrainUiAsync(host, shell);
+
+                await ui.WaitUntilAsync(host, () =>
+                    shell.GetLanguageServerDocumentCounters(docUri) is { DidOpenCount: 1, IsCurrentlyOpen: true } &&
+                    transport.LatestServer is { DidOpenEvents.Count: >= 1 });
+
+                var server = transport.LatestServer!;
+                var firstOpen = server.DidOpenEvents.ToArray()[0];
+                Assert.Equal("javascript", firstOpen.LanguageId);
+
+                // Change the buffer's language to another language handled by the SAME multi-language server.
+                // The server MUST receive textDocument/didClose followed by a fresh textDocument/didOpen with languageId="typescript".
+                session.Buffer.SetLanguage("typescript");
+                await ui.DrainUiAsync(host, shell);
+
+                await ui.WaitUntilAsync(host, () =>
+                    shell.GetLanguageServerDocumentCounters(docUri) is { DidCloseCount: >= 1, DidOpenCount: >= 2, IsCurrentlyOpen: true } &&
+                    server.DidCloseUris.Count >= 1 &&
+                    server.DidOpenEvents.Count >= 2);
+
+                var didOpens = server.DidOpenEvents.ToArray();
+                Assert.Equal("javascript", didOpens[0].LanguageId);
+                Assert.Equal("typescript", didOpens[^1].LanguageId);
+                Assert.Contains(server.DidCloseUris, u => string.Equals(u, docUri.AbsoluteUri, StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                host.Dispose();
+                await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        });
+
+    [Fact]
     public Task Utf16Coordinates_ChineseAndEmoji_CompletionHoverSignatureDiagnosticsAndStaleRejection() =>
         RunOnSingleUiThreadAsync(async ui =>
         {
@@ -1029,6 +1079,8 @@ public sealed class WorkbenchLspIntegrationTests : IDisposable
         public string WorkingDirectory { get; } = workingDirectory;
         public string? LastDidOpenText { get; private set; }
         public string? LastDidSaveText { get; private set; }
+        public ConcurrentQueue<(string Uri, string LanguageId)> DidOpenEvents { get; } = new();
+        public ConcurrentQueue<string> DidCloseUris { get; } = new();
         public (int Line, int Character)? LastCompletionPosition { get; private set; }
         public (int Line, int Character)? LastHoverPosition { get; private set; }
         public ConcurrentQueue<JsonElement> DidChangeConfigurationPayloads { get; } = new();
@@ -1198,8 +1250,24 @@ public sealed class WorkbenchLspIntegrationTests : IDisposable
                     break;
 
                 case "textDocument/didOpen":
-                    if (hasParams && parameters.TryGetProperty("textDocument", out var td) && td.TryGetProperty("text", out var txt))
-                        LastDidOpenText = txt.GetString();
+                    if (hasParams && parameters.TryGetProperty("textDocument", out var td))
+                    {
+                        if (td.TryGetProperty("text", out var txt))
+                            LastDidOpenText = txt.GetString();
+                        var openedUri = td.TryGetProperty("uri", out var uProp) ? uProp.GetString() ?? "" : "";
+                        var openedLang = td.TryGetProperty("languageId", out var lProp) ? lProp.GetString() ?? "" : "";
+                        DidOpenEvents.Enqueue((openedUri, openedLang));
+                    }
+                    break;
+
+                case "textDocument/didClose":
+                    if (hasParams &&
+                        parameters.TryGetProperty("textDocument", out var closedTd) &&
+                        closedTd.TryGetProperty("uri", out var closedUriProp) &&
+                        closedUriProp.GetString() is { Length: > 0 } closedUri)
+                    {
+                        DidCloseUris.Enqueue(closedUri);
+                    }
                     break;
 
                 case "textDocument/didSave":

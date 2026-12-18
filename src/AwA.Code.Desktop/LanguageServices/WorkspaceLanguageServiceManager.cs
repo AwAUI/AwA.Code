@@ -407,6 +407,41 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
         }
     }
 
+    /// <summary>
+    /// A document's language changed after it opened (for example <c>files.associations</c> or
+    /// "Change Language Mode"): close it on all currently bound/queued servers so multi-language
+    /// servers receive <c>didClose</c> + <c>didOpen</c> with the new <c>languageId</c> and
+    /// higher-priority servers can take over, then rebind it via <see cref="OnDocumentSessionOpened"/>.
+    /// </summary>
+    public void OnDocumentSessionLanguageChanged(EditorSession docSession)
+    {
+        ArgumentNullException.ThrowIfNull(docSession);
+        if (docSession.IsDisposed)
+            return;
+
+        var key = NormalizeDocumentUriKey(docSession.CanonicalUri);
+        List<ManagedServerSession> affected = [];
+        lock (stateLock)
+        {
+            if (disposed || detaching)
+                return;
+
+            foreach (var server in activeSessions.Values)
+            {
+                if (server.HasBoundOrQueuedUriKey(key))
+                    affected.Add(server);
+            }
+        }
+
+        foreach (var server in affected)
+        {
+            server.UnbindDocument(key, docSession.SessionId, sendClose: true);
+            diagnosticStore.ClearDocument(docSession.CanonicalUri, providerId: server.Definition.Id);
+        }
+
+        OnDocumentSessionOpened(docSession);
+    }
+
     public async Task<bool> WaitForServerReadyAsync(string serverId, CancellationToken cancellation = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(serverId);

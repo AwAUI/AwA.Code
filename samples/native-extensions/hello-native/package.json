@@ -22,6 +22,11 @@
     }
   },
   "contributes": {
+    "awacode": {
+      "languageServers": {
+        "hello-lsp": { "languages": ["markdown"], "displayName": "Hello LSP (demo)" }
+      }
+    },
     "commands": [
       { "command": "helloNative.sayHello", "title": "Say Hello", "category": "Hello Native" },
       { "command": "helloNative.pickColor", "title": "Pick a Color", "category": "Hello Native" },
@@ -35,7 +40,9 @@
       { "command": "helloNative.refreshColors", "title": "Refresh Colors", "category": "Hello Native", "icon": "$(refresh)" },
       { "command": "helloNative.openTerminal", "title": "Open Terminal", "category": "Hello Native" },
       { "command": "helloNative.closeTerminal", "title": "Close Terminal", "category": "Hello Native" },
-      { "command": "helloNative.countRuns", "title": "Count Runs (globalState)", "category": "Hello Native" }
+      { "command": "helloNative.countRuns", "title": "Count Runs (globalState)", "category": "Hello Native" },
+      { "command": "helloNative.registerLanguageServer", "title": "Register Language Server", "category": "Hello Native" },
+      { "command": "helloNative.unregisterLanguageServer", "title": "Unregister Language Server", "category": "Hello Native" }
     ],
     "debuggers": [
       { "type": "hello-native", "label": "Hello Native (demo)" }

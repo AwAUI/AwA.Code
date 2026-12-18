@@ -356,7 +356,21 @@ function buildInfoPlist(version) {
       <array>
         <string>public.source-code</string>
         <string>public.text</string>
+        <string>public.plain-text</string>
+        <string>net.daringfireball.markdown</string>
+        <string>public.json</string>
+        <string>public.xml</string>
         <string>public.folder</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>AwA Code Workspace</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>code-workspace</string>
       </array>
     </dict>
   </array>

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using AwA.Code.Extensibility;
 
@@ -257,6 +258,43 @@ namespace HelloNative
                 int runs = (int)context.GlobalState.GetNumber("runs") + 1;
                 await context.GlobalState.UpdateAsync("runs", JsonValue.Create(runs));
                 return (JsonNode?)JsonValue.Create(runs);
+            }));
+
+            // Language server: registers a stdio server (declared in contributes.awacode.languageServers) with AwA.Code's
+            // LSP client. Arguments: [id, absolute command, ...args]; returns { registered, error }.
+            IDisposable? languageServer = null;
+            context.Subscriptions.Add(new Disposable(() =>
+            {
+                languageServer?.Dispose();
+                languageServer = null;
+            }));
+            static string ReadStringArg(JsonElement element, string fallback = "") =>
+                element.ValueKind == JsonValueKind.String ? element.GetString() ?? fallback : fallback;
+            context.Subscriptions.Add(context.Commands.Register("helloNative.registerLanguageServer", async (args, ct) =>
+            {
+                string id = args.Count > 0 ? ReadStringArg(args[0], "hello-lsp") : "hello-lsp";
+                string command = args.Count > 1 ? ReadStringArg(args[1]) : "";
+                var serverArgs = new List<string>();
+                for (int i = 2; i < args.Count; i++)
+                    serverArgs.Add(ReadStringArg(args[i]));
+                try
+                {
+                    languageServer?.Dispose();
+                    languageServer = await context.Languages.RegisterLanguageServerAsync(
+                        new LanguageServerOptions(id, ["markdown"], command) { Args = serverArgs }, ct);
+                    return (JsonNode?)new JsonObject { ["registered"] = true };
+                }
+                catch (ExtensionProtocolException ex)
+                {
+                    languageServer = null;
+                    return new JsonObject { ["registered"] = false, ["error"] = ex.Message };
+                }
+            }));
+            context.Subscriptions.Add(context.Commands.Register("helloNative.unregisterLanguageServer", _ =>
+            {
+                languageServer?.Dispose();
+                languageServer = null;
+                return Task.CompletedTask;
             }));
 
             // Advertises the "hello-native" debug type (contributes.debuggers) to the workbench.

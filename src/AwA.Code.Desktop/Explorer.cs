@@ -245,6 +245,7 @@ public sealed partial class Workbench
     private ExplorerPointerDragState explorerDrag;
     private string? suppressedExplorerClickPath;
     private long suppressedExplorerClickTick;
+    private bool additionalPathsConsumed;
 
     internal State<bool> OpenEditorsExpandedState => openEditorsExpanded;
     public bool IsOpenEditorsSectionExpanded => openEditorsExpanded.Peek();
@@ -766,6 +767,7 @@ public sealed partial class Workbench
             SyncWorkspaceRootsOnUi(data.root, CurrentCodeWorkspace);
             if (!hasExplicitInitialView) sidebar.Value = View.Files;
             Search("");
+            bool hasUnconsumedAdditionalPaths = !additionalPathsConsumed && options.AdditionalPaths.Count > 0;
             if (data.file is not null)
             {
                 Open(data.file);
@@ -782,18 +784,15 @@ public sealed partial class Workbench
                         ct: CancellationToken.None);
                 }
             }
-            else if (options.InitialDiffFiles is null && options.AdditionalPaths.Count == 0)
+            else if (options.InitialDiffFiles is null && !hasUnconsumedAdditionalPaths)
             {
                 TryOpenStartupReadmeIfConfiguredOnUi(data.root);
             }
 
-            if (options.AdditionalPaths.Count > 0)
+            if (hasUnconsumedAdditionalPaths)
             {
-                foreach (var extraPath in options.AdditionalPaths)
-                {
-                    if (!string.IsNullOrWhiteSpace(extraPath) && File.Exists(extraPath))
-                        Open(extraPath);
-                }
+                additionalPathsConsumed = true;
+                OpenExternalFilesOnUi(options.AdditionalPaths);
             }
 
             if (options.InitialDiffFiles is { } diff &&

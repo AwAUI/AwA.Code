@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using AwA.Arc;
 using AwA.Arc.Themes.Corners;
+using AwA.Code.Core;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.Localization;
 using AwA.Code.Core.Updates;
@@ -18,17 +19,41 @@ namespace AwA.Code.Desktop;
 
 public sealed class CodeApplication : Application
 {
+    private readonly record struct QueuedExternalActivation(
+        IReadOnlyList<string> Paths,
+        Window? PreferredActiveWindow,
+        Workbench? FallbackWorkbench,
+        bool AllowReplaceStartupRestored);
+
     private WorkbenchOptions options = new();
     private ApplicationScope? applicationScope;
     private MultiWindowCoordinator? multiWindowCoordinator;
     private Workbench? mainWorkbench;
+    private Window? mainWindowRef;
     private Bitmap? windowIcon;
     private string? runtimeDiagLogPath;
     private Task<string?>? startupTerminalPathTask;
     private UiLocalizer? startupLocalizer;
+    private readonly Lock externalActivationGate = new();
+    private readonly Queue<AppActivationArgs> pendingExternalActivations = new();
+    private readonly Queue<QueuedExternalActivation> queuedExternalActivations = new();
+    private IAppActivationService? externalActivationService;
+    private CancellationTokenSource? externalActivationShutdownCts;
+    private Task externalActivationPumpTask = Task.CompletedTask;
+    private bool externalActivationPumpRunning;
+    private bool externalActivationReady;
+    private bool initialExternalActivationConsumed;
+    private bool externalActivationShuttingDown;
+    private long startupTicksMs = Environment.TickCount64;
+    private Task lastExternalActivationTask = Task.CompletedTask;
 
     public ApplicationScope? ApplicationScope => applicationScope;
     internal MultiWindowCoordinator? MultiWindowCoordinator => multiWindowCoordinator;
+    internal Task LastExternalActivationTaskForTesting => Volatile.Read(ref lastExternalActivationTask);
+
+    private bool HadExplicitCliPathArgs =>
+        !options.RestorePreviousWorkspaceOnStartup &&
+        (options.InitialPath is not null || options.InitialDiffFiles is not null);
 
     [STAThread]
     public static int Main(string[] args)
@@ -95,6 +120,7 @@ public sealed class CodeApplication : Application
         try
         {
             var builder = AwAppBuilder.Create()
+                .UseAppId("com.awa.code")
                 .UsePlatformDetect()
                 .UseGpuRenderer(!args.Contains("--software"));
 #if AWAUI_WEBVIEW_LINUX
@@ -288,8 +314,11 @@ public sealed class CodeApplication : Application
             TransparentBackground = preferTransparentRoundedFrame,
         }) { Content = mainWorkbench };
 
+        mainWindowRef = mainWindow;
         mainWindow.Opened += ConfigureOpenedWindow;
         multiWindowCoordinator.RegisterWindow(mainWorkbench, mainWindow);
+        startupTicksMs = Environment.TickCount64;
+        AttachExternalActivationService(DesktopServices.Activation);
 
         if (OperatingSystem.IsMacOS() &&
             string.Equals(effectiveProfileDir, WorkbenchOptions.DefaultApplicationProfileDirectory, StringComparison.Ordinal))
@@ -323,6 +352,9 @@ public sealed class CodeApplication : Application
 
     private void ConfigureOpenedWindow(Window openedWindow)
     {
+        if (ReferenceEquals(openedWindow, mainWindowRef))
+            MarkExternalActivationReadyAndFlush();
+
         if (openedWindow.Host is not { } host) return;
         if (openedWindow.Options.TransparentBackground &&
             openedWindow.Capabilities.HasFlag(WindowCapabilities.TransparentBackground))
@@ -376,8 +408,346 @@ public sealed class CodeApplication : Application
         mainWorkbench = workbench;
     }
 
+    internal void ConfigureOptionsForTesting(WorkbenchOptions testOptions)
+    {
+        options = testOptions ?? throw new ArgumentNullException(nameof(testOptions));
+        startupTicksMs = Environment.TickCount64;
+    }
+
+    internal void AttachExternalActivationForTesting(IAppActivationService service, bool markReady = true)
+    {
+        AttachExternalActivationService(service);
+        if (markReady)
+            MarkExternalActivationReadyAndFlush();
+    }
+
+    internal void MarkExternalActivationReadyForTesting() => MarkExternalActivationReadyAndFlush();
+
+    private void AttachExternalActivationService(IAppActivationService service)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+
+        IAppActivationService? previous;
+        lock (externalActivationGate)
+        {
+            if (ReferenceEquals(externalActivationService, service))
+                return;
+            previous = externalActivationService;
+            externalActivationService = service;
+            initialExternalActivationConsumed = false;
+            externalActivationShuttingDown = false;
+        }
+
+        if (previous is not null)
+            previous.Activated -= OnExternalActivationReceived;
+
+        service.Activated += OnExternalActivationReceived;
+    }
+
+    private Task DetachExternalActivationService()
+    {
+        IAppActivationService? service;
+        CancellationTokenSource? shutdownCts;
+        Task inFlightPump;
+        lock (externalActivationGate)
+        {
+            externalActivationShuttingDown = true;
+            service = externalActivationService;
+            externalActivationService = null;
+            pendingExternalActivations.Clear();
+            queuedExternalActivations.Clear();
+            externalActivationReady = false;
+            shutdownCts = externalActivationShutdownCts;
+            inFlightPump = externalActivationPumpTask;
+        }
+
+        if (service is not null)
+            service.Activated -= OnExternalActivationReceived;
+
+        if (shutdownCts is not null)
+        {
+            try { shutdownCts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        return inFlightPump;
+    }
+
+    private void MarkExternalActivationReadyAndFlush()
+    {
+        lock (externalActivationGate)
+        {
+            if (externalActivationShuttingDown)
+                return;
+
+            externalActivationReady = true;
+            if (!initialExternalActivationConsumed)
+            {
+                initialExternalActivationConsumed = true;
+                var initialActivation = externalActivationService?.InitialActivation;
+                if (initialActivation is not null && !IsCliDerivedInitialActivation(initialActivation))
+                    EnqueueReadyExternalActivationLocked(initialActivation);
+            }
+
+            while (pendingExternalActivations.Count > 0)
+                EnqueueReadyExternalActivationLocked(pendingExternalActivations.Dequeue());
+        }
+    }
+
+    private void OnExternalActivationReceived(AppActivationArgs activationArgs)
+    {
+        if (activationArgs is null)
+            return;
+
+        lock (externalActivationGate)
+        {
+            if (externalActivationShuttingDown)
+                return;
+
+            if (!externalActivationReady)
+            {
+                pendingExternalActivations.Enqueue(activationArgs);
+                return;
+            }
+
+            EnqueueReadyExternalActivationLocked(activationArgs);
+        }
+    }
+
+    private bool IsCliDerivedInitialActivation(AppActivationArgs initialActivation)
+    {
+        if (HadExplicitCliPathArgs)
+            return true;
+
+        var cliArgs = options.RawCliArgs;
+        if (cliArgs.Count == 0)
+            return false;
+
+        var cliParsed = DesktopAppActivationService.ParseArguments(cliArgs);
+        if (cliParsed is not null && MatchesActivationPayload(initialActivation, cliParsed))
+            return true;
+
+        // Also guard CLI option path values (e.g. --user-data-dir <dir>, --ext-host-dir <dir>,
+        // --node <exe>, --native-extension-dev <dir>) if ParseArguments evaluated differently
+        // (for instance if a relative path's existence changed between startup and flush).
+        var initialPaths = ExtractExternalActivationPaths(initialActivation);
+        if (initialPaths.Count == 0)
+            return false;
+
+        for (int i = 0; i < initialPaths.Count; i++)
+        {
+            if (!MatchesAnyCliTokenOrOptionPath(initialPaths[i], cliArgs))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool MatchesActivationPayload(AppActivationArgs a, AppActivationArgs b)
+    {
+        if (a.Kind != b.Kind)
+            return false;
+
+        if (a.Kind == AppActivationKind.Uri)
+            return a.Uri == b.Uri;
+
+        var aPaths = ExtractExternalActivationPaths(a);
+        var bPaths = ExtractExternalActivationPaths(b);
+        if (aPaths.Count == 0 || aPaths.Count != bPaths.Count)
+            return false;
+
+        for (int i = 0; i < aPaths.Count; i++)
+        {
+            if (!PathsEqualBestEffort(aPaths[i], bPaths[i]))
+                return false;
+        }
+
+        return true;
+    }
+
+    private bool MatchesAnyCliTokenOrOptionPath(string candidatePath, IReadOnlyList<string> cliArgs)
+    {
+        if (MatchesOptionalPath(candidatePath, options.ProfileDirectory) ||
+            MatchesOptionalPath(candidatePath, options.ExtensionHostDirectory) ||
+            MatchesOptionalPath(candidatePath, options.NodeExecutable) ||
+            MatchesOptionalPath(candidatePath, options.NativeExtensionDevelopmentPath))
+        {
+            return true;
+        }
+
+        for (int i = 0; i < cliArgs.Count; i++)
+        {
+            var token = cliArgs[i];
+            if (string.IsNullOrWhiteSpace(token))
+                continue;
+            var trimmed = token.Trim();
+            if (trimmed.StartsWith('-'))
+                continue;
+            if (PathsEqualBestEffort(candidatePath, trimmed))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool MatchesOptionalPath(string candidatePath, string? configuredPath) =>
+        !string.IsNullOrWhiteSpace(configuredPath) && PathsEqualBestEffort(candidatePath, configuredPath);
+
+    private static bool PathsEqualBestEffort(string left, string right)
+    {
+        if (Documents.PathComparer.Equals(left, right))
+            return true;
+        try
+        {
+            var leftFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(left.Trim()));
+            var rightFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(right.Trim()));
+            return Documents.PathComparer.Equals(leftFull, rightFull);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void EnqueueReadyExternalActivationLocked(AppActivationArgs activationArgs)
+    {
+        var paths = ExtractExternalActivationPaths(activationArgs);
+        if (paths.Count == 0 || multiWindowCoordinator is null)
+            return;
+
+        bool allowReplaceStartupRestored =
+            options.RestorePreviousWorkspaceOnStartup &&
+            (Environment.TickCount64 - startupTicksMs) <= 5_000;
+        var preferredActiveWindow = (Lifetime as DesktopApplicationLifetime)?.ActiveWindow;
+        var fallbackWorkbench = mainWorkbench;
+
+        queuedExternalActivations.Enqueue(new QueuedExternalActivation(
+            paths,
+            preferredActiveWindow,
+            fallbackWorkbench,
+            allowReplaceStartupRestored));
+
+        if (!externalActivationPumpRunning)
+        {
+            externalActivationPumpRunning = true;
+            externalActivationShutdownCts ??= new CancellationTokenSource();
+            var shutdownToken = externalActivationShutdownCts.Token;
+            var pumpTask = Task.Run(() => PumpExternalActivationsAsync(shutdownToken));
+            externalActivationPumpTask = pumpTask;
+            Volatile.Write(ref lastExternalActivationTask, pumpTask);
+        }
+    }
+
+    private async Task PumpExternalActivationsAsync(CancellationToken shutdownToken)
+    {
+        while (true)
+        {
+            QueuedExternalActivation next;
+            MultiWindowCoordinator? coordinator;
+            lock (externalActivationGate)
+            {
+                if (externalActivationShuttingDown || shutdownToken.IsCancellationRequested || queuedExternalActivations.Count == 0)
+                {
+                    externalActivationPumpRunning = false;
+                    return;
+                }
+
+                next = queuedExternalActivations.Dequeue();
+                coordinator = multiWindowCoordinator;
+            }
+
+            if (coordinator is null)
+                continue;
+
+            var scope = applicationScope;
+            if (scope is not null && !scope.IsActive)
+            {
+                lock (externalActivationGate)
+                {
+                    queuedExternalActivations.Clear();
+                    externalActivationPumpRunning = false;
+                }
+                return;
+            }
+
+            using var linkedCts = scope is not null
+                ? CancellationTokenSource.CreateLinkedTokenSource(shutdownToken, scope.LifetimeToken)
+                : CancellationTokenSource.CreateLinkedTokenSource(shutdownToken);
+            var ct = linkedCts.Token;
+
+            AppendRuntimeDiag($"activation.external_paths count={next.Paths.Count}");
+            await HandleExternalActivationCoreAsync(
+                coordinator,
+                next.Paths,
+                next.PreferredActiveWindow,
+                next.FallbackWorkbench,
+                next.AllowReplaceStartupRestored,
+                ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleExternalActivationCoreAsync(
+        MultiWindowCoordinator coordinator,
+        IReadOnlyList<string> paths,
+        Window? preferredActiveWindow,
+        Workbench? fallbackWorkbench,
+        bool allowReplaceStartupRestored,
+        CancellationToken ct)
+    {
+        try
+        {
+            await coordinator.HandleExternalActivationPathsAsync(
+                paths,
+                preferredActiveWindow: preferredActiveWindow,
+                preferredFallbackWorkbench: fallbackWorkbench,
+                allowReplacingStartupRestoredWorkspaceForFolder: allowReplaceStartupRestored,
+                ct: ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Expected during application shutdown or scope teardown.
+        }
+        catch (Exception ex)
+        {
+            applicationScope?.Diagnostics.RecordException(
+                DiagnosticCategories.Workspace,
+                "app.external_activation_failed",
+                ex,
+                applicationScope.ScopeId);
+            AppendRuntimeDiag($"activation.external_paths_failed error={ex.GetType().Name}");
+        }
+    }
+
+    internal static IReadOnlyList<string> ExtractExternalActivationPaths(AppActivationArgs activationArgs)
+    {
+        if (activationArgs is null)
+            return Array.Empty<string>();
+
+        if (activationArgs.Kind == AppActivationKind.File && activationArgs.Files.Count > 0)
+        {
+            List<string> paths = [with(capacity: activationArgs.Files.Count)];
+            for (int i = 0; i < activationArgs.Files.Count; i++)
+            {
+                var path = activationArgs.Files[i]?.Path;
+                if (!string.IsNullOrWhiteSpace(path))
+                    paths.Add(path);
+            }
+            return paths;
+        }
+
+        if (activationArgs.Kind == AppActivationKind.Uri &&
+            activationArgs.Uri is { IsFile: true } fileUri &&
+            !string.IsNullOrWhiteSpace(fileUri.LocalPath))
+        {
+            return [fileUri.LocalPath];
+        }
+
+        return Array.Empty<string>();
+    }
+
     internal bool DrainShutdownOnExit(TimeSpan timeout)
     {
+        var inFlightActivationTask = DetachExternalActivationService();
         var sink = applicationScope?.Diagnostics ?? options.Diagnostics;
         var scopeId = applicationScope?.ScopeId;
         var timed = sink?.BeginTimed(DiagnosticCategories.Lifetime, "app.exit_shutdown", scopeId);
@@ -385,6 +755,19 @@ public sealed class CodeApplication : Application
 
         try
         {
+            if (!inFlightActivationTask.IsCompleted)
+            {
+                var activationRemaining = ComputeRemainingTimeout(timeout, deadlineWatch.Elapsed);
+                try
+                {
+                    _ = inFlightActivationTask.Wait(activationRemaining);
+                }
+                catch
+                {
+                    // Cancellation or already-recorded activation errors are expected during teardown.
+                }
+            }
+
             bool allWorkbenchesDrained = true;
             var coordinator = multiWindowCoordinator;
             var primary = mainWorkbench;
@@ -469,6 +852,16 @@ public sealed class CodeApplication : Application
         }
         finally
         {
+            CancellationTokenSource? ctsToDispose = null;
+            lock (externalActivationGate)
+            {
+                if (externalActivationPumpTask.IsCompleted)
+                {
+                    ctsToDispose = externalActivationShutdownCts;
+                    externalActivationShutdownCts = null;
+                }
+            }
+            ctsToDispose?.Dispose();
             windowIcon?.Dispose();
             windowIcon = null;
         }
