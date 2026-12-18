@@ -366,7 +366,11 @@ public sealed partial class Workbench
             "json" or "jsonc" => new Text("{}") { Class = "wb-filetype wb-fi-json" },
             "css" or "scss" or "less" => new Text("#") { Class = "wb-filetype wb-css wb-fi-css" },
             "html" => new Text("<>") { Class = "wb-filetype wb-fi-html" },
-            "xml" => new Text("≡") { Class = "wb-filetype wb-xml wb-fi-xml" },
+            "xml" or "sln" => new Text("≡") { Class = "wb-filetype wb-xml wb-fi-xml" },
+            "awaui" => new Text("UI") { Class = "wb-filetype wb-fi-awaui" },
+            "go" or "gomod" or "gosum" => new Text("Go") { Class = "wb-filetype wb-fi-go" },
+            "rust" => new Text("Rs") { Class = "wb-filetype wb-fi-rust" },
+            "toml" => new Text("T") { Class = "wb-filetype wb-fi-toml" },
             "cpp" or "c" => new Text("C+") { Class = "wb-filetype wb-fi-cpp" },
             _ => Glyph(language == "plaintext" ? ArcIcons.FileText : ArcIcons.FileCode, 14),
         };

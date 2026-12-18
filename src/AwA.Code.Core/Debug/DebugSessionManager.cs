@@ -2559,6 +2559,27 @@ public sealed class DebugSessionManager : IAsyncDisposable
         string.Equals(adapterType, "coreclr", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(adapterType, "awa-coreclr", StringComparison.OrdinalIgnoreCase);
 
+    public static bool IsPythonAdapterType(string? adapterType) =>
+        string.Equals(adapterType, "python", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(adapterType, "debugpy", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(adapterType, "awa-debugpy", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsNodeAdapterType(string? adapterType) =>
+        string.Equals(adapterType, "pwa-node", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(adapterType, "node", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(adapterType, "node2", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(adapterType, "awa-node", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsGoDelveAdapterType(string? adapterType) =>
+        string.Equals(adapterType, "awa-delve", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(adapterType, "delve", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(adapterType, "go", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsLldbAdapterType(string? adapterType) =>
+        string.Equals(adapterType, "awa-lldb", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(adapterType, "lldb", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(adapterType, "codelldb", StringComparison.OrdinalIgnoreCase);
+
     public static DapAdapterDescriptor ResolveAdapter(
         LaunchConfiguration configuration,
         string? workspaceRoot = null)
@@ -2634,25 +2655,34 @@ public sealed class DebugSessionManager : IAsyncDisposable
         if (IsCoreClrAdapterType(configuration.Type))
             return ResolveCoreClrNetCoreDbgAdapter(configuration, workingDirectory, fileExistsProbe, environmentVariableLookup);
 
-        // 3) Python / Microsoft `debugpy`.
-        if (string.Equals(configuration.Type, "python", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(configuration.Type, "debugpy", StringComparison.OrdinalIgnoreCase))
+        // 3) Python / Microsoft `debugpy` (`python` / `debugpy` / `awa-debugpy`).
+        if (IsPythonAdapterType(configuration.Type))
         {
             return ResolvePythonDebugpyAdapter(configuration, workingDirectory, fileExistsProbe, environmentVariableLookup);
         }
 
-        // 4) Node.js / `pwa-node` / `node`.
-        if (string.Equals(configuration.Type, "pwa-node", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(configuration.Type, "node", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(configuration.Type, "node2", StringComparison.OrdinalIgnoreCase))
+        // 4) Node.js / `pwa-node` / `node` / `awa-node`.
+        if (IsNodeAdapterType(configuration.Type))
         {
             return ResolveNodeAdapter(configuration, workingDirectory, fileExistsProbe, environmentVariableLookup);
+        }
+
+        // 5) Go / Delve (`awa-delve` / `delve` / `go` via `dlv dap`).
+        if (IsGoDelveAdapterType(configuration.Type))
+        {
+            return ResolveGoDelveAdapter(configuration, workingDirectory, fileExistsProbe, environmentVariableLookup);
+        }
+
+        // 6) Rust & Native / LLDB DAP (`awa-lldb` / `lldb` / `codelldb` via `lldb-dap` / `codelldb`).
+        if (IsLldbAdapterType(configuration.Type))
+        {
+            return ResolveLldbAdapter(configuration, workingDirectory, fileExistsProbe, environmentVariableLookup);
         }
 
         return new DapAdapterResolutionResult(
             Succeeded: false,
             Adapter: null,
-            ErrorMessage: $"Unsupported debug adapter type '{configuration.Type}'. Supported built-in types are 'coreclr'/'awa-coreclr' (netcoredbg), 'debugpy'/'python', 'pwa-node'/'node', or specify an explicit 'adapterCommand' in launch.json.");
+            ErrorMessage: $"Unsupported debug adapter type '{configuration.Type}'. Supported built-in types are 'coreclr'/'awa-coreclr' (netcoredbg), 'debugpy'/'python'/'awa-debugpy', 'pwa-node'/'node'/'awa-node', 'awa-delve'/'go' (dlv dap), 'awa-lldb'/'lldb' (lldb-dap), or specify an explicit 'adapterCommand' in launch.json.");
     }
 
     /// <summary>
@@ -2931,6 +2961,119 @@ public sealed class DebugSessionManager : IAsyncDisposable
                 AdapterType: "pwa-node",
                 Command: nodeExe,
                 Args: [dapServerScript],
+                WorkingDirectory: workingDirectory),
+            NormalizedConfiguration: configuration);
+    }
+
+    private static DapAdapterResolutionResult ResolveGoDelveAdapter(
+        LaunchConfiguration configuration,
+        string? workingDirectory,
+        Func<string, bool> fileExistsProbe,
+        Func<string, string?> environmentVariableLookup)
+    {
+        string? dlvExe = null;
+        var configured = ReadOptionalRawString(configuration, "dlvPath")
+                         ?? ReadOptionalRawString(configuration, "debuggerPath");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            var expanded = ExpandUserHome(configured.Trim(), environmentVariableLookup);
+            if (fileExistsProbe(expanded))
+                dlvExe = expanded;
+        }
+
+        var fallbacks = new List<string>();
+        string exeName = OperatingSystem.IsWindows() ? "dlv.exe" : "dlv";
+        var goPath = environmentVariableLookup("GOPATH");
+        if (!string.IsNullOrWhiteSpace(goPath))
+        {
+            foreach (var entry in goPath.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                fallbacks.Add(Path.Combine(entry, "bin", exeName));
+        }
+        var homeDir = ResolveUserHome(environmentVariableLookup);
+        if (!string.IsNullOrWhiteSpace(homeDir))
+            fallbacks.Add(Path.Combine(homeDir, "go", "bin", exeName));
+        if (!OperatingSystem.IsWindows())
+        {
+            fallbacks.Add("/opt/homebrew/bin/dlv");
+            fallbacks.Add("/usr/local/bin/dlv");
+            fallbacks.Add("/usr/local/go/bin/dlv");
+        }
+
+        dlvExe ??= LocateExecutable([exeName], [.. fallbacks], fileExistsProbe, environmentVariableLookup);
+        if (string.IsNullOrWhiteSpace(dlvExe))
+        {
+            return new DapAdapterResolutionResult(
+                Succeeded: false,
+                Adapter: null,
+                ErrorMessage: "Go debugger Delve ('dlv') was not found in PATH or ~/go/bin. Install it with `go install github.com/go-delve/delve/cmd/dlv@latest` or set \"dlvPath\" in .vscode/launch.json.");
+        }
+
+        return new DapAdapterResolutionResult(
+            Succeeded: true,
+            Adapter: new DapAdapterDescriptor(
+                AdapterType: "go",
+                Command: dlvExe,
+                Args: ["dap"],
+                WorkingDirectory: workingDirectory),
+            NormalizedConfiguration: configuration);
+    }
+
+    private static DapAdapterResolutionResult ResolveLldbAdapter(
+        LaunchConfiguration configuration,
+        string? workingDirectory,
+        Func<string, bool> fileExistsProbe,
+        Func<string, string?> environmentVariableLookup)
+    {
+        string? lldbExe = null;
+        var configured = ReadOptionalRawString(configuration, "debuggerPath")
+                         ?? ReadOptionalRawString(configuration, "adapterPath")
+                         ?? ReadOptionalRawString(configuration, "lldbPath");
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            var expanded = ExpandUserHome(configured.Trim(), environmentVariableLookup);
+            if (fileExistsProbe(expanded))
+                lldbExe = expanded;
+        }
+
+        string[] names = OperatingSystem.IsWindows()
+            ? ["lldb-dap.exe", "lldb-vscode.exe", "codelldb.exe"]
+            : ["lldb-dap", "lldb-vscode", "codelldb"];
+        var fallbacks = new List<string>();
+        var homeDir = ResolveUserHome(environmentVariableLookup);
+        if (!string.IsNullOrWhiteSpace(homeDir))
+        {
+            fallbacks.Add(Path.Combine(homeDir, ".awacode", "tools", "codelldb", "adapter", OperatingSystem.IsWindows() ? "codelldb.exe" : "codelldb"));
+            fallbacks.Add(Path.Combine(homeDir, ".awacode", "tools", OperatingSystem.IsWindows() ? "lldb-dap.exe" : "lldb-dap"));
+        }
+        if (OperatingSystem.IsMacOS())
+        {
+            fallbacks.Add("/opt/homebrew/opt/llvm/bin/lldb-dap");
+            fallbacks.Add("/usr/local/opt/llvm/bin/lldb-dap");
+            fallbacks.Add("/Applications/Xcode.app/Contents/Developer/usr/bin/lldb-dap");
+            fallbacks.Add("/Library/Developer/CommandLineTools/usr/bin/lldb-dap");
+        }
+        else if (!OperatingSystem.IsWindows())
+        {
+            fallbacks.Add("/usr/bin/lldb-dap");
+            fallbacks.Add("/usr/bin/lldb-vscode");
+            fallbacks.Add("/usr/local/bin/lldb-dap");
+        }
+
+        lldbExe ??= LocateExecutable(names, [.. fallbacks], fileExistsProbe, environmentVariableLookup);
+        if (string.IsNullOrWhiteSpace(lldbExe))
+        {
+            return new DapAdapterResolutionResult(
+                Succeeded: false,
+                Adapter: null,
+                ErrorMessage: "Native/Rust debugger ('lldb-dap' / 'codelldb') was not found in PATH or standard LLVM/Xcode locations. Install LLVM (`brew install llvm` / `apt install lldb`) or set \"debuggerPath\" in .vscode/launch.json.");
+        }
+
+        return new DapAdapterResolutionResult(
+            Succeeded: true,
+            Adapter: new DapAdapterDescriptor(
+                AdapterType: "lldb",
+                Command: lldbExe,
+                Args: [],
                 WorkingDirectory: workingDirectory),
             NormalizedConfiguration: configuration);
     }

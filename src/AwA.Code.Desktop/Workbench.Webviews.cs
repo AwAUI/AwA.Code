@@ -98,6 +98,7 @@ public sealed partial class Workbench
 
     private readonly Dictionary<string, ExtensionWebview> webviews = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SidebarWebview> sidebarRequests = new(StringComparer.Ordinal);
+    internal IReadOnlyList<ExtensionWebview> OpenWebviewsForTests => [.. webviews.Values];
 
     internal void ApplyWebviewChangeOnUi(ExtensionHostClient client, JsonElement change)
     {

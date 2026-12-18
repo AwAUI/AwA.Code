@@ -99,6 +99,26 @@ public static class LanguageServerPresets
         RecommendedEnvironmentVariables: ["PATH"],
         Notes: "Point command to a trusted system clangd executable (e.g. from Xcode or LLVM toolchain).");
 
+    public static LanguageServerPreset Go { get; } = new(
+        Id: "gopls",
+        DisplayName: "Go Language Server (gopls)",
+        Languages: ["go", "gomod", "gosum"],
+        DefaultArgs: [],
+        RootMarkers: ["go.work", "go.mod"],
+        RecommendedExecutableHint: "gopls",
+        RecommendedEnvironmentVariables: ["GOPATH", "GOROOT", "PATH"],
+        Notes: "Install with `go install golang.org/x/tools/gopls@latest` or point command to an absolute gopls executable.");
+
+    public static LanguageServerPreset Rust { get; } = new(
+        Id: "rust-analyzer",
+        DisplayName: "Rust Language Server (rust-analyzer)",
+        Languages: ["rust"],
+        DefaultArgs: [],
+        RootMarkers: ["Cargo.toml", "rust-project.json"],
+        RecommendedExecutableHint: "rust-analyzer",
+        RecommendedEnvironmentVariables: ["CARGO_HOME", "RUSTUP_HOME", "PATH"],
+        Notes: "Install with `rustup component add rust-analyzer` or point command to an absolute rust-analyzer executable.");
+
     public static IReadOnlyList<LanguageServerPreset> All { get; } =
     [
         TypeScript,
@@ -106,6 +126,8 @@ public static class LanguageServerPresets
         CSharpLs,
         CSharpRoslyn,
         Clangd,
+        Go,
+        Rust,
     ];
 
     public static bool TryGetById(string? presetId, out LanguageServerPreset? preset)

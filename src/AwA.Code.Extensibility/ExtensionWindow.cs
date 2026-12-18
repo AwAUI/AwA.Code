@@ -334,6 +334,17 @@ public sealed class ExtensionWindow
     public IDisposable RegisterTreeDataProvider<T>(string viewId, TreeDataProvider<T> provider) where T : notnull =>
         CreateTreeView(viewId, provider);
 
+    /// <summary>Creates an editor-area Webview panel (requires Workspace Trust).</summary>
+    public WebviewPanel CreateWebviewPanel(string viewType, string title, WebviewPanelOptions? options = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(viewType);
+        ArgumentException.ThrowIfNullOrWhiteSpace(title);
+        var panel = new WebviewPanel(runtime, viewType, title, options ?? new WebviewPanelOptions());
+        runtime.RegisterWebview(panel);
+        panel.Announce();
+        return panel;
+    }
+
     /// <summary>Creates an integrated terminal (shown with <see cref="Terminal.Show"/>).</summary>
     public Terminal CreateTerminal(TerminalOptions? options = null) => new(runtime, options ?? new TerminalOptions());
 

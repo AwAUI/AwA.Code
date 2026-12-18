@@ -279,6 +279,10 @@
 .wb-fi-yaml { color: #cb6b6b; }
 .wb-fi-cpp { color: #519aba; }
 .wb-fi-vue { color: #41b883; }
+.wb-fi-awaui { color: #7c8cf8; }
+.wb-fi-go { color: #00add8; }
+.wb-fi-rust { color: #dea584; }
+.wb-fi-toml { color: #9c4221; }
 .wb-diag-error { color: #f14c4c; }
 .wb-diag-warning { color: #cca700; }
 .wb-git-modified { color: #e2c08d; }

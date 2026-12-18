@@ -2094,6 +2094,50 @@ public sealed class DapDebugEngineTests : IDisposable
         Assert.Equal(nodePath, resNode.Adapter.Command);
         Assert.Equal([serverPath], resNode.Adapter.Args);
 
+        // Official native extension adapter types: awa-node, awa-debugpy, awa-delve, awa-lldb.
+        var resAwaNode = DebugSessionManager.TryResolveAdapter(
+            new LaunchConfiguration("TS App", "awa-node", "launch", Program: Path.Combine(workspaceDir, "index.ts"),
+                RawArguments: new JsonObject { ["debuggerPath"] = serverPath }),
+            workspaceDir,
+            fileExistsProbe: p => p == nodePath || p == serverPath,
+            environmentVariableLookup: key => key == "PATH" ? nodeDir : null);
+        Assert.True(resAwaNode.Succeeded);
+        Assert.Equal("pwa-node", resAwaNode.Adapter!.AdapterType);
+
+        var pyExe = Path.Combine(nodeDir, OperatingSystem.IsWindows() ? "python.exe" : "python3");
+        var resAwaPy = DebugSessionManager.TryResolveAdapter(
+            new LaunchConfiguration("Py App", "awa-debugpy", "launch", Program: Path.Combine(workspaceDir, "app.py"),
+                RawArguments: new JsonObject { ["python"] = pyExe }),
+            workspaceDir,
+            fileExistsProbe: p => p == pyExe,
+            environmentVariableLookup: _ => null);
+        Assert.True(resAwaPy.Succeeded);
+        Assert.Equal("debugpy", resAwaPy.Adapter!.AdapterType);
+        Assert.Equal(["-m", "debugpy.adapter"], resAwaPy.Adapter.Args);
+
+        var dlvPath = Path.Combine(nodeDir, OperatingSystem.IsWindows() ? "dlv.exe" : "dlv");
+        var resDelve = DebugSessionManager.TryResolveAdapter(
+            new LaunchConfiguration("Go App", "awa-delve", "launch", Program: workspaceDir,
+                RawArguments: new JsonObject { ["dlvPath"] = dlvPath }),
+            workspaceDir,
+            fileExistsProbe: p => p == dlvPath,
+            environmentVariableLookup: _ => null);
+        Assert.True(resDelve.Succeeded);
+        Assert.Equal("go", resDelve.Adapter!.AdapterType);
+        Assert.Equal(dlvPath, resDelve.Adapter.Command);
+        Assert.Equal(["dap"], resDelve.Adapter.Args);
+
+        var lldbPath = Path.Combine(nodeDir, OperatingSystem.IsWindows() ? "lldb-dap.exe" : "lldb-dap");
+        var resLldb = DebugSessionManager.TryResolveAdapter(
+            new LaunchConfiguration("Rust App", "awa-lldb", "launch", Program: Path.Combine(workspaceDir, "target", "debug", "app"),
+                RawArguments: new JsonObject { ["debuggerPath"] = lldbPath }),
+            workspaceDir,
+            fileExistsProbe: p => p == lldbPath,
+            environmentVariableLookup: _ => null);
+        Assert.True(resLldb.Succeeded);
+        Assert.Equal("lldb", resLldb.Adapter!.AdapterType);
+        Assert.Equal(lldbPath, resLldb.Adapter.Command);
+
         if (TryLocateRealDebugpy(out _, out _))
         {
             var resPy = DebugSessionManager.TryResolveAdapter(parsed.Configurations[1], workspaceDir);

@@ -35,6 +35,7 @@ internal sealed class NativeHostRuntime
         "languageFeatures",
         "diagnostics",
         "treeViews",
+        "webviews",
         "quickInputSessions",
         "terminalService",
         "debugService",
@@ -45,6 +46,7 @@ internal sealed class NativeHostRuntime
     private readonly ConcurrentDictionary<string, Func<CommandArgs, CancellationToken, Task<JsonNode?>>> commands = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, CancellationTokenSource> progress = new();
     private readonly ConcurrentDictionary<string, ITreeViewEndpoint> treeViews = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, WebviewPanel> webviews = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, IQuickInputEndpoint> quickInputs = new();
     private readonly ConcurrentDictionary<int, Func<string, Task<string?>>> inputValidators = new();
     private readonly TaskCompletionSource exitRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -173,6 +175,17 @@ internal sealed class NativeHostRuntime
                     return static w => { w.WriteStartArray("items"); w.WriteEndArray(); };
                 string? parentHandle = ReadString(request.Params, "parentHandle");
                 return await extensionThread.RunAsync(() => view.GetChildrenAsync(parentHandle, cancellation)).ConfigureAwait(false);
+            }
+            case "webview/action":
+            {
+                string webviewHandle = ReadString(request.Params, "handle") ?? "";
+                string webviewAction = ReadString(request.Params, "action") ?? "";
+                if (webviews.TryGetValue(webviewHandle, out var panel))
+                {
+                    var cloned = request.Params.Clone();
+                    await OnExtensionThreadAsync(() => panel.HandleInboundAction(webviewAction, cloned)).ConfigureAwait(false);
+                }
+                return null;
             }
             case "quickInputDidChangeValue":
                 await OnQuickInputAsync(request.Params, (q, p) => q.OnDidChangeValue(ReadString(p, "value") ?? "")).ConfigureAwait(false);
@@ -412,6 +425,11 @@ internal sealed class NativeHostRuntime
 
     internal void UnregisterTreeView(string viewId, ITreeViewEndpoint view) =>
         treeViews.TryRemove(new KeyValuePair<string, ITreeViewEndpoint>(viewId, view));
+
+    internal void RegisterWebview(WebviewPanel panel) => webviews[panel.Handle] = panel;
+
+    internal void UnregisterWebview(string handle, WebviewPanel panel) =>
+        webviews.TryRemove(new KeyValuePair<string, WebviewPanel>(handle, panel));
 
     internal void RegisterQuickInput(int sessionId, IQuickInputEndpoint endpoint) => quickInputs[sessionId] = endpoint;
 

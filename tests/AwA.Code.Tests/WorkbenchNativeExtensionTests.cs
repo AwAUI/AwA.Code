@@ -660,12 +660,10 @@ public sealed class WorkbenchNativeExtensionTests : IDisposable
         File.WriteAllText(Path.Combine(workspace.FullName, "App", "App.csproj"),
             """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="AwAUI" Version="0.2.26" /></ItemGroup></Project>""");
         var page = Path.Combine(pages.FullName, "Home.awaui");
-        File.WriteAllText(page, "<div class=\"p-4\">\n    <span>Hello</span>\n</div>\n");
+        File.WriteAllText(page, "@using AwAUI.Themes.Fluent\n<div class=\"p-4\">\n    <text>Hello</text>\n    <Button>Click</Button>\n</div>\n@code {\n    int _count = 0;\n}\n");
 
-        // AwA.Code maps .awaui to its built-in xml language; the association gives the documents the awaui id the
-        // extension's server is registered for.
+        // AwA.Code recognizes .awaui as its built-in awaui language, so opening Home.awaui starts awaui-lsp with no manual configuration.
         var profile = Directory.CreateDirectory(Path.Combine(tempRoot.FullName, "profile-awaui"));
-        File.WriteAllText(Path.Combine(profile.FullName, "settings.json"), """{ "files.associations": { "*.awaui": "awaui" } }""");
 
         using var host = new ArcTestHost(1280, 760);
         var shell = new Workbench(new WorkbenchOptions
@@ -700,9 +698,24 @@ public sealed class WorkbenchNativeExtensionTests : IDisposable
             var log = string.Join("\n", shell.GetOutputLines(Workbench.ExtensionHostOutputChannel));
             Assert.Contains("[native:awacode.awaui] Registered language server 'awaui' for awaui.", log, StringComparison.Ordinal);
 
-            // Disabling the extension withdraws the server it registered.
+            // Semantic syntax highlighting tokens arrive from awaui-lsp into the mounted CodeEditor.
+            WaitUntil(host, () =>
+            {
+                host.AdvanceClock(100);
+                return shell.ActiveEditor is { HasSemanticTokens: true };
+            });
+            Assert.True(shell.ActiveEditor!.HasSemanticTokens);
+
+            // Live Preview command creates an interactive Webview panel tab via Protocol v2 and renders cleanly.
+            RunAndPump(host, () => shell.ExecuteExtensionCommandAsync("awaui.preview.open", [page]));
+            WaitUntil(host, () => shell.OpenWebviewsForTests.Any(static w => w.ViewType == "awaui.livePreview"));
+            var previewView = shell.OpenWebviewsForTests.Single(static w => w.ViewType == "awaui.livePreview");
+            Assert.Contains("Home.awaui", previewView.Title.Peek(), StringComparison.Ordinal);
+
+            // Disabling the extension closes its native webview tab and withdraws the language server it registered.
             Assert.True(RunAndPump(host, () => shell.DisableExtensionAsync(StudioId)).Succeeded);
             WaitUntil(host, () => shell.RunningNativeExtensions.Count == 0);
+            WaitUntil(host, () => shell.OpenWebviewsForTests.Count == 0);
             WaitUntil(host, () => shell.GetLanguageServerStatuses().All(static s => s.ServerId != ServerId));
         }
         finally

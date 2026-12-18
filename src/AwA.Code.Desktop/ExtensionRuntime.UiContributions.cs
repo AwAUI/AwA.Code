@@ -536,6 +536,7 @@ internal sealed partial class ExtensionRuntime
 
         if (wasNative)
         {
+            DispatchToUi("exthost.ui.webview.reset", () => owner.ResetWebviewsOnUi(generation));
             PublishAllUiSnapshotsOnUi();
             return;
         }

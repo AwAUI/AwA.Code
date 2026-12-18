@@ -3582,20 +3582,19 @@ public sealed partial class Workbench
                 WorkingDirectory: config.Cwd ?? ResolveDebugWorkspaceFolder());
         }
 
-        // 2) Built-in auto-discovery for Python / debugpy.
-        if (string.Equals(config.Type, "python", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(config.Type, "debugpy", StringComparison.OrdinalIgnoreCase))
+        // 2) Built-in auto-discovery for Python / debugpy (`python` / `debugpy` / `awa-debugpy`).
+        if (DebugSessionManager.IsPythonAdapterType(config.Type))
         {
             return TryBuildPythonDebugpyAdapterSpec(config);
         }
 
-        // 3) Built-in C# / .NET (`coreclr` / `awa-coreclr` via netcoredbg) and Node.js (`pwa-node` / `node`).
+        // 3) Built-in C# / .NET, Node.js, Go (Delve) and Rust/Native (LLDB DAP).
         bool isCoreClr = DebugSessionManager.IsCoreClrAdapterType(config.Type);
-        bool isNode = string.Equals(config.Type, "pwa-node", StringComparison.OrdinalIgnoreCase) ||
-                      string.Equals(config.Type, "node", StringComparison.OrdinalIgnoreCase) ||
-                      string.Equals(config.Type, "node2", StringComparison.OrdinalIgnoreCase);
+        bool isNode = DebugSessionManager.IsNodeAdapterType(config.Type);
+        bool isGoDelve = DebugSessionManager.IsGoDelveAdapterType(config.Type);
+        bool isLldb = DebugSessionManager.IsLldbAdapterType(config.Type);
 
-        if (isCoreClr || isNode)
+        if (isCoreClr || isNode || isGoDelve || isLldb)
         {
             var resolution = DebugSessionManager.TryResolveAdapter(config, ResolveDebugWorkspaceFolder());
             if (resolution.Succeeded && resolution.Adapter is { } adapter)
@@ -3614,9 +3613,13 @@ public sealed partial class Workbench
                 errorMessage =
                     L("debug.netcoredbgNotFound");
             }
-            else if (!string.IsNullOrWhiteSpace(resolution.ErrorMessage))
+            else if (isNode && !string.IsNullOrWhiteSpace(resolution.ErrorMessage))
             {
                 errorMessage = L("debug.nodeAdapterNotFound", resolution.ErrorMessage);
+            }
+            else if (!string.IsNullOrWhiteSpace(resolution.ErrorMessage))
+            {
+                errorMessage = resolution.ErrorMessage;
             }
 
             return null;

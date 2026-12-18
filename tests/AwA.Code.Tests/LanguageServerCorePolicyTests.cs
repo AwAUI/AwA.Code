@@ -556,20 +556,37 @@ public sealed class LanguageServerCorePolicyTests : IDisposable
         Assert.Contains(LanguageServerPresets.CSharpLs, LanguageServerPresets.All);
         Assert.Contains(LanguageServerPresets.CSharpRoslyn, LanguageServerPresets.All);
         Assert.Contains(LanguageServerPresets.Clangd, LanguageServerPresets.All);
+        Assert.Contains(LanguageServerPresets.Go, LanguageServerPresets.All);
+        Assert.Contains(LanguageServerPresets.Rust, LanguageServerPresets.All);
 
         Assert.Equal(["typescript", "typescriptreact", "javascript", "javascriptreact"], LanguageServerPresets.TypeScript.Languages);
         Assert.Equal(["python"], LanguageServerPresets.Python.Languages);
         Assert.Equal(["csharp"], LanguageServerPresets.CSharpLs.Languages);
         Assert.Equal(["csharp"], LanguageServerPresets.CSharpRoslyn.Languages);
         Assert.Equal(["c", "cpp"], LanguageServerPresets.Clangd.Languages);
+        Assert.Equal(["go", "gomod", "gosum"], LanguageServerPresets.Go.Languages);
+        Assert.Equal(["rust"], LanguageServerPresets.Rust.Languages);
 
         Assert.True(LanguageServerPresets.TryGetById("csharp-ls", out var csharpLs));
         Assert.Same(LanguageServerPresets.CSharpLs, csharpLs);
         Assert.True(LanguageServerPresets.TryGetById("roslyn", out var roslyn));
         Assert.Same(LanguageServerPresets.CSharpRoslyn, roslyn);
+        Assert.True(LanguageServerPresets.TryGetById("gopls", out var gopls));
+        Assert.Same(LanguageServerPresets.Go, gopls);
+        Assert.True(LanguageServerPresets.TryGetById("rust-analyzer", out var rustAnalyzer));
+        Assert.Same(LanguageServerPresets.Rust, rustAnalyzer);
         Assert.Equal(2, LanguageServerPresets.GetByLanguage("csharp").Count);
         Assert.Contains("tsconfig.json", LanguageServerPresets.GetDefaultRootMarkersForLanguages(["typescriptreact"]));
         Assert.Contains("*.csproj", LanguageServerPresets.GetDefaultRootMarkersForLanguages(["csharp"]));
+        Assert.Contains("go.mod", LanguageServerPresets.GetDefaultRootMarkersForLanguages(["go"]));
+        Assert.Contains("Cargo.toml", LanguageServerPresets.GetDefaultRootMarkersForLanguages(["rust"]));
+
+        // First-class auxiliary languages for official extensions.
+        Assert.Equal("toml", AwA.Code.Core.Languages.LanguageRegistry.ResolveLanguageId("Cargo.toml"));
+        Assert.Equal("gomod", AwA.Code.Core.Languages.LanguageRegistry.ResolveLanguageId("go.mod"));
+        Assert.Equal("gosum", AwA.Code.Core.Languages.LanguageRegistry.ResolveLanguageId("go.sum"));
+        Assert.Equal("sln", AwA.Code.Core.Languages.LanguageRegistry.ResolveLanguageId("Demo.sln"));
+        Assert.Equal("awaui", AwA.Code.Core.Languages.LanguageRegistry.ResolveLanguageId("App.awaui"));
 
         var wsDir = Path.Combine(tempRoot.FullName, "trusted-project");
         var toolsDir = Path.Combine(tempRoot.FullName, "global-tools");
