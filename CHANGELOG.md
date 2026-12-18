@@ -5,6 +5,16 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.13] - 2026-12-18
+
+### Added
+
+- **Official publisher namespace protection:** Open VSX registry entries claiming the official `awacode` publisher namespace are no longer trusted as official packages, since official AwA.Code extensions ship only as GitHub Release assets of [AwAUI/AwA.Extensions](https://github.com/AwAUI/AwA.Extensions). Such entries are hidden from marketplace search and recommended results, blocked from installation with an explanatory message, and never used as update sources for installed official extensions.
+
+### Changed
+
+- **AwAUI 0.2.26 & AwAUI.Arc 0.1.15:** Upgraded all `AwAUI.*` runtime, desktop, and WebView packages from `0.2.25` to `0.2.26` and all `AwAUI.Arc.*` editor, terminal, and control packages from `0.1.14` to `0.1.15`.
+
 ## [v0.1.12] - 2026-12-18
 
 ### Added

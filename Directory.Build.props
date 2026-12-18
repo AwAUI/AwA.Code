@@ -4,7 +4,7 @@
     Use -p:AwACodeVersion=x.y.z instead of -p:Version=... when building or publishing.
   -->
   <PropertyGroup>
-    <AwACodeVersion Condition="'$(AwACodeVersion)' == ''">0.1.12</AwACodeVersion>
+    <AwACodeVersion Condition="'$(AwACodeVersion)' == ''">0.1.13</AwACodeVersion>
     <AwACodeChannel Condition="'$(AwACodeChannel)' == '' and $([System.String]::Copy('$(AwACodeVersion)').Contains('-'))">prerelease</AwACodeChannel>
     <AwACodeChannel Condition="'$(AwACodeChannel)' == ''">stable</AwACodeChannel>
     <AwACodeCommit Condition="'$(AwACodeCommit)' == ''">dev</AwACodeCommit>
