@@ -115,6 +115,8 @@ Use software rendering if GPU initialization is problematic:
 dotnet run --project src/AwA.Code.Desktop -- --software "$PWD"
 ```
 
+On Linux, Wayland sessions prefer GTK when available so extensions can use WebKitGTK. To test a native backend, start a new process with `AWAUI_LINUX_BACKEND=wayland` or `AWAUI_LINUX_BACKEND=x11`. X11 requires a working `DISPLAY`. With AwAUI 0.2.26, native Wayland does not support embedded WebViews. Leave the variable unset if you need those extensions.
+
 ### Shell CLI (`awacode`)
 
 The Windows and Linux installers register **`awacode`** automatically. On macOS, move the app to Applications and open it once to register the command in `~/.local/bin`. This needs no administrator privileges and does not replace existing commands or edit shell configuration. If that directory is not already on your `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell configuration (for example, `~/.zshrc`) and open a new terminal.
