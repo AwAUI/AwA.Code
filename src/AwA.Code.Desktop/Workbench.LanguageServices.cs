@@ -326,6 +326,14 @@ public sealed partial class Workbench
                 new Dictionary<Uri, IReadOnlyList<LanguageClientDiagnostic>>());
     }
 
+    internal Task<string?> ResolveMetadataDefinitionForNavigationAsync(
+        string? requestingPath,
+        string rawTargetUri,
+        CancellationToken ct = default) =>
+        languageServices is { } mgr
+            ? mgr.ResolveMetadataDefinitionAsync(requestingPath ?? string.Empty, rawTargetUri, ct)
+            : Task.FromResult<string?>(null);
+
     /// <summary>
     /// Navigates from <paramref name="requestingDocumentUri"/> to <paramref name="targetUri"/> at the requested
     /// 1-based UTF-16 range, handling both workspace files and Roslyn <c>[from metadata]</c> URIs,
@@ -415,7 +423,7 @@ public sealed partial class Workbench
         if (effectiveTargetUri is null || !effectiveTargetUri.IsFile)
             return false;
 
-        if (!isMetadataTarget && IsMetadataFile(effectiveTargetUri.LocalPath))
+        if (!isMetadataTarget && IsMetadataFile(WorkspaceEditTransactionCoordinator.GetNormalizedLocalPath(effectiveTargetUri)))
             isMetadataTarget = true;
 
         if (!WindowScope.IsActive || WorkspaceEpoch != expectedEpoch || ct.IsCancellationRequested)

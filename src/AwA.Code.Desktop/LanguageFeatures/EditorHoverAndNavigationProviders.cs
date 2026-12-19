@@ -163,8 +163,10 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
     private readonly List<IDisposable> providerDisposables = [];
     private readonly Func<CodeEditorLocationLink, Task<bool>>? previousNavigateLocation;
     private readonly Func<string, IReadOnlyList<CodeEditorLocationLink>, Task<bool>>? previousShowReferences;
+    private readonly Func<string, TextPosition, IReadOnlyList<CodeEditorLocationLink>, Task<bool>>? previousPeekLocations;
     private readonly Func<CodeEditorLocationLink, Task<bool>> navigateLocationHandler;
     private readonly Func<string, IReadOnlyList<CodeEditorLocationLink>, Task<bool>> showReferencesHandler;
+    private readonly Func<string, TextPosition, IReadOnlyList<CodeEditorLocationLink>, Task<bool>> peekLocationsHandler;
     private int disposed;
 
     private EditorHoverAndNavigationRegistration(Workbench owner, CodeEditor editor, EditorTab tab)
@@ -186,12 +188,15 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
 
         previousNavigateLocation = editor.OnNavigateLocation;
         previousShowReferences = editor.OnShowReferences;
+        previousPeekLocations = editor.OnPeekLocations;
 
         navigateLocationHandler = HandleEditorNavigateLocationAsync;
         showReferencesHandler = HandleEditorShowReferencesAsync;
+        peekLocationsHandler = HandleEditorPeekLocationsAsync;
 
         editor.OnNavigateLocation = navigateLocationHandler;
         editor.OnShowReferences = showReferencesHandler;
+        editor.OnPeekLocations = peekLocationsHandler;
 
         TrackDisposable(InlayHintsProvider);
         if (!tab.Session.IsDisposed && !tab.Session.Buffer.IsDisposed)
@@ -374,6 +379,98 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
         return true;
     }
 
+    internal async Task<bool> HandleEditorPeekLocationsAsync(
+        string title,
+        TextPosition anchorPos,
+        IReadOnlyList<CodeEditorLocationLink> links)
+    {
+        if (IsDisposed || tab.Session.IsDisposed || links is null || links.Count == 0)
+            return false;
+
+        var ct = lifetimeCts.Token;
+        var metadataStore = owner.MetadataSourceStore;
+        var requestingUri = tab.Session.CanonicalUri;
+        var requestingPath = requestingUri.IsFile
+            ? WorkspaceEditTransactionCoordinator.GetNormalizedLocalPath(requestingUri)
+            : tab.Document.Path;
+
+        List<LanguageClientLocation> unique = [with(capacity: links.Count)];
+        HashSet<(string FileKey, int StartLine, int StartCol)> seen = [with(capacity: links.Count)];
+
+        for (int i = 0; i < links.Count; i++)
+        {
+            var link = links[i];
+            if (link?.Uri is null)
+                continue;
+
+            var sel = link.TargetSelectionRange ?? link.Range;
+            var targetUri = link.Uri;
+            int lineOffset = 0;
+
+            var rawUri = targetUri.IsAbsoluteUri ? targetUri.OriginalString : targetUri.ToString();
+            if (metadataStore is not null && !targetUri.IsFile && metadataStore.IsMetadataUri(rawUri))
+            {
+                var materializedPath = await owner.ResolveMetadataDefinitionForNavigationAsync(requestingPath, rawUri, ct)
+                    .ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(materializedPath) && File.Exists(materializedPath))
+                {
+                    if (metadataStore.TryGetMetadataInfo(materializedPath, out var metaInfo))
+                        lineOffset = metaInfo.HeaderLineCount;
+                    targetUri = new Uri(Path.GetFullPath(materializedPath));
+                }
+            }
+            else if (targetUri.IsFile)
+            {
+                targetUri = WorkspaceEditTransactionCoordinator.CanonicalizeUri(targetUri);
+            }
+
+            int startLine = Math.Max(1, sel.StartLineNumber + lineOffset);
+            int startCol = Math.Max(1, sel.StartColumn);
+            int endLine = Math.Max(startLine, sel.EndLineNumber + lineOffset);
+            int endCol = endLine == startLine ? Math.Max(startCol, sel.EndColumn) : Math.Max(1, sel.EndColumn);
+
+            var fileKey = Workbench.BuildPeekFileKey(targetUri, targetUri.OriginalString);
+            if (!seen.Add((fileKey, startLine, startCol)))
+                continue;
+
+            unique.Add(new LanguageClientLocation(targetUri, startLine, startCol, endLine, endCol));
+        }
+
+        if (unique.Count == 0)
+            return true;
+
+        bool isReferences = string.Equals(title, "References", StringComparison.OrdinalIgnoreCase);
+
+        // When multiple registered providers (e.g. LspProviders + ArcDefinitionProviderAdapter) return
+        // duplicate copies of the exact same single target on Ctrl+Click / GoToDefinition, collapse and jump directly.
+        if (!isReferences && unique.Count == 1 && links.Count > 1)
+        {
+            var only = unique[0];
+            await owner.NavigateToLocationTargetAsync(
+                requestingUri,
+                only.TargetUri,
+                only.StartLineNumber,
+                only.StartColumn,
+                only.EndLineNumber,
+                only.EndColumn,
+                ct).ConfigureAwait(false);
+            return true;
+        }
+
+        var kindLabel = title switch
+        {
+            "Definitions" => DefinitionKindLabel,
+            "Declarations" => DeclarationKindLabel,
+            "Type Definitions" => TypeDefinitionKindLabel,
+            "Implementations" => ImplementationKindLabel,
+            "References" => ReferencesKindLabel,
+            _ => string.IsNullOrWhiteSpace(title) ? DefinitionKindLabel : title,
+        };
+
+        await OpenPeekViewOnUiAsync(anchorPos, kindLabel, unique, ct).ConfigureAwait(false);
+        return true;
+    }
+
     private async Task<bool> NavigateOrPeekLinksAsync(
         IReadOnlyList<WorkspaceLocationLink> links,
         TextPosition anchorPos,
@@ -488,6 +585,8 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
             editor.OnNavigateLocation = previousNavigateLocation;
         if (ReferenceEquals(editor.OnShowReferences, showReferencesHandler))
             editor.OnShowReferences = previousShowReferences;
+        if (ReferenceEquals(editor.OnPeekLocations, peekLocationsHandler))
+            editor.OnPeekLocations = previousPeekLocations;
 
         try { lifetimeCts.Cancel(); } catch { }
         for (int i = providerDisposables.Count - 1; i >= 0; i--)

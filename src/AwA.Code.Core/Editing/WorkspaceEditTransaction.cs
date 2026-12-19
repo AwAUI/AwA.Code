@@ -12,7 +12,7 @@ public static class WorkspaceEditTransactionCoordinator
         ArgumentNullException.ThrowIfNull(uri);
         if (uri.IsFile)
         {
-            var fullPath = Path.GetFullPath(uri.LocalPath);
+            var fullPath = Path.GetFullPath(GetNormalizedLocalPath(uri));
             return OperatingSystem.IsWindows() ? fullPath.ToUpperInvariant() : fullPath;
         }
 
@@ -22,7 +22,64 @@ public static class WorkspaceEditTransactionCoordinator
     public static Uri CanonicalizeUri(Uri uri)
     {
         ArgumentNullException.ThrowIfNull(uri);
-        return uri.IsFile ? new Uri(Path.GetFullPath(uri.LocalPath)) : uri;
+        return uri.IsFile ? new Uri(Path.GetFullPath(GetNormalizedLocalPath(uri))) : uri;
+    }
+
+    /// <summary>
+    /// Unescapes percent-encoded Windows drive colons in <c>file://</c> URIs (for example
+    /// <c>file:///c%3A/Users/...</c> emitted by Roslyn and VS Code LSP servers) so <see cref="Uri"/>
+    /// parses the drive root cleanly on Windows.
+    /// </summary>
+    public static string NormalizeFileUriString(string uriString)
+    {
+        if (string.IsNullOrWhiteSpace(uriString))
+            return uriString;
+
+        int prefixLen = 0;
+        if (uriString.StartsWith("file:///", StringComparison.OrdinalIgnoreCase))
+            prefixLen = "file:///".Length;
+        else if (uriString.StartsWith("file://localhost/", StringComparison.OrdinalIgnoreCase))
+            prefixLen = "file://localhost/".Length;
+
+        if (prefixLen > 0 &&
+            uriString.Length >= prefixLen + 4 &&
+            char.IsAsciiLetter(uriString[prefixLen]) &&
+            uriString[prefixLen + 1] == '%' &&
+            uriString[prefixLen + 2] == '3' &&
+            (uriString[prefixLen + 3] == 'A' || uriString[prefixLen + 3] == 'a') &&
+            (uriString.Length == prefixLen + 4 || uriString[prefixLen + 4] == '/'))
+        {
+            return string.Concat(uriString.AsSpan(0, prefixLen + 1), ":", uriString.AsSpan(prefixLen + 4));
+        }
+
+        return uriString;
+    }
+
+    /// <summary>
+    /// Extracts a normalized local path from a file <see cref="Uri"/>, repairing leading-slash Windows drive
+    /// paths (<c>\c:\...</c> / <c>/c:/...</c>) produced when an LSP server percent-encodes the drive colon.
+    /// </summary>
+    public static string GetNormalizedLocalPath(Uri uri)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        return NormalizeWindowsDriveLocalPath(uri.LocalPath, OperatingSystem.IsWindows());
+    }
+
+    internal static string NormalizeWindowsDriveLocalPath(string localPath, bool isWindows)
+    {
+        if (!isWindows || string.IsNullOrEmpty(localPath))
+            return localPath;
+
+        if (localPath.Length >= 3 &&
+            (localPath[0] == '\\' || localPath[0] == '/') &&
+            char.IsAsciiLetter(localPath[1]) &&
+            localPath[2] == ':' &&
+            (localPath.Length == 3 || localPath[3] == '\\' || localPath[3] == '/'))
+        {
+            return localPath[1..].Replace('/', '\\');
+        }
+
+        return localPath;
     }
 
     /// <summary>

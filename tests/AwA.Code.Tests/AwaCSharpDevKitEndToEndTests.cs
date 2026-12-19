@@ -721,6 +721,151 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
             }
         });
 
+    [Fact]
+    public void WindowsPercentEncodedFileUri_NormalizesCleanlyForNavigation()
+    {
+        Assert.Equal(
+            "file:///c:/Users/dev/QuickLook/SettingHelper.cs",
+            AwA.Code.Core.Editing.WorkspaceEditTransactionCoordinator.NormalizeFileUriString(
+                "file:///c%3A/Users/dev/QuickLook/SettingHelper.cs"));
+        Assert.Equal(
+            "file:///D:/Work/App.xaml.cs",
+            AwA.Code.Core.Editing.WorkspaceEditTransactionCoordinator.NormalizeFileUriString(
+                "file:///D%3a/Work/App.xaml.cs"));
+        Assert.Equal(
+            "file://localhost/c:/Repo/Program.cs",
+            AwA.Code.Core.Editing.WorkspaceEditTransactionCoordinator.NormalizeFileUriString(
+                "file://localhost/c%3A/Repo/Program.cs"));
+
+        Assert.Equal(
+            @"c:\Users\dev\SettingHelper.cs",
+            AwA.Code.Core.Editing.WorkspaceEditTransactionCoordinator.NormalizeWindowsDriveLocalPath(
+                @"\c:\Users\dev\SettingHelper.cs",
+                isWindows: true));
+        Assert.Equal(
+            @"D:\Work\App.xaml.cs",
+            AwA.Code.Core.Editing.WorkspaceEditTransactionCoordinator.NormalizeWindowsDriveLocalPath(
+                "/D:/Work/App.xaml.cs",
+                isWindows: true));
+        Assert.Equal(
+            "/Users/dev/Program.cs",
+            AwA.Code.Core.Editing.WorkspaceEditTransactionCoordinator.NormalizeWindowsDriveLocalPath(
+                "/Users/dev/Program.cs",
+                isWindows: false));
+    }
+
+    [Fact]
+    public Task CtrlClickGoToDefinition_WithActiveLspServer_DeduplicatesAndJumpsDirectly() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var wsDir = Path.Combine(tempRoot.FullName, "ctrl-click-lsp-ws");
+            var profileDir = Path.Combine(tempRoot.FullName, "ctrl-click-lsp-profile");
+            var toolsDir = Path.Combine(tempRoot.FullName, "ctrl-click-lsp-tools");
+            Directory.CreateDirectory(wsDir);
+            Directory.CreateDirectory(profileDir);
+            Directory.CreateDirectory(toolsDir);
+
+            var roslynExe = Path.Combine(toolsDir, "Microsoft.CodeAnalysis.LanguageServer");
+            File.WriteAllText(roslynExe, "mock-roslyn-binary", Utf8NoBom);
+
+            var helperPath = WriteFile(wsDir, "SettingHelper.cs", string.Join('\n',
+            [
+                "namespace QuickLook;",
+                "public static class SettingHelper",
+                "{",
+                "    public static string Get(string key) => key;",
+                "}",
+            ]) + "\n");
+
+            var appPath = WriteFile(wsDir, "App.xaml.cs", string.Join('\n',
+            [
+                "namespace QuickLook;",
+                "public partial class App",
+                "{",
+                "    static App()",
+                "    {",
+                "        var mode = SettingHelper.Get(\"ProcessRenderMode\");",
+                "    }",
+                "}",
+            ]) + "\n");
+
+            WriteFile(profileDir, "settings.json", $$"""
+                {
+                  "awacode.languageServers": {
+                    "mock-roslyn": {
+                      "enabled": true,
+                      "languages": ["csharp"],
+                      "command": {{JsonSerializer.Serialize(roslynExe)}},
+                      "args": ["--stdio"],
+                      "allowedRoots": [{{JsonSerializer.Serialize(wsDir)}}]
+                    }
+                  }
+                }
+                """);
+
+            var helperUri = new Uri(Path.GetFullPath(helperPath)).AbsoluteUri;
+            var transport = new PipeLspTransport(server =>
+            {
+                server.OnRequest("textDocument/definition", _ => new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["uri"] = helperUri,
+                        ["range"] = new JsonObject
+                        {
+                            ["start"] = new JsonObject { ["line"] = 1, ["character"] = 20 },
+                            ["end"] = new JsonObject { ["line"] = 1, ["character"] = 33 },
+                        },
+                    },
+                });
+            });
+
+            using var host = new ArcTestHost(1360, 840);
+            var shell = new Workbench(new WorkbenchOptions
+            {
+                DisplayLocaleOverride = "zh-CN",
+                InitialPath = appPath,
+                ProfileDirectory = profileDir,
+                DisableExtensionHost = true,
+                IsWorkspaceTrusted = true,
+                ConfigurationDebounceDelay = TimeSpan.FromMilliseconds(20),
+            });
+            shell.ConfigureLanguageServicesForTesting(transport: transport);
+
+            host.Mount(shell);
+            try
+            {
+                await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null, TimeSpan.FromSeconds(10));
+                var appUri = new Uri(Path.GetFullPath(appPath));
+                Assert.True(await ui.PumpWhileWaitingAsync(host, shell.WaitForLanguageServerReadyAsync("mock-roslyn"), TimeSpan.FromSeconds(10)));
+                Assert.True(await ui.PumpWhileWaitingAsync(host, shell.WaitForDocumentLanguageBindingAsync(appUri), TimeSpan.FromSeconds(10)));
+
+                var editor = shell.ActiveEditor!;
+                editor.SetPosition(new AwA.Arc.Editor.TextPosition(6, 24)); // Inside `SettingHelper`
+                await ui.DrainUiAsync(host, shell);
+
+                // Exercise the exact Ctrl+Click path (`CodeEditor.GoToDefinitionAsync(peek: false)`),
+                // where BOTH LspProviders and ArcDefinitionProviderAdapter are registered on the buffer.
+                await ui.PumpWhileWaitingAsync(host, editor.GoToDefinitionAsync(peek: false), TimeSpan.FromSeconds(10));
+                await ui.WaitUntilAsync(
+                    host,
+                    () => shell.ActiveDocument is not null &&
+                          string.Equals(Path.GetFileName(shell.ActiveDocument.Path), "SettingHelper.cs", StringComparison.OrdinalIgnoreCase),
+                    TimeSpan.FromSeconds(10));
+                await ui.DrainUiAsync(host, shell);
+
+                Assert.False(shell.IsPeekViewOpenOnUi);
+                Assert.Empty(host.FindAllBySlot("code-editor-peek"));
+                Assert.Equal(2, shell.ActiveEditor!.GetPosition()!.Value.LineNumber);
+                Assert.Empty(host.Diagnostics);
+            }
+            finally
+            {
+                host.Dispose();
+                await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        });
+
     // ---- Helpers ----
 
     private static async Task CollectTreeLabelsRecursiveAsync(

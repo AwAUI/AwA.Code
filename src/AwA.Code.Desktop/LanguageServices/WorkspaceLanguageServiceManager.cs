@@ -649,9 +649,10 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
         for (int i = 0; i < rawLocations.Count; i++)
         {
             var loc = rawLocations[i];
-            var targetUri = Uri.TryCreate(loc.Uri, UriKind.Absolute, out var abs)
+            var normalizedUri = WorkspaceEditTransactionCoordinator.NormalizeFileUriString(loc.Uri);
+            var targetUri = Uri.TryCreate(normalizedUri, UriKind.Absolute, out var abs)
                 ? abs
-                : new Uri(loc.Uri, UriKind.RelativeOrAbsolute);
+                : new Uri(normalizedUri, UriKind.RelativeOrAbsolute);
             converted[i] = new LanguageClientLocation(
                 targetUri,
                 Math.Max(0, loc.Range.Start.Line) + 1,

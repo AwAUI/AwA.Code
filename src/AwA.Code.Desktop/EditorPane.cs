@@ -801,6 +801,12 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
                         return true;
                     }
                     : null,
+                OnPeekLocations = ownerWorkbench is not null
+                    ? (title, anchorPos, links) =>
+                        tab.HoverAndNavigation is { IsDisposed: false } reg
+                            ? reg.HandleEditorPeekLocationsAsync(title, anchorPos, links)
+                            : Task.FromResult(false)
+                    : null,
                 InlineStyle = "flex:1;width:100%;height:100%;min-height:0;border-width:0;border-radius:0",
                 OnReady = editor =>
                 {
