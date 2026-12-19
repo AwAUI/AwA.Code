@@ -1711,12 +1711,12 @@ public sealed partial class Workbench
         }
 
         var storage = uiDispatcher.CheckAccess()
-            ? Root?.StorageProvider
+            ? Root?.Platform.Files
             : uiDispatcher.IsAlive
-                ? await InvokeOnUiAsync(() => Root?.StorageProvider, cancellation).ConfigureAwait(false)
+                ? await InvokeOnUiAsync(() => Root?.Platform.Files, cancellation).ConfigureAwait(false)
                 : null;
 
-        if (storage is not null)
+        if (storage is { IsSupported: true })
         {
             var picker = new FilePickerOptions { Title = L("multiRoot.openWorkspaceFileTitle") };
             var wsType = new FilePickerFileType(L("multiRoot.workspaceFileType"));

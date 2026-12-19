@@ -142,15 +142,8 @@ public sealed class CodeApplication : Application
             app.AppendRuntimeDiag($"localization.ignored_community_messages count={ignoredMessages}");
         if (localizer.Locale.InvalidProfilePreference)
             app.AppendRuntimeDiag("localization.invalid_profile_preference");
-#if AWAUI_WEBVIEW_WIN32
-        DesktopWebView.Register("Windows", static () => new AwAUI.WebView.Win32.Win32WebViewBackend());
-#elif AWAUI_WEBVIEW_MACOS
-        DesktopWebView.Register("macOS", static () => new AwAUI.WebView.MacOS.MacWebViewBackend());
-#elif AWAUI_WEBVIEW_LINUX
-        DesktopWebView.Register("Linux", static () => new AwAUI.WebView.Linux.LinuxWebViewBackend());
-#endif
         // Pre-register Arc + Workbench stylesheets in exact cascade order and pre-parse them (plus system font
-        // directories and welcome logo PNG) on background cores while UsePlatformDetect/UseGpuRenderer run on main thread.
+        // directories and welcome logo PNG) on background cores while platform/GPU setup runs on the main thread.
         StartStartupPrewarmInBackground();
 
         try
@@ -164,10 +157,6 @@ public sealed class CodeApplication : Application
 #if AWAUI_WEBVIEW_LINUX
             if (gtk is not null)
                 builder.UsePlatform(gtk);
-            else
-                builder.UsePlatformDetect();
-#else
-            builder.UsePlatformDetect();
 #endif
             builder.UseGpuRenderer(!args.Contains("--software"))
                 .UseWebView(static web =>
@@ -175,8 +164,7 @@ public sealed class CodeApplication : Application
                     // Keep the host chosen above. WebView registration can otherwise replace it with GTK.
                     web.PreferGtkHostOnWayland = false;
                     web.RegisterCustomScheme("awaview");
-                })
-                .UseDefaultTextEngine();
+                });
             return builder.RunApplication(app, args);
         }
         finally
@@ -262,6 +250,7 @@ public sealed class CodeApplication : Application
     {
         try
         {
+            AppTheme.Use("arc");
             ArcControls.Register();
             ArcTheme.Register();
             AwA.Arc.GradientMesh.ArcGradientMeshControls.Register();
@@ -309,6 +298,7 @@ public sealed class CodeApplication : Application
 
     public override void Initialize()
     {
+        AppTheme.Use("arc");
         ArcControls.Register();
         ArcTheme.Register();
         AwA.Arc.GradientMesh.ArcGradientMeshControls.Register();

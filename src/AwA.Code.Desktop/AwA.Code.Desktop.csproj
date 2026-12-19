@@ -60,20 +60,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../AwA.Code.Core/AwA.Code.Core.csproj" />
-    <PackageReference Include="AwAUI.Desktop" Version="0.2.26" />
-    <PackageReference Include="AwAUI.Desktop.Windows" Version="0.2.26"
-                      Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'" />
-    <PackageReference Include="AwAUI.Desktop.macOS" Version="0.2.26"
-                      Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" />
-    <PackageReference Include="AwAUI.Desktop.Linux" Version="0.2.26"
-                      Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" />
-    <PackageReference Include="AwAUI.WebView.Desktop" Version="0.2.26" />
-    <PackageReference Include="AwAUI.WebView.Win32" Version="0.2.26"
-                      Condition="'$(AwAUIDesktopTargetOS)' == 'Windows'" />
-    <PackageReference Include="AwAUI.WebView.MacOS" Version="0.2.26"
-                      Condition="'$(AwAUIDesktopTargetOS)' == 'macOS'" />
-    <PackageReference Include="AwAUI.WebView.Linux" Version="0.2.26"
-                      Condition="'$(AwAUIDesktopTargetOS)' == 'Linux'" />
+    <PackageReference Include="AwAUI.Desktop.App" Version="0.3.0-preview.1" />
+    <PackageReference Include="AwAUI.WebView.Desktop" Version="0.3.0-preview.1" />
     <PackageReference Include="AwAUI.Arc.Primitives" Version="0.1.16" />
     <PackageReference Include="AwAUI.Arc.GradientMesh" Version="0.1.16" />
     <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.1.16" />

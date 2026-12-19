@@ -435,7 +435,7 @@ public sealed partial class Workbench : Component
 
     private void Pick(bool folder)
     {
-        if (Root?.StorageProvider is not { } storage)
+        if (Root?.Platform.Files is not { IsSupported: true } storage)
         {
             error.Value = L("misc.noFilePicker");
             return;

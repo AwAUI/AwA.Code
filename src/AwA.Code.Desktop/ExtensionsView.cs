@@ -365,7 +365,7 @@ public sealed partial class Workbench
             return;
         }
 
-        if (Root?.StorageProvider is not { } storage)
+        if (Root?.Platform.Files is not { IsSupported: true } storage)
         {
             showLocalVsixInput.Value = true;
             if (targetExtensionId is not null)

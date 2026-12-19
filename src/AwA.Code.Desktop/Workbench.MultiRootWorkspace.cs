@@ -395,7 +395,7 @@ public sealed partial class Workbench
             return;
         }
 
-        if (Root?.StorageProvider is not { } storage)
+        if (Root?.Platform.Files is not { IsSupported: true } storage)
             return;
 
         var startDir = folder.Peek() is { Length: > 0 } currentDir ? currentDir : null;
@@ -448,7 +448,7 @@ public sealed partial class Workbench
             return;
         }
 
-        if (Root?.StorageProvider is not { } storage)
+        if (Root?.Platform.Files is not { IsSupported: true } storage)
             return;
 
         var suggestedName = FolderName is { Length: > 0 } fn ? fn + ".code-workspace" : "workspace.code-workspace";

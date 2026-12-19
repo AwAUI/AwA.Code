@@ -282,7 +282,7 @@ public sealed partial class Workbench
         if (vsCodeImportBusy.Peek())
             return;
 
-        if (Root?.StorageProvider is not { } storage)
+        if (Root?.Platform.Files is not { IsSupported: true } storage)
         {
             vsCodeImportStatus.Value = ImportText("import.pickerUnavailable");
             return;

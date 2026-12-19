@@ -1531,7 +1531,7 @@ public sealed partial class Workbench
                 Baseline: baseline,
                 Eol: eol,
                 ViewState: tab.CaptureViewState(),
-                Storage: Root?.StorageProvider);
+                Storage: Root?.Platform.Files is { IsSupported: true } files ? files : null);
         }, ct).ConfigureAwait(false);
 
         if (!captured.Valid || captured.Tab is null || captured.Baseline is null)
