@@ -5,6 +5,23 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.17] - 2026-12-19
+
+### Added
+
+- **Single-instance window reuse & empty-window secondary launches ([#35](https://github.com/AwAUI/AwA.Code/issues/35), [#36](https://github.com/AwAUI/AwA.Code/issues/36)):**
+  - Added profile-scoped `SingleInstanceGuard` coordination in `Program.cs` with secondary-instance CLI path pre-resolution (`WorkbenchOptions.PrepareArgumentsForSingleInstanceForwarding`) and serialized activation handling (`MultiWindowCoordinator.HandleSecondaryInstanceArgumentsAsync`).
+  - Opening a folder or `.code-workspace` that is already open—via CLI, OS shell / Windows Taskbar Jump List, Recent list, Welcome view, Open Folder picker, or `OpenFolderInNewWindowAsync`—now restores (if minimized) and activates the existing window instead of spawning a duplicate.
+  - Launching AwA.Code without folder arguments while a workspace window is already open now opens a clean empty new window rather than duplicating or refocusing the restored workspace, while first launch with no open windows continues to restore the most recent workspace.
+
+### Fixed
+
+- **Windows Taskbar "New Window" Workspace Trust prompt for `System32` ([#37](https://github.com/AwAUI/AwA.Code/issues/37)):** Stopped `WorkbenchCompositionRoot.ComposeWindow` from falling back to `Directory.GetCurrentDirectory()` when `StartEmptyWindow` is enabled without an explicit `InitialPath`, keeping empty windows on `EmptyWorkspaceConfigurationTarget.Instance` with no spurious trust prompt.
+- **Light Modern theme surfaces and contrast ([#34](https://github.com/AwAUI/AwA.Code/issues/34)):** Introduced semantic `--wb-*` CSS surface, border, badge, and status tokens across Dark Modern, Light Modern, and High Contrast Dark themes (`Workbench.css`), migrated `SettingsView` / `SettingsModal`, `SourceControlView`, `DebugPanel`, and `ExplorerContextMenu` off hardcoded dark colors, and added light/high-contrast overrides for context menus (`.wb-ctx-menu`), Code Actions, Rename box, count badges (`.wb-ext-badge-*`), SCM rows, and Welcome card progress tracks.
+- **Image preview "Fit to Window" crash ([#38](https://github.com/AwAUI/AwA.Code/pull/38)):** Replaced guarded union `switch` cases in `ImagePreviewView.TryGetNaturalDimensions` with typed `TryGetValue` checks to avoid `.NET 11.0.100` invalid IL generation under JIT and Native AOT.
+- **Linux explicit Wayland / X11 host selection ([#39](https://github.com/AwAUI/AwA.Code/pull/39)):** Evaluated `WAYLAND_DISPLAY` and `AWAUI_LINUX_BACKEND=wayland|x11` prior to platform creation in `Program.cs`, set `PreferGtkHostOnWayland = false` during WebView registration, and scoped platform/builder lifetimes cleanly.
+- **Windows Extension Host build failure ([#40](https://github.com/AwAUI/AwA.Code/issues/40)):** Updated `src/AwA.Code.ExtensionHost/build.mjs` to skip marking entry points and absolute Windows paths as `external` in `createCodeOssResolverPlugin`, and enabled `shell: true` when spawning `npm` / `npx` on Windows.
+
 ## [v0.1.16] - 2026-12-19
 
 ### Added
