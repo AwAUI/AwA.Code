@@ -20,7 +20,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const PROTOCOL_VERSION = 2;
@@ -83,7 +83,8 @@ function configureLfCheckout(repoDir) {
 }
 
 function run(cmd, args, cwd) {
-	const result = spawnSync(cmd, args, { cwd, stdio: 'inherit', env: process.env });
+	const useShell = process.platform === 'win32' && (cmd === 'npm' || cmd === 'npx');
+	const result = spawnSync(cmd, args, { cwd, stdio: 'inherit', env: process.env, shell: useShell });
 	if (result.error) {
 		throw result.error;
 	}
@@ -217,6 +218,9 @@ function createCodeOssResolverPlugin(srcRoot, externalPackages) {
 				return { path: join(srcRoot, rel) };
 			});
 			build.onResolve({ filter: /^[^./]/ }, args => {
+				if (args.kind === 'entry-point' || isAbsolute(args.path)) {
+					return null;
+				}
 				if (args.path.startsWith('node:')) {
 					return { external: true };
 				}

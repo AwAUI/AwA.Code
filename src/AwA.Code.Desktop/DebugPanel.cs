@@ -40,7 +40,7 @@ internal static class DebugPanel
         var continueBtn = ToolbarButton(
             owner.L("debug.continue"),
             ArcIcons.Play,
-            "#89d185",
+            "var(--wb-success-icon)",
             owner.TriggerContinueDebugFromUi,
             "debug-float-continue",
             disabled: !isPaused);
@@ -48,7 +48,7 @@ internal static class DebugPanel
         var pauseBtn = ToolbarButton(
             owner.L("debug.pause"),
             ArcIcons.Pause,
-            "#75beff",
+            "var(--wb-debug-step-icon)",
             owner.TriggerPauseDebugFromUi,
             "debug-float-pause",
             disabled: !isRunning);
@@ -56,7 +56,7 @@ internal static class DebugPanel
         var stepOverBtn = ToolbarButton(
             owner.L("debug.stepOver"),
             ArcIcons.Redo2,
-            "#75beff",
+            "var(--wb-debug-step-icon)",
             owner.TriggerStepOverDebugFromUi,
             "debug-float-step-over",
             disabled: !isPaused);
@@ -64,7 +64,7 @@ internal static class DebugPanel
         var stepIntoBtn = ToolbarButton(
             owner.L("debug.stepInto"),
             ArcIcons.ArrowDown,
-            "#75beff",
+            "var(--wb-debug-step-icon)",
             owner.TriggerStepIntoDebugFromUi,
             "debug-float-step-into",
             disabled: !isPaused);
@@ -72,7 +72,7 @@ internal static class DebugPanel
         var stepOutBtn = ToolbarButton(
             owner.L("debug.stepOut"),
             ArcIcons.ArrowUp,
-            "#75beff",
+            "var(--wb-debug-step-icon)",
             owner.TriggerStepOutDebugFromUi,
             "debug-float-step-out",
             disabled: !isPaused);
@@ -80,7 +80,7 @@ internal static class DebugPanel
         var restartBtn = ToolbarButton(
             owner.L("debug.restart"),
             ArcIcons.RotateCw,
-            "#89d185",
+            "var(--wb-success-icon)",
             owner.TriggerRestartDebugFromUi,
             "debug-float-restart",
             disabled: state == DebugSessionState.Initializing);
@@ -88,7 +88,7 @@ internal static class DebugPanel
         var stopBtn = ToolbarButton(
             owner.L("debug.stop"),
             ArcIcons.Square,
-            "#f48771",
+            "var(--wb-debug-stop-icon)",
             owner.TriggerStopDebugFromUi,
             "debug-float-stop",
             disabled: false);
@@ -219,7 +219,7 @@ internal static class DebugPanel
     {
         bool startDisabled = state == DebugSessionState.Initializing;
         var playIcon = Workbench.Glyph(ArcIcons.Play, 13);
-        playIcon.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;color:#89d185;";
+        playIcon.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;color:var(--wb-success-icon);";
 
         var startBtn = CreateActionButton(
             label: owner.L("debug.start"),
@@ -229,8 +229,8 @@ internal static class DebugPanel
             playIcon,
             new Text(owner.L("debug.startShort")));
         startBtn.Style = startDisabled
-            ? "height:24px;padding:0 8px;gap:5px;background:#1e3a24;border:1px solid #2f6840;color:#89d185;opacity:0.55;cursor:default;"
-            : "height:24px;padding:0 8px;gap:5px;background:#1e3a24;border:1px solid #2f6840;color:#d7f7d6;";
+            ? "height:24px;padding:0 8px;gap:5px;background:var(--wb-success-bg);border:1px solid var(--wb-success-border);color:var(--wb-success-icon);opacity:0.55;cursor:default;"
+            : "height:24px;padding:0 8px;gap:5px;background:var(--wb-success-bg);border:1px solid var(--wb-success-border);color:var(--wb-success-fg);";
         startBtn.Attributes["data-slot"] = "debug-action-start";
 
         int totalCount = configs.Count + compounds.Count;
@@ -253,7 +253,7 @@ internal static class DebugPanel
             onClick: owner.CycleSelectedLaunchConfigurationOnUi,
             disabled: totalCount <= 1,
             new Text(activeName) { Class = "wb-truncate", Style = "flex:1;min-width:0;text-align:left;" });
-        configSelector.Style = "flex:1;min-width:0;height:24px;padding:0 7px;background:#252526;border:1px solid #3c3c3c;color:#dcdcdc;";
+        configSelector.Style = "flex:1;min-width:0;height:24px;padding:0 7px;background:var(--wb-surface);border:1px solid var(--wb-border-strong);color:var(--wb-text);";
         configSelector.Attributes["data-slot"] = "debug-config-selector";
         configSelector.Attributes["data-config-count"] = totalCount.ToString(CultureInfo.InvariantCulture);
         configSelector.Attributes["data-compound-count"] = compounds.Count.ToString(CultureInfo.InvariantCulture);
@@ -294,7 +294,7 @@ internal static class DebugPanel
         {
             new Text(owner.L("debug.noLaunchConfig"))
             {
-                Style = "font-size:11px;color:#cccccc;line-height:1.4;white-space:normal;",
+                Style = "font-size:11px;color:var(--wb-text);line-height:1.4;white-space:normal;",
             },
             createBtn,
         };
@@ -309,7 +309,7 @@ internal static class DebugPanel
                 disabled: false,
                 Workbench.Glyph(ArcIcons.Sparkles, 12),
                 new Text(quickLabel) { Class = "wb-truncate", Style = "min-width:0;" });
-            quickBtn.Style = "height:24px;padding:0 8px;gap:5px;justify-content:center;width:100%;background:#1e3a24;border:1px solid #2f6840;color:#d7f7d6;";
+            quickBtn.Style = "height:24px;padding:0 8px;gap:5px;justify-content:center;width:100%;background:var(--wb-success-bg);border:1px solid var(--wb-success-border);color:var(--wb-success-fg);";
             quickBtn.Attributes["data-slot"] = "debug-quick-generate-btn";
             quickBtn.Attributes["data-template-id"] = recommended.Id;
             ctaChildren.Add(quickBtn);
@@ -319,7 +319,7 @@ internal static class DebugPanel
         {
             Key = "debug-empty-config-cta",
             Class = "wb-debug-empty-cta",
-            Style = "display:flex;flex-direction:column;gap:6px;margin:0 10px 6px;padding:8px 10px;border-radius:4px;background:#252526;border:1px solid #3c3c3c;flex-shrink:0;",
+            Style = "display:flex;flex-direction:column;gap:6px;margin:0 10px 6px;padding:8px 10px;border-radius:4px;background:var(--wb-surface);border:1px solid var(--wb-border-strong);flex-shrink:0;",
             Children = ctaChildren,
         };
         card.Attributes["data-slot"] = "debug-empty-config-cta";
@@ -335,7 +335,7 @@ internal static class DebugPanel
         var continueBtn = ToolbarButton(
             owner.L("debug.continue"),
             ArcIcons.Play,
-            "#89d185",
+            "var(--wb-success-icon)",
             owner.TriggerContinueDebugFromUi,
             "debug-btn-continue",
             disabled: !isPaused);
@@ -343,7 +343,7 @@ internal static class DebugPanel
         var pauseBtn = ToolbarButton(
             owner.L("debug.pause"),
             ArcIcons.Pause,
-            "#75beff",
+            "var(--wb-debug-step-icon)",
             owner.TriggerPauseDebugFromUi,
             "debug-btn-pause",
             disabled: !isRunning);
@@ -351,7 +351,7 @@ internal static class DebugPanel
         var stepOverBtn = ToolbarButton(
             owner.L("debug.stepOver"),
             ArcIcons.Redo2,
-            "#75beff",
+            "var(--wb-debug-step-icon)",
             owner.TriggerStepOverDebugFromUi,
             "debug-btn-step-over",
             disabled: !isPaused);
@@ -359,7 +359,7 @@ internal static class DebugPanel
         var stepIntoBtn = ToolbarButton(
             owner.L("debug.stepInto"),
             ArcIcons.ArrowDown,
-            "#75beff",
+            "var(--wb-debug-step-icon)",
             owner.TriggerStepIntoDebugFromUi,
             "debug-btn-step-into",
             disabled: !isPaused);
@@ -367,7 +367,7 @@ internal static class DebugPanel
         var stepOutBtn = ToolbarButton(
             owner.L("debug.stepOut"),
             ArcIcons.ArrowUp,
-            "#75beff",
+            "var(--wb-debug-step-icon)",
             owner.TriggerStepOutDebugFromUi,
             "debug-btn-step-out",
             disabled: !isPaused);
@@ -375,7 +375,7 @@ internal static class DebugPanel
         var restartBtn = ToolbarButton(
             owner.L("debug.restart"),
             ArcIcons.RotateCw,
-            "#89d185",
+            "var(--wb-success-icon)",
             owner.TriggerRestartDebugFromUi,
             "debug-btn-restart",
             disabled: state == DebugSessionState.Initializing);
@@ -383,7 +383,7 @@ internal static class DebugPanel
         var stopBtn = ToolbarButton(
             owner.L("debug.stop"),
             ArcIcons.Square,
-            "#f48771",
+            "var(--wb-debug-stop-icon)",
             owner.TriggerStopDebugFromUi,
             "debug-btn-stop",
             disabled: false);
@@ -391,7 +391,7 @@ internal static class DebugPanel
         var toolbar = new Div
         {
             Class = "wb-debug-toolbar",
-            Style = "display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:2px;margin:0 10px 6px;padding:3px 6px;border-radius:4px;background:#252526;border:1px solid #3c3c3c;flex-shrink:0;",
+            Style = "display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:2px;margin:0 10px 6px;padding:3px 6px;border-radius:4px;background:var(--wb-surface);border:1px solid var(--wb-border-strong);flex-shrink:0;",
             Children = [continueBtn, pauseBtn, stepOverBtn, stepIntoBtn, stepOutBtn, restartBtn, stopBtn],
         };
         toolbar.Attributes["data-slot"] = "debug-toolbar";
@@ -440,7 +440,7 @@ internal static class DebugPanel
             var scopeRow = new Div
             {
                 Key = $"scope:{scope.Name}:{scope.VariablesReference}",
-                Style = "display:flex;flex-direction:row;align-items:center;height:21px;padding:0 10px 0 14px;gap:5px;color:#b8b8b8;font-size:11px;font-weight:600;",
+                Style = "display:flex;flex-direction:row;align-items:center;height:21px;padding:0 10px 0 14px;gap:5px;color:var(--wb-muted);font-size:11px;font-weight:600;",
                 Children =
                 [
                     Workbench.Glyph(ArcIcons.Layers, 12),
@@ -480,7 +480,7 @@ internal static class DebugPanel
                     "wb-button",
                     () => owner.TriggerToggleVariableExpandedFromUi(capturedRef),
                     disabled: false,
-                    new Text(owner.L("debug.clickToLoad", scope.Name)) { Style = "font-size:11px;color:#75beff;" });
+                    new Text(owner.L("debug.clickToLoad", scope.Name)) { Style = "font-size:11px;color:var(--wb-link);" });
                 loadBtn.Style = "height:20px;padding:0 10px 0 26px;";
                 loadBtn.Attributes["data-slot"] = "debug-scope-load";
                 body.Add(loadBtn);
@@ -532,19 +532,19 @@ internal static class DebugPanel
 
         children.Add(new Text($"{variable.Name}:")
         {
-            Style = "font-family:SF Mono, Menlo, monospace;font-size:12px;color:#9cdcfe;flex-shrink:0;",
+            Style = "font-family:SF Mono, Menlo, monospace;font-size:12px;color:var(--wb-code-key);flex-shrink:0;",
         });
         children.Add(new Text(variable.Value)
         {
             Class = "wb-truncate",
-            Style = "font-family:SF Mono, Menlo, monospace;font-size:12px;color:#ce9178;flex:1;min-width:0;",
+            Style = "font-family:SF Mono, Menlo, monospace;font-size:12px;color:var(--wb-code-val);flex:1;min-width:0;",
         });
 
         if (!string.IsNullOrWhiteSpace(variable.Type))
         {
             children.Add(new Text(variable.Type)
             {
-                Style = "font-size:10px;color:#858585;flex-shrink:0;",
+                Style = "font-size:10px;color:var(--wb-subtle);flex-shrink:0;",
             });
         }
 
@@ -707,7 +707,7 @@ internal static class DebugPanel
                 { ErrorMessage: { } err } => err,
                 _ => owner.L("debug.unavailable"),
             };
-            var valueColor = entry?.Value is not null ? "#b5cea8" : "#9d9d9d";
+            var valueColor = entry?.Value is not null ? "var(--wb-code-watch)" : "var(--wb-muted)";
 
             var capturedExpr = expr;
             var removeBtn = DebugMiniButton(
@@ -725,7 +725,7 @@ internal static class DebugPanel
                 [
                     new Text($"{expr}:")
                     {
-                        Style = "font-family:SF Mono, Menlo, monospace;font-size:12px;color:#9cdcfe;flex-shrink:0;",
+                        Style = "font-family:SF Mono, Menlo, monospace;font-size:12px;color:var(--wb-code-key);flex-shrink:0;",
                     },
                     new Text(displayVal)
                     {
@@ -789,7 +789,7 @@ internal static class DebugPanel
                         new Text(string.IsNullOrWhiteSpace(thread.Name) ? $"Thread {thread.Id}" : thread.Name)
                         {
                             Class = "wb-truncate",
-                            Style = "font-size:12px;color:#e0e0e0;flex:1;min-width:0;",
+                            Style = "font-size:12px;color:var(--wb-text-bright);flex:1;min-width:0;",
                         },
                         new Div { Class = statusBadgeClass, Children = [new Text(statusLabel)] },
                     ],
@@ -830,7 +830,7 @@ internal static class DebugPanel
                 },
                 new Text(loc)
                 {
-                    Style = "font-size:11px;color:#9d9d9d;flex-shrink:0;",
+                    Style = "font-size:11px;color:var(--wb-muted);flex-shrink:0;",
                 });
             frameBtn.Key = $"frame:{frame.Id}";
             frameBtn.Style = "width:100%;height:22px;padding:0 10px 0 26px;gap:6px;";
@@ -908,8 +908,8 @@ internal static class DebugPanel
                 disabled: false,
                 checkIcon);
             checkBtn.Style = isChecked
-                ? "width:15px;height:15px;justify-content:center;border-radius:3px;background:#0078d4;border:1px solid #0e86e3;color:#ffffff;"
-                : "width:15px;height:15px;justify-content:center;border-radius:3px;background:#252526;border:1px solid #555555;color:#858585;";
+                ? "width:15px;height:15px;justify-content:center;border-radius:3px;background:var(--wb-accent);border:1px solid var(--wb-accent);color:#ffffff;"
+                : "width:15px;height:15px;justify-content:center;border-radius:3px;background:var(--wb-checkbox-bg);border:1px solid var(--wb-checkbox-border);color:var(--wb-subtle);";
             checkBtn.Attributes["data-slot"] = "debug-exception-filter-toggle";
             checkBtn.Attributes["data-filter-id"] = filter.Filter;
             checkBtn.Attributes["aria-checked"] = isChecked ? "true" : "false";
@@ -921,7 +921,7 @@ internal static class DebugPanel
                 Children =
                 [
                     checkBtn,
-                    new Text(filter.Label) { Class = "wb-truncate", Style = "font-size:12px;color:#cccccc;flex:1;min-width:0;" },
+                    new Text(filter.Label) { Class = "wb-truncate", Style = "font-size:12px;color:var(--wb-text);flex:1;min-width:0;" },
                 ],
             };
             filterRow.Attributes["data-slot"] = "debug-exception-filter-row";
@@ -957,18 +957,18 @@ internal static class DebugPanel
                 disabled: false,
                 checkIcon);
             toggleBtn.Style = bp.Enabled
-                ? "width:15px;height:15px;justify-content:center;border-radius:3px;background:#0078d4;border:1px solid #0e86e3;color:#ffffff;"
-                : "width:15px;height:15px;justify-content:center;border-radius:3px;background:#252526;border:1px solid #555555;color:#858585;";
+                ? "width:15px;height:15px;justify-content:center;border-radius:3px;background:var(--wb-accent);border:1px solid var(--wb-accent);color:#ffffff;"
+                : "width:15px;height:15px;justify-content:center;border-radius:3px;background:var(--wb-checkbox-bg);border:1px solid var(--wb-checkbox-border);color:var(--wb-subtle);";
             toggleBtn.Attributes["data-slot"] = "debug-breakpoint-toggle";
             toggleBtn.Attributes["aria-checked"] = bp.Enabled ? "true" : "false";
 
             var dotColor = !bp.Enabled
-                ? "#6e6e6e"
+                ? "var(--wb-disabled)"
                 : proj.IsVerified == false
-                    ? "#848484"
+                    ? "var(--wb-subtle)"
                     : !string.IsNullOrWhiteSpace(bp.LogMessage)
-                        ? "#c586c0"
-                        : "#e51400";
+                        ? "var(--wb-debug-bp-logpoint)"
+                        : "var(--wb-debug-bp-active)";
             var dot = new Div
             {
                 Style = $"width:8px;height:8px;border-radius:4px;background:{dotColor};flex-shrink:0;",
@@ -982,7 +982,7 @@ internal static class DebugPanel
                 new Text(fileName) { Class = "wb-truncate", Style = "font-size:12px;color:inherit;flex:1;min-width:0;text-align:left;" },
                 new Text(string.Create(CultureInfo.InvariantCulture, $":{displayLine}"))
                 {
-                    Style = "font-size:11px;color:#9d9d9d;flex-shrink:0;",
+                    Style = "font-size:11px;color:var(--wb-muted);flex-shrink:0;",
                 });
             jumpBtn.Style = "flex:1;min-width:0;height:22px;padding:0 4px;gap:3px;";
             jumpBtn.Attributes["data-slot"] = "debug-breakpoint-jump";
@@ -1154,7 +1154,7 @@ internal static class DebugPanel
         {
             var progressText = new Text(installProgress!)
             {
-                Style = "font-size:11px;color:#9cdcfe;line-height:1.35;white-space:normal;",
+                Style = "font-size:11px;color:var(--wb-link);line-height:1.35;white-space:normal;",
             };
             progressText.Attributes["data-slot"] = "debug-install-netcoredbg-progress";
             bannerChildren.Add(progressText);
@@ -1247,7 +1247,7 @@ internal static class DebugPanel
 
         var banner = new Div
         {
-            Style = "display:flex;flex-direction:column;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:#3e1f1e;border:1px solid #7a3432;color:#ffb8b3;font-size:11px;line-height:1.35;",
+            Style = "display:flex;flex-direction:column;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:var(--wb-danger-bg);border:1px solid var(--wb-danger-border);color:var(--wb-danger-fg);font-size:11px;line-height:1.35;",
             Children = bannerChildren,
         };
         banner.Attributes["data-slot"] = "debug-feedback";
@@ -1271,7 +1271,7 @@ internal static class DebugPanel
         var toggleChildren = new NodeList
         {
             chevron,
-            new Text(title) { Class = "wb-truncate", Style = "font-size:11px;font-weight:600;color:#cccccc;" },
+            new Text(title) { Class = "wb-truncate", Style = "font-size:11px;font-weight:600;color:var(--wb-text);" },
         };
 
         if (count.HasValue)
@@ -1300,7 +1300,7 @@ internal static class DebugPanel
         var header = new Div
         {
             Class = "wb-scm-group-header",
-            Style = "display:flex;flex-direction:row;align-items:center;height:24px;padding-right:6px;margin-top:4px;border-top:1px solid #242424;min-width:0;",
+            Style = "display:flex;flex-direction:row;align-items:center;height:24px;padding-right:6px;margin-top:4px;border-top:1px solid var(--wb-border);min-width:0;",
             Children = children,
         };
         header.Attributes["data-slot"] = slot;
@@ -1332,7 +1332,7 @@ internal static class DebugPanel
         bool disabled)
     {
         var glyph = Workbench.Glyph(icon, 14);
-        glyph.Style = $"width:14px;height:14px;flex-shrink:0;pointer-events:none;color:{(disabled ? "#6e6e6e" : iconColor)};";
+        glyph.Style = $"width:14px;height:14px;flex-shrink:0;pointer-events:none;color:{(disabled ? "var(--wb-disabled)" : iconColor)};";
 
         var btn = CreateActionButton(label, "wb-tool", click, disabled, glyph);
         btn.Style = disabled

@@ -334,9 +334,30 @@ public sealed partial class Workbench
                     return;
                 }
 
+                if (MultiWindowCoordinator?.TryFocusExistingWindowForWorkspace(entry.Path, excludingWorkbench: this) is not null)
+                    return;
+
                 SwitchWorkspaceLeaseForFolder(entry.Path);
                 LoadWorkspace(entry.Path);
                 RecordWorkspaceOrFileOpened(entry.Path, RecentEntryKind.Folder);
+                return;
+            }
+
+            if (entry.Kind == RecentEntryKind.WorkspaceFile || IsCodeWorkspaceFile(entry.Path))
+            {
+                if (!File.Exists(entry.Path))
+                {
+                    ShowNotificationOnUi(
+                        NotificationSeverity.Warning,
+                        L("recent.fileMissing", entry.Path),
+                        source: L("quickOpen.recentlyOpened"));
+                    return;
+                }
+
+                if (MultiWindowCoordinator?.TryFocusExistingWindowForWorkspace(entry.Path, excludingWorkbench: this) is not null)
+                    return;
+
+                _ = OpenCodeWorkspaceFileAsync(entry.Path);
                 return;
             }
 

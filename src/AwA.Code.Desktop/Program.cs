@@ -21,6 +21,7 @@ public sealed class CodeApplication : Application
 {
     private readonly record struct QueuedExternalActivation(
         IReadOnlyList<string> Paths,
+        IReadOnlyList<string>? SecondaryInstanceArgs,
         Window? PreferredActiveWindow,
         Workbench? FallbackWorkbench,
         bool AllowReplaceStartupRestored);
@@ -36,6 +37,7 @@ public sealed class CodeApplication : Application
     private UiLocalizer? startupLocalizer;
     private readonly Lock externalActivationGate = new();
     private readonly Queue<AppActivationArgs> pendingExternalActivations = new();
+    private readonly Queue<IReadOnlyList<string>> pendingSecondaryActivations = new();
     private readonly Queue<QueuedExternalActivation> queuedExternalActivations = new();
     private IAppActivationService? externalActivationService;
     private CancellationTokenSource? externalActivationShutdownCts;
@@ -92,6 +94,38 @@ public sealed class CodeApplication : Application
         WindowsJumpListService.InitializeProcessAppUserModelId();
 
         string profile = opts.ProfileDirectory ?? WorkbenchOptions.DefaultApplicationProfileDirectory;
+        var app = new CodeApplication();
+        SingleInstanceGuard? singleInstanceGuard = null;
+        bool useSingleInstance =
+            !WorkbenchOptions.IsSingleInstanceDisabledByEnvironment() &&
+            opts.ChatStageBExtensions.Count == 0 &&
+            !opts.OwnsEphemeralProfile;
+        if (useSingleInstance)
+        {
+            var channelId = WorkbenchOptions.BuildSingleInstanceAppId(profile);
+            var forwardArgs = WorkbenchOptions.PrepareArgumentsForSingleInstanceForwarding(args, Directory.GetCurrentDirectory());
+            try
+            {
+                singleInstanceGuard = SingleInstanceGuard.TryAcquire(
+                    channelId,
+                    forwardArgs,
+                    onSecondaryInstance: app.OnSecondaryInstanceActivated,
+                    forwardArguments: true);
+                if (!singleInstanceGuard.IsPrimaryInstance && singleInstanceGuard.ForwardedToPrimary)
+                {
+                    singleInstanceGuard.Dispose();
+                    return 0;
+                }
+            }
+            catch
+            {
+                // Single-instance coordination is best-effort; never block launching the IDE.
+                singleInstanceGuard?.Dispose();
+                singleInstanceGuard = null;
+            }
+        }
+        using var ownedSingleInstanceGuard = singleInstanceGuard;
+
         int ignoredMessages = 0;
         var localizer = WorkbenchLocalization.Create(profile, opts.DisplayLocaleOverride,
             reportIgnoredMessages: count => ignoredMessages = count);
@@ -100,7 +134,9 @@ public sealed class CodeApplication : Application
         var terminalPathTask = opts.ChatStageBExtensions.Count == 0
             ? ShellEnvironmentBootstrap.StartDesktopEnvironmentLoadInBackground()
             : null;
-        var app = new CodeApplication { options = opts, startupTerminalPathTask = terminalPathTask, startupLocalizer = localizer };
+        app.options = opts;
+        app.startupTerminalPathTask = terminalPathTask;
+        app.startupLocalizer = localizer;
         app.InitializeRuntimeDiagnostics();
         if (ignoredMessages > 0)
             app.AppendRuntimeDiag($"localization.ignored_community_messages count={ignoredMessages}");
@@ -436,6 +472,33 @@ public sealed class CodeApplication : Application
 
     internal void MarkExternalActivationReadyForTesting() => MarkExternalActivationReadyAndFlush();
 
+    internal void DeliverSecondaryInstanceForTesting(IReadOnlyList<string> forwardedArgs) =>
+        OnSecondaryInstanceActivated(new SingleInstanceActivation(forwardedArgs ?? Array.Empty<string>(), DateTimeOffset.UtcNow));
+
+    private void OnSecondaryInstanceActivated(SingleInstanceActivation activation)
+    {
+        if (activation is null)
+            return;
+
+        var argsCopy = activation.Arguments is { Count: > 0 } raw
+            ? raw.ToArray()
+            : Array.Empty<string>();
+
+        lock (externalActivationGate)
+        {
+            if (externalActivationShuttingDown)
+                return;
+
+            if (!externalActivationReady)
+            {
+                pendingSecondaryActivations.Enqueue(argsCopy);
+                return;
+            }
+
+            EnqueueReadySecondaryActivationLocked(argsCopy);
+        }
+    }
+
     private void AttachExternalActivationService(IAppActivationService service)
     {
         ArgumentNullException.ThrowIfNull(service);
@@ -468,6 +531,7 @@ public sealed class CodeApplication : Application
             service = externalActivationService;
             externalActivationService = null;
             pendingExternalActivations.Clear();
+            pendingSecondaryActivations.Clear();
             queuedExternalActivations.Clear();
             externalActivationReady = false;
             shutdownCts = externalActivationShutdownCts;
@@ -504,6 +568,9 @@ public sealed class CodeApplication : Application
 
             while (pendingExternalActivations.Count > 0)
                 EnqueueReadyExternalActivationLocked(pendingExternalActivations.Dequeue());
+
+            while (pendingSecondaryActivations.Count > 0)
+                EnqueueReadySecondaryActivationLocked(pendingSecondaryActivations.Dequeue());
         }
     }
 
@@ -636,10 +703,34 @@ public sealed class CodeApplication : Application
 
         queuedExternalActivations.Enqueue(new QueuedExternalActivation(
             paths,
+            SecondaryInstanceArgs: null,
             preferredActiveWindow,
             fallbackWorkbench,
             allowReplaceStartupRestored));
 
+        EnsureExternalActivationPumpLocked();
+    }
+
+    private void EnqueueReadySecondaryActivationLocked(IReadOnlyList<string> secondaryArgs)
+    {
+        if (multiWindowCoordinator is null)
+            return;
+
+        var preferredActiveWindow = (Lifetime as DesktopApplicationLifetime)?.ActiveWindow;
+        var fallbackWorkbench = mainWorkbench;
+
+        queuedExternalActivations.Enqueue(new QueuedExternalActivation(
+            Paths: Array.Empty<string>(),
+            SecondaryInstanceArgs: secondaryArgs,
+            PreferredActiveWindow: preferredActiveWindow,
+            FallbackWorkbench: fallbackWorkbench,
+            AllowReplaceStartupRestored: false));
+
+        EnsureExternalActivationPumpLocked();
+    }
+
+    private void EnsureExternalActivationPumpLocked()
+    {
         if (!externalActivationPumpRunning)
         {
             externalActivationPumpRunning = true;
@@ -688,14 +779,57 @@ public sealed class CodeApplication : Application
                 : CancellationTokenSource.CreateLinkedTokenSource(shutdownToken);
             var ct = linkedCts.Token;
 
-            AppendRuntimeDiag($"activation.external_paths count={next.Paths.Count}");
-            await HandleExternalActivationCoreAsync(
-                coordinator,
-                next.Paths,
-                next.PreferredActiveWindow,
-                next.FallbackWorkbench,
-                next.AllowReplaceStartupRestored,
-                ct).ConfigureAwait(false);
+            if (next.SecondaryInstanceArgs is { } secondaryArgs)
+            {
+                AppendRuntimeDiag($"activation.secondary_instance argc={secondaryArgs.Count}");
+                await HandleSecondaryInstanceCoreAsync(
+                    coordinator,
+                    secondaryArgs,
+                    next.PreferredActiveWindow,
+                    next.FallbackWorkbench,
+                    ct).ConfigureAwait(false);
+            }
+            else
+            {
+                AppendRuntimeDiag($"activation.external_paths count={next.Paths.Count}");
+                await HandleExternalActivationCoreAsync(
+                    coordinator,
+                    next.Paths,
+                    next.PreferredActiveWindow,
+                    next.FallbackWorkbench,
+                    next.AllowReplaceStartupRestored,
+                    ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task HandleSecondaryInstanceCoreAsync(
+        MultiWindowCoordinator coordinator,
+        IReadOnlyList<string> secondaryArgs,
+        Window? preferredActiveWindow,
+        Workbench? fallbackWorkbench,
+        CancellationToken ct)
+    {
+        try
+        {
+            await coordinator.HandleSecondaryInstanceArgumentsAsync(
+                secondaryArgs,
+                preferredActiveWindow: preferredActiveWindow,
+                preferredFallbackWorkbench: fallbackWorkbench,
+                ct: ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Expected during application shutdown or scope teardown.
+        }
+        catch (Exception ex)
+        {
+            applicationScope?.Diagnostics.RecordException(
+                DiagnosticCategories.Workspace,
+                "app.secondary_instance_activation_failed",
+                ex,
+                applicationScope.ScopeId);
+            AppendRuntimeDiag($"activation.secondary_instance_failed error={ex.GetType().Name}");
         }
     }
 

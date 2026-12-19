@@ -81,11 +81,11 @@ internal sealed class SettingsModalOverlay(Workbench owner) : Component
         var titleBar = new Div
         {
             Class = "wb-settings-modal-titlebar",
-            Style = "display:flex;flex-direction:row;align-items:center;height:36px;flex-shrink:0;padding:0 10px 0 14px;gap:6px;border-bottom:1px solid #2b2b2b;background:#1f1f1f;",
+            Style = "display:flex;flex-direction:row;align-items:center;height:36px;flex-shrink:0;padding:0 10px 0 14px;gap:6px;border-bottom:1px solid var(--wb-border);background:var(--wb-editor);",
             Children =
             [
                 Workbench.Glyph(ArcIcons.SlidersHorizontal, 14),
-                new Text(owner.L("settings.title")) { Style = "font-size:12px;font-weight:500;color:#cccccc;" },
+                new Text(owner.L("settings.title")) { Style = "font-size:12px;font-weight:500;color:var(--wb-text);" },
                 new Div { Class = "wb-fill" },
                 openJsonBtn,
                 popoutBtn,
@@ -102,7 +102,7 @@ internal sealed class SettingsModalOverlay(Workbench owner) : Component
         var modalCard = new Div
         {
             Class = maximized ? "wb-settings-modal wb-settings-modal-maximized" : "wb-settings-modal",
-            Style = sizeStyle + "background:#1f1f1f;border:1px solid #3c3c3c;border-radius:8px;box-shadow:0 18px 50px rgba(0,0,0,0.68);display:flex;flex-direction:column;overflow:hidden;color:#cccccc;",
+            Style = sizeStyle + "background:var(--wb-editor);border:1px solid var(--wb-border-strong);border-radius:8px;box-shadow:var(--wb-modal-shadow);display:flex;flex-direction:column;overflow:hidden;color:var(--wb-text);",
             OnClick = e => e.StopPropagation(),
             Children =
             [
@@ -131,7 +131,7 @@ internal sealed class SettingsModalOverlay(Workbench owner) : Component
     private static Node BuildTitleBarButton(string tooltip, SvgDocument icon, string slot, Action onClick)
     {
         var btn = Workbench.ActionButton(tooltip, "wb-tool", onClick, Workbench.Glyph(icon, 14));
-        btn.Style = "width:24px;height:24px;border-radius:4px;color:#cccccc;";
+        btn.Style = "width:24px;height:24px;border-radius:4px;color:var(--wb-text);";
         btn.Attributes["data-slot"] = slot;
         return new Tooltip
         {
@@ -254,7 +254,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         {
             var untrustedHint = new Div
             {
-                Style = "display:flex;flex-direction:row;align-items:center;gap:6px;margin:8px 24px 0;padding:6px 10px;border-radius:4px;background:#332717;border:1px solid #705122;font-size:12px;color:#f2c97d;flex-shrink:0;",
+                Style = "display:flex;flex-direction:row;align-items:center;gap:6px;margin:8px 24px 0;padding:6px 10px;border-radius:4px;background:var(--wb-warn-bg);border:1px solid var(--wb-warn-border);font-size:12px;color:var(--wb-warn-fg);flex-shrink:0;",
                 Children =
                 [
                     Workbench.Glyph(ArcIcons.Shield, 13),
@@ -295,7 +295,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             Class = mode == SettingsPresentationMode.EditorTab
                 ? "wb-settings-panel wb-settings-editor-page"
                 : "wb-settings-panel wb-settings-modal-body",
-            Style = "display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;width:100%;height:100%;background:#1f1f1f;color:#cccccc;",
+            Style = "display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;width:100%;height:100%;background:var(--wb-editor);color:var(--wb-text);",
             Children = rootChildren,
         };
         panel.Attributes["data-slot"] = mode == SettingsPresentationMode.EditorTab
@@ -335,11 +335,11 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
 
         var bar = new Div
         {
-            Style = "display:flex;flex-direction:row;align-items:center;height:36px;flex-shrink:0;padding:0 16px;gap:8px;border-bottom:1px solid #2b2b2b;background:#181818;",
+            Style = "display:flex;flex-direction:row;align-items:center;height:36px;flex-shrink:0;padding:0 16px;gap:8px;border-bottom:1px solid var(--wb-border);background:var(--wb-chrome);",
             Children =
             [
                 Workbench.Glyph(ArcIcons.SlidersHorizontal, 14),
-                new Text(owner.L("settings.title")) { Style = "font-size:13px;font-weight:600;color:#ffffff;" },
+                new Text(owner.L("settings.title")) { Style = "font-size:13px;font-weight:600;color:var(--wb-text-bright);" },
                 new Div { Class = "wb-fill" },
                 openJsonBtn,
                 openModalBtn,
@@ -372,8 +372,8 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             () => owner.AppendSettingsSearchFilterTokenOnUi("@modified"),
             Workbench.Glyph(ArcIcons.ListFilter, 14));
         modifiedToggleBtn.Style = hasModifiedFilter
-            ? "width:22px;height:22px;border-radius:3px;background:#04395e;color:#ffffff;"
-            : "width:22px;height:22px;border-radius:3px;color:#9d9d9d;";
+            ? "width:22px;height:22px;border-radius:3px;background:var(--wb-selection-bg);color:var(--wb-selection-fg);"
+            : "width:22px;height:22px;border-radius:3px;color:var(--wb-muted);";
         modifiedToggleBtn.Attributes["data-slot"] = "settings-filter-modified";
         modifiedToggleBtn.Attributes["data-active"] = hasModifiedFilter ? "true" : "false";
         trailingButtons.Add(modifiedToggleBtn);
@@ -384,8 +384,8 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             owner.ToggleSettingsFilterMenuOnUi,
             Workbench.Glyph(ArcIcons.Filter, 14));
         filterMenuBtn.Style = filterMenuOpen
-            ? "width:22px;height:22px;border-radius:3px;background:#37373d;color:#ffffff;"
-            : "width:22px;height:22px;border-radius:3px;color:#9d9d9d;";
+            ? "width:22px;height:22px;border-radius:3px;background:var(--wb-surface-elevated);color:var(--wb-text-bright);"
+            : "width:22px;height:22px;border-radius:3px;color:var(--wb-muted);";
         filterMenuBtn.Attributes["data-slot"] = "settings-filter-menu-btn";
         filterMenuBtn.Attributes["aria-expanded"] = filterMenuOpen ? "true" : "false";
         trailingButtons.Add(filterMenuBtn);
@@ -450,8 +450,8 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 $"{preset.Label} — {preset.Desc}",
                 "wb-ext-btn",
                 () => owner.AppendSettingsSearchFilterTokenOnUi(preset.Token),
-                new Text(preset.Label) { Style = "font-size:11px;font-weight:600;color:#75beff;" },
-                new Text(preset.Desc) { Style = "font-size:11px;color:#9d9d9d;" });
+                new Text(preset.Label) { Style = "font-size:11px;font-weight:600;color:var(--wb-link);" },
+                new Text(preset.Desc) { Style = "font-size:11px;color:var(--wb-muted);" });
             btn.Style = "height:24px;padding:0 8px;gap:6px;border-radius:3px;";
             btn.Attributes["data-slot"] = "settings-filter-preset";
             btn.Attributes["data-filter-token"] = preset.Token;
@@ -460,7 +460,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
 
         var menu = new Div
         {
-            Style = "display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 8px;border-radius:4px;background:#252526;border:1px solid #3c3c3c;",
+            Style = "display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 8px;border-radius:4px;background:var(--wb-surface);border:1px solid var(--wb-border-strong);",
             Children = items,
         };
         menu.Attributes["data-slot"] = "settings-filter-menu";
@@ -499,7 +499,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         {
             var disabledNote = new Text(owner.L("settings.noWorkspace"))
             {
-                Style = "font-size:11px;color:#8c8c8c;margin-left:6px;",
+                Style = "font-size:11px;color:var(--wb-subtle);margin-left:6px;",
             };
             disabledNote.Attributes["data-slot"] = "settings-workspace-disabled-reason";
             tabsChildren.Add(disabledNote);
@@ -518,12 +518,12 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             "wb-dialog-button wb-primary",
             owner.TriggerExportSettingsBackupFromUi,
             new Text(owner.L("settings.backup")));
-        backupBtn.Style = "background:#0078d4;color:#ffffff;border-radius:3px;padding:4px 12px;font-size:12px;height:26px;justify-content:center;";
+        backupBtn.Style = "background:var(--wb-accent);color:#ffffff;border-radius:3px;padding:4px 12px;font-size:12px;height:26px;justify-content:center;";
         backupBtn.Attributes["data-slot"] = "settings-backup-btn";
 
         var bar = new Div
         {
-            Style = "display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:12px;padding:0 24px 10px;border-bottom:1px solid #2b2b2b;flex-shrink:0;",
+            Style = "display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:12px;padding:0 24px 10px;border-bottom:1px solid var(--wb-border);flex-shrink:0;",
             Children = [scopeTabs, backupBtn],
         };
         bar.Attributes["data-slot"] = "settings-scope-backup-bar";
@@ -541,10 +541,10 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         var btn = Workbench.ActionButton(tooltip, "", onClick, new Text(label));
         btn.Disabled = disabled;
         btn.Style = active
-            ? "padding:4px 12px;height:26px;border-radius:3px 3px 0 0;background:#2b2b2b;border-bottom:2px solid #0078d4;color:#ffffff;font-size:12px;font-weight:600;justify-content:center;"
+            ? "padding:4px 12px;height:26px;border-radius:3px 3px 0 0;background:var(--wb-surface-elevated);border-bottom:2px solid var(--wb-accent);color:var(--wb-text-bright);font-size:12px;font-weight:600;justify-content:center;"
             : disabled
-                ? "padding:4px 12px;height:26px;border-radius:3px 3px 0 0;background:transparent;border-bottom:2px solid transparent;color:#6e6e6e;font-size:12px;opacity:0.55;justify-content:center;"
-                : "padding:4px 12px;height:26px;border-radius:3px 3px 0 0;background:transparent;border-bottom:2px solid transparent;color:#cccccc;font-size:12px;justify-content:center;";
+                ? "padding:4px 12px;height:26px;border-radius:3px 3px 0 0;background:transparent;border-bottom:2px solid transparent;color:var(--wb-disabled);font-size:12px;opacity:0.55;justify-content:center;"
+                : "padding:4px 12px;height:26px;border-radius:3px 3px 0 0;background:transparent;border-bottom:2px solid transparent;color:var(--wb-text);font-size:12px;justify-content:center;";
         btn.Attributes["data-slot"] = slot;
         btn.Attributes["role"] = "tab";
         btn.Attributes["aria-selected"] = active ? "true" : "false";
@@ -583,7 +583,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         var pane = new Div
         {
             Class = "wb-settings-toc",
-            Style = "display:flex;flex-direction:column;width:220px;flex-shrink:0;border-right:1px solid #2b2b2b;overflow-y:auto;overflow-x:hidden;padding:10px 8px;gap:1px;background:#1f1f1f;",
+            Style = "display:flex;flex-direction:column;width:220px;flex-shrink:0;border-right:1px solid var(--wb-border);overflow-y:auto;overflow-x:hidden;padding:10px 8px;gap:1px;background:var(--wb-editor);",
             Children = rows,
         };
         pane.Attributes["data-slot"] = "settings-toc";
@@ -610,7 +610,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                     "wb-tool",
                     () => owner.ToggleSettingsTocExpandOnUi(capturedId),
                     Workbench.Glyph(isExpanded ? ArcIcons.ChevronDown : ArcIcons.ChevronRight, 13));
-                chevronBtn.Style = "width:18px;height:20px;color:#9d9d9d;flex-shrink:0;";
+                chevronBtn.Style = "width:18px;height:20px;color:var(--wb-muted);flex-shrink:0;";
                 chevronBtn.Attributes["data-slot"] = "settings-toc-toggle";
                 chevronBtn.Attributes["data-category-id"] = capturedId;
                 chevronBtn.Attributes["aria-expanded"] = isExpanded ? "true" : "false";
@@ -633,16 +633,16 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             },
             new Text(node.Label) { Class = "wb-truncate" });
         selectBtn.Style = isActive
-            ? "flex:1;min-width:0;height:24px;padding:0 6px;font-size:13px;font-weight:600;color:#ffffff;background:transparent;"
-            : "flex:1;min-width:0;height:24px;padding:0 6px;font-size:13px;font-weight:400;color:#cccccc;background:transparent;";
+            ? "flex:1;min-width:0;height:24px;padding:0 6px;font-size:13px;font-weight:600;color:var(--wb-selection-fg);background:transparent;"
+            : "flex:1;min-width:0;height:24px;padding:0 6px;font-size:13px;font-weight:400;color:var(--wb-text);background:transparent;";
         selectBtn.Attributes["data-slot"] = "settings-toc-item";
         selectBtn.Attributes["data-category-id"] = capturedId;
         selectBtn.Attributes["data-active"] = isActive ? "true" : "false";
         rowChildren.Add(selectBtn);
 
         var padLeft = depth == 0 ? 4 : 26;
-        var rowBg = isActive ? "#04395e" : "transparent";
-        var rowBorder = isActive ? "1px solid #0078d4" : "1px solid transparent";
+        var rowBg = isActive ? "var(--wb-selection-bg)" : "transparent";
+        var rowBorder = isActive ? "1px solid var(--wb-accent)" : "1px solid transparent";
 
         var row = new Div
         {
@@ -676,7 +676,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
 
         var headingNode = new Div
         {
-            Style = "font-size:20px;font-weight:600;color:#ffffff;margin-bottom:14px;",
+            Style = "font-size:20px;font-weight:600;color:var(--wb-text-bright);margin-bottom:14px;",
             Children = [new Text(headingText)],
         };
         headingNode.Attributes["data-slot"] = "settings-category-heading";
@@ -693,7 +693,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
 
             var empty = new Div
             {
-                Style = "display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:12px 4px;color:#9d9d9d;font-size:13px;",
+                Style = "display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:12px 4px;color:var(--wb-muted);font-size:13px;",
                 Children =
                 [
                     new Text(isSearching
@@ -742,13 +742,13 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         {
             titleChildren.Add(new Text($"{desc.CategoryPrefix}: ")
             {
-                Style = "font-size:13px;font-weight:400;color:#9d9d9d;",
+                Style = "font-size:13px;font-weight:400;color:var(--wb-muted);",
             });
         }
 
         titleChildren.Add(new Text(desc.Title)
         {
-            Style = "font-size:13px;font-weight:600;color:#e7e7e7;",
+            Style = "font-size:13px;font-weight:600;color:var(--wb-text-bright);",
         });
 
         if (vm.IsModified)
@@ -799,7 +799,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 },
                 Workbench.Glyph(ArcIcons.RotateCcw, 13));
             resetBtn.Disabled = isWriting;
-            resetBtn.Style = "width:22px;height:22px;color:#cccccc;";
+            resetBtn.Style = "width:22px;height:22px;color:var(--wb-text);";
             resetBtn.Attributes["data-slot"] = "settings-item-reset";
             resetBtn.Attributes["data-setting-key"] = key;
             titleChildren.Add(resetBtn);
@@ -815,7 +815,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 owner.OpenSettingsJsonInEditorOnUi(workspaceScope: activeScope == SettingsScope.Workspace);
             },
             Workbench.Glyph(ArcIcons.FileCode, 13));
-        editJsonBtn.Style = "width:22px;height:22px;color:#8c8c8c;";
+        editJsonBtn.Style = "width:22px;height:22px;color:var(--wb-subtle);";
         editJsonBtn.Attributes["data-slot"] = "settings-item-edit-json";
         editJsonBtn.Attributes["data-setting-key"] = key;
         titleChildren.Add(editJsonBtn);
@@ -852,7 +852,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
 
             var descText = new Text(desc.Description)
             {
-                Style = "font-size:12.5px;color:#cccccc;line-height:1.5;white-space:normal;flex:1;min-width:0;",
+                Style = "font-size:12.5px;color:var(--wb-text);line-height:1.5;white-space:normal;flex:1;min-width:0;",
                 OnClick = _ =>
                 {
                     if (!controlDisabled)
@@ -873,7 +873,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         {
             bodyChildren.Add(new Text(desc.Description)
             {
-                Style = "font-size:12.5px;color:#cccccc;line-height:1.5;white-space:normal;margin-top:2px;",
+                Style = "font-size:12.5px;color:var(--wb-text);line-height:1.5;white-space:normal;margin-top:2px;",
             });
 
             var controlNode = BuildFullNonBooleanControl(vm, activeScope, controlDisabled);
@@ -887,7 +887,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             bodyChildren.Add(controlWrap);
         }
 
-        var leftBorderColor = vm.IsModified ? "#0078d4" : "transparent";
+        var leftBorderColor = vm.IsModified ? "var(--wb-accent)" : "transparent";
         var row = new Div
         {
             Key = $"full-setting:{activeScope}:{key}",
@@ -1011,7 +1011,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                     Children =
                     [
                         openBtn,
-                        new Text(rawPreview) { Class = "wb-truncate", Style = "font-size:11px;color:#8c8c8c;" },
+                        new Text(rawPreview) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-subtle);" },
                     ],
                 };
             }
@@ -1168,7 +1168,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         {
             var disabledHint = new Div
             {
-                Style = "display:flex;flex-direction:row;align-items:center;gap:5px;padding:4px 6px;border-radius:3px;background:#222223;border:1px solid #2b2b2b;font-size:11px;color:#9d9d9d;",
+                Style = "display:flex;flex-direction:row;align-items:center;gap:5px;padding:4px 6px;border-radius:3px;background:var(--wb-surface);border:1px solid var(--wb-border);font-size:11px;color:var(--wb-muted);",
                 Children =
                 [
                     Workbench.Glyph(ArcIcons.Info, 12),
@@ -1182,7 +1182,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         {
             var untrustedHint = new Div
             {
-                Style = "display:flex;flex-direction:row;align-items:center;gap:5px;padding:4px 6px;border-radius:3px;background:#332717;border:1px solid #705122;font-size:11px;color:#f2c97d;",
+                Style = "display:flex;flex-direction:row;align-items:center;gap:5px;padding:4px 6px;border-radius:3px;background:var(--wb-warn-bg);border:1px solid var(--wb-warn-border);font-size:11px;color:var(--wb-warn-fg);",
                 Children =
                 [
                     Workbench.Glyph(ArcIcons.Shield, 12),
@@ -1195,7 +1195,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
 
         return new Div
         {
-            Style = "display:flex;flex-direction:column;gap:6px;padding:6px 8px 8px;border-bottom:1px solid #2b2b2b;flex-shrink:0;min-width:0;",
+            Style = "display:flex;flex-direction:column;gap:6px;padding:6px 8px 8px;border-bottom:1px solid var(--wb-border);flex-shrink:0;min-width:0;",
             Children = headerChildren,
         };
     }
@@ -1234,7 +1234,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
 
             var empty = new Div
             {
-                Style = "display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:12px 10px;color:#9d9d9d;font-size:12px;",
+                Style = "display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:12px 10px;color:var(--wb-muted);font-size:12px;",
                 Children =
                 [
                     new Text(owner.L("settings.noResults", searchQuery.Trim())) { Style = "white-space:normal;" },
@@ -1256,7 +1256,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                     var catHeader = new Div
                     {
                         Key = $"settings-cat:{activeScope}:{lastCategory}",
-                        Style = "padding:8px 10px 4px;font-size:11px;font-weight:600;color:#8c8c8c;border-top:1px solid #242424;",
+                        Style = "padding:8px 10px 4px;font-size:11px;font-weight:600;color:var(--wb-subtle);border-top:1px solid var(--wb-border);",
                         Children = [new Text(lastCategory)],
                     };
                     catHeader.Attributes["data-slot"] = "settings-category";
@@ -1271,7 +1271,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                 var securityHeader = new Div
                 {
                     Key = "settings-cat:security",
-                    Style = "padding:8px 10px 4px;font-size:11px;font-weight:600;color:#8c8c8c;border-top:1px solid #242424;flex-shrink:0;",
+                    Style = "padding:8px 10px 4px;font-size:11px;font-weight:600;color:var(--wb-subtle);border-top:1px solid var(--wb-border);flex-shrink:0;",
                     Children = [new Text(owner.L("settings.trustAndSecurity"))],
                 };
                 securityHeader.Attributes["data-slot"] = "settings-category";
@@ -1300,7 +1300,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             new Text(desc.Title)
             {
                 Class = "wb-truncate",
-                Style = "font-size:12px;font-weight:600;color:#ececec;",
+                Style = "font-size:12px;font-weight:600;color:var(--wb-text-bright);",
             },
         };
 
@@ -1355,13 +1355,13 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         var keyLabel = new Text(key)
         {
             Class = "wb-truncate",
-            Style = "font-size:11px;color:#8c8c8c;",
+            Style = "font-size:11px;color:var(--wb-subtle);",
         };
         keyLabel.Attributes["data-slot"] = "settings-item-key";
 
         var descLabel = new Text(desc.Description)
         {
-            Style = "font-size:11px;color:#9d9d9d;line-height:1.35;white-space:normal;",
+            Style = "font-size:11px;color:var(--wb-muted);line-height:1.35;white-space:normal;",
         };
 
         var controlNode = BuildSidebarSettingControl(vm, activeScope, controlDisabled);
@@ -1373,11 +1373,11 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         controlWrap.Attributes["data-slot"] = "settings-item-control";
         controlWrap.Attributes["data-setting-key"] = key;
 
-        var leftBorderColor = vm.IsModified ? "#0078d4" : "transparent";
+        var leftBorderColor = vm.IsModified ? "var(--wb-accent)" : "transparent";
         var card = new Div
         {
             Key = $"setting:{activeScope}:{key}",
-            Style = $"display:flex;flex-direction:column;gap:3px;padding:7px 8px 8px 8px;margin:0 4px 2px;border-left:2px solid {leftBorderColor};border-radius:3px;background:#1f1f20;",
+            Style = $"display:flex;flex-direction:column;gap:3px;padding:7px 8px 8px 8px;margin:0 4px 2px;border-left:2px solid {leftBorderColor};border-radius:3px;background:var(--wb-surface-subtle);",
             Children = [titleRow, keyLabel, descLabel, controlWrap],
         };
         card.Attributes["data-slot"] = "settings-item";
@@ -1422,7 +1422,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                         toggle,
                         new Text(currentVal ? owner.L("settings.on") : owner.L("settings.off"))
                         {
-                            Style = "font-size:11px;color:#cccccc;",
+                            Style = "font-size:11px;color:var(--wb-text);",
                         },
                     ],
                 };
@@ -1734,7 +1734,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             Children =
             [
                 Workbench.Glyph(trusted ? ArcIcons.ShieldCheck : ArcIcons.Shield, 14),
-                new Text(owner.L("settings.workspaceTrust")) { Style = "font-size:13px;font-weight:600;color:#ececec;" },
+                new Text(owner.L("settings.workspaceTrust")) { Style = "font-size:13px;font-weight:600;color:var(--wb-text-bright);" },
                 new Div { Class = "wb-fill" },
                 badge,
             ],
@@ -1768,15 +1768,15 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         var cardChildren = new NodeList
         {
             headerRow,
-            new Text("security.workspace.trust") { Style = "font-size:11px;color:#8c8c8c;" },
-            new Text(descText) { Style = "font-size:12px;color:#cccccc;line-height:1.45;white-space:normal;" },
+            new Text("security.workspace.trust") { Style = "font-size:11px;color:var(--wb-subtle);" },
+            new Text(descText) { Style = "font-size:12px;color:var(--wb-text);line-height:1.45;white-space:normal;" },
         };
 
         if (trustedViaParent)
         {
             var ancestorNote = new Text(owner.L("settings.inheritedTrust", trustingFolder))
             {
-                Style = "font-size:11px;color:#8ee0a4;line-height:1.4;white-space:normal;min-width:0;overflow-wrap:anywhere;",
+                Style = "font-size:11px;color:var(--wb-success-icon);line-height:1.4;white-space:normal;min-width:0;overflow-wrap:anywhere;",
             };
             ancestorNote.Attributes["data-slot"] = "settings-trust-ancestor-note";
             cardChildren.Add(ancestorNote);
@@ -1795,7 +1795,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
             {
                 new Text(owner.L("settings.trustedFolders"))
                 {
-                    Style = "font-size:11px;font-weight:600;color:#9d9d9d;margin-top:4px;",
+                    Style = "font-size:11px;font-weight:600;color:var(--wb-muted);margin-top:4px;",
                 },
             };
 
@@ -1821,7 +1821,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
                         new Div
                         {
                             Style = "flex:1;min-width:0;overflow:hidden;",
-                            Children = [new Text(path) { Class = "wb-truncate", Style = "font-size:11px;color:#d4d4d4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" }],
+                            Children = [new Text(path) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" }],
                         },
                         removeBtn,
                     ],
@@ -1844,7 +1844,7 @@ internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mod
         var card = new Div
         {
             Key = "settings-workspace-trust-card",
-            Style = $"display:flex;flex-direction:column;gap:4px;min-width:0;flex-shrink:0;{marginStyle}border-radius:4px;background:#252526;border:1px solid #3c3c3c;",
+            Style = $"display:flex;flex-direction:column;gap:4px;min-width:0;flex-shrink:0;{marginStyle}border-radius:4px;background:var(--wb-surface);border:1px solid var(--wb-border-strong);",
             Children = cardChildren,
         };
         card.Attributes["data-slot"] = "settings-workspace-trust";
@@ -2116,7 +2116,7 @@ internal sealed class ExplorerInlineCreateBar(Workbench owner, ExplorerInlineCre
                     Workbench.Glyph(isFolder ? Workbench.FolderPlusIcon : ArcIcons.FilePlus, 13),
                     new Text(isFolder ? owner.L("explorer.createFolder") : owner.L("explorer.createFile"))
                     {
-                        Style = "font-size:11px;font-weight:600;color:#cccccc;",
+                        Style = "font-size:11px;font-weight:600;color:var(--wb-text);",
                     },
                     new Div { Class = "wb-fill" },
                     confirmBtn,
@@ -2148,7 +2148,7 @@ internal sealed class ExplorerInlineCreateBar(Workbench owner, ExplorerInlineCre
 
         var container = new Div
         {
-            Style = "display:flex;flex-direction:column;gap:4px;padding:6px 8px;margin:2px 4px 4px;border-radius:4px;background:#222223;border:1px solid #3c3c3c;flex-shrink:0;",
+            Style = "display:flex;flex-direction:column;gap:4px;padding:6px 8px;margin:2px 4px 4px;border-radius:4px;background:var(--wb-surface);border:1px solid var(--wb-border-strong);flex-shrink:0;",
             OnKeyDownCapture = OnKeyDownCapture,
             Children = barChildren,
         };

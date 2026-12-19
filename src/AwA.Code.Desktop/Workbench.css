@@ -5,11 +5,50 @@
   --wb-chrome: #181818;
   --wb-activity: #181818;
   --wb-editor: #1f1f1f;
+  --wb-surface: #252526;
+  --wb-surface-elevated: #2b2b2b;
+  --wb-surface-subtle: #1f1f20;
   --wb-border: #2b2b2b;
+  --wb-border-strong: #3c3c3c;
+  --wb-row-divider: #232323;
   --wb-accent: #0078d4;
   --wb-text: #cccccc;
   --wb-text-bright: #ffffff;
+  --wb-muted: #9d9d9d;
+  --wb-subtle: #8c8c8c;
+  --wb-disabled: #6e6e6e;
   --wb-hover: rgba(255, 255, 255, 0.06);
+  --wb-selection-bg: #04395e;
+  --wb-selection-fg: #ffffff;
+  --wb-link: #75beff;
+  --wb-checkbox-bg: #252526;
+  --wb-checkbox-border: #555555;
+  --wb-modal-shadow: 0 18px 50px rgba(0, 0, 0, 0.68);
+  --wb-info-bg: #1c2b3a;
+  --wb-info-border: #2b4c6b;
+  --wb-info-fg: #b7dcff;
+  --wb-warn-bg: #332717;
+  --wb-warn-border: #705122;
+  --wb-warn-fg: #f2c97d;
+  --wb-danger-bg: #3e1f1e;
+  --wb-danger-border: #7a3432;
+  --wb-danger-fg: #ffb8b3;
+  --wb-success-bg: #1e3a24;
+  --wb-success-border: #2f6840;
+  --wb-success-fg: #d7f7d6;
+  --wb-success-icon: #89d185;
+  --wb-code-key: #9cdcfe;
+  --wb-code-val: #ce9178;
+  --wb-code-watch: #b5cea8;
+  --wb-git-added: #73c991;
+  --wb-git-deleted: #c74e39;
+  --wb-git-unmerged: #f14c4c;
+  --wb-git-modified: #e2c08d;
+  --wb-folder-icon: #dcb67a;
+  --wb-debug-step-icon: #75beff;
+  --wb-debug-stop-icon: #f48771;
+  --wb-debug-bp-logpoint: #c586c0;
+  --wb-debug-bp-active: #e51400;
   --wb-indent-guide: rgba(255, 255, 255, 0.09);
   --wb-frame-border: #383c42;
   --wb-frame-border-inactive: #282a2e;
@@ -1104,17 +1143,97 @@
   --wb-chrome: #f8f8f8;
   --wb-activity: #f8f8f8;
   --wb-editor: #ffffff;
+  --wb-surface: #f3f3f3;
+  --wb-surface-elevated: #eaeaea;
+  --wb-surface-subtle: #f5f5f5;
   --wb-border: #e5e5e5;
+  --wb-border-strong: #cecece;
+  --wb-row-divider: #e8e8e8;
   --wb-accent: #005fb8;
   --wb-text: #3b3b3b;
   --wb-text-bright: #1f1f1f;
+  --wb-muted: #616161;
+  --wb-subtle: #6e6e6e;
+  --wb-disabled: #999999;
   --wb-hover: rgba(0, 0, 0, 0.05);
+  --wb-selection-bg: #e4e6f1;
+  --wb-selection-fg: #1f1f1f;
+  --wb-link: #005fb8;
+  --wb-checkbox-bg: #ffffff;
+  --wb-checkbox-border: #b5b5b5;
+  --wb-modal-shadow: 0 18px 50px rgba(0, 0, 0, 0.22);
+  --wb-info-bg: #eef6ff;
+  --wb-info-border: #b3d7f7;
+  --wb-info-fg: #005fb8;
+  --wb-warn-bg: #fff7df;
+  --wb-warn-border: #d9b65e;
+  --wb-warn-fg: #704600;
+  --wb-danger-bg: #fdecec;
+  --wb-danger-border: #e5a6a6;
+  --wb-danger-fg: #a1260d;
+  --wb-success-bg: #e6f4ea;
+  --wb-success-border: #a8dab5;
+  --wb-success-fg: #137333;
+  --wb-success-icon: #188038;
+  --wb-code-key: #0451a5;
+  --wb-code-val: #a31515;
+  --wb-code-watch: #098658;
+  --wb-git-added: #188038;
+  --wb-git-deleted: #b31d28;
+  --wb-git-unmerged: #cd3131;
+  --wb-git-modified: #895503;
+  --wb-folder-icon: #b8860b;
+  --wb-debug-step-icon: #005fb8;
+  --wb-debug-stop-icon: #c72e0f;
+  --wb-debug-bp-logpoint: #7b2cbf;
+  --wb-debug-bp-active: #d93025;
   --wb-indent-guide: rgba(0, 0, 0, 0.10);
   --wb-frame-border: #cfd4dc;
   --wb-frame-border-inactive: #e2e5ea;
   --wb-frame-highlight: rgba(255, 255, 255, 0.85);
   scrollbar-color: rgba(100, 100, 100, 0.40) transparent;
 }
+.wb-theme-light-modern .wb-ext-badge-ok { background: #e6f4ea; border-color: #a8dab5; color: #137333; }
+.wb-theme-light-modern .wb-ext-badge-muted { background: #e8e8ec; border-color: #d4d4dc; color: #3b3b3b; }
+.wb-theme-light-modern .wb-ext-badge-warn { background: #fff7df; border-color: #d9b65e; color: #704600; }
+.wb-theme-light-modern .wb-ext-badge-err { background: #fdecec; border-color: #e5a6a6; color: #a1260d; }
+.wb-theme-light-modern .wb-ext-section-title { color: #555555; }
+.wb-theme-light-modern .wb-ctx-menu,
+.wb-theme-light-modern .wb-ca-menu,
+.wb-theme-light-modern .wb-rename-box { background: #f8f8f8; border-color: #d0d0d0; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); color: #2b2b2b; }
+.wb-theme-light-modern .wb-ctx-item,
+.wb-theme-light-modern .wb-ca-item { color: #2b2b2b; }
+.wb-theme-light-modern .wb-ctx-item:hover,
+.wb-theme-light-modern .wb-ctx-item-active,
+.wb-theme-light-modern .wb-ca-item:hover,
+.wb-theme-light-modern .wb-ca-item-active { background: #005fb8; color: #ffffff; }
+.wb-theme-light-modern .wb-ctx-item-disabled,
+.wb-theme-light-modern .wb-ca-item-disabled { color: #999999; }
+.wb-theme-light-modern .wb-ctx-item-disabled:hover,
+.wb-theme-light-modern .wb-ca-item-disabled:hover { background: transparent; color: #999999; }
+.wb-theme-light-modern .wb-ctx-shortcut,
+.wb-theme-light-modern .wb-ctx-chevron,
+.wb-theme-light-modern .wb-ca-header,
+.wb-theme-light-modern .wb-ca-kind,
+.wb-theme-light-modern .wb-ca-empty,
+.wb-theme-light-modern .wb-rename-header,
+.wb-theme-light-modern .wb-rename-hint { color: #6e6e6e; }
+.wb-theme-light-modern .wb-ctx-item:hover .wb-ctx-shortcut,
+.wb-theme-light-modern .wb-ctx-item-active .wb-ctx-shortcut,
+.wb-theme-light-modern .wb-ca-item:hover .wb-ca-kind,
+.wb-theme-light-modern .wb-ca-item-active .wb-ca-kind { color: #e6f2ff; }
+.wb-theme-light-modern .wb-ctx-item:hover .wb-ctx-chevron,
+.wb-theme-light-modern .wb-ctx-item-active .wb-ctx-chevron { color: #ffffff; }
+.wb-theme-light-modern .wb-ctx-sep { background: #dcdcdc; }
+.wb-theme-light-modern .wb-scm-repo-header { color: #555555; }
+.wb-theme-light-modern .wb-scm-group-header { border-top-color: #e5e5e5; }
+.wb-theme-light-modern .wb-scm-row:hover,
+.wb-theme-light-modern .wb-scm-commit-row:hover { background: #eaeaea; }
+.wb-theme-light-modern .wb-scm-row-selected { background: #e4e6f1; color: #1f1f1f; }
+.wb-theme-light-modern .wb-scm-row-selected:hover { background: #d6dcf0; color: #1f1f1f; }
+.wb-theme-light-modern .wb-scm-commit-row { border-bottom-color: #e8e8e8; }
+.wb-theme-light-modern .wb-scm-empty-box { background: #f3f3f3; border-color: #e0e0e0; }
+.wb-theme-light-modern .wb-scm-diff-binary { color: #616161; }
 .wb-theme-light-modern .wb-button:hover { background: #e8e8e8; color: #1f1f1f; }
 .wb-theme-light-modern .wb-tool:hover,
 .wb-theme-light-modern .wb-close:hover { background: rgba(0, 0, 0, 0.07); color: #1f1f1f; }
@@ -1276,22 +1395,58 @@
 .wb-theme-light-modern .wb-welcome-section-title { color: #333333; }
 .wb-theme-light-modern .wb-welcome-card { background: #f3f3f3; border-color: #e0e0e0; }
 .wb-theme-light-modern .wb-welcome-card-title { color: #1f1f1f; }
+.wb-theme-light-modern .wb-welcome-card-progress { background: #e0e0e0; }
 
 .wb-theme-hc-dark {
   --wb-chrome: #000000;
   --wb-activity: #000000;
   --wb-editor: #000000;
+  --wb-surface: #000000;
+  --wb-surface-elevated: #000000;
+  --wb-surface-subtle: #000000;
   --wb-border: #6fc3df;
+  --wb-border-strong: #6fc3df;
+  --wb-row-divider: #3a5a66;
   --wb-accent: #f38518;
   --wb-text: #ffffff;
   --wb-text-bright: #ffffff;
+  --wb-muted: #d4d4d4;
+  --wb-subtle: #c8c8c8;
+  --wb-disabled: #8c8c8c;
   --wb-hover: rgba(255, 255, 255, 0.12);
+  --wb-selection-bg: #000000;
+  --wb-selection-fg: #ffffff;
+  --wb-link: #6fc3df;
+  --wb-checkbox-bg: #000000;
+  --wb-checkbox-border: #6fc3df;
+  --wb-modal-shadow: 0 18px 50px rgba(0, 0, 0, 0.85);
+  --wb-info-bg: #000000;
+  --wb-info-border: #6fc3df;
+  --wb-info-fg: #ffffff;
+  --wb-warn-bg: #000000;
+  --wb-warn-border: #f38518;
+  --wb-warn-fg: #ffffff;
+  --wb-danger-bg: #000000;
+  --wb-danger-border: #f48771;
+  --wb-danger-fg: #ffaba5;
+  --wb-success-bg: #000000;
+  --wb-success-border: #89d185;
+  --wb-success-fg: #89d185;
+  --wb-success-icon: #89d185;
   --wb-indent-guide: rgba(111, 195, 223, 0.35);
   --wb-frame-border: #6fc3df;
   --wb-frame-border-inactive: #4d8da3;
   --wb-frame-highlight: rgba(111, 195, 223, 0.25);
   scrollbar-color: rgba(111, 195, 223, 0.70) transparent;
 }
+.wb-theme-hc-dark .wb-ctx-menu,
+.wb-theme-hc-dark .wb-ca-menu,
+.wb-theme-hc-dark .wb-rename-box { background: #000000; border-color: #6fc3df; color: #ffffff; }
+.wb-theme-hc-dark .wb-ctx-item:hover,
+.wb-theme-hc-dark .wb-ctx-item-active,
+.wb-theme-hc-dark .wb-ca-item:hover,
+.wb-theme-hc-dark .wb-ca-item-active { background: #000000; outline: 1px solid #f38518; color: #ffffff; }
+.wb-theme-hc-dark .wb-ctx-sep { background: #6fc3df; }
 .wb-theme-hc-dark .wb-command,
 .wb-theme-hc-dark .wb-manage-menu,
 .wb-theme-hc-dark .wb-manage-submenu,

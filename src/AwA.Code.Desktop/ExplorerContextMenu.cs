@@ -995,7 +995,7 @@ internal sealed class ExplorerInlineRenameBar(
         {
             Style = string.Create(
                 CultureInfo.InvariantCulture,
-                $"display:flex;flex-direction:column;gap:4px;padding:4px 6px 4px {indentPx}px;margin:2px 4px;border-radius:4px;background:#222223;border:1px solid #0078d4;flex-shrink:0;"),
+                $"display:flex;flex-direction:column;gap:4px;padding:4px 6px 4px {indentPx}px;margin:2px 4px;border-radius:4px;background:var(--wb-surface);border:1px solid var(--wb-accent);flex-shrink:0;"),
             OnPointerDown = e => e.StopPropagation(),
             OnKeyDownCapture = OnKeyDownCapture,
             Children = barChildren,

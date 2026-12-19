@@ -79,8 +79,12 @@ public static class WorkbenchCompositionRoot
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        var resolvedInitialPath = Path.GetFullPath(options.InitialPath ?? Directory.GetCurrentDirectory());
-        var initialWorkspaceRoot = ResolveWorkspaceRoot(resolvedInitialPath);
+        var resolvedInitialPath = options.StartEmptyWindow && string.IsNullOrWhiteSpace(options.InitialPath)
+            ? string.Empty
+            : Path.GetFullPath(options.InitialPath ?? Directory.GetCurrentDirectory());
+        var initialWorkspaceRoot = string.IsNullOrWhiteSpace(resolvedInitialPath)
+            ? null
+            : ResolveWorkspaceRoot(resolvedInitialPath);
 
         var profileDir = !string.IsNullOrWhiteSpace(options.ProfileDirectory)
             ? Path.GetFullPath(options.ProfileDirectory)

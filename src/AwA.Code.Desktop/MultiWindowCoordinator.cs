@@ -54,6 +54,11 @@ public sealed class MultiWindowCoordinator
     /// </summary>
     public Func<WorkbenchOptions, Task<Workbench?>>? WindowSpawnerOverride { get; set; }
 
+    /// <summary>
+    /// Optional hook invoked whenever the coordinator activates/focuses an existing window (for testing).
+    /// </summary>
+    internal Action<Workbench, Window?>? WindowFocusOverride { get; set; }
+
     /// <summary>Number of currently tracked open workbench windows.</summary>
     public int OpenWindowCount
     {
@@ -178,11 +183,14 @@ public sealed class MultiWindowCoordinator
 
     internal WorkbenchOptions CreateChildWorkbenchOptions(
         string? requestedPath,
-        IReadOnlyList<string>? additionalPaths)
+        IReadOnlyList<string>? additionalPaths,
+        (string LeftPath, string RightPath)? initialDiffFiles = null)
     {
         string? normalizedPath = null;
         if (!string.IsNullOrWhiteSpace(requestedPath))
             normalizedPath = Path.GetFullPath(requestedPath.Trim());
+        else if (initialDiffFiles is { } diff)
+            normalizedPath = Path.GetDirectoryName(diff.RightPath) ?? diff.RightPath;
 
         string[] normalizedAdditional = Array.Empty<string>();
         if (additionalPaths is { Count: > 0 })
@@ -198,10 +206,12 @@ public sealed class MultiWindowCoordinator
                 normalizedAdditional = list.ToArray();
         }
 
+        bool isEmptyWindow = string.IsNullOrWhiteSpace(normalizedPath) && initialDiffFiles is null;
         return new WorkbenchOptions
         {
             InitialPath = normalizedPath,
             AdditionalPaths = normalizedAdditional,
+            InitialDiffFiles = initialDiffFiles,
             ProfileDirectory = baseOptions.ProfileDirectory,
             ExtensionHostDirectory = baseOptions.ExtensionHostDirectory,
             DisableExtensionHost = baseOptions.DisableExtensionHost,
@@ -215,9 +225,9 @@ public sealed class MultiWindowCoordinator
             WindowId = null,
             CloseParticipants = baseOptions.CloseParticipants,
             IsWorkspaceTrusted = baseOptions.IsWorkspaceTrusted,
-            EnableWorkspaceTrustStartupPrompt = string.IsNullOrWhiteSpace(requestedPath) ? false : baseOptions.EnableWorkspaceTrustStartupPrompt,
+            EnableWorkspaceTrustStartupPrompt = isEmptyWindow ? false : baseOptions.EnableWorkspaceTrustStartupPrompt,
             EnableFirstRunImportPrompt = false,
-            StartEmptyWindow = string.IsNullOrWhiteSpace(requestedPath),
+            StartEmptyWindow = isEmptyWindow,
             EnableAutoUpdateChecks = false,
             UpdateService = baseOptions.UpdateService,
             ConfigurationService = null,
@@ -236,18 +246,25 @@ public sealed class MultiWindowCoordinator
     /// if the application scope is inactive or no desktop lifetime / spawner override is available.
     /// </summary>
     public Task<Workbench?> OpenNewWindowAsync(string? requestedPath = null, CancellationToken ct = default) =>
-        OpenNewWindowAsync(requestedPath, additionalPaths: null, ct);
+        OpenNewWindowAsync(requestedPath, additionalPaths: null, initialDiffFiles: null, ct);
 
     internal async Task<Workbench?> OpenNewWindowAsync(
         string? requestedPath,
         IReadOnlyList<string>? additionalPaths,
+        CancellationToken ct = default) =>
+        await OpenNewWindowAsync(requestedPath, additionalPaths, initialDiffFiles: null, ct).ConfigureAwait(false);
+
+    internal async Task<Workbench?> OpenNewWindowAsync(
+        string? requestedPath,
+        IReadOnlyList<string>? additionalPaths,
+        (string LeftPath, string RightPath)? initialDiffFiles,
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         if (!applicationScope.IsActive)
             return null;
 
-        var childOptions = CreateChildWorkbenchOptions(requestedPath, additionalPaths);
+        var childOptions = CreateChildWorkbenchOptions(requestedPath, additionalPaths, initialDiffFiles);
 
         if (WindowSpawnerOverride is { } customSpawner)
         {
@@ -342,6 +359,74 @@ public sealed class MultiWindowCoordinator
     }
 
     /// <summary>
+    /// Handles CLI arguments forwarded from a secondary launch of AwA.Code:
+    /// - No explicit folder/file/diff targets (or explicit <c>--new-window</c> without a path): opens a new empty window
+    ///   instead of duplicating or stealing focus from an already-open workspace window.
+    /// - Explicit folder or <c>.code-workspace</c>: reuses and brings to front an existing window with that workspace open,
+    ///   or opens a new window if not already open.
+    /// - Explicit file(s) / <c>--diff</c>: routes to the owning workspace window or opens a new window.
+    /// </summary>
+    internal async Task<bool> HandleSecondaryInstanceArgumentsAsync(
+        IReadOnlyList<string>? rawArgs,
+        Window? preferredActiveWindow = null,
+        Workbench? preferredFallbackWorkbench = null,
+        CancellationToken ct = default)
+    {
+        if (!applicationScope.IsActive)
+            return false;
+
+        var request = WorkbenchOptions.ParseSecondaryLaunchArguments(rawArgs);
+        if (!request.HasExplicitTargets)
+        {
+            var spawned = await OpenNewWindowAsync(requestedPath: null, ct).ConfigureAwait(false);
+            if (spawned is null)
+                return false;
+
+            TryGetTrackedWindow(spawned, out var spawnedWindow);
+            BringWindowToFront(new TrackedWindowEntry(spawnedWindow, spawned));
+            return true;
+        }
+
+        if (request.DiffFiles is { } diffFiles)
+        {
+            var spawned = await OpenNewWindowAsync(requestedPath: null, additionalPaths: null, diffFiles, ct).ConfigureAwait(false);
+            if (spawned is null)
+                return false;
+
+            TryGetTrackedWindow(spawned, out var spawnedWindow);
+            BringWindowToFront(new TrackedWindowEntry(spawnedWindow, spawned));
+            return true;
+        }
+
+        return await HandleExternalActivationPathsAsync(
+            request.Paths,
+            preferredActiveWindow: preferredActiveWindow,
+            preferredFallbackWorkbench: preferredFallbackWorkbench,
+            allowReplacingStartupRestoredWorkspaceForFolder: false,
+            forceNewWindowForUnmatchedWorkspace: request.ForceNewWindow,
+            ct: ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// If an alive tracked window already has <paramref name="workspaceOrFolderPath"/> open, restores and activates
+    /// that window and returns its <see cref="Workbench"/>; otherwise returns <see langword="null"/>.
+    /// </summary>
+    internal Workbench? TryFocusExistingWindowForWorkspace(
+        string workspaceOrFolderPath,
+        Workbench? excludingWorkbench = null)
+    {
+        var normalized = NormalizeWorkspaceMatchPath(workspaceOrFolderPath);
+        if (normalized is null)
+            return null;
+
+        if (FindTrackedWindowForWorkspace(normalized, excludingWorkbench) is not { } existing)
+            return null;
+
+        BringWindowToFront(existing);
+        return existing.Workbench;
+    }
+
+    /// <summary>
     /// Routes external OS file/folder/workspace activation requests (such as macOS Finder
     /// "Open With" / Dock drop <c>application:openURLs:</c> or single-instance forwarding)
     /// to the most appropriate existing workbench window or spawns a new window for folders/workspaces.
@@ -351,6 +436,7 @@ public sealed class MultiWindowCoordinator
         Window? preferredActiveWindow = null,
         Workbench? preferredFallbackWorkbench = null,
         bool allowReplacingStartupRestoredWorkspaceForFolder = false,
+        bool forceNewWindowForUnmatchedWorkspace = false,
         CancellationToken ct = default)
     {
         if (rawPaths is null || rawPaths.Count == 0 || !applicationScope.IsActive)
@@ -413,13 +499,14 @@ public sealed class MultiWindowCoordinator
 
             if (FindTrackedWindowForWorkspace(targetPath) is { } existing)
             {
-                BringWindowToFront(existing.Window);
+                BringWindowToFront(existing);
                 batchWorkspaceWindows.Add((targetPath, existing));
                 handledAny = true;
                 continue;
             }
 
-            if (!reusedTargetWindowForWorkspace &&
+            if (!forceNewWindowForUnmatchedWorkspace &&
+                !reusedTargetWindowForWorkspace &&
                 ResolvePreferredTrackedWindow(preferredActiveWindow, preferredFallbackWorkbench) is { } candidate &&
                 ShouldReuseWindowForExternalWorkspace(candidate.Workbench, preferredFallbackWorkbench, allowReplacingStartupRestoredWorkspaceForFolder))
             {
@@ -440,7 +527,7 @@ public sealed class MultiWindowCoordinator
                 {
                     await candidate.Workbench.InvokeOnUiAsync(() => true, ct).ConfigureAwait(false);
                 }
-                BringWindowToFront(candidate.Window);
+                BringWindowToFront(candidate);
                 batchWorkspaceWindows.Add((targetPath, candidate));
                 handledAny = true;
                 continue;
@@ -471,8 +558,9 @@ public sealed class MultiWindowCoordinator
                         consumedFileTargets[initialFileIndices[k]] = true;
                 }
                 TryGetTrackedWindow(spawned, out var spawnedWindow);
-                BringWindowToFront(spawnedWindow);
-                batchWorkspaceWindows.Add((targetPath, new TrackedWindowEntry(spawnedWindow, spawned)));
+                var spawnedEntry = new TrackedWindowEntry(spawnedWindow, spawned);
+                BringWindowToFront(spawnedEntry);
+                batchWorkspaceWindows.Add((targetPath, spawnedEntry));
                 handledAny = true;
             }
         }
@@ -526,7 +614,7 @@ public sealed class MultiWindowCoordinator
                 ct.ThrowIfCancellationRequested();
                 var (entry, filesForWindow) = routedGroups[g];
                 int opened = await entry.Workbench.OpenExternalFilesAsync(filesForWindow, ct).ConfigureAwait(false);
-                BringWindowToFront(entry.Window);
+                BringWindowToFront(entry);
                 if (opened > 0)
                     handledAny = true;
             }
@@ -545,8 +633,8 @@ public sealed class MultiWindowCoordinator
                 if (spawned is not null)
                 {
                     handledAny = true;
-                    if (TryGetTrackedWindow(spawned, out var spawnedWindow))
-                        BringWindowToFront(spawnedWindow);
+                    TryGetTrackedWindow(spawned, out var spawnedWindow);
+                    BringWindowToFront(new TrackedWindowEntry(spawnedWindow, spawned));
                 }
             }
         }
@@ -572,29 +660,67 @@ public sealed class MultiWindowCoordinator
         return false;
     }
 
-    private TrackedWindowEntry? FindTrackedWindowForWorkspace(string normalizedWorkspacePath)
+    private static string? NormalizeWorkspaceMatchPath(string? rawPath)
     {
-        bool isWorkspaceFile = Workbench.IsCodeWorkspaceFile(normalizedWorkspacePath);
+        if (string.IsNullOrWhiteSpace(rawPath))
+            return null;
+        try
+        {
+            var full = Path.GetFullPath(rawPath.Trim());
+            var trimmed = Path.TrimEndingDirectorySeparator(full);
+            return trimmed.Length > 0 ? trimmed : full;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private TrackedWindowEntry? FindTrackedWindowForWorkspace(
+        string normalizedWorkspacePath,
+        Workbench? excludingWorkbench = null)
+    {
+        var normalizedTarget = NormalizeWorkspaceMatchPath(normalizedWorkspacePath);
+        if (normalizedTarget is null)
+            return null;
+
+        bool isWorkspaceFile = Workbench.IsCodeWorkspaceFile(normalizedTarget);
         lock (gate)
         {
             for (int i = entries.Count - 1; i >= 0; i--)
             {
                 var entry = entries[i];
-                if (!IsEntryAlive(entry))
+                if (!IsEntryAlive(entry) || ReferenceEquals(entry.Workbench, excludingWorkbench))
                     continue;
 
                 if (isWorkspaceFile)
                 {
-                    if (entry.Workbench.CurrentCodeWorkspace?.FilePath is { Length: > 0 } loadedWs &&
-                        Documents.PathComparer.Equals(Path.GetFullPath(loadedWs), normalizedWorkspacePath))
+                    var loadedWs = NormalizeWorkspaceMatchPath(entry.Workbench.CurrentCodeWorkspace?.FilePath);
+                    if (loadedWs is not null && Documents.PathComparer.Equals(loadedWs, normalizedTarget))
+                        return entry;
+
+                    var initialWs = NormalizeWorkspaceMatchPath(entry.Workbench.InitialWorkspaceTargetPathForReuse);
+                    if (initialWs is not null && Workbench.IsCodeWorkspaceFile(initialWs) &&
+                        Documents.PathComparer.Equals(initialWs, normalizedTarget))
                     {
                         return entry;
                     }
                 }
-                else if (entry.Workbench.WorkspaceFolderPath is { Length: > 0 } folderPath &&
-                    Documents.PathComparer.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folderPath)), normalizedWorkspacePath))
+                else
                 {
-                    return entry;
+                    var folderPath = NormalizeWorkspaceMatchPath(entry.Workbench.WorkspaceFolderPath);
+                    if (folderPath is not null && Documents.PathComparer.Equals(folderPath, normalizedTarget))
+                        return entry;
+
+                    if (folderPath is null)
+                    {
+                        var initialFolder = NormalizeWorkspaceMatchPath(entry.Workbench.InitialWorkspaceTargetPathForReuse);
+                        if (initialFolder is not null && !Workbench.IsCodeWorkspaceFile(initialFolder) &&
+                            Documents.PathComparer.Equals(initialFolder, normalizedTarget))
+                        {
+                            return entry;
+                        }
+                    }
                 }
             }
         }
@@ -773,6 +899,12 @@ public sealed class MultiWindowCoordinator
         {
             return false;
         }
+    }
+
+    private void BringWindowToFront(TrackedWindowEntry entry)
+    {
+        WindowFocusOverride?.Invoke(entry.Workbench, entry.Window);
+        BringWindowToFront(entry.Window);
     }
 
     private static void BringWindowToFront(Window? window)
@@ -977,6 +1109,12 @@ public sealed partial class Workbench
         {
             NotifyWindowMessageThreadSafe(NotificationSeverity.Warning, L("multiWindow.folderNotFound", fullPath));
             return Task.FromResult<Workbench?>(null);
+        }
+
+        if (Volatile.Read(ref multiWindowCoordinator) is { } coordinator &&
+            coordinator.TryFocusExistingWindowForWorkspace(fullPath) is { } existingWindow)
+        {
+            return Task.FromResult<Workbench?>(existingWindow);
         }
 
         return OpenNewWindowAsync(fullPath, ct);

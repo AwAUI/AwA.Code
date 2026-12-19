@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using AwA.Code.Core;
 using AwA.Code.Core.Configuration;
 using AwA.Code.Core.Extensions;
@@ -380,6 +382,229 @@ public sealed record WorkbenchOptions
 
     private static bool IsWindowsDriveColon(string value, int colonIndex) =>
         colonIndex == 1 && char.IsAsciiLetter(value[0]);
+
+    internal static bool IsSingleInstanceDisabledByEnvironment() =>
+        IsTruthy(Environment.GetEnvironmentVariable("AWACODE_DISABLE_SINGLE_INSTANCE"));
+
+    internal static string BuildSingleInstanceAppId(string? profileDirectory)
+    {
+        var effective = string.IsNullOrWhiteSpace(profileDirectory)
+            ? DefaultApplicationProfileDirectory
+            : profileDirectory;
+        try
+        {
+            var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(effective.Trim()));
+            var defaultNormalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(DefaultApplicationProfileDirectory));
+            if (Documents.PathComparer.Equals(normalized, defaultNormalized))
+                return "com.awa.code";
+
+            var keySource = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+                ? normalized.ToUpperInvariant()
+                : normalized;
+            Span<byte> hash = stackalloc byte[32];
+            SHA256.HashData(Encoding.UTF8.GetBytes(keySource), hash);
+            return $"com.awa.code.{Convert.ToHexStringLower(hash[..8])}";
+        }
+        catch
+        {
+            return "com.awa.code";
+        }
+    }
+
+    /// <summary>
+    /// Resolves any relative positional, <c>--goto</c>, or <c>--diff</c> paths against
+    /// <paramref name="workingDirectory"/> before forwarding CLI arguments to an already-running primary instance.
+    /// </summary>
+    internal static string[] PrepareArgumentsForSingleInstanceForwarding(string[] args, string workingDirectory)
+    {
+        if (args is null || args.Length == 0)
+            return Array.Empty<string>();
+
+        List<string> result = [with(capacity: args.Length)];
+        bool gotoMode = false;
+        bool endOfOptions = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            var arg = args[i];
+            if (!endOfOptions && arg == "--")
+            {
+                endOfOptions = true;
+                result.Add(arg);
+                continue;
+            }
+
+            if (!endOfOptions && arg is "-g" or "--goto")
+            {
+                gotoMode = true;
+                result.Add(arg);
+                continue;
+            }
+
+            if (!endOfOptions && arg is "-d" or "--diff" && i + 2 < args.Length)
+            {
+                result.Add(arg);
+                result.Add(ResolveCliPathAgainst(args[++i], workingDirectory));
+                result.Add(ResolveCliPathAgainst(args[++i], workingDirectory));
+                continue;
+            }
+
+            if (!endOfOptions && IsTwoTokenOption(arg) && i + 1 < args.Length)
+            {
+                result.Add(arg);
+                result.Add(args[++i]);
+                continue;
+            }
+
+            if (!endOfOptions && arg == "--locale" && i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+            {
+                result.Add(arg);
+                result.Add(args[++i]);
+                continue;
+            }
+
+            if (!endOfOptions && arg.StartsWith('-'))
+            {
+                result.Add(arg);
+                continue;
+            }
+
+            if (gotoMode)
+            {
+                var (pathPart, line, col) = ParseGotoLocation(arg);
+                var resolved = ResolveCliPathAgainst(pathPart, workingDirectory);
+                if (line.HasValue && col.HasValue)
+                    result.Add(string.Create(CultureInfo.InvariantCulture, $"{resolved}:{line.Value}:{col.Value}"));
+                else if (line.HasValue)
+                    result.Add(string.Create(CultureInfo.InvariantCulture, $"{resolved}:{line.Value}"));
+                else
+                    result.Add(resolved);
+            }
+            else
+            {
+                result.Add(ResolveCliPathAgainst(arg, workingDirectory));
+            }
+        }
+
+        return result.ToArray();
+    }
+
+    internal readonly record struct SecondaryLaunchRequest(
+        IReadOnlyList<string> Paths,
+        bool ForceNewWindow,
+        int? GotoLine,
+        int? GotoColumn,
+        (string LeftPath, string RightPath)? DiffFiles)
+    {
+        public bool HasExplicitTargets => Paths.Count > 0 || DiffFiles is not null;
+    }
+
+    /// <summary>
+    /// Parses CLI arguments forwarded from a secondary process without falling back to the primary
+    /// process's working directory.
+    /// </summary>
+    internal static SecondaryLaunchRequest ParseSecondaryLaunchArguments(IReadOnlyList<string>? args)
+    {
+        if (args is null || args.Count == 0)
+            return new SecondaryLaunchRequest(Array.Empty<string>(), ForceNewWindow: false, GotoLine: null, GotoColumn: null, DiffFiles: null);
+
+        List<string>? paths = null;
+        bool forceNewWindow = false;
+        bool gotoMode = false;
+        bool endOfOptions = false;
+        int? gotoLine = null;
+        int? gotoColumn = null;
+        (string LeftPath, string RightPath)? diffFiles = null;
+
+        for (int i = 0; i < args.Count; i++)
+        {
+            var arg = args[i];
+            if (string.IsNullOrWhiteSpace(arg))
+                continue;
+
+            if (!endOfOptions && arg == "--")
+            {
+                endOfOptions = true;
+                continue;
+            }
+
+            if (!endOfOptions && arg is "-n" or "--new-window")
+            {
+                forceNewWindow = true;
+                continue;
+            }
+
+            if (!endOfOptions && arg is "-g" or "--goto")
+            {
+                gotoMode = true;
+                continue;
+            }
+
+            if (!endOfOptions && arg is "-d" or "--diff" && i + 2 < args.Count)
+            {
+                var left = ResolveCliPath(args[++i]);
+                var right = ResolveCliPath(args[++i]);
+                diffFiles = (left, right);
+                continue;
+            }
+
+            if (!endOfOptions && IsTwoTokenOption(arg) && i + 1 < args.Count)
+            {
+                i++;
+                continue;
+            }
+
+            if (!endOfOptions && arg == "--locale" && i + 1 < args.Count && !args[i + 1].StartsWith('-'))
+            {
+                i++;
+                continue;
+            }
+
+            if (!endOfOptions && arg.StartsWith('-'))
+                continue;
+
+            string candidatePath = arg;
+            int? parsedLine = null;
+            int? parsedCol = null;
+            if (gotoMode)
+                (candidatePath, parsedLine, parsedCol) = ParseGotoLocation(arg);
+
+            var resolved = ResolveCliPath(candidatePath);
+            paths ??= [];
+            if (paths.Count == 0)
+            {
+                gotoLine = parsedLine;
+                gotoColumn = parsedCol;
+            }
+            paths.Add(resolved);
+        }
+
+        return new SecondaryLaunchRequest(
+            paths is null ? Array.Empty<string>() : paths.ToArray(),
+            forceNewWindow,
+            gotoLine,
+            gotoColumn,
+            diffFiles);
+    }
+
+    private static bool IsTwoTokenOption(string arg) =>
+        arg is "--profile" or "--user-data-dir" or "--ext-host-dir" or "--view" or "--node" or "--native-extension-dev";
+
+    private static string ResolveCliPathAgainst(string rawPath, string workingDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+            return rawPath;
+        try
+        {
+            return string.IsNullOrWhiteSpace(workingDirectory)
+                ? Path.GetFullPath(rawPath)
+                : Path.GetFullPath(rawPath, workingDirectory);
+        }
+        catch
+        {
+            return rawPath;
+        }
+    }
 
     private static string ResolveCliPath(string rawPath)
     {

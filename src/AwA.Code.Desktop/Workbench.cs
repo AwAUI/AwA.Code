@@ -149,6 +149,12 @@ public sealed partial class Workbench : Component
     internal State<long> NavHistoryRevisionState => navHistoryRevision;
     internal State<IReadOnlyList<string>> RecentFilePathsState => recentFilePaths;
     internal string? WorkspaceFolderPath => folder.Peek() is { Length: > 0 } root ? root : null;
+    internal string? InitialWorkspaceTargetPathForReuse =>
+        !options.StartEmptyWindow &&
+        !string.IsNullOrWhiteSpace(initialPath) &&
+        (Directory.Exists(initialPath) || IsCodeWorkspaceFile(initialPath))
+            ? initialPath
+            : null;
     private IEnumerable<EditorTab> UniqueFiles => tabs.Value.DistinctBy(t => t.Session);
 
     private static View? ParseInitialView(string? name) => name?.ToLowerInvariant() switch
@@ -443,6 +449,8 @@ public sealed partial class Workbench : Component
             if (string.IsNullOrEmpty(path)) return;
             if (folder)
             {
+                if (MultiWindowCoordinator?.TryFocusExistingWindowForWorkspace(path, excludingWorkbench: this) is not null)
+                    return;
                 SwitchWorkspaceLeaseForFolder(path);
                 LoadWorkspace(path);
             }
@@ -714,8 +722,18 @@ public sealed partial class Workbench : Component
 
         if (Directory.Exists(path))
         {
+            if (MultiWindowCoordinator?.TryFocusExistingWindowForWorkspace(path, excludingWorkbench: this) is not null)
+                return;
             SwitchWorkspaceLeaseForFolder(path);
             LoadWorkspace(path);
+            return;
+        }
+
+        if (IsCodeWorkspaceFile(path) && File.Exists(path))
+        {
+            if (MultiWindowCoordinator?.TryFocusExistingWindowForWorkspace(path, excludingWorkbench: this) is not null)
+                return;
+            _ = OpenCodeWorkspaceFileAsync(path);
             return;
         }
 

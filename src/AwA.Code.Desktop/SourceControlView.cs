@@ -357,12 +357,12 @@ internal static class SourceControlView
             new Text(diff.Title)
             {
                 Class = "wb-truncate",
-                Style = "font-size:12px;font-weight:600;color:#ececec;flex-shrink:1;",
+                Style = "font-size:12px;font-weight:600;color:var(--wb-text-bright);flex-shrink:1;",
             },
             new Text($"{diff.LeftLabel} ↔ {diff.RightLabel}")
             {
                 Class = "wb-truncate",
-                Style = "font-size:11px;color:#9d9d9d;margin-left:4px;",
+                Style = "font-size:11px;color:var(--wb-muted);margin-left:4px;",
             },
         };
 
@@ -503,7 +503,7 @@ internal static class SourceControlView
         var header = new Div
         {
             Class = "wb-scm-diff-header",
-            Style = "display:flex;flex-direction:row;align-items:center;height:35px;flex-shrink:0;padding:0 10px;gap:6px;background:#181818;border-bottom:1px solid #2b2b2b;min-width:0;",
+            Style = "display:flex;flex-direction:row;align-items:center;height:35px;flex-shrink:0;padding:0 10px;gap:6px;background:var(--wb-chrome);border-bottom:1px solid var(--wb-border);min-width:0;",
             Children = headerChildren,
         };
         header.Attributes["data-slot"] = "git-diff-header";
@@ -514,8 +514,8 @@ internal static class SourceControlView
         {
             var bannerText = diff.WarningMessage ?? owner.L("scm.unsavedDiffWarning");
             var bannerStyle = diff.IsConflict
-                ? "display:flex;flex-direction:row;align-items:center;gap:6px;padding:6px 10px;flex-shrink:0;background:#3e1f1e;border-bottom:1px solid #7a3432;color:#ffb8b3;font-size:12px;"
-                : "display:flex;flex-direction:row;align-items:center;gap:6px;padding:6px 10px;flex-shrink:0;background:#362917;border-bottom:1px solid #705122;color:#f2c97d;font-size:12px;";
+                ? "display:flex;flex-direction:row;align-items:center;gap:6px;padding:6px 10px;flex-shrink:0;background:var(--wb-danger-bg);border-bottom:1px solid var(--wb-danger-border);color:var(--wb-danger-fg);font-size:12px;"
+                : "display:flex;flex-direction:row;align-items:center;gap:6px;padding:6px 10px;flex-shrink:0;background:var(--wb-warn-bg);border-bottom:1px solid var(--wb-warn-border);color:var(--wb-warn-fg);font-size:12px;";
             var bannerIcon = diff.IsConflict ? ArcIcons.CircleAlert : ArcIcons.TriangleAlert;
 
             var warningBar = new Div
@@ -538,7 +538,7 @@ internal static class SourceControlView
             var binaryNotice = new Div
             {
                 Class = "wb-scm-diff-binary",
-                Style = "display:flex;flex:1;align-items:center;justify-content:center;padding:16px;color:#9d9d9d;font-size:12px;",
+                Style = "display:flex;flex:1;align-items:center;justify-content:center;padding:16px;color:var(--wb-muted);font-size:12px;",
                 Children = [new Text(owner.L("scm.binaryDiffUnavailable"))],
             };
             binaryNotice.Attributes["data-slot"] = "git-diff-binary";
@@ -565,7 +565,7 @@ internal static class SourceControlView
         var container = new Div
         {
             Class = "wb-scm-diff-view",
-            Style = "display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;width:100%;height:100%;background:#1f1f1f;overflow:hidden;",
+            Style = "display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;width:100%;height:100%;background:var(--wb-editor);overflow:hidden;",
             Children = viewChildren,
         };
         container.Attributes["data-slot"] = "git-diff-view";
@@ -600,7 +600,7 @@ internal static class SourceControlView
             new Text(fileName)
             {
                 Class = "wb-truncate",
-                Style = "font-size:12px;font-weight:600;color:#ececec;flex-shrink:1;",
+                Style = "font-size:12px;font-weight:600;color:var(--wb-text-bright);flex-shrink:1;",
             },
             new Div { Class = "wb-fill" },
         };
@@ -620,7 +620,7 @@ internal static class SourceControlView
         var header = new Div
         {
             Class = "wb-scm-diff-header",
-            Style = "display:flex;flex-direction:row;align-items:center;height:30px;flex-shrink:0;padding:0 10px;gap:6px;background:#181818;border-bottom:1px solid #2b2b2b;min-width:0;",
+            Style = "display:flex;flex-direction:row;align-items:center;height:30px;flex-shrink:0;padding:0 10px;gap:6px;background:var(--wb-chrome);border-bottom:1px solid var(--wb-border);min-width:0;",
             Children = headerChildren,
         };
         header.Attributes["data-slot"] = "saved-diff-header";
@@ -647,7 +647,7 @@ internal static class SourceControlView
             : owner.L("scm.noDiff");
         var counterPill = new Div
         {
-            Style = "display:flex;align-items:center;height:20px;padding:0 7px;border-radius:3px;background:#252526;border:1px solid #3c3c3c;color:#cccccc;font-size:11px;flex-shrink:0;",
+            Style = "display:flex;align-items:center;height:20px;padding:0 7px;border-radius:3px;background:var(--wb-surface);border:1px solid var(--wb-border-strong);color:var(--wb-text);font-size:11px;flex-shrink:0;",
             Children = [new Text(counterText)],
         };
         counterPill.Attributes["data-slot"] = "diff-hunk-counter";
@@ -737,7 +737,7 @@ internal static class SourceControlView
         btn.Style = disabled
             ? "width:22px;height:22px;border-radius:4px;opacity:0.4;cursor:default;"
             : active
-                ? "width:22px;height:22px;border-radius:4px;background:rgba(0,120,212,0.28);color:#ffffff;"
+                ? "width:22px;height:22px;border-radius:4px;background:var(--wb-selection-bg);color:var(--wb-selection-fg);"
                 : "width:22px;height:22px;border-radius:4px;";
         btn.Attributes["data-slot"] = slot;
         if (disabled)
@@ -1007,7 +1007,7 @@ internal static class SourceControlView
                     onClick: owner.OpenGitRepositoryQuickPickOnUi,
                     disabled: isBusy,
                     Workbench.Glyph(ArcIcons.Folder, 12),
-                    new Text(activeRepoName) { Class = "wb-truncate", Style = "font-size:11px;color:#e0e0e0;" });
+                    new Text(activeRepoName) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-text-bright);" });
                 repoPill.Style = "height:22px;padding:0 7px;gap:5px;max-width:55%;min-width:0;";
                 repoPill.Attributes["data-slot"] = "scm-active-repo-picker";
                 repoPill.Attributes["data-repo-root"] = status.RepositoryRoot;
@@ -1022,7 +1022,7 @@ internal static class SourceControlView
                     onClick: owner.OpenGitBranchQuickPickOnUi,
                     disabled: isBusy,
                     Workbench.Glyph(ArcIcons.GitBranch, 12),
-                    new Text(branchText) { Class = "wb-truncate", Style = "font-size:11px;color:#e0e0e0;" });
+                    new Text(branchText) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-text-bright);" });
                 branchPill.Style = "height:22px;padding:0 7px;gap:5px;max-width:100%;min-width:0;";
                 branchPill.Attributes["data-slot"] = "scm-branch-picker";
                 branchPill.Attributes["data-branch"] = status.BranchName ?? string.Empty;
@@ -1039,7 +1039,7 @@ internal static class SourceControlView
             var repoHeader = new Div
             {
                 Class = "wb-scm-repo-header",
-                Style = "display:flex;flex-direction:row;align-items:center;gap:6px;padding:4px 10px 2px;color:#b8b8b8;min-width:0;",
+                Style = "display:flex;flex-direction:row;align-items:center;gap:6px;padding:4px 10px 2px;color:var(--wb-muted);min-width:0;",
                 Children = repoChildren,
             };
             repoHeader.Attributes["data-slot"] = "scm-repo-header";
@@ -1433,7 +1433,7 @@ internal static class SourceControlView
             new Text(displayName)
             {
                 Class = "wb-truncate",
-                Style = isActive ? "font-size:12px;font-weight:600;color:#ffffff;" : "font-size:12px;color:#d4d4d4;",
+                Style = isActive ? "font-size:12px;font-weight:600;color:var(--wb-text-bright);" : "font-size:12px;color:var(--wb-text);",
             },
         };
         if (!string.IsNullOrEmpty(branchText))
@@ -1441,7 +1441,7 @@ internal static class SourceControlView
             labelChildren.Add(new Text(branchText)
             {
                 Class = "wb-truncate",
-                Style = "font-size:11px;color:#8e8e8e;",
+                Style = "font-size:11px;color:var(--wb-subtle);",
             });
         }
 
@@ -1492,10 +1492,10 @@ internal static class SourceControlView
         var labelChildren = new NodeList
         {
             Workbench.FileIcon(fileName),
-            new Text(fileName) { Class = "wb-truncate", Style = "color:#ffaba5;" },
+            new Text(fileName) { Class = "wb-truncate", Style = "color:var(--wb-danger-fg);" },
         };
         if (!string.IsNullOrEmpty(dirPath))
-            labelChildren.Add(new Text(dirPath) { Class = "wb-truncate", Style = "font-size:11px;color:#9d9d9d;" });
+            labelChildren.Add(new Text(dirPath) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-muted);" });
 
         var mainBtn = Workbench.ActionButton(
             owner.L("scm.viewConflict", conflictCode, change.RelativePath),
@@ -1545,7 +1545,7 @@ internal static class SourceControlView
         {
             new Text(owner.L("scm.selectedCount", totalSelected))
             {
-                Style = "font-size:11px;font-weight:600;color:#b7dcff;flex-shrink:0;",
+                Style = "font-size:11px;font-weight:600;color:var(--wb-info-fg);flex-shrink:0;",
             },
             new Div { Class = "wb-fill" },
         };
@@ -1600,7 +1600,7 @@ internal static class SourceControlView
         var bar = new Div
         {
             Class = "wb-scm-batch-bar",
-            Style = "display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:4px;margin:0 10px 6px;padding:5px 7px;border-radius:4px;background:#1c2b3a;border:1px solid #2b4c6b;",
+            Style = "display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:4px;margin:0 10px 6px;padding:5px 7px;border-radius:4px;background:var(--wb-info-bg);border:1px solid var(--wb-info-border);",
             Children = actions,
         };
         bar.Attributes["data-slot"] = "scm-batch-bar";
@@ -1677,9 +1677,9 @@ internal static class SourceControlView
     {
         int padLeft = 10 + depth * 12;
         var chevron = Workbench.Glyph(expanded ? ArcIcons.ChevronDown : ArcIcons.ChevronRight, 12);
-        chevron.Style = "width:12px;height:12px;flex-shrink:0;color:#9d9d9d;";
+        chevron.Style = "width:12px;height:12px;flex-shrink:0;color:var(--wb-muted);";
         var folderIcon = Workbench.Glyph(expanded ? ArcIcons.FolderOpen : ArcIcons.Folder, 13);
-        folderIcon.Style = "width:13px;height:13px;flex-shrink:0;color:#dcb67a;";
+        folderIcon.Style = "width:13px;height:13px;flex-shrink:0;color:var(--wb-folder-icon);";
 
         var capturedFolderKey = folderKey;
         var toggleBtn = Workbench.ActionButton(
@@ -1688,10 +1688,10 @@ internal static class SourceControlView
             () => owner.ToggleScmFolderCollapsedOnUi(capturedFolderKey),
             chevron,
             folderIcon,
-            new Text(folder.Name) { Class = "wb-truncate", Style = "font-size:12px;color:#d8d8d8;" },
+            new Text(folder.Name) { Class = "wb-truncate", Style = "font-size:12px;color:var(--wb-text);" },
             new Text(subtreeChanges.Count.ToString(CultureInfo.InvariantCulture))
             {
-                Style = "font-size:10px;color:#8e8e8e;flex-shrink:0;margin-left:2px;",
+                Style = "font-size:10px;color:var(--wb-subtle);flex-shrink:0;margin-left:2px;",
             });
         toggleBtn.Style = $"flex:1;min-width:0;height:22px;padding:0 4px 0 {padLeft}px;gap:4px;";
         toggleBtn.Attributes["aria-expanded"] = expanded ? "true" : "false";
@@ -1783,7 +1783,7 @@ internal static class SourceControlView
             new Text(fileName) { Class = "wb-truncate" },
         };
         if (!string.IsNullOrEmpty(secondary))
-            labelChildren.Add(new Text(secondary) { Class = "wb-truncate", Style = "font-size:11px;color:#9d9d9d;" });
+            labelChildren.Add(new Text(secondary) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-muted);" });
 
         var mainBtn = new Button
         {
@@ -1852,7 +1852,7 @@ internal static class SourceControlView
             new Text(fileName) { Class = "wb-truncate" },
         };
         if (!isTreeView && !string.IsNullOrEmpty(dirPath))
-            labelChildren.Add(new Text(dirPath) { Class = "wb-truncate", Style = "font-size:11px;color:#9d9d9d;" });
+            labelChildren.Add(new Text(dirPath) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-muted);" });
 
         var tooltip = isDirtyInMemory
             ? owner.L("scm.viewWorkingDirty", change.RelativePath)
@@ -1944,7 +1944,7 @@ internal static class SourceControlView
         bool hasFiles = owner.TryGetRecentCommitFilesOnUi(commit.Oid, out var commitFiles);
 
         var chevron = Workbench.Glyph(isExpanded ? ArcIcons.ChevronDown : ArcIcons.ChevronRight, 12);
-        chevron.Style = "width:12px;height:12px;flex-shrink:0;color:#9d9d9d;";
+        chevron.Style = "width:12px;height:12px;flex-shrink:0;color:var(--wb-muted);";
 
         var topLine = new Div
         {
@@ -1952,14 +1952,14 @@ internal static class SourceControlView
             Children =
             [
                 chevron,
-                new Text(commit.Subject) { Class = "wb-truncate", Style = "font-size:12px;color:#dcdcdc;" },
+                new Text(commit.Subject) { Class = "wb-truncate", Style = "font-size:12px;color:var(--wb-text);" },
             ],
         };
 
         var bottomLine = new Text(metaText)
         {
             Class = "wb-truncate",
-            Style = "font-size:11px;color:#929292;padding-left:17px;",
+            Style = "font-size:11px;color:var(--wb-subtle);padding-left:17px;",
         };
 
         var capturedCommit = commit;
@@ -1967,7 +1967,7 @@ internal static class SourceControlView
         {
             Key = "commit-btn:" + commit.Oid,
             Class = "wb-button wb-scm-commit-row",
-            Style = "display:flex;flex-direction:column;align-items:stretch;text-align:left;gap:1px;padding:4px 10px 4px 10px;border-bottom:1px solid #232323;min-width:0;width:100%;",
+            Style = "display:flex;flex-direction:column;align-items:stretch;text-align:left;gap:1px;padding:4px 10px 4px 10px;border-bottom:1px solid var(--wb-row-divider);min-width:0;width:100%;",
             OnClick = _ => owner.TriggerToggleRecentCommitExpandedFromUi(capturedCommit),
             OnPointerDown = e =>
             {
@@ -2048,7 +2048,7 @@ internal static class SourceControlView
             var filesContainer = new Div
             {
                 Key = "commit-files:" + commit.Oid,
-                Style = "display:flex;flex-direction:column;border-bottom:1px solid #232323;padding:2px 0;",
+                Style = "display:flex;flex-direction:column;border-bottom:1px solid var(--wb-row-divider);padding:2px 0;",
                 Children = fileNodes,
             };
             filesContainer.Attributes["data-slot"] = "scm-commit-files";
@@ -2070,7 +2070,7 @@ internal static class SourceControlView
         {
             new Text(commit.Subject)
             {
-                Style = "font-size:12px;font-weight:600;color:#ececec;white-space:pre-wrap;word-break:break-word;line-height:1.4;",
+                Style = "font-size:12px;font-weight:600;color:var(--wb-text-bright);white-space:pre-wrap;word-break:break-word;line-height:1.4;",
             },
         };
 
@@ -2078,7 +2078,7 @@ internal static class SourceControlView
         {
             details.Add(new Text(commit.Body.Trim())
             {
-                Style = "font-size:11px;color:#cccccc;white-space:pre-wrap;word-break:break-word;line-height:1.45;max-height:220px;overflow-y:auto;",
+                Style = "font-size:11px;color:var(--wb-text);white-space:pre-wrap;word-break:break-word;line-height:1.45;max-height:220px;overflow-y:auto;",
             });
         }
 
@@ -2090,7 +2090,7 @@ internal static class SourceControlView
 
         details.Add(new Text(authorLine)
         {
-            Style = "font-size:11px;color:#9d9d9d;white-space:pre-wrap;word-break:break-word;",
+            Style = "font-size:11px;color:var(--wb-muted);white-space:pre-wrap;word-break:break-word;",
         });
 
         // Diff line stats (+X / -Y)
@@ -2099,22 +2099,22 @@ internal static class SourceControlView
         {
             statsNodes.Add(new Text(string.Create(CultureInfo.InvariantCulture, $"+{stats.Insertions}"))
             {
-                Style = "font-family:monospace;font-size:11px;font-weight:600;color:#73c991;",
+                Style = "font-family:monospace;font-size:11px;font-weight:600;color:var(--wb-git-added);",
             });
             statsNodes.Add(new Text(string.Create(CultureInfo.InvariantCulture, $"-{stats.Deletions}"))
             {
-                Style = "font-family:monospace;font-size:11px;font-weight:600;color:#f14c4c;",
+                Style = "font-family:monospace;font-size:11px;font-weight:600;color:var(--wb-git-unmerged);",
             });
             statsNodes.Add(new Text(owner.L("scm.commitHover.filesChanged", stats.FilesChanged))
             {
-                Style = "font-size:11px;color:#9d9d9d;",
+                Style = "font-size:11px;color:var(--wb-muted);",
             });
         }
         else if (owner.IsRecentCommitStatsLoadingOnUi(commit.Oid))
         {
             statsNodes.Add(new Text(owner.L("scm.commitHover.loadingStats"))
             {
-                Style = "font-size:11px;color:#9d9d9d;",
+                Style = "font-size:11px;color:var(--wb-muted);",
             });
         }
 
@@ -2131,7 +2131,7 @@ internal static class SourceControlView
 
         var hashNode = new Text(commit.Oid)
         {
-            Style = "font-family:monospace;font-size:10.5px;color:#75beff;word-break:break-all;padding-top:2px;",
+            Style = "font-family:monospace;font-size:10.5px;color:var(--wb-link);word-break:break-all;padding-top:2px;",
         };
         hashNode.Attributes["data-slot"] = "scm-commit-hover-hash";
         details.Add(hashNode);
@@ -2159,7 +2159,7 @@ internal static class SourceControlView
 
         var actionsRow = new Div
         {
-            Style = "display:flex;flex-direction:row;align-items:center;gap:6px;padding-top:4px;border-top:1px solid #2d2d2d;",
+            Style = "display:flex;flex-direction:row;align-items:center;gap:6px;padding-top:4px;border-top:1px solid var(--wb-border);",
             Children = [copyHashBtn, copyMsgBtn],
         };
         details.Add(actionsRow);
@@ -2187,7 +2187,7 @@ internal static class SourceControlView
             new Text(fileName) { Class = "wb-truncate" },
         };
         if (!string.IsNullOrEmpty(dirPath))
-            labelChildren.Add(new Text(dirPath) { Class = "wb-truncate", Style = "font-size:11px;color:#9d9d9d;" });
+            labelChildren.Add(new Text(dirPath) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-muted);" });
 
         var tooltip = string.IsNullOrWhiteSpace(file.PreviousPath)
             ? $"{file.RelativePath} ({commit.ShortOid})"
@@ -2243,7 +2243,7 @@ internal static class SourceControlView
         var toggleChildren = new NodeList
         {
             chevron,
-            new Text(title) { Class = "wb-truncate", Style = "font-size:11px;font-weight:600;color:#cccccc;" },
+            new Text(title) { Class = "wb-truncate", Style = "font-size:11px;font-weight:600;color:var(--wb-text);" },
         };
 
         if (count.HasValue)
@@ -2272,7 +2272,7 @@ internal static class SourceControlView
         var header = new Div
         {
             Class = "wb-scm-group-header",
-            Style = "display:flex;flex-direction:row;align-items:center;height:24px;padding-right:6px;margin-top:4px;border-top:1px solid #242424;min-width:0;",
+            Style = "display:flex;flex-direction:row;align-items:center;height:24px;padding-right:6px;margin-top:4px;border-top:1px solid var(--wb-border);min-width:0;",
             Children = children,
         };
         header.Attributes["data-slot"] = slot;
@@ -2285,11 +2285,11 @@ internal static class SourceControlView
         var box = new Div
         {
             Class = "wb-scm-empty-box",
-            Style = "display:flex;flex-direction:column;gap:4px;margin:6px 10px 8px;padding:8px 10px;border-radius:4px;background:#1f1f20;border:1px solid #2b2b2b;",
+            Style = "display:flex;flex-direction:column;gap:4px;margin:6px 10px 8px;padding:8px 10px;border-radius:4px;background:var(--wb-surface-subtle);border:1px solid var(--wb-border);",
             Children =
             [
-                new Text(title) { Style = "font-size:12px;font-weight:600;color:#e0e0e0;" },
-                new Text(detail) { Style = "font-size:11px;color:#9d9d9d;line-height:1.4;" },
+                new Text(title) { Style = "font-size:12px;font-weight:600;color:var(--wb-text-bright);" },
+                new Text(detail) { Style = "font-size:11px;color:var(--wb-muted);line-height:1.4;" },
             ],
         };
         box.Attributes["data-slot"] = slot;
@@ -2301,13 +2301,13 @@ internal static class SourceControlView
         var (style, icon) = feedback.Severity switch
         {
             GitFeedbackSeverity.Error => (
-                "display:flex;flex-direction:row;align-items:flex-start;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:#3e1f1e;border:1px solid #7a3432;color:#ffb8b3;font-size:11px;line-height:1.35;",
+                "display:flex;flex-direction:row;align-items:flex-start;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:var(--wb-danger-bg);border:1px solid var(--wb-danger-border);color:var(--wb-danger-fg);font-size:11px;line-height:1.35;",
                 ArcIcons.CircleAlert),
             GitFeedbackSeverity.Warning => (
-                "display:flex;flex-direction:row;align-items:flex-start;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:#362917;border:1px solid #705122;color:#f2c97d;font-size:11px;line-height:1.35;",
+                "display:flex;flex-direction:row;align-items:flex-start;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:var(--wb-warn-bg);border:1px solid var(--wb-warn-border);color:var(--wb-warn-fg);font-size:11px;line-height:1.35;",
                 ArcIcons.TriangleAlert),
             _ => (
-                "display:flex;flex-direction:row;align-items:flex-start;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:#1e2d3b;border:1px solid #2b4c6b;color:#a7d5ff;font-size:11px;line-height:1.35;",
+                "display:flex;flex-direction:row;align-items:flex-start;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:var(--wb-info-bg);border:1px solid var(--wb-info-border);color:var(--wb-info-fg);font-size:11px;line-height:1.35;",
                 ArcIcons.Info),
         };
 
@@ -2365,14 +2365,14 @@ internal static class SourceControlView
 
         var children = new NodeList
         {
-            new Text(promptText) { Style = "font-size:11px;color:#ffd5cc;line-height:1.35;" },
+            new Text(promptText) { Style = "font-size:11px;color:var(--wb-danger-fg);line-height:1.35;" },
         };
 
         if (target.HasDirtyBuffer)
         {
             children.Add(new Text(target.IsBatch ? owner.L("scm.discardBatchBlockedDirty") : owner.L("scm.discardBlockedDirty"))
             {
-                Style = "font-size:11px;color:#f2c97d;line-height:1.35;",
+                Style = "font-size:11px;color:var(--wb-warn-fg);line-height:1.35;",
             });
         }
 
@@ -2401,7 +2401,7 @@ internal static class SourceControlView
         var box = new Div
         {
             Class = "wb-scm-discard-confirm",
-            Style = "display:flex;flex-direction:column;gap:5px;margin:0 10px 8px;padding:8px;border-radius:4px;background:#351f1e;border:1px solid #7a3432;",
+            Style = "display:flex;flex-direction:column;gap:5px;margin:0 10px 8px;padding:8px;border-radius:4px;background:var(--wb-danger-bg);border:1px solid var(--wb-danger-border);",
             Children = children,
         };
         box.Attributes["data-slot"] = "scm-discard-confirm";
@@ -2415,10 +2415,10 @@ internal static class SourceControlView
     {
         var color = kind switch
         {
-            GitFileChangeKind.Added or GitFileChangeKind.Untracked or GitFileChangeKind.Renamed or GitFileChangeKind.Copied => "#73c991",
-            GitFileChangeKind.Deleted => "#c74e39",
-            GitFileChangeKind.Unmerged => "#f14c4c",
-            _ => "#e2c08d",
+            GitFileChangeKind.Added or GitFileChangeKind.Untracked or GitFileChangeKind.Renamed or GitFileChangeKind.Copied => "var(--wb-git-added)",
+            GitFileChangeKind.Deleted => "var(--wb-git-deleted)",
+            GitFileChangeKind.Unmerged => "var(--wb-git-unmerged)",
+            _ => "var(--wb-git-modified)",
         };
 
         return new Text(letter)
