@@ -60,16 +60,16 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../AwA.Code.Core/AwA.Code.Core.csproj" />
-    <PackageReference Include="AwAUI.Desktop.App" Version="0.3.0-preview.1" />
-    <PackageReference Include="AwAUI.WebView.Desktop" Version="0.3.0-preview.1" />
-    <PackageReference Include="AwAUI.Arc.Primitives" Version="0.1.16" />
-    <PackageReference Include="AwAUI.Arc.GradientMesh" Version="0.1.16" />
-    <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.1.16" />
-    <PackageReference Include="AwAUI.Arc.Editor" Version="0.1.16" />
-    <PackageReference Include="AwAUI.Arc.Editor.Controls" Version="0.1.16" />
-    <PackageReference Include="AwAUI.Arc.Editor.Lsp" Version="0.1.16" />
-    <PackageReference Include="AwAUI.Arc.Editor.Controls.Lsp" Version="0.1.16" />
-    <PackageReference Include="AwAUI.Arc.Terminal" Version="0.1.16" />
+    <PackageReference Include="AwAUI.Desktop.App" Version="0.3.0" />
+    <PackageReference Include="AwAUI.WebView.Desktop" Version="0.3.0" />
+    <PackageReference Include="AwAUI.Arc.Primitives" Version="0.3.0" />
+    <PackageReference Include="AwAUI.Arc.GradientMesh" Version="0.3.0" />
+    <PackageReference Include="AwAUI.Arc.Themes.Corners" Version="0.3.0" />
+    <PackageReference Include="AwAUI.Arc.Editor" Version="0.3.0" />
+    <PackageReference Include="AwAUI.Arc.Editor.Controls" Version="0.3.0" />
+    <PackageReference Include="AwAUI.Arc.Editor.Lsp" Version="0.3.0" />
+    <PackageReference Include="AwAUI.Arc.Editor.Controls.Lsp" Version="0.3.0" />
+    <PackageReference Include="AwAUI.Arc.Terminal" Version="0.3.0" />
     <EmbeddedResource Include="Workbench.css" LogicalName="Workbench.css" />
     <EmbeddedResource Include="../../assets/app-icon-256.png" LogicalName="AwA.Code.app-icon.png" />
     <EmbeddedResource Include="../../assets/logo-128.png" LogicalName="AwA.Code.logo.png" />
