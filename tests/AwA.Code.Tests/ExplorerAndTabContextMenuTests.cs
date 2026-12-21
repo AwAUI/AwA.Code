@@ -74,6 +74,66 @@ public sealed class ExplorerAndTabContextMenuTests : IDisposable
         });
 
     [Fact]
+    public Task ExplorerFileMiddleClick_OpensPermanentTabWithoutReplacingPreview_AndFolderIgnoresMiddleClick() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (profileDir, wsDir) = CreateWorkspace("middle-click-open");
+            var fileA = WriteFile(wsDir, "alpha.txt", "alpha\n");
+            var fileB = WriteFile(wsDir, "beta.txt", "beta\n");
+            Directory.CreateDirectory(Path.Combine(wsDir, "sub"));
+            WriteFile(wsDir, Path.Combine("sub", "nested.txt"), "nested\n");
+
+            using var host = new ArcTestHost(1360, 840);
+            var shell = CreateWorkbench(profileDir, wsDir, initialPath: wsDir, isTrusted: true);
+            host.Mount(new ContextMenuHostHarness(shell));
+            await ui.DrainUiAsync(host, shell);
+
+            // 1. Single left-click opens fileA as preview tab
+            host.Click(FindExplorerRowByPath(host, "explorer-file-row", fileA));
+            await ui.WaitUntilAsync(host, () =>
+                shell.ActiveDocument is not null &&
+                Documents.PathComparer.Equals(Path.GetFullPath(shell.ActiveDocument.Path), Path.GetFullPath(fileA)));
+            await ui.DrainUiAsync(host, shell);
+            Assert.Equal(1, shell.TabCount);
+            var tabA = shell.ActiveTab;
+            Assert.NotNull(tabA);
+            Assert.True(shell.IsTabPreviewOnUi(tabA!));
+
+            // 2. Middle-clicking fileB opens fileB in a NEW permanent tab without replacing fileA's preview tab
+            MiddleClickElement(host, FindExplorerRowByPath(host, "explorer-file-row", fileB));
+            await ui.WaitUntilAsync(host, () =>
+                shell.TabCount == 2 &&
+                shell.ActiveDocument is not null &&
+                Documents.PathComparer.Equals(Path.GetFullPath(shell.ActiveDocument.Path), Path.GetFullPath(fileB)));
+            await ui.DrainUiAsync(host, shell);
+            var tabB = shell.ActiveTab;
+            Assert.NotNull(tabB);
+            Assert.False(shell.IsTabPreviewOnUi(tabB!));
+            Assert.True(shell.IsTabPreviewOnUi(tabA!));
+
+            // 3. Middle-clicking fileA promotes its existing preview tab to permanent and activates it
+            MiddleClickElement(host, FindExplorerRowByPath(host, "explorer-file-row", fileA));
+            await ui.WaitUntilAsync(host, () =>
+                shell.ActiveDocument is not null &&
+                Documents.PathComparer.Equals(Path.GetFullPath(shell.ActiveDocument.Path), Path.GetFullPath(fileA)));
+            await ui.DrainUiAsync(host, shell);
+            Assert.Equal(2, shell.TabCount);
+            Assert.False(shell.IsTabPreviewOnUi(tabA!));
+
+            // 4. Middle-clicking a folder does not expand it or open a tab
+            var subDir = Path.Combine(wsDir, "sub");
+            MiddleClickElement(host, FindExplorerRowByPath(host, "explorer-folder-row", subDir));
+            await ui.DrainUiAsync(host, shell);
+            Assert.Equal(2, shell.TabCount);
+            Assert.Empty(host.FindAll(e =>
+                string.Equals(e.GetAttribute("data-slot"), "explorer-file-row", StringComparison.Ordinal) &&
+                string.Equals(e.GetAttribute("data-path"), Path.Combine(subDir, "nested.txt"), StringComparison.OrdinalIgnoreCase)));
+
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
+    [Fact]
     public Task ExplorerFolderRightClick_CreatesInsideTargetSubfolder_AndFindInFolderPreFillsIncludeGlob() =>
         RunOnSingleUiThreadAsync(async ui =>
         {
@@ -940,6 +1000,14 @@ public sealed class ExplorerAndTabContextMenuTests : IDisposable
         var pt = new Point(rect.X + MathF.Max(4f, rect.Width * 0.5f), rect.Y + MathF.Max(4f, rect.Height * 0.5f));
         host.PointerDown(pt, PointerButtons.Right);
         host.PointerUp(pt, PointerButtons.Right);
+    }
+
+    private static void MiddleClickElement(ArcTestHost host, Element el)
+    {
+        var rect = el.GetBoundingClientRect();
+        var pt = new Point(rect.X + MathF.Max(4f, rect.Width * 0.5f), rect.Y + MathF.Max(4f, rect.Height * 0.5f));
+        host.PointerDown(pt, PointerButtons.Middle);
+        host.PointerUp(pt, PointerButtons.Middle);
     }
 
     private static Element FindContextMenuItem(ArcTestHost host, string actionId)

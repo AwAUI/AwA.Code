@@ -796,6 +796,280 @@ public sealed class MarkdownPreviewTests : IDisposable
             await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
         });
 
+    [Fact]
+    public void ScrollSyncMapper_MapsSourceLinesAndPreviewOffsetsBidirectionally_WithPiecewiseAnchors()
+    {
+        MarkdownScrollAnchor[] anchors =
+        [
+            new(StartLine: 1, EndLine: 2, TopPx: 0, BottomPx: 60),
+            new(StartLine: 4, EndLine: 10, TopPx: 80, BottomPx: 320),
+            new(StartLine: 12, EndLine: 20, TopPx: 350, BottomPx: 950),
+            new(StartLine: 22, EndLine: 30, TopPx: 980, BottomPx: 1400),
+        ];
+
+        const int totalLines = 30;
+        const double contentH = 1400;
+        const double viewportH = 400; // maxScrollY = 1000
+
+        // Top & bottom endpoints clamp cleanly.
+        Assert.Equal(0.0, MarkdownScrollSyncMapper.MapSourceLineToPreviewScrollTop(1.0, totalLines, anchors, contentH, viewportH));
+        Assert.Equal(1000.0, MarkdownScrollSyncMapper.MapSourceLineToPreviewScrollTop(30.0, totalLines, anchors, contentH, viewportH));
+        Assert.Equal(1.0, MarkdownScrollSyncMapper.MapPreviewScrollTopToSourceLine(0.0, totalLines, anchors, contentH, viewportH));
+        Assert.Equal(30.0, MarkdownScrollSyncMapper.MapPreviewScrollTopToSourceLine(1000.0, totalLines, anchors, contentH, viewportH));
+
+        // Exact anchor alignment & round-trip monotonicity.
+        double yAtLine12 = MarkdownScrollSyncMapper.MapSourceLineToPreviewScrollTop(12.0, totalLines, anchors, contentH, viewportH);
+        Assert.Equal(350.0, yAtLine12, precision: 2);
+        double roundTripLine12 = MarkdownScrollSyncMapper.MapPreviewScrollTopToSourceLine(yAtLine12, totalLines, anchors, contentH, viewportH);
+        Assert.Equal(12.0, roundTripLine12, precision: 2);
+
+        // Mid-block linear interpolation.
+        double yAtLine16 = MarkdownScrollSyncMapper.MapSourceLineToPreviewScrollTop(16.0, totalLines, anchors, contentH, viewportH);
+        Assert.True(yAtLine16 > 350.0 && yAtLine16 < 950.0);
+        double roundTripLine16 = MarkdownScrollSyncMapper.MapPreviewScrollTopToSourceLine(yAtLine16, totalLines, anchors, contentH, viewportH);
+        Assert.Equal(16.0, roundTripLine16, precision: 1);
+
+        // Proportional fallback when no rendered anchors are available.
+        double fallbackY = MarkdownScrollSyncMapper.MapSourceLineToPreviewScrollTop(15.5, totalLines, [], contentH, viewportH);
+        Assert.Equal(500.0, fallbackY, precision: 2);
+        double fallbackLine = MarkdownScrollSyncMapper.MapPreviewScrollTopToSourceLine(500.0, totalLines, [], contentH, viewportH);
+        Assert.Equal(15.5, fallbackLine, precision: 2);
+    }
+
+    [Fact]
+    public Task MarkdownPreviewView_BidirectionalScrollSync_SyncsEditorToPreviewAndPreviewToEditorWithoutFocusSteal() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var profileDir = CreateDir("profile-scroll-sync");
+            var wsDir = CreateDir("ws-scroll-sync");
+
+            var sb = new StringBuilder();
+            for (int section = 1; section <= 24; section++)
+            {
+                sb.AppendLine($"## Section {section}");
+                sb.AppendLine();
+                for (int p = 1; p <= 3; p++)
+                {
+                    sb.AppendLine($"Paragraph {p} of section {section} with enough descriptive text to ensure realistic rendered height inside the Markdown preview viewport.");
+                    sb.AppendLine();
+                }
+            }
+
+            var mdPath = WriteFile(wsDir, "LongDoc.md", sb.ToString());
+
+            using var host = new ArcTestHost(1360, 760);
+            var shell = CreateWorkbench(profileDir, wsDir, initialPath: mdPath);
+            host.Mount(new MarkdownPreviewHostHarness(shell));
+            await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null);
+            await ui.DrainUiAsync(host, shell);
+
+            Assert.True(shell.OpenMarkdownPreviewOnUi(tab: null, toSide: true));
+            await ui.DrainUiAsync(host, shell);
+            var sourceTab = shell.MarkdownPreviewState.Peek()!.SourceTab;
+
+            var previewBody = Assert.Single(host.FindAllBySlot("markdown-preview-body"));
+            var scrollController = previewBody.ScrollController;
+            Assert.NotNull(scrollController);
+            Assert.True(scrollController!.MaxOffset.Y > 200f, $"Expected scrollable preview, got MaxOffset.Y={scrollController.MaxOffset.Y}");
+
+            // 1. Editor -> Preview scroll sync: scroll source editor to mid-document and trigger sync.
+            Assert.True(sourceTab.RevealLineAtTopForScrollSync(110));
+            await ui.DrainUiAsync(host, shell);
+            Assert.True(shell.SyncMarkdownPreviewToSourceEditorViewportOnUi(sourceTab, force: true));
+            await ui.DrainUiAsync(host, shell);
+
+            double syncedPreviewOffsetY = scrollController.OffsetY;
+            Assert.True(syncedPreviewOffsetY > 100.0, $"Expected preview to scroll down, got OffsetY={syncedPreviewOffsetY}");
+            Assert.NotNull(shell.LastMarkdownPreviewSyncedFromEditorLine);
+            Assert.True(shell.LastMarkdownPreviewSyncedFromEditorLine!.Value > 50.0);
+
+            // Echo guard: programmatic preview scroll must not bounce back into source editor.
+            Assert.Null(shell.LastMarkdownSourceSyncedFromPreviewLine);
+
+            // 2. Preview -> Editor scroll sync: wait past the echo-guard window and scroll preview near the bottom.
+            await Task.Delay(300);
+            int originalCursorLine = sourceTab.CursorLine.Peek();
+            double nearBottomY = scrollController.MaxOffset.Y * 0.85;
+            scrollController.JumpTo(0, nearBottomY);
+            await ui.DrainUiAsync(host, shell);
+            await ui.WaitUntilAsync(host, () => shell.LastMarkdownSourceSyncedFromPreviewLine is > 120);
+
+            int syncedSourceLine = shell.LastMarkdownSourceSyncedFromPreviewLine!.Value;
+            Assert.True(syncedSourceLine > 120, $"Expected source editor to scroll past line 120, got {syncedSourceLine}");
+            double? editorTopAfterPreviewScroll = sourceTab.CaptureTopVisibleLine();
+            Assert.NotNull(editorTopAfterPreviewScroll);
+            Assert.True(editorTopAfterPreviewScroll!.Value > 100.0, $"Expected source viewport top > 100, got {editorTopAfterPreviewScroll}");
+
+            // Preview scrolling must preserve cursor selection (not move cursor to scrolled line).
+            Assert.Equal(originalCursorLine, sourceTab.CursorLine.Peek());
+
+            shell.DisposeMarkdownPreviewOnUi();
+            await ui.DrainUiAsync(host, shell);
+            Assert.Empty(host.Diagnostics);
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
+    [Fact]
+    public void BlockEditor_ExtractsReplacesTogglesAndAppends_PreservingEolAndLineSpans()
+    {
+        var crlfDoc = "# Title\r\n\r\nFirst **bold** line\r\n\r\n- [ ] Task one\r\n- [x] Task two\r\n";
+
+        // Extract & replace only line 3 while preserving CRLF.
+        var region = MarkdownBlockEditor.ExtractRegion(crlfDoc, 3, 3);
+        Assert.Equal("First **bold** line", region.SourceSlice);
+        Assert.Equal("\r\n", region.Eol);
+
+        var rep = MarkdownBlockEditor.ComputeLineRangeReplacement(crlfDoc, 3, 3, "Updated line 1\nUpdated line 2");
+        Assert.True(rep.HasChange);
+        Assert.Equal(3, rep.StartLine);
+        Assert.Equal(4, rep.NewEndLine);
+        Assert.Contains("\r\n", rep.ReplacementText, StringComparison.Ordinal);
+        var updated = MarkdownBlockEditor.ApplyReplacement(crlfDoc, rep);
+        Assert.Equal("# Title\r\n\r\nUpdated line 1\r\nUpdated line 2\r\n\r\n- [ ] Task one\r\n- [x] Task two\r\n", updated);
+
+        // No-op replacement reports HasChange = false.
+        var noOp = MarkdownBlockEditor.ComputeLineRangeReplacement(crlfDoc, 3, 3, "First **bold** line");
+        Assert.False(noOp.HasChange);
+
+        // Task checkbox toggles [ ] <-> [x] cleanly.
+        var checkToggle = MarkdownBlockEditor.ComputeTaskCheckboxToggle(crlfDoc, 5);
+        Assert.True(checkToggle.HasChange);
+        var checkedDoc = MarkdownBlockEditor.ApplyReplacement(crlfDoc, checkToggle);
+        Assert.Contains("- [x] Task one", checkedDoc, StringComparison.Ordinal);
+
+        var uncheckToggle = MarkdownBlockEditor.ComputeTaskCheckboxToggle(crlfDoc, 6);
+        Assert.True(uncheckToggle.HasChange);
+        var uncheckedDoc = MarkdownBlockEditor.ApplyReplacement(crlfDoc, uncheckToggle);
+        Assert.Contains("- [ ] Task two", uncheckedDoc, StringComparison.Ordinal);
+
+        // Append block separates cleanly from existing content.
+        var (appendEdit, newStart, newEnd) = MarkdownBlockEditor.ComputeAppendBlock("# Hello", "New paragraph");
+        Assert.True(appendEdit.HasChange);
+        Assert.Equal(3, newStart);
+        Assert.Equal(3, newEnd);
+        Assert.Equal("# Hello\n\nNew paragraph", MarkdownBlockEditor.ApplyReplacement("# Hello", appendEdit));
+    }
+
+    [Fact]
+    public Task MarkdownLiveEditor_ExpandsOnlySelectedMinimalRegion_EditsBufferLive_AndTogglesTasks() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var profileDir = CreateDir("profile-live-editor");
+            var wsDir = CreateDir("ws-live-editor");
+            var initialMd =
+                """
+                # Welcome
+
+                Original paragraph with **bold**.
+
+                - First item
+                - Second item
+                - [ ] Ship live editor
+
+                ```csharp
+                Console.WriteLine(42);
+                ```
+                """;
+            var mdPath = WriteFile(wsDir, "LiveEdit.md", initialMd);
+
+            using var host = new ArcTestHost(1360, 860);
+            var shell = CreateWorkbench(profileDir, wsDir, initialPath: mdPath);
+            host.Mount(new MarkdownPreviewHostHarness(shell));
+            await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null);
+            await ui.DrainUiAsync(host, shell);
+
+            // Open Live Markdown Editor (side-by-side so header toggle is also mounted).
+            Assert.True(shell.OpenMarkdownEditorOnUi(tab: null, toSide: true));
+            await ui.DrainUiAsync(host, shell);
+
+            var previewRoot = Assert.Single(host.FindAllBySlot("markdown-preview"));
+            Assert.Equal("true", previewRoot.GetAttribute("data-live-editor"));
+            Assert.Empty(host.FindAllBySlot("md-inline-editor"));
+            Assert.Single(host.FindAllBySlot("md-heading"));
+            Assert.Single(host.FindAllBySlot("md-paragraph"));
+            Assert.Single(host.FindAllBySlot("md-code-block"));
+
+            var sourceTab = shell.MarkdownPreviewState.Peek()!.SourceTab;
+
+            // 1. Clicking ONLY the paragraph expands ONLY that paragraph into raw Markdown;
+            //    heading, list, and code block remain rendered.
+            var paragraphEl = Assert.Single(host.FindAllBySlot("md-paragraph"));
+            host.Click(paragraphEl);
+            await ui.DrainUiAsync(host, shell);
+
+            var inlineEditor = Assert.Single(host.FindAllBySlot("md-inline-editor"));
+            Assert.Equal("3", inlineEditor.GetAttribute("data-source-line"));
+            Assert.Equal("3", inlineEditor.GetAttribute("data-source-end-line"));
+            Assert.Empty(host.FindAllBySlot("md-paragraph"));
+            Assert.Single(host.FindAllBySlot("md-heading"));
+            Assert.Single(host.FindAllBySlot("md-code-block"));
+
+            // Live edits update the real EditorDocument buffer immediately.
+            Assert.True(shell.UpdateMarkdownInlineEditDraftOnUi("Edited **live** paragraph!\nSecond edited line."));
+            await ui.DrainUiAsync(host, shell);
+
+            var liveText = sourceTab.Session.Buffer.GetText();
+            Assert.Contains("Edited **live** paragraph!", liveText, StringComparison.Ordinal);
+            Assert.Contains("Second edited line.", liveText, StringComparison.Ordinal);
+            Assert.Single(host.FindAllBySlot("md-inline-editor"));
+            Assert.Equal("4", Assert.Single(host.FindAllBySlot("md-inline-editor")).GetAttribute("data-source-end-line"));
+
+            // Clicking Done collapses the inline editor back into rich Markdown preview.
+            host.Click(Assert.Single(host.FindAllBySlot("md-inline-editor-done")));
+            await ui.DrainUiAsync(host, shell);
+            Assert.Empty(host.FindAllBySlot("md-inline-editor"));
+            Assert.Contains("Edited live paragraph!", CollectText(Assert.Single(host.FindAllBySlot("markdown-preview-body"))), StringComparison.Ordinal);
+
+            // 2. Minimal-region list editing: editing a single list item leaves sibling list items rendered!
+            var listItems = host.FindAllBySlot("md-list-item");
+            Assert.Equal(2, listItems.Count);
+            var secondItemLine = int.Parse(listItems[1].GetAttribute("data-source-line")!, System.Globalization.CultureInfo.InvariantCulture);
+            Assert.True(shell.BeginMarkdownInlineEditOnUi(secondItemLine, secondItemLine));
+            await ui.DrainUiAsync(host, shell);
+
+            var listInlineEditor = Assert.Single(host.FindAllBySlot("md-inline-editor"));
+            Assert.Equal("true", listInlineEditor.GetAttribute("data-inline-list-item"));
+            // First list item and task item remain rendered alongside the single expanded item!
+            Assert.Single(host.FindAllBySlot("md-list-item"));
+            Assert.Single(host.FindAllBySlot("md-task-item"));
+
+            Assert.True(shell.UpdateMarkdownInlineEditDraftOnUi("- Second item updated"));
+            shell.CommitMarkdownInlineEditOnUi();
+            await ui.DrainUiAsync(host, shell);
+            Assert.Contains("- Second item updated", sourceTab.Session.Buffer.GetText(), StringComparison.Ordinal);
+            Assert.Equal(2, host.FindAllBySlot("md-list-item").Count);
+
+            // 3. Direct 1-click task checkbox toggle updates [ ] -> [x] in source buffer.
+            var checkboxBtn = Assert.Single(host.FindAllBySlot("md-task-checkbox"));
+            host.Click(checkboxBtn);
+            await ui.DrainUiAsync(host, shell);
+            Assert.Contains("- [x] Ship live editor", sourceTab.Session.Buffer.GetText(), StringComparison.Ordinal);
+            Assert.Equal("true", Assert.Single(host.FindAllBySlot("md-task-item")).GetAttribute("data-checked"));
+
+            // 4. Append new block via append zone opens a fresh inline editor at end of document.
+            host.Click(Assert.Single(host.FindAllBySlot("markdown-editor-append-block")));
+            await ui.DrainUiAsync(host, shell);
+            Assert.Single(host.FindAllBySlot("md-inline-editor"));
+            Assert.True(shell.UpdateMarkdownInlineEditDraftOnUi("## Appended Section"));
+            shell.CommitMarkdownInlineEditOnUi();
+            await ui.DrainUiAsync(host, shell);
+            Assert.Contains("## Appended Section", sourceTab.Session.Buffer.GetText(), StringComparison.Ordinal);
+            Assert.Equal(2, host.FindAllBySlot("md-heading").Count);
+
+            // 5. Mode toggle switches back to Read-Only Preview cleanly.
+            host.Click(Assert.Single(host.FindAllBySlot("markdown-editor-mode-toggle")));
+            await ui.DrainUiAsync(host, shell);
+            Assert.False(shell.IsMarkdownLiveEditorModeOnUi);
+            Assert.Equal("false", Assert.Single(host.FindAllBySlot("markdown-preview")).GetAttribute("data-live-editor"));
+
+            shell.DisposeMarkdownPreviewOnUi();
+            await ui.DrainUiAsync(host, shell);
+            Assert.Empty(host.Diagnostics);
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
     // =========================================================================
     // Test Harness & Helpers
     // =========================================================================

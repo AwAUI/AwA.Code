@@ -240,6 +240,7 @@ public sealed partial class Workbench
     private Dictionary<string, FolderGitStatus>? cachedFolderGitStatuses;
     private string? lastExplorerFileClickPath;
     private long lastExplorerFileClickTick;
+    private string? pendingExplorerMiddleClickPath;
     private (long Tick, Point Position)? lastExplorerBlankClick;
     private (long PointerId, Point Position)? explorerBlankPress;
     private ExplorerPointerDragState explorerDrag;
@@ -510,6 +511,20 @@ public sealed partial class Workbench
 
         bool handled = false;
         HandleExplorerFileRowClickOnUi(path, isDoubleClick || e.IsSynthetic, ref handled);
+        if (!handled)
+            OpenFileFromExplorerMenuOnUi(path);
+    }
+
+    private void OnExplorerFileRowMiddleClickedOnUi(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+
+        lastExplorerFileClickPath = null;
+        lastExplorerFileClickTick = 0;
+
+        bool handled = false;
+        HandleExplorerFileRowClickOnUi(path, isDoubleClick: true, ref handled);
         if (!handled)
             OpenFileFromExplorerMenuOnUi(path);
     }
@@ -1225,6 +1240,7 @@ public sealed partial class Workbench
                 {
                     e.PreventDefault();
                     e.StopPropagation();
+                    pendingExplorerMiddleClickPath = null;
                     OpenExplorerContextMenuOnUi(
                         targetPath: capturedPath,
                         isDirectory: false,
@@ -1234,12 +1250,41 @@ public sealed partial class Workbench
                     return;
                 }
 
+                if (e.Button == PointerButtons.Middle)
+                {
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    pendingExplorerMiddleClickPath = capturedPath;
+                    return;
+                }
+
                 if (e.Button == PointerButtons.Left)
+                {
+                    pendingExplorerMiddleClickPath = null;
                     BeginExplorerDragOnUi(capturedPath, isDirectory: false, e);
+                }
             };
             row.OnPointerMove = MoveExplorerDragOnUi;
-            row.OnPointerUp = e => EndExplorerDragOnUi(e, cancel: false);
-            row.OnPointerCancel = e => EndExplorerDragOnUi(e, cancel: true);
+            row.OnPointerUp = e =>
+            {
+                if (e.Button == PointerButtons.Middle)
+                {
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    var pending = pendingExplorerMiddleClickPath;
+                    pendingExplorerMiddleClickPath = null;
+                    if (pending is not null && Documents.PathComparer.Equals(pending, capturedPath))
+                        OnExplorerFileRowMiddleClickedOnUi(capturedPath);
+                    return;
+                }
+                EndExplorerDragOnUi(e, cancel: false);
+            };
+            row.OnPointerCancel = e =>
+            {
+                if (e.Button == PointerButtons.Middle || pendingExplorerMiddleClickPath is not null)
+                    pendingExplorerMiddleClickPath = null;
+                EndExplorerDragOnUi(e, cancel: true);
+            };
         }
 
         return row;

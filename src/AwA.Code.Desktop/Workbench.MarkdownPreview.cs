@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using AwA.Arc;
 using AwA.Code.Core;
@@ -17,6 +18,24 @@ internal sealed record MarkdownPreviewSession(
     string FilePath,
     string Title,
     bool IsSplitSide,
+    long Revision,
+    bool IsLiveEditor = false);
+
+/// <summary>
+/// Active minimal-region inline source editing session inside Live Markdown Editor mode.
+/// </summary>
+internal sealed record MarkdownInlineEditSession(
+    int StartLine,
+    int EndLine,
+    string DraftText,
+    long SessionId,
+    bool HasAppliedEdit);
+
+/// <summary>
+/// Target 1-based fractional source line for scrolling <see cref="MarkdownPreviewView"/> in sync with the editor.
+/// </summary>
+internal readonly record struct MarkdownPreviewScrollSyncTarget(
+    double SourceTopLine,
     long Revision);
 
 /// <summary>How a Markdown Preview source-line sync surfaces the bound source editor.</summary>
@@ -40,14 +59,27 @@ internal enum MarkdownSourceReveal
 public sealed partial class Workbench
 {
     private const long MaxMarkdownLinkTargetBytes = 2 * 1024 * 1024;
+    private const int MarkdownEditorScrollPollIntervalMs = 33;
+    private static readonly long MarkdownScrollSyncLoopGuardTicks = Stopwatch.Frequency / 4; // 250ms echo guard
 
     private readonly State<MarkdownPreviewSession?> markdownPreview = new((MarkdownPreviewSession?)null);
     private readonly State<long> markdownPreviewContentRevision = new(0);
     private readonly State<string?> markdownPreviewCopiedCodeKey = new((string?)null);
     private readonly State<string?> markdownPreviewActiveAnchorSlug = new((string?)null);
+    private readonly State<MarkdownPreviewScrollSyncTarget?> markdownPreviewScrollSyncTarget = new((MarkdownPreviewScrollSyncTarget?)null);
+    private readonly State<MarkdownInlineEditSession?> markdownInlineEdit = new((MarkdownInlineEditSession?)null);
     private readonly Lock markdownPreviewListenerGate = new();
     private EditorDocument? attachedMarkdownPreviewBuffer;
+    private Timer? markdownEditorScrollPollTimer;
+    private int markdownEditorScrollPollQueued;
     private long markdownPreviewSessionRevision;
+    private long markdownInlineEditSessionSeq;
+    private bool applyingMarkdownInlineEditToBuffer;
+    private long markdownPreviewScrollSyncRevision;
+    private long suppressEditorToPreviewScrollSyncUntilTicks;
+    private long suppressPreviewToEditorScrollSyncUntilTicks;
+    private double lastSyncedEditorTopLine = double.NaN;
+    private int lastSyncedPreviewTargetLine = -1;
     private int markdownPreviewRefreshQueued;
     private int markdownPreviewCleanupRegistered;
 
@@ -55,12 +87,23 @@ public sealed partial class Workbench
     internal State<long> MarkdownPreviewContentRevisionState => markdownPreviewContentRevision;
     internal State<string?> MarkdownPreviewCopiedCodeKeyState => markdownPreviewCopiedCodeKey;
     internal State<string?> MarkdownPreviewActiveAnchorSlugState => markdownPreviewActiveAnchorSlug;
+    internal State<MarkdownPreviewScrollSyncTarget?> MarkdownPreviewScrollSyncTargetState => markdownPreviewScrollSyncTarget;
+    internal State<MarkdownInlineEditSession?> MarkdownInlineEditState => markdownInlineEdit;
 
     /// <summary>True while a Live Markdown Preview session is open in this workbench window.</summary>
     public bool IsMarkdownPreviewOpenOnUi => markdownPreview.Peek() is not null;
 
+    /// <summary>True while the active Markdown surface is in Live Editor (minimal-region editing) mode.</summary>
+    public bool IsMarkdownLiveEditorModeOnUi => markdownPreview.Peek()?.IsLiveEditor == true;
+
     /// <summary>Most recent 1-based source line synced from the Markdown Preview into the editor.</summary>
     public int? LastMarkdownPreviewSyncedLine { get; private set; }
+
+    /// <summary>Most recent 1-based fractional source line scrolled into the Markdown Preview from the source editor.</summary>
+    public double? LastMarkdownPreviewSyncedFromEditorLine { get; private set; }
+
+    /// <summary>Most recent 1-based source line scrolled into the source editor from Markdown Preview scrolling.</summary>
+    public int? LastMarkdownSourceSyncedFromPreviewLine { get; private set; }
 
     /// <summary>Most recent fenced code block text copied from the Markdown Preview.</summary>
     public string? LastMarkdownPreviewCopiedCode { get; private set; }
@@ -112,10 +155,10 @@ public sealed partial class Workbench
     }
 
     /// <summary>
-    /// Opens (or rebinds) the Live Markdown Preview for <paramref name="tab"/> (or the active Markdown tab).
-    /// Must be invoked on the UI thread.
+    /// Opens (or rebinds) the Live Markdown Preview or Live Markdown Editor for <paramref name="tab"/>
+    /// (or the active Markdown tab). Must be invoked on the UI thread.
     /// </summary>
-    internal bool OpenMarkdownPreviewOnUi(EditorTab? tab = null, bool toSide = true)
+    internal bool OpenMarkdownPreviewOnUi(EditorTab? tab = null, bool toSide = true, bool liveEditor = false)
     {
         if (IsTeardownStarted || !WindowScope.IsActive)
             return false;
@@ -139,6 +182,8 @@ public sealed partial class Workbench
             title = "Untitled.md";
 
         long rev = Interlocked.Increment(ref markdownPreviewSessionRevision);
+        ResetMarkdownPreviewScrollSyncState();
+        markdownInlineEdit.Value = null;
         markdownPreviewActiveAnchorSlug.Value = null;
         markdownPreviewCopiedCodeKey.Value = null;
         markdownPreview.Value = new MarkdownPreviewSession(
@@ -146,9 +191,239 @@ public sealed partial class Workbench
             FilePath: filePath,
             Title: title,
             IsSplitSide: toSide,
-            Revision: rev);
+            Revision: rev,
+            IsLiveEditor: liveEditor);
         markdownPreviewContentRevision.Value = markdownPreviewContentRevision.Peek() + 1;
+
+        if (toSide)
+        {
+            StartMarkdownEditorScrollPollTimer();
+            if (target.CaptureTopVisibleLine() is { } initialTopLine && initialTopLine > 1.05)
+                RequestMarkdownPreviewScrollToSourceLineOnUi(initialTopLine);
+        }
+        else
+        {
+            StopMarkdownEditorScrollPollTimer();
+        }
         return true;
+    }
+
+    /// <summary>
+    /// Opens the block-level Live Markdown Editor (only the selected minimal region reveals raw Markdown).
+    /// </summary>
+    internal bool OpenMarkdownEditorOnUi(EditorTab? tab = null, bool toSide = false) =>
+        OpenMarkdownPreviewOnUi(tab, toSide: toSide, liveEditor: true);
+
+    /// <summary>
+    /// Switches the open Markdown Preview surface between Read-Only Preview and Live Editor mode in place.
+    /// </summary>
+    internal bool SetMarkdownPreviewLiveEditorModeOnUi(bool enabled)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return false;
+
+        if (markdownPreview.Peek() is not { } session)
+            return false;
+
+        if (session.IsLiveEditor == enabled)
+            return true;
+
+        if (!enabled)
+            markdownInlineEdit.Value = null;
+
+        markdownPreview.Value = session with { IsLiveEditor = enabled };
+        return true;
+    }
+
+    /// <summary>
+    /// Opens an inline raw-Markdown editing box for the minimal 1-based line region [<paramref name="startLine"/>, <paramref name="endLine"/>].
+    /// </summary>
+    internal bool BeginMarkdownInlineEditOnUi(int startLine, int endLine)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return false;
+
+        if (markdownPreview.Peek() is not { IsLiveEditor: true } session)
+            return false;
+
+        var tab = session.SourceTab;
+        if (tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed || tab.Session.Buffer.IsReadOnly)
+            return false;
+
+        var region = MarkdownBlockEditor.ExtractRegion(GetMarkdownPreviewSourceTextOnUi(), startLine, endLine);
+        long editId = Interlocked.Increment(ref markdownInlineEditSessionSeq);
+        markdownInlineEdit.Value = new MarkdownInlineEditSession(
+            StartLine: region.StartLine,
+            EndLine: region.EndLine,
+            DraftText: region.SourceSlice,
+            SessionId: editId,
+            HasAppliedEdit: false);
+        return true;
+    }
+
+    /// <summary>
+    /// Applies live edits from the active minimal-region inline editor straight to the bound <see cref="EditorDocument"/> buffer.
+    /// </summary>
+    internal bool UpdateMarkdownInlineEditDraftOnUi(string editedSlice)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return false;
+
+        if (markdownPreview.Peek() is not { IsLiveEditor: true } session)
+            return false;
+
+        if (markdownInlineEdit.Peek() is not { } activeEdit)
+            return false;
+
+        var tab = session.SourceTab;
+        if (tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed || tab.Session.Buffer.IsReadOnly)
+            return false;
+
+        var buffer = tab.Session.Buffer;
+        var replacement = MarkdownBlockEditor.ComputeLineRangeReplacement(
+            buffer.GetText(),
+            activeEdit.StartLine,
+            activeEdit.EndLine,
+            editedSlice);
+
+        if (replacement.HasChange)
+        {
+            var edit = new EditorDocumentEdit(
+                replacement.StartLine,
+                replacement.StartColumn,
+                replacement.EndLine,
+                replacement.EndColumn,
+                replacement.ReplacementText);
+            var batch = new EditorDocumentEditBatch(buffer.Version, [edit])
+            {
+                UndoStopBefore = !activeEdit.HasAppliedEdit,
+                UndoStopAfter = false,
+                Source = "markdown.liveEditor",
+            };
+
+            applyingMarkdownInlineEditToBuffer = true;
+            try
+            {
+                var applyResult = buffer.ApplyEdits(batch);
+                if (!applyResult.Applied)
+                    return false;
+            }
+            finally
+            {
+                applyingMarkdownInlineEditToBuffer = false;
+            }
+
+            markdownInlineEdit.Value = activeEdit with
+            {
+                EndLine = replacement.NewEndLine,
+                DraftText = editedSlice ?? string.Empty,
+                HasAppliedEdit = true,
+            };
+            markdownPreviewContentRevision.Value = markdownPreviewContentRevision.Peek() + 1;
+            return true;
+        }
+
+        if (!string.Equals(activeEdit.DraftText, editedSlice ?? string.Empty, StringComparison.Ordinal))
+        {
+            markdownInlineEdit.Value = activeEdit with { DraftText = editedSlice ?? string.Empty };
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Finishes the active minimal-region inline editing session and restores rich preview rendering for that block.
+    /// </summary>
+    internal void CommitMarkdownInlineEditOnUi()
+    {
+        if (markdownInlineEdit.Peek() is null)
+            return;
+
+        markdownInlineEdit.Value = null;
+        markdownPreviewContentRevision.Value = markdownPreviewContentRevision.Peek() + 1;
+    }
+
+    /// <summary>
+    /// Toggles a GFM task list checkbox (<c>[ ]</c> ↔ <c>[x]</c>) at 1-based <paramref name="lineNumber"/> directly in the source buffer.
+    /// </summary>
+    internal bool ToggleMarkdownTaskCheckboxOnUi(int lineNumber)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return false;
+
+        if (markdownPreview.Peek() is not { } session)
+            return false;
+
+        var tab = session.SourceTab;
+        if (tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed || tab.Session.Buffer.IsReadOnly)
+            return false;
+
+        var buffer = tab.Session.Buffer;
+        var toggle = MarkdownBlockEditor.ComputeTaskCheckboxToggle(buffer.GetText(), lineNumber);
+        if (!toggle.HasChange)
+            return false;
+
+        var batch = new EditorDocumentEditBatch(
+            buffer.Version,
+            [new EditorDocumentEdit(toggle.StartLine, toggle.StartColumn, toggle.EndLine, toggle.EndColumn, toggle.ReplacementText)])
+        {
+            UndoStopBefore = true,
+            UndoStopAfter = true,
+            Source = "markdown.taskToggle",
+        };
+
+        var result = buffer.ApplyEdits(batch);
+        if (result.Applied)
+            markdownPreviewContentRevision.Value = markdownPreviewContentRevision.Peek() + 1;
+        return result.Applied;
+    }
+
+    /// <summary>
+    /// Appends a new blank-line-separated block at the end of the Markdown document and opens inline editing on it.
+    /// </summary>
+    internal bool AppendAndEditMarkdownBlockOnUi()
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return false;
+
+        if (markdownPreview.Peek() is not { IsLiveEditor: true } session)
+            return false;
+
+        var tab = session.SourceTab;
+        if (tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed || tab.Session.Buffer.IsReadOnly)
+            return false;
+
+        var buffer = tab.Session.Buffer;
+        var currentText = buffer.GetText();
+        if (string.IsNullOrEmpty(currentText))
+            return BeginMarkdownInlineEditOnUi(1, 1);
+
+        var (replacement, blockStart, blockEnd) = MarkdownBlockEditor.ComputeAppendBlock(currentText, string.Empty);
+        if (replacement.HasChange)
+        {
+            var batch = new EditorDocumentEditBatch(
+                buffer.Version,
+                [new EditorDocumentEdit(replacement.StartLine, replacement.StartColumn, replacement.EndLine, replacement.EndColumn, replacement.ReplacementText)])
+            {
+                UndoStopBefore = true,
+                UndoStopAfter = true,
+                Source = "markdown.liveEditor",
+            };
+
+            applyingMarkdownInlineEditToBuffer = true;
+            try
+            {
+                var applyResult = buffer.ApplyEdits(batch);
+                if (!applyResult.Applied)
+                    return false;
+            }
+            finally
+            {
+                applyingMarkdownInlineEditToBuffer = false;
+            }
+        }
+
+        markdownPreviewContentRevision.Value = markdownPreviewContentRevision.Peek() + 1;
+        return BeginMarkdownInlineEditOnUi(blockStart, blockEnd);
     }
 
     /// <summary>
@@ -172,13 +447,196 @@ public sealed partial class Workbench
     {
         DetachMarkdownPreviewBufferListener();
         Interlocked.Exchange(ref markdownPreviewRefreshQueued, 0);
+        ResetMarkdownPreviewScrollSyncState();
 
         if (markdownPreviewActiveAnchorSlug.Peek() is not null)
             markdownPreviewActiveAnchorSlug.Value = null;
         if (markdownPreviewCopiedCodeKey.Peek() is not null)
             markdownPreviewCopiedCodeKey.Value = null;
+        if (markdownPreviewScrollSyncTarget.Peek() is not null)
+            markdownPreviewScrollSyncTarget.Value = null;
+        if (markdownInlineEdit.Peek() is not null)
+            markdownInlineEdit.Value = null;
         if (markdownPreview.Peek() is not null)
             markdownPreview.Value = null;
+    }
+
+    internal bool IsActiveSplitMarkdownPreviewSourceOnUi(EditorTab tab) =>
+        !IsTeardownStarted &&
+        WindowScope.IsActive &&
+        markdownPreview.Peek() is { IsSplitSide: true } session &&
+        ReferenceEquals(session.SourceTab, tab);
+
+    internal int GetMarkdownPreviewSourceLineCountOnUi()
+    {
+        if (markdownPreview.Peek() is not { } session)
+            return 1;
+
+        var tab = session.SourceTab;
+        if (tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed)
+            return 1;
+
+        try
+        {
+            return Math.Max(1, tab.Session.Buffer.LineCount);
+        }
+        catch (ObjectDisposedException)
+        {
+            return 1;
+        }
+    }
+
+    internal bool IsMarkdownPreviewToEditorScrollSyncSuppressedOnUi() =>
+        Stopwatch.GetTimestamp() < suppressPreviewToEditorScrollSyncUntilTicks;
+
+    internal void MarkProgrammaticMarkdownPreviewScrollOnUi()
+    {
+        suppressPreviewToEditorScrollSyncUntilTicks = Stopwatch.GetTimestamp() + MarkdownScrollSyncLoopGuardTicks;
+    }
+
+    /// <summary>
+    /// Syncs the open split Markdown Preview's vertical scroll position to match the source editor's
+    /// current top visible line (editor → preview direction).
+    /// </summary>
+    internal bool SyncMarkdownPreviewToSourceEditorViewportOnUi(EditorTab sourceTab, bool force = false)
+    {
+        if (!IsActiveSplitMarkdownPreviewSourceOnUi(sourceTab))
+            return false;
+
+        if (!force && Stopwatch.GetTimestamp() < suppressEditorToPreviewScrollSyncUntilTicks)
+            return false;
+
+        if (sourceTab.CaptureTopVisibleLine() is not { } topLine)
+            return false;
+
+        if (!force && !double.IsNaN(lastSyncedEditorTopLine) && Math.Abs(topLine - lastSyncedEditorTopLine) < 0.05)
+            return false;
+
+        RequestMarkdownPreviewScrollToSourceLineOnUi(topLine);
+        return true;
+    }
+
+    /// <summary>
+    /// Requests the active Markdown Preview to scroll to 1-based fractional <paramref name="sourceTopLine"/>.
+    /// </summary>
+    internal void RequestMarkdownPreviewScrollToSourceLineOnUi(double sourceTopLine)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive || markdownPreview.Peek() is null)
+            return;
+
+        int lineCount = GetMarkdownPreviewSourceLineCountOnUi();
+        double clampedLine = Math.Clamp(double.IsFinite(sourceTopLine) ? sourceTopLine : 1.0, 1.0, lineCount);
+        lastSyncedEditorTopLine = clampedLine;
+        LastMarkdownPreviewSyncedFromEditorLine = clampedLine;
+        suppressPreviewToEditorScrollSyncUntilTicks = Stopwatch.GetTimestamp() + MarkdownScrollSyncLoopGuardTicks;
+        long rev = Interlocked.Increment(ref markdownPreviewScrollSyncRevision);
+        markdownPreviewScrollSyncTarget.Value = new MarkdownPreviewScrollSyncTarget(clampedLine, rev);
+    }
+
+    /// <summary>
+    /// Scrolls the bound source Markdown editor viewport to match the Markdown Preview's vertical scroll
+    /// position without moving cursor selections or stealing focus (preview → editor direction).
+    /// </summary>
+    internal bool SyncSourceEditorScrollFromMarkdownPreviewOnUi(double sourceLine, bool force = false)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return false;
+
+        if (markdownPreview.Peek() is not { IsSplitSide: true } session)
+            return false;
+
+        if (!force && Stopwatch.GetTimestamp() < suppressPreviewToEditorScrollSyncUntilTicks)
+            return false;
+
+        var sourceTab = session.SourceTab;
+        if (sourceTab.Session.IsDisposed || sourceTab.Session.Buffer.IsDisposed)
+            return false;
+
+        int lineCount = Math.Max(1, sourceTab.Session.Buffer.LineCount);
+        int targetLine = Math.Clamp(
+            (int)Math.Round(double.IsFinite(sourceLine) ? sourceLine : 1.0),
+            1,
+            lineCount);
+
+        if (!force && targetLine == lastSyncedPreviewTargetLine)
+            return false;
+
+        lastSyncedPreviewTargetLine = targetLine;
+        LastMarkdownSourceSyncedFromPreviewLine = targetLine;
+        suppressEditorToPreviewScrollSyncUntilTicks = Stopwatch.GetTimestamp() + MarkdownScrollSyncLoopGuardTicks;
+        return sourceTab.RevealLineAtTopForScrollSync(targetLine);
+    }
+
+    private void ResetMarkdownPreviewScrollSyncState()
+    {
+        StopMarkdownEditorScrollPollTimer();
+        suppressEditorToPreviewScrollSyncUntilTicks = 0;
+        suppressPreviewToEditorScrollSyncUntilTicks = 0;
+        lastSyncedEditorTopLine = double.NaN;
+        lastSyncedPreviewTargetLine = -1;
+    }
+
+    private void StartMarkdownEditorScrollPollTimer()
+    {
+        lock (markdownPreviewListenerGate)
+        {
+            if (markdownEditorScrollPollTimer is not null)
+                return;
+
+            markdownEditorScrollPollTimer = new Timer(
+                static state => ((Workbench)state!).OnMarkdownEditorScrollPollTick(),
+                this,
+                MarkdownEditorScrollPollIntervalMs,
+                MarkdownEditorScrollPollIntervalMs);
+        }
+    }
+
+    private void StopMarkdownEditorScrollPollTimer()
+    {
+        Timer? timer;
+        lock (markdownPreviewListenerGate)
+        {
+            timer = markdownEditorScrollPollTimer;
+            markdownEditorScrollPollTimer = null;
+        }
+
+        Interlocked.Exchange(ref markdownEditorScrollPollQueued, 0);
+        if (timer is not null)
+        {
+            try { timer.Dispose(); }
+            catch { }
+        }
+    }
+
+    private void OnMarkdownEditorScrollPollTick()
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive || !uiDispatcher.IsAlive)
+            return;
+
+        if (Interlocked.CompareExchange(ref markdownEditorScrollPollQueued, 1, 0) != 0)
+            return;
+
+        long capturedEpoch = uiDispatcher.CurrentEpoch;
+        if (!PostForEpoch(
+                capturedEpoch,
+                PollMarkdownSourceEditorScrollOnUi,
+                DiagnosticCategories.Window,
+                "markdown_preview.editor_scroll_poll"))
+        {
+            Interlocked.Exchange(ref markdownEditorScrollPollQueued, 0);
+        }
+    }
+
+    private void PollMarkdownSourceEditorScrollOnUi()
+    {
+        Interlocked.Exchange(ref markdownEditorScrollPollQueued, 0);
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return;
+
+        if (markdownPreview.Peek() is not { IsSplitSide: true } session)
+            return;
+
+        SyncMarkdownPreviewToSourceEditorViewportOnUi(session.SourceTab);
     }
 
     /// <summary>
@@ -448,6 +906,7 @@ public sealed partial class Workbench
     {
         DetachMarkdownPreviewBufferListener();
         Interlocked.Exchange(ref markdownPreviewRefreshQueued, 0);
+        ResetMarkdownPreviewScrollSyncState();
 
         if (uiDispatcher.CheckAccess())
         {
@@ -455,6 +914,10 @@ public sealed partial class Workbench
                 markdownPreviewActiveAnchorSlug.Value = null;
             if (markdownPreviewCopiedCodeKey.Peek() is not null)
                 markdownPreviewCopiedCodeKey.Value = null;
+            if (markdownPreviewScrollSyncTarget.Peek() is not null)
+                markdownPreviewScrollSyncTarget.Value = null;
+            if (markdownInlineEdit.Peek() is not null)
+                markdownInlineEdit.Value = null;
             if (markdownPreview.Peek() is not null)
                 markdownPreview.Value = null;
         }
@@ -554,6 +1017,18 @@ public sealed partial class Workbench
         if (!ReferenceEquals(attached, session.SourceTab.Session.Buffer))
             return;
 
+        if (!applyingMarkdownInlineEditToBuffer && markdownInlineEdit.Peek() is { } activeEdit)
+        {
+            // External edit (e.g. from split source editor or Undo/Redo) while inline edit was open:
+            // close the stale inline region so the updated Markdown renders accurately.
+            var refreshed = MarkdownBlockEditor.ExtractRegion(
+                GetMarkdownPreviewSourceTextOnUi(),
+                activeEdit.StartLine,
+                activeEdit.EndLine);
+            if (!string.Equals(refreshed.SourceSlice, activeEdit.DraftText, StringComparison.Ordinal))
+                markdownInlineEdit.Value = null;
+        }
+
         markdownPreviewContentRevision.Value = markdownPreviewContentRevision.Peek() + 1;
     }
 
@@ -581,6 +1056,7 @@ public sealed partial class Workbench
             return false;
 
         markdownPreviewActiveAnchorSlug.Value = matched.Slug;
+        RequestMarkdownPreviewScrollToSourceLineOnUi(matched.SourceStartLine);
         SyncMarkdownPreviewSourceLineOnUi(matched.SourceStartLine);
         return true;
     }

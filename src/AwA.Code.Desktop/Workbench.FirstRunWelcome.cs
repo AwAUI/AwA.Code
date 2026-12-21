@@ -211,11 +211,12 @@ public sealed partial class Workbench
         {
             Class = mac ? "wb-title wb-title-custom wb-title-mac wb-first-run-chrome" :
                 "wb-title wb-title-custom wb-title-win wb-first-run-chrome",
-            OnPointerDown = OnTitleBarPointerDown,
+            OnPointerDown = UsesNativeExtendedTitleBarOnUi ? null : OnTitleBarPointerDown,
             Children = mac
                 ? [BuildMacTrafficLightsOnUi(), new Div { Class = "wb-fill" }]
                 : [new Div { Class = "wb-fill" }, BuildWindowsCaptionControlsOnUi()],
         };
+        bar.Attributes["data-window-region"] = "caption";
         return bar;
     }
 

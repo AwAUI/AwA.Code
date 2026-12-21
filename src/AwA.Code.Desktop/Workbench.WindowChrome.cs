@@ -76,8 +76,24 @@ public sealed partial class Workbench
 
     internal bool IsCustomWindowChromeEnabled => options.UseCustomWindowChrome;
 
+    internal static WindowDecorations ResolveWindowDecorations(bool useCustomChrome, bool isWindows)
+    {
+        if (!useCustomChrome)
+            return WindowDecorations.System;
+        // On Windows, ExtendClientArea preserves WS_OVERLAPPEDWINDOW + WM_NCCALCSIZE + WM_NCHITTEST
+        // so dragging the custom title bar to the top edge auto-maximizes, edge snapping works,
+        // and hovering the maximize button opens Windows 11 Snap Layouts.
+        return isWindows ? WindowDecorations.ExtendClientArea : WindowDecorations.None;
+    }
+
     internal bool UseMacWindowControls =>
         options.UseMacWindowControlsOverride ?? OperatingSystem.IsMacOS();
+
+    private bool UsesNativeExtendedTitleBarOnUi =>
+        IsCustomWindowChromeEnabled &&
+        (ActiveHostWindow is { } w
+            ? w.Options.Decorations == WindowDecorations.ExtendClientArea
+            : OperatingSystem.IsWindows() && !UseMacWindowControls);
 
     private bool IsRoundedFrameActiveOnUi
     {
@@ -112,7 +128,13 @@ public sealed partial class Workbench
             if (!IsCustomWindowChromeEnabled) return false;
             if (windowMaximized.Value || windowFullScreen.Value) return false;
             if (options.ShowResizeGripsOverride is { } forced) return forced;
-            return ActiveHostWindow is { } w && w.Capabilities.HasFlag(WindowCapabilities.InteractiveResize);
+            if (ActiveHostWindow is { } w)
+            {
+                if (w.Options.Decorations == WindowDecorations.ExtendClientArea)
+                    return false;
+                return w.Capabilities.HasFlag(WindowCapabilities.InteractiveResize);
+            }
+            return false;
         }
     }
 
@@ -348,6 +370,7 @@ public sealed partial class Workbench
             Children = [closeBtn, minBtn, maxBtn],
         };
         group.Attributes["data-slot"] = "window-chrome-mac-controls";
+        group.Attributes["data-window-region"] = "client";
         return group;
     }
 
@@ -364,6 +387,7 @@ public sealed partial class Workbench
         };
         minBtn.Attributes["aria-label"] = L("window.chrome.minimize");
         minBtn.Attributes["data-slot"] = "window-chrome-minimize";
+        minBtn.Attributes["data-window-region"] = "minimize";
 
         var maxBtn = new Button
         {
@@ -374,6 +398,7 @@ public sealed partial class Workbench
         };
         maxBtn.Attributes["aria-label"] = maximized ? L("window.chrome.restore") : L("window.chrome.maximize");
         maxBtn.Attributes["data-slot"] = "window-chrome-maximize";
+        maxBtn.Attributes["data-window-region"] = "maximize";
 
         var closeBtn = new Button
         {
@@ -384,6 +409,7 @@ public sealed partial class Workbench
         };
         closeBtn.Attributes["aria-label"] = L("window.chrome.close");
         closeBtn.Attributes["data-slot"] = "window-chrome-close";
+        closeBtn.Attributes["data-window-region"] = "close";
 
         var container = new Div
         {
@@ -392,6 +418,7 @@ public sealed partial class Workbench
             Children = [minBtn, maxBtn, closeBtn],
         };
         container.Attributes["data-slot"] = "window-chrome-win-controls";
+        container.Attributes["data-window-region"] = "client";
         return container;
     }
 

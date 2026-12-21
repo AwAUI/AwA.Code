@@ -1,6 +1,7 @@
 using System.Globalization;
 using AwA.Arc;
 using AwA.Code.Core.Markdown;
+using AwAUI.Platform;
 using AwAUI.Svg;
 using AwAUI.UI;
 using Button = AwAUI.UI.Button;
@@ -219,6 +220,12 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         bool InsideLink);
 
     private Workbench owner = owner;
+    private readonly ScrollController previewScrollController = new();
+    private readonly Ref<Element> previewBodyRef = new();
+    private readonly Ref<Element> previewContentRef = new();
+    private readonly Ref<Element> inlineEditorRef = new();
+    private bool applyingProgrammaticPreviewScroll;
+    private double lastProgrammaticPreviewScrollY = double.NaN;
     private long cachedSessionRevision = -1;
     private long cachedContentRevision = -1;
     private string? cachedSourceText;
@@ -237,6 +244,32 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         _ = owner.AppearanceRevisionState.Value;
         var copiedCodeKey = owner.MarkdownPreviewCopiedCodeKeyState.Value;
         var activeAnchorSlug = owner.MarkdownPreviewActiveAnchorSlugState.Value;
+        var scrollSyncTarget = owner.MarkdownPreviewScrollSyncTargetState.Value;
+        var activeInlineEdit = owner.MarkdownInlineEditState.Value;
+
+        UseEffect(() =>
+        {
+            if (session is null || scrollSyncTarget is not { } target)
+                return null;
+
+            ApplyEditorScrollSyncToPreview(target.SourceTopLine);
+            return null;
+        }, session?.Revision, scrollSyncTarget?.Revision, contentRevision);
+
+        UseEffect(() =>
+        {
+            if (session is not { IsLiveEditor: true } || activeInlineEdit is null)
+                return null;
+
+            bool cancelled = false;
+            inlineEditorRef.Current?.Focus();
+            Reactive.CurrentThreadDispatcher?.Post(() =>
+            {
+                if (!cancelled)
+                    inlineEditorRef.Current?.Focus();
+            });
+            return () => cancelled = true;
+        }, session?.Revision, session?.IsLiveEditor, activeInlineEdit?.SessionId);
 
         if (session is null)
             return new Fragment();
@@ -247,7 +280,14 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         var sourceText = owner.GetMarkdownPreviewSourceTextOnUi();
         var ast = GetOrParseAst(session.Revision, contentRevision, sourceText);
 
-        var body = BuildBody(ast, palette, copiedCodeKey, activeAnchorSlug, session.IsSplitSide);
+        var body = BuildBody(
+            ast,
+            palette,
+            copiedCodeKey,
+            activeAnchorSlug,
+            session.IsSplitSide,
+            session.IsLiveEditor,
+            session.IsLiveEditor ? activeInlineEdit : null);
 
         var root = new Div
         {
@@ -258,6 +298,7 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         root.Attributes["data-markdown-theme"] = themeKind;
         root.Attributes["data-file-path"] = session.FilePath;
         root.Attributes["data-split-side"] = session.IsSplitSide ? "true" : "false";
+        root.Attributes["data-live-editor"] = session.IsLiveEditor ? "true" : "false";
         return root;
     }
 
@@ -284,12 +325,12 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         MarkdownPreviewPalette palette)
     {
         _ = activeAnchorSlug;
-        var bookIcon = new Svg(ArcIcons.BookOpen)
+        var bookIcon = new Svg(session.IsLiveEditor ? ArcIcons.Pencil : ArcIcons.BookOpen)
         {
             Style = $"width:14px;height:14px;flex-shrink:0;pointer-events:none;color:{palette.LinkText};",
         };
 
-        var titleText = new Text(owner.L("markdown.previewTitle", session.Title))
+        var titleText = new Text(owner.L(session.IsLiveEditor ? "markdown.editorTitle" : "markdown.previewTitle", session.Title))
         {
             Style = $"font-size:12.5px;font-weight:600;line-height:18px;color:{palette.HeadingText};min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;",
         };
@@ -304,7 +345,7 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
             Children =
             [
                 liveDot,
-                new Text(owner.L("markdown.liveSync"))
+                new Text(owner.L(session.IsLiveEditor ? "markdown.liveEditorBadge" : "markdown.liveSync"))
                 {
                     Style = $"font-size:11px;line-height:16px;color:{palette.LiveDotColor};white-space:nowrap;",
                 },
@@ -320,6 +361,13 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
 
         var capturedSession = session;
         var capturedAst = ast;
+        var modeToggleBtn = BuildToolbarButton(
+            slot: "markdown-editor-mode-toggle",
+            label: owner.L(session.IsLiveEditor ? "markdown.modePreview" : "markdown.modeEdit"),
+            icon: session.IsLiveEditor ? ArcIcons.BookOpen : ArcIcons.Pencil,
+            palette: palette,
+            onClick: () => owner.SetMarkdownPreviewLiveEditorModeOnUi(!capturedSession.IsLiveEditor));
+
         var syncBtn = BuildToolbarButton(
             slot: "markdown-preview-sync-source",
             label: owner.L("markdown.goToSource"),
@@ -344,7 +392,7 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         var rightGroup = new Div
         {
             Style = "display:flex;flex-direction:row;align-items:center;gap:6px;flex-shrink:0;",
-            Children = [syncBtn, closeBtn],
+            Children = [modeToggleBtn, syncBtn, closeBtn],
         };
 
         var header = new Div
@@ -381,32 +429,147 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         MarkdownPreviewPalette palette,
         string? copiedCodeKey,
         string? activeAnchorSlug,
-        bool isSplitSide)
+        bool isSplitSide,
+        bool isLiveEditor,
+        MarkdownInlineEditSession? activeInlineEdit)
     {
         var blockNodes = new NodeList();
         if (ast.Blocks.Count == 0)
         {
-            var emptyHint = new Text(owner.L("markdown.empty"))
+            if (isLiveEditor && activeInlineEdit is not null)
             {
-                Style = $"font-size:13px;line-height:20px;color:{palette.MutedText};",
-            };
-            emptyHint.Attributes["data-slot"] = "markdown-preview-empty";
-            blockNodes.Add(emptyHint);
+                blockNodes.Add(BuildInlineSourceEditor(activeInlineEdit, palette, inlineListItem: false));
+            }
+            else if (isLiveEditor)
+            {
+                var emptyEditable = new Div
+                {
+                    Style = $"padding:14px 16px;border-radius:6px;border:1px dashed {palette.SubtleBorder};cursor:text;color:{palette.MutedText};",
+                    OnClick = e =>
+                    {
+                        e.StopPropagation();
+                        owner.BeginMarkdownInlineEditOnUi(1, 1);
+                    },
+                    Children =
+                    [
+                        new Text(owner.L("markdown.emptyEditable"))
+                        {
+                            Style = $"font-size:13px;line-height:20px;color:{palette.MutedText};",
+                        },
+                    ],
+                };
+                emptyEditable.Attributes["data-slot"] = "markdown-preview-empty";
+                blockNodes.Add(emptyEditable);
+            }
+            else
+            {
+                var emptyHint = new Text(owner.L("markdown.empty"))
+                {
+                    Style = $"font-size:13px;line-height:20px;color:{palette.MutedText};",
+                };
+                emptyHint.Attributes["data-slot"] = "markdown-preview-empty";
+                blockNodes.Add(emptyHint);
+            }
         }
         else
         {
+            bool renderedInlineEditor = false;
             for (int i = 0; i < ast.Blocks.Count; i++)
-                blockNodes.Add(BuildBlockNode(ast.Blocks[i], palette, copiedCodeKey, activeAnchorSlug, blockIndex: i, listDepth: 0));
+            {
+                var block = ast.Blocks[i];
+                if (isLiveEditor && activeInlineEdit is not null)
+                {
+                    if (block is MarkdownListBlock list &&
+                        activeInlineEdit.StartLine == activeInlineEdit.EndLine &&
+                        list.SourceStartLine <= activeInlineEdit.StartLine &&
+                        activeInlineEdit.EndLine <= list.SourceEndLine &&
+                        ListContainsExactItemLine(list, activeInlineEdit.StartLine))
+                    {
+                        blockNodes.Add(BuildListBlock(list, palette, listDepth: 0, isLiveEditor: true, activeInlineEdit: activeInlineEdit));
+                        renderedInlineEditor = true;
+                        continue;
+                    }
+
+                    bool overlaps = block.SourceStartLine <= activeInlineEdit.EndLine &&
+                                    block.SourceEndLine >= activeInlineEdit.StartLine;
+                    if (overlaps)
+                    {
+                        if (!renderedInlineEditor)
+                        {
+                            blockNodes.Add(BuildInlineSourceEditor(activeInlineEdit, palette, inlineListItem: false));
+                            renderedInlineEditor = true;
+                        }
+                        continue;
+                    }
+
+                    if (!renderedInlineEditor && block.SourceStartLine > activeInlineEdit.EndLine)
+                    {
+                        blockNodes.Add(BuildInlineSourceEditor(activeInlineEdit, palette, inlineListItem: false));
+                        renderedInlineEditor = true;
+                    }
+                }
+
+                blockNodes.Add(BuildBlockNode(
+                    block,
+                    palette,
+                    copiedCodeKey,
+                    activeAnchorSlug,
+                    blockIndex: i,
+                    listDepth: 0,
+                    isLiveEditor: isLiveEditor,
+                    activeInlineEdit: null));
+            }
+
+            if (isLiveEditor && activeInlineEdit is not null && !renderedInlineEditor)
+            {
+                blockNodes.Add(BuildInlineSourceEditor(activeInlineEdit, palette, inlineListItem: false));
+            }
+        }
+
+        if (isLiveEditor)
+        {
+            var appendZone = new Div
+            {
+                Style = $"min-height:48px;padding:10px 4px;cursor:text;color:{palette.MutedText};opacity:0.65;display:flex;align-items:flex-start;",
+                OnClick = e =>
+                {
+                    e.StopPropagation();
+                    if (owner.MarkdownInlineEditState.Peek() is not null)
+                        owner.CommitMarkdownInlineEditOnUi();
+                    else
+                        owner.AppendAndEditMarkdownBlockOnUi();
+                },
+                Children =
+                [
+                    new Text(owner.L("markdown.appendBlock"))
+                    {
+                        Style = $"font-size:12px;line-height:18px;color:{palette.MutedText};",
+                    },
+                ],
+            };
+            appendZone.Attributes["data-slot"] = "markdown-editor-append-block";
+            blockNodes.Add(appendZone);
         }
 
         var content = new Div
         {
+            Ref = previewContentRef,
             Style = "display:flex;flex-direction:column;gap:12px;min-width:0;width:100%;flex-shrink:0;",
             Children = blockNodes,
         };
 
         var body = new Div
         {
+            Ref = previewBodyRef,
+            ScrollController = previewScrollController,
+            OnScroll = HandlePreviewScroll,
+            OnClick = isLiveEditor
+                ? _ =>
+                {
+                    if (owner.MarkdownInlineEditState.Peek() is not null)
+                        owner.CommitMarkdownInlineEditOnUi();
+                }
+                : null,
             Style = $"flex:1;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;padding:{(isSplitSide ? "20px 24px 28px" : "20px 5% 28px")};display:flex;flex-direction:column;background-color:{palette.SurfaceBg};color:{palette.Text};",
             TabIndex = 0,
             Children = [content],
@@ -415,27 +578,266 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         return body;
     }
 
+    private static bool ListContainsExactItemLine(MarkdownListBlock list, int lineNumber)
+    {
+        for (int i = 0; i < list.Items.Count; i++)
+        {
+            var item = list.Items[i];
+            if (item.SourceLine == lineNumber)
+                return true;
+            for (int c = 0; c < item.Children.Count; c++)
+            {
+                if (ListContainsExactItemLine(item.Children[c], lineNumber))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private Node BuildInlineSourceEditor(
+        MarkdownInlineEditSession edit,
+        MarkdownPreviewPalette palette,
+        bool inlineListItem)
+    {
+        int lineCount = Math.Max(1, MarkdownBlockEditor.CountLines(edit.DraftText));
+        int inputHeightPx = Math.Clamp(lineCount * 20 + 18, 38, 460);
+        string lineBadge = edit.StartLine == edit.EndLine
+            ? string.Create(CultureInfo.InvariantCulture, $"L{edit.StartLine}")
+            : string.Create(CultureInfo.InvariantCulture, $"L{edit.StartLine}–L{edit.EndLine}");
+
+        var doneBtn = new Button
+        {
+            Style = $"height:20px;padding:0 8px;border-radius:4px;cursor:pointer;background-color:{palette.ButtonBg};border:1px solid {palette.ButtonBorder};color:{palette.ButtonText};font-size:11px;line-height:16px;flex-shrink:0;",
+            OnClick = e =>
+            {
+                e.StopPropagation();
+                owner.CommitMarkdownInlineEditOnUi();
+            },
+            Children =
+            [
+                new Text(owner.L("markdown.inlineEditDone"))
+                {
+                    Style = $"font-size:11px;line-height:16px;color:{palette.ButtonText};white-space:nowrap;",
+                },
+            ],
+        };
+        doneBtn.Attributes["type"] = "button";
+        doneBtn.Attributes["data-slot"] = "md-inline-editor-done";
+
+        var metaBar = new Div
+        {
+            Style = $"display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;background-color:{palette.CodeBlockHeaderBg};border-bottom:1px solid {palette.CodeBlockBorder};",
+            Children =
+            [
+                new Div
+                {
+                    Style = "display:flex;flex-direction:row;align-items:center;gap:8px;min-width:0;",
+                    Children =
+                    [
+                        new Text(lineBadge)
+                        {
+                            Style = $"font-family:{MonoFontStack};font-size:11px;font-weight:600;line-height:16px;color:{palette.LinkText};",
+                        },
+                        new Text(owner.L("markdown.inlineEditHint"))
+                        {
+                            Style = $"font-size:11px;line-height:16px;color:{palette.MutedText};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
+                        },
+                    ],
+                },
+                doneBtn,
+            ],
+        };
+
+        var input = new TextArea
+        {
+            Ref = inlineEditorRef,
+            Value = edit.DraftText,
+            Style = string.Create(
+                CultureInfo.InvariantCulture,
+                $"width:100%;min-height:{inputHeightPx}px;padding:8px 10px;border:none;outline:none;background-color:{palette.CodeBlockBg};color:{palette.CodeBlockText};font-family:{MonoFontStack};font-size:13px;line-height:20px;"),
+            OnInput = e => owner.UpdateMarkdownInlineEditDraftOnUi(e.Value),
+            OnKeyDown = e =>
+            {
+                if (e.PhysicalKey == PhysicalKey.Escape ||
+                    ((e.PhysicalKey is PhysicalKey.Enter or PhysicalKey.NumpadEnter) &&
+                     (e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0))
+                {
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    owner.CommitMarkdownInlineEditOnUi();
+                }
+            },
+        };
+        input.Attributes["data-slot"] = "md-inline-editor-input";
+        input.Attributes["aria-label"] = owner.L("markdown.clickToEditBlock", edit.StartLine);
+
+        var wrapper = new Div
+        {
+            Key = $"md-inline-editor:{edit.SessionId}",
+            Style = $"display:flex;flex-direction:column;flex-shrink:0;min-width:0;width:100%;border-radius:6px;overflow:hidden;border:1px solid {palette.LinkText};background-color:{palette.CodeBlockBg};{(inlineListItem ? "margin:2px 0;" : string.Empty)}",
+            OnClick = e => e.StopPropagation(),
+            Children = [metaBar, input],
+        };
+        wrapper.Attributes["data-slot"] = "md-inline-editor";
+        wrapper.Attributes["data-source-line"] = edit.StartLine.ToString(CultureInfo.InvariantCulture);
+        wrapper.Attributes["data-source-end-line"] = edit.EndLine.ToString(CultureInfo.InvariantCulture);
+        wrapper.Attributes["data-inline-list-item"] = inlineListItem ? "true" : "false";
+        return wrapper;
+    }
+
+    private void ApplyEditorScrollSyncToPreview(double sourceTopLine)
+    {
+        if (previewBodyRef.Current is not { IsAttached: true })
+            return;
+
+        double viewportH = previewScrollController.ViewportSize.Height;
+        double contentH = previewScrollController.ContentSize.Height;
+        if (viewportH <= 0.0 || contentH <= 0.0)
+        {
+            var bodyRect = previewBodyRef.Current.GetBoundingClientRect();
+            var contentRect = previewContentRef.Current?.GetBoundingClientRect() ?? default;
+            if (viewportH <= 0.0 && bodyRect.IsFinite && bodyRect.Height > 0f)
+                viewportH = bodyRect.Height;
+            if (contentH <= 0.0 && contentRect.IsFinite && contentRect.Height > 0f)
+                contentH = contentRect.Height;
+        }
+
+        if (contentH <= viewportH)
+            return;
+
+        var anchors = CollectRenderedBlockAnchors();
+        int totalLines = owner.GetMarkdownPreviewSourceLineCountOnUi();
+        double targetY = MarkdownScrollSyncMapper.MapSourceLineToPreviewScrollTop(
+            sourceTopLine,
+            totalLines,
+            anchors,
+            contentH,
+            viewportH);
+
+        if (Math.Abs(previewScrollController.OffsetY - targetY) < 0.75)
+            return;
+
+        applyingProgrammaticPreviewScroll = true;
+        lastProgrammaticPreviewScrollY = targetY;
+        owner.MarkProgrammaticMarkdownPreviewScrollOnUi();
+        try
+        {
+            previewScrollController.JumpTo(previewScrollController.OffsetX, targetY);
+        }
+        finally
+        {
+            applyingProgrammaticPreviewScroll = false;
+        }
+    }
+
+    private void HandlePreviewScroll(ScrollEvent e)
+    {
+        if (applyingProgrammaticPreviewScroll)
+            return;
+
+        if (owner.IsMarkdownPreviewToEditorScrollSyncSuppressedOnUi())
+        {
+            if (double.IsNaN(lastProgrammaticPreviewScrollY) ||
+                Math.Abs(e.Offset.Y - lastProgrammaticPreviewScrollY) <= 2.0)
+            {
+                return;
+            }
+        }
+
+        lastProgrammaticPreviewScrollY = double.NaN;
+
+        double viewportH = previewScrollController.ViewportSize.Height;
+        double contentH = previewScrollController.ContentSize.Height;
+        if (viewportH <= 0.0 && previewBodyRef.Current is { IsAttached: true } bodyEl)
+        {
+            var rect = bodyEl.GetBoundingClientRect();
+            if (rect.IsFinite && rect.Height > 0f)
+                viewportH = rect.Height;
+        }
+        if (contentH <= 0.0 && previewContentRef.Current is { IsAttached: true } contentEl)
+        {
+            var rect = contentEl.GetBoundingClientRect();
+            if (rect.IsFinite && rect.Height > 0f)
+                contentH = rect.Height;
+        }
+
+        var anchors = CollectRenderedBlockAnchors();
+        int totalLines = owner.GetMarkdownPreviewSourceLineCountOnUi();
+        double sourceLine = MarkdownScrollSyncMapper.MapPreviewScrollTopToSourceLine(
+            Math.Max(0.0, e.Offset.Y),
+            totalLines,
+            anchors,
+            contentH,
+            viewportH);
+
+        owner.SyncSourceEditorScrollFromMarkdownPreviewOnUi(sourceLine);
+    }
+
+    private MarkdownScrollAnchor[] CollectRenderedBlockAnchors()
+    {
+        if (previewContentRef.Current is not { IsAttached: true } contentEl || contentEl.Children.Count == 0)
+            return [];
+
+        var contentRect = contentEl.GetBoundingClientRect();
+        if (!contentRect.IsFinite)
+            return [];
+
+        var list = new List<MarkdownScrollAnchor>(contentEl.Children.Count);
+        foreach (var child in contentEl.Children)
+        {
+            var startAttr = child.GetAttribute("data-source-line");
+            if (string.IsNullOrEmpty(startAttr) ||
+                !int.TryParse(startAttr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int startLine) ||
+                startLine < 1)
+            {
+                continue;
+            }
+
+            int endLine = startLine;
+            var endAttr = child.GetAttribute("data-source-end-line");
+            if (!string.IsNullOrEmpty(endAttr) &&
+                int.TryParse(endAttr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedEnd) &&
+                parsedEnd >= startLine)
+            {
+                endLine = parsedEnd;
+            }
+
+            var rect = child.GetBoundingClientRect();
+            if (!rect.IsFinite)
+                continue;
+
+            double topPx = Math.Max(0.0, rect.Top - contentRect.Top);
+            double bottomPx = Math.Max(topPx, rect.Bottom - contentRect.Top);
+            list.Add(new MarkdownScrollAnchor(startLine, endLine, topPx, bottomPx));
+        }
+
+        return list.Count == 0 ? [] : [.. list];
+    }
+
     private Node BuildBlockNode(
         MarkdownBlock block,
         MarkdownPreviewPalette palette,
         string? copiedCodeKey,
         string? activeAnchorSlug,
         int blockIndex,
-        int listDepth) => block switch
+        int listDepth,
+        bool isLiveEditor = false,
+        MarkdownInlineEditSession? activeInlineEdit = null) => block switch
     {
-        MarkdownHeadingBlock h => BuildHeadingBlock(h, palette, activeAnchorSlug),
-        MarkdownParagraphBlock p => BuildParagraphBlock(p, palette),
-        MarkdownCodeBlock c => BuildCodeBlock(c, palette, copiedCodeKey, blockIndex),
-        MarkdownQuoteBlock q => BuildQuoteOrAlertBlock(q, palette, copiedCodeKey, activeAnchorSlug, blockIndex),
-        MarkdownListBlock l => BuildListBlock(l, palette, listDepth),
-        MarkdownTableBlock t => BuildTableBlock(t, palette),
-        MarkdownHorizontalRuleBlock hr => BuildHorizontalRuleBlock(hr, palette),
+        MarkdownHeadingBlock h => BuildHeadingBlock(h, palette, activeAnchorSlug, isLiveEditor),
+        MarkdownParagraphBlock p => BuildParagraphBlock(p, palette, isLiveEditor),
+        MarkdownCodeBlock c => BuildCodeBlock(c, palette, copiedCodeKey, blockIndex, isLiveEditor),
+        MarkdownQuoteBlock q => BuildQuoteOrAlertBlock(q, palette, copiedCodeKey, activeAnchorSlug, blockIndex, isLiveEditor),
+        MarkdownListBlock l => BuildListBlock(l, palette, listDepth, isLiveEditor, activeInlineEdit),
+        MarkdownTableBlock t => BuildTableBlock(t, palette, isLiveEditor),
+        MarkdownHorizontalRuleBlock hr => BuildHorizontalRuleBlock(hr, palette, isLiveEditor),
     };
 
     private Node BuildHeadingBlock(
         MarkdownHeadingBlock heading,
         MarkdownPreviewPalette palette,
-        string? activeAnchorSlug)
+        string? activeAnchorSlug,
+        bool isLiveEditor)
     {
         var (fontSize, lineHeight, topMargin) = heading.Level switch
         {
@@ -470,24 +872,37 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
             ? $"background-color:{palette.ActiveAnchorBg};border-radius:4px;padding:3px 6px;"
             : string.Empty;
 
-        int capturedLine = heading.SourceStartLine;
+        int capturedStart = heading.SourceStartLine;
+        int capturedEnd = heading.SourceEndLine;
         var node = new Div
         {
             Style = string.Create(
                 CultureInfo.InvariantCulture,
-                $"display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;flex-shrink:0;gap:0;min-width:0;max-width:100%;margin-top:{topMargin:0.#}px;cursor:pointer;{borderCss}{activeBgCss}"),
-            OnClick = _ => owner.SyncMarkdownPreviewSourceLineOnUi(capturedLine, MarkdownSourceReveal.ShowSource),
+                $"display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;flex-shrink:0;gap:0;min-width:0;max-width:100%;margin-top:{topMargin:0.#}px;cursor:{(isLiveEditor ? "text" : "pointer")};{borderCss}{activeBgCss}"),
+            OnClick = e =>
+            {
+                if (isLiveEditor)
+                {
+                    e.StopPropagation();
+                    owner.BeginMarkdownInlineEditOnUi(capturedStart, capturedEnd);
+                }
+                else
+                {
+                    owner.SyncMarkdownPreviewSourceLineOnUi(capturedStart, MarkdownSourceReveal.ShowSource);
+                }
+            },
             Children = BuildInlineNodes(heading.Inlines, ctx),
         };
         node.Attributes["data-slot"] = "md-heading";
         node.Attributes["data-level"] = heading.Level.ToString(CultureInfo.InvariantCulture);
         node.Attributes["data-slug"] = heading.Slug;
         node.Attributes["data-source-line"] = heading.SourceStartLine.ToString(CultureInfo.InvariantCulture);
-        node.Attributes["title"] = owner.L("markdown.goToHeading", heading.SourceStartLine);
+        node.Attributes["data-source-end-line"] = heading.SourceEndLine.ToString(CultureInfo.InvariantCulture);
+        node.Attributes["title"] = owner.L(isLiveEditor ? "markdown.clickToEditBlock" : "markdown.goToHeading", heading.SourceStartLine);
         return node;
     }
 
-    private Node BuildParagraphBlock(MarkdownParagraphBlock paragraph, MarkdownPreviewPalette palette)
+    private Node BuildParagraphBlock(MarkdownParagraphBlock paragraph, MarkdownPreviewPalette palette, bool isLiveEditor)
     {
         var ctx = new InlineRenderContext(
             Palette: palette,
@@ -500,13 +915,25 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
             Strikethrough: false,
             InsideLink: false);
 
+        int capturedStart = paragraph.SourceStartLine;
+        int capturedEnd = paragraph.SourceEndLine;
         var node = new Div
         {
-            Style = "display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;flex-shrink:0;gap:0;min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word;",
+            Style = $"display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;flex-shrink:0;gap:0;min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-word;{(isLiveEditor ? "cursor:text;" : string.Empty)}",
+            OnClick = isLiveEditor
+                ? e =>
+                {
+                    e.StopPropagation();
+                    owner.BeginMarkdownInlineEditOnUi(capturedStart, capturedEnd);
+                }
+                : null,
             Children = BuildInlineNodes(paragraph.Inlines, ctx),
         };
         node.Attributes["data-slot"] = "md-paragraph";
         node.Attributes["data-source-line"] = paragraph.SourceStartLine.ToString(CultureInfo.InvariantCulture);
+        node.Attributes["data-source-end-line"] = paragraph.SourceEndLine.ToString(CultureInfo.InvariantCulture);
+        if (isLiveEditor)
+            node.Attributes["title"] = owner.L("markdown.clickToEditBlock", paragraph.SourceStartLine);
         return node;
     }
 
@@ -514,7 +941,8 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         MarkdownCodeBlock code,
         MarkdownPreviewPalette palette,
         string? copiedCodeKey,
-        int blockIndex)
+        int blockIndex,
+        bool isLiveEditor)
     {
         var langLabel = string.IsNullOrWhiteSpace(code.Language) ? "plaintext" : code.Language;
         var blockKey = string.Create(CultureInfo.InvariantCulture, $"code:{code.SourceStartLine}:{blockIndex}");
@@ -567,14 +995,24 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
             ],
         };
 
+        int capturedCodeStart = code.SourceStartLine;
+        int capturedCodeEnd = code.SourceEndLine;
         var container = new Div
         {
-            Style = $"display:flex;flex-direction:column;flex-shrink:0;min-width:0;max-width:100%;border-radius:6px;overflow:hidden;border:1px solid {palette.CodeBlockBorder};background-color:{palette.CodeBlockBg};",
+            Style = $"display:flex;flex-direction:column;flex-shrink:0;min-width:0;max-width:100%;border-radius:6px;overflow:hidden;border:1px solid {palette.CodeBlockBorder};background-color:{palette.CodeBlockBg};{(isLiveEditor ? "cursor:text;" : string.Empty)}",
+            OnClick = isLiveEditor
+                ? e =>
+                {
+                    e.StopPropagation();
+                    owner.BeginMarkdownInlineEditOnUi(capturedCodeStart, capturedCodeEnd);
+                }
+                : null,
             Children = [headerBar, codeBody],
         };
         container.Attributes["data-slot"] = "md-code-block";
         container.Attributes["data-language"] = code.Language;
         container.Attributes["data-source-line"] = code.SourceStartLine.ToString(CultureInfo.InvariantCulture);
+        container.Attributes["data-source-end-line"] = code.SourceEndLine.ToString(CultureInfo.InvariantCulture);
         return container;
     }
 
@@ -583,9 +1021,12 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         MarkdownPreviewPalette palette,
         string? copiedCodeKey,
         string? activeAnchorSlug,
-        int blockIndex)
+        int blockIndex,
+        bool isLiveEditor)
     {
         var innerChildren = new NodeList();
+        int capturedQuoteStart = quote.SourceStartLine;
+        int capturedQuoteEnd = quote.SourceEndLine;
 
         if (quote.AlertKind is { Length: > 0 } alertKind)
         {
@@ -621,12 +1062,20 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
 
             var alertBox = new Div
             {
-                Style = $"display:flex;flex-direction:column;flex-shrink:0;gap:8px;min-width:0;max-width:100%;padding:10px 14px;border-radius:6px;border:1px solid {alertPalette.Border};border-left:4px solid {alertPalette.Accent};background-color:{alertPalette.Background};",
+                Style = $"display:flex;flex-direction:column;flex-shrink:0;gap:8px;min-width:0;max-width:100%;padding:10px 14px;border-radius:6px;border:1px solid {alertPalette.Border};border-left:4px solid {alertPalette.Accent};background-color:{alertPalette.Background};{(isLiveEditor ? "cursor:text;" : string.Empty)}",
+                OnClick = isLiveEditor
+                    ? e =>
+                    {
+                        e.StopPropagation();
+                        owner.BeginMarkdownInlineEditOnUi(capturedQuoteStart, capturedQuoteEnd);
+                    }
+                    : null,
                 Children = innerChildren,
             };
             alertBox.Attributes["data-slot"] = "md-alert";
             alertBox.Attributes["data-alert-kind"] = alertKind;
             alertBox.Attributes["data-source-line"] = quote.SourceStartLine.ToString(CultureInfo.InvariantCulture);
+            alertBox.Attributes["data-source-end-line"] = quote.SourceEndLine.ToString(CultureInfo.InvariantCulture);
             return alertBox;
         }
 
@@ -635,15 +1084,28 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
 
         var quoteBox = new Div
         {
-            Style = $"display:flex;flex-direction:column;flex-shrink:0;gap:8px;min-width:0;max-width:100%;padding:8px 14px;border-left:3px solid {palette.QuoteBorder};background-color:{palette.QuoteBg};border-radius:0 4px 4px 0;color:{palette.QuoteText};",
+            Style = $"display:flex;flex-direction:column;flex-shrink:0;gap:8px;min-width:0;max-width:100%;padding:8px 14px;border-left:3px solid {palette.QuoteBorder};background-color:{palette.QuoteBg};border-radius:0 4px 4px 0;color:{palette.QuoteText};{(isLiveEditor ? "cursor:text;" : string.Empty)}",
+            OnClick = isLiveEditor
+                ? e =>
+                {
+                    e.StopPropagation();
+                    owner.BeginMarkdownInlineEditOnUi(capturedQuoteStart, capturedQuoteEnd);
+                }
+                : null,
             Children = innerChildren,
         };
         quoteBox.Attributes["data-slot"] = "md-blockquote";
         quoteBox.Attributes["data-source-line"] = quote.SourceStartLine.ToString(CultureInfo.InvariantCulture);
+        quoteBox.Attributes["data-source-end-line"] = quote.SourceEndLine.ToString(CultureInfo.InvariantCulture);
         return quoteBox;
     }
 
-    private Node BuildListBlock(MarkdownListBlock list, MarkdownPreviewPalette palette, int listDepth)
+    private Node BuildListBlock(
+        MarkdownListBlock list,
+        MarkdownPreviewPalette palette,
+        int listDepth,
+        bool isLiveEditor = false,
+        MarkdownInlineEditSession? activeInlineEdit = null)
     {
         var itemNodes = new NodeList();
         var inlineCtx = new InlineRenderContext(
@@ -660,17 +1122,34 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         for (int i = 0; i < list.Items.Count; i++)
         {
             var item = list.Items[i];
+            if (isLiveEditor &&
+                activeInlineEdit is not null &&
+                activeInlineEdit.StartLine == item.SourceLine &&
+                activeInlineEdit.EndLine == item.SourceLine)
+            {
+                itemNodes.Add(BuildInlineSourceEditor(activeInlineEdit, palette, inlineListItem: true));
+                continue;
+            }
+
+            int capturedItemLine = item.SourceLine;
             var contentChildren = new NodeList
             {
                 new Div
                 {
-                    Style = "display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;gap:0;min-width:0;max-width:100%;",
+                    Style = $"display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;gap:0;min-width:0;max-width:100%;{(isLiveEditor ? "cursor:text;" : string.Empty)}",
+                    OnClick = isLiveEditor
+                        ? e =>
+                        {
+                            e.StopPropagation();
+                            owner.BeginMarkdownInlineEditOnUi(capturedItemLine, capturedItemLine);
+                        }
+                        : null,
                     Children = BuildInlineNodes(item.Inlines, inlineCtx),
                 },
             };
 
             for (int c = 0; c < item.Children.Count; c++)
-                contentChildren.Add(BuildListBlock(item.Children[c], palette, listDepth + 1));
+                contentChildren.Add(BuildListBlock(item.Children[c], palette, listDepth + 1, isLiveEditor, activeInlineEdit));
 
             var bodyCol = new Div
             {
@@ -683,10 +1162,36 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
             if (item.TaskChecked is { } isChecked)
             {
                 slotName = "md-task-item";
-                markerNode = new Text(isChecked ? "☑" : "☐")
+                if (isLiveEditor)
                 {
-                    Style = $"font-size:14px;line-height:22px;flex-shrink:0;width:18px;text-align:center;font-weight:600;color:{(isChecked ? palette.TaskCheckedColor : palette.TaskUncheckedColor)};",
-                };
+                    var checkBtn = new Button
+                    {
+                        Style = $"padding:0;margin:0;border:none;background-color:transparent;cursor:pointer;font-size:14px;line-height:22px;flex-shrink:0;width:18px;text-align:center;font-weight:600;color:{(isChecked ? palette.TaskCheckedColor : palette.TaskUncheckedColor)};",
+                        OnClick = e =>
+                        {
+                            e.StopPropagation();
+                            owner.ToggleMarkdownTaskCheckboxOnUi(capturedItemLine);
+                        },
+                        Children =
+                        [
+                            new Text(isChecked ? "☑" : "☐")
+                            {
+                                Style = $"font-size:14px;line-height:22px;font-weight:600;color:{(isChecked ? palette.TaskCheckedColor : palette.TaskUncheckedColor)};",
+                            },
+                        ],
+                    };
+                    checkBtn.Attributes["type"] = "button";
+                    checkBtn.Attributes["data-slot"] = "md-task-checkbox";
+                    checkBtn.Attributes["data-source-line"] = capturedItemLine.ToString(CultureInfo.InvariantCulture);
+                    markerNode = checkBtn;
+                }
+                else
+                {
+                    markerNode = new Text(isChecked ? "☑" : "☐")
+                    {
+                        Style = $"font-size:14px;line-height:22px;flex-shrink:0;width:18px;text-align:center;font-weight:600;color:{(isChecked ? palette.TaskCheckedColor : palette.TaskUncheckedColor)};",
+                    };
+                }
             }
             else
             {
@@ -727,10 +1232,11 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         listContainer.Attributes["data-slot"] = "md-list";
         listContainer.Attributes["data-ordered"] = list.Ordered ? "true" : "false";
         listContainer.Attributes["data-source-line"] = list.SourceStartLine.ToString(CultureInfo.InvariantCulture);
+        listContainer.Attributes["data-source-end-line"] = list.SourceEndLine.ToString(CultureInfo.InvariantCulture);
         return listContainer;
     }
 
-    private Node BuildTableBlock(MarkdownTableBlock table, MarkdownPreviewPalette palette)
+    private Node BuildTableBlock(MarkdownTableBlock table, MarkdownPreviewPalette palette, bool isLiveEditor)
     {
         var rowNodes = new NodeList();
         int colCount = Math.Max(table.Headers.Count, table.Alignments.Count);
@@ -795,13 +1301,23 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
             rowNodes.Add(bodyRow);
         }
 
+        int capturedTableStart = table.SourceStartLine;
+        int capturedTableEnd = table.SourceEndLine;
         var tableBox = new Div
         {
-            Style = $"display:flex;flex-direction:column;flex-shrink:0;min-width:0;width:100%;border:1px solid {palette.TableBorder};border-radius:6px;overflow:hidden;background-color:{palette.SurfaceBg};",
+            Style = $"display:flex;flex-direction:column;flex-shrink:0;min-width:0;width:100%;border:1px solid {palette.TableBorder};border-radius:6px;overflow:hidden;background-color:{palette.SurfaceBg};{(isLiveEditor ? "cursor:text;" : string.Empty)}",
+            OnClick = isLiveEditor
+                ? e =>
+                {
+                    e.StopPropagation();
+                    owner.BeginMarkdownInlineEditOnUi(capturedTableStart, capturedTableEnd);
+                }
+                : null,
             Children = rowNodes,
         };
         tableBox.Attributes["data-slot"] = "md-table";
         tableBox.Attributes["data-source-line"] = table.SourceStartLine.ToString(CultureInfo.InvariantCulture);
+        tableBox.Attributes["data-source-end-line"] = table.SourceEndLine.ToString(CultureInfo.InvariantCulture);
         return tableBox;
     }
 
@@ -832,14 +1348,24 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         return cell;
     }
 
-    private static Node BuildHorizontalRuleBlock(MarkdownHorizontalRuleBlock hr, MarkdownPreviewPalette palette)
+    private Node BuildHorizontalRuleBlock(MarkdownHorizontalRuleBlock hr, MarkdownPreviewPalette palette, bool isLiveEditor)
     {
+        int capturedHrStart = hr.SourceStartLine;
+        int capturedHrEnd = hr.SourceEndLine;
         var node = new Div
         {
-            Style = $"height:1px;width:100%;flex-shrink:0;background-color:{palette.SubtleBorder};margin:6px 0;",
+            Style = $"height:1px;width:100%;flex-shrink:0;background-color:{palette.SubtleBorder};margin:6px 0;{(isLiveEditor ? "cursor:text;" : string.Empty)}",
+            OnClick = isLiveEditor
+                ? e =>
+                {
+                    e.StopPropagation();
+                    owner.BeginMarkdownInlineEditOnUi(capturedHrStart, capturedHrEnd);
+                }
+                : null,
         };
         node.Attributes["data-slot"] = "md-hr";
         node.Attributes["data-source-line"] = hr.SourceStartLine.ToString(CultureInfo.InvariantCulture);
+        node.Attributes["data-source-end-line"] = hr.SourceEndLine.ToString(CultureInfo.InvariantCulture);
         return node;
     }
 
@@ -932,6 +1458,9 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
             Style = $"display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;gap:0;padding:0;margin:0;border:none;background-color:transparent;cursor:pointer;color:{ctx.Palette.LinkText};min-width:0;max-width:100%;",
             OnClick = e =>
             {
+                if (owner.IsMarkdownLiveEditorModeOnUi && (e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta)) == 0)
+                    return;
+
                 e.StopPropagation();
                 owner.TriggerOpenMarkdownPreviewLinkFromUi(capturedUrl);
             },

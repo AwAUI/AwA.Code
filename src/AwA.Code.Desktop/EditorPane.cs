@@ -387,6 +387,42 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
         pendingExplicitRevealLine = lineNumber;
     }
 
+    /// <summary>
+    /// Captures the live editor's 1-based fractional top visible source line for scroll synchronization
+    /// (for example Markdown preview bidirectional scroll sync), or <see langword="null"/> when unmounted.
+    /// </summary>
+    internal double? CaptureTopVisibleLine(double estimatedLineHeightPx = 20.0)
+    {
+        if (Session.IsDisposed || View is not { } editor)
+            return null;
+
+        var state = editor.CaptureViewState();
+        if (state is null)
+            return null;
+
+        double lineHeight = estimatedLineHeightPx > 1.0 ? estimatedLineHeightPx : 20.0;
+        double fractionalOffset = double.IsFinite(state.FirstVisibleLineDeltaTop)
+            ? Math.Clamp(-state.FirstVisibleLineDeltaTop / lineHeight, 0.0, 0.99)
+            : 0.0;
+
+        int maxLine = Math.Max(1, Session.Buffer.LineCount);
+        return Math.Clamp(state.FirstVisiblePosition.LineNumber + fractionalOffset, 1.0, maxLine);
+    }
+
+    /// <summary>
+    /// Scrolls the live editor viewport so 1-based <paramref name="lineNumber"/> sits at the top edge
+    /// without altering cursor selections or stealing focus (used by Markdown preview scroll sync).
+    /// </summary>
+    internal bool RevealLineAtTopForScrollSync(int lineNumber)
+    {
+        if (Session.IsDisposed || View is not { } editor)
+            return false;
+
+        int clamped = Math.Clamp(lineNumber, 1, Math.Max(1, Session.Buffer.LineCount));
+        editor.RevealRangeAtTop(new AwA.Arc.Editor.TextRange(clamped, 1, clamped, 1));
+        return true;
+    }
+
     private void SyncSelectionsFromLiveEditor(CodeEditor editor)
     {
         var live = editor.GetSelections();
@@ -837,7 +873,10 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
                     tab.Cursor.Value = $"Ln {e.Position.LineNumber}, Col {e.Position.Column}";
                     if (tab.CursorLine.Peek() != e.Position.LineNumber)
                         tab.CursorLine.Value = e.Position.LineNumber;
-                    ResolveOwnerWorkbench()?.OnEditorCursorLineChangedForGitBlameOnUi(tab, e.Position.LineNumber);
+                    var wb = ResolveOwnerWorkbench();
+                    wb?.OnEditorCursorLineChangedForGitBlameOnUi(tab, e.Position.LineNumber);
+                    if (wb is not null && wb.IsActiveSplitMarkdownPreviewSourceOnUi(tab))
+                        ScheduleMarkdownPreviewScrollSync(wb, followUpFrames: 4);
                 },
                 OnCursorSelectionChanged = tab.HandleSelectionChanged,
             });
@@ -921,8 +960,86 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         {
             Style = "position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:0;",
             OnPointerDownCapture = HandlePointerDownCapture,
+            OnPointerMoveCapture = HandlePointerMoveCaptureForScrollSync,
+            OnPointerUpCapture = HandlePointerUpCaptureForScrollSync,
+            OnKeyDownCapture = HandleKeyDownCaptureForScrollSync,
             Children = paneChildren,
         };
+    }
+
+    private int markdownScrollSyncFollowUpRemaining;
+    private bool markdownScrollSyncPosted;
+    private double lastObservedMarkdownTopLine = double.NaN;
+
+    private void HandlePointerMoveCaptureForScrollSync(PointerEvent e)
+    {
+        if (e.Buttons == PointerButtons.None)
+            return;
+
+        var wb = ResolveOwnerWorkbench();
+        if (wb is not null && wb.IsActiveSplitMarkdownPreviewSourceOnUi(tab))
+            ScheduleMarkdownPreviewScrollSync(wb, followUpFrames: 2);
+    }
+
+    private void HandlePointerUpCaptureForScrollSync(PointerEvent _)
+    {
+        var wb = ResolveOwnerWorkbench();
+        if (wb is not null && wb.IsActiveSplitMarkdownPreviewSourceOnUi(tab))
+            ScheduleMarkdownPreviewScrollSync(wb, followUpFrames: 4);
+    }
+
+    private void HandleKeyDownCaptureForScrollSync(KeyEvent _)
+    {
+        var wb = ResolveOwnerWorkbench();
+        if (wb is not null && wb.IsActiveSplitMarkdownPreviewSourceOnUi(tab))
+            ScheduleMarkdownPreviewScrollSync(wb, followUpFrames: 4);
+    }
+
+    private void ScheduleMarkdownPreviewScrollSync(Workbench wb, int followUpFrames)
+    {
+        markdownScrollSyncFollowUpRemaining = Math.Max(markdownScrollSyncFollowUpRemaining, followUpFrames);
+        if (markdownScrollSyncPosted)
+            return;
+
+        markdownScrollSyncPosted = true;
+        if (Reactive.CurrentThreadDispatcher is { } dispatcher)
+        {
+            dispatcher.Post(() => PumpMarkdownPreviewScrollSync(wb));
+        }
+        else
+        {
+            PumpMarkdownPreviewScrollSync(wb);
+        }
+    }
+
+    private void PumpMarkdownPreviewScrollSync(Workbench wb)
+    {
+        markdownScrollSyncPosted = false;
+        if (tab.Session.IsDisposed || !wb.IsActiveSplitMarkdownPreviewSourceOnUi(tab))
+        {
+            markdownScrollSyncFollowUpRemaining = 0;
+            lastObservedMarkdownTopLine = double.NaN;
+            return;
+        }
+
+        double? topLine = tab.CaptureTopVisibleLine();
+        if (topLine is { } currentTop)
+        {
+            bool changed = double.IsNaN(lastObservedMarkdownTopLine) || Math.Abs(currentTop - lastObservedMarkdownTopLine) >= 0.02;
+            lastObservedMarkdownTopLine = currentTop;
+            if (changed)
+                wb.SyncMarkdownPreviewToSourceEditorViewportOnUi(tab);
+        }
+
+        if (markdownScrollSyncFollowUpRemaining > 0)
+        {
+            markdownScrollSyncFollowUpRemaining--;
+            if (Reactive.CurrentThreadDispatcher is { } dispatcher)
+            {
+                markdownScrollSyncPosted = true;
+                dispatcher.Post(() => PumpMarkdownPreviewScrollSync(wb));
+            }
+        }
     }
 
     private static Node BuildMergeConflictBar(

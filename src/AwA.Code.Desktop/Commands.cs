@@ -1678,7 +1678,7 @@ public sealed partial class Workbench
             Compare(tab);
     }
 
-    internal bool OpenMarkdownPreviewFromCommandOnUi(CommandTarget? target, bool toSide)
+    internal bool OpenMarkdownPreviewFromCommandOnUi(CommandTarget? target, bool toSide, bool liveEditor = false)
     {
         if (ResolveTabForTargetOnUi(target) is not { } tab ||
             tab.Session.IsDisposed ||
@@ -1690,7 +1690,7 @@ public sealed partial class Workbench
         if (gitDiff.Peek() is not null)
             CloseGitDiff();
 
-        return OpenMarkdownPreviewOnUi(tab, toSide);
+        return OpenMarkdownPreviewOnUi(tab, toSide, liveEditor);
     }
 
     internal async Task<CodeWorkspaceDocument?> OpenCodeWorkspaceFileFromCommandAsync(

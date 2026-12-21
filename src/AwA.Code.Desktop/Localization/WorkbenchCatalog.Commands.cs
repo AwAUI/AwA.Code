@@ -170,6 +170,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("editor.action.indentationToTabs", ("Convert Indentation to Tabs", "将缩进转换为制表符"));
         map.Add("markdown.showPreviewToSide", ("Markdown: Open Preview to the Side", "Markdown: 打开侧边预览"));
         map.Add("markdown.showPreview", ("Markdown: Open Preview", "Markdown: 打开预览"));
+        map.Add("markdown.openEditor", ("Markdown: Open Live Editor", "Markdown: 打开实时编辑器"));
         map.Add("workbench.action.openWorkspaceFile", ("File: Open Workspace from File (.code-workspace)...", "文件: 打开工作区文件 (.code-workspace)..."));
         map.Add("workbench.action.newWindow", ("File: New Window", "文件: 新建窗口"));
         map.Add("workbench.action.toggleAuxiliaryBar", ("View: Toggle Secondary Sidebar", "视图: 切换辅助侧栏"));

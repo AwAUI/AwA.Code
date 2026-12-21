@@ -947,7 +947,7 @@ public sealed class MultiWindowCoordinator
             StartupLocation = WindowStartupLocation.Manual,
             Icon = windowIconProvider?.Invoke(),
             AppId = "com.awa.code",
-            Decorations = useCustomChrome ? WindowDecorations.None : WindowDecorations.System,
+            Decorations = Workbench.ResolveWindowDecorations(useCustomChrome, OperatingSystem.IsWindows()),
             TransparentBackground = preferTransparentRoundedFrame,
         })
         {

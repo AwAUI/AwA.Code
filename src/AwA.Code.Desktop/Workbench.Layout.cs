@@ -631,6 +631,7 @@ public sealed partial class Workbench
         backBtn.Disabled = !canBack;
         backBtn.OnPointerDown = StopTitleBarDrag;
         backBtn.Attributes["data-slot"] = "titlebar-nav-back";
+        backBtn.Attributes["data-window-region"] = "client";
         if (!canBack)
             backBtn.Attributes["aria-disabled"] = "true";
 
@@ -642,6 +643,7 @@ public sealed partial class Workbench
         forwardBtn.Disabled = !canForward;
         forwardBtn.OnPointerDown = StopTitleBarDrag;
         forwardBtn.Attributes["data-slot"] = "titlebar-nav-forward";
+        forwardBtn.Attributes["data-window-region"] = "client";
         if (!canForward)
             forwardBtn.Attributes["aria-disabled"] = "true";
 
@@ -661,6 +663,7 @@ public sealed partial class Workbench
             new Text(searchShortcutLabel) { Class = "wb-command-kbd" });
         quickOpenButton.OnPointerDown = StopTitleBarDrag;
         quickOpenButton.Attributes["data-slot"] = "titlebar-quickopen";
+        quickOpenButton.Attributes["data-window-region"] = "client";
 
         var centerCluster = new Div
         {
@@ -712,6 +715,7 @@ public sealed partial class Workbench
                 Tool(L("palette.title"), ArcIcons.Command, () => DispatchUiCommand("workbench.action.showCommands", CommandOrigin.Toolbar)),
             ],
         };
+        layoutTools.Attributes["data-window-region"] = "client";
 
         var rightChildren = new NodeList { layoutTools };
         if (winControls)
@@ -725,7 +729,7 @@ public sealed partial class Workbench
             Class = customChrome
                 ? (winControls ? "wb-title wb-title-custom wb-title-win" : "wb-title wb-title-custom wb-title-mac")
                 : "wb-title",
-            OnPointerDown = customChrome ? OnTitleBarPointerDown : null,
+            OnPointerDown = customChrome && !UsesNativeExtendedTitleBarOnUi ? OnTitleBarPointerDown : null,
             Children =
             [
                 new Div { Class = "wb-title-side wb-title-left", Children = leftBrandChildren },
@@ -734,6 +738,8 @@ public sealed partial class Workbench
             ],
         };
         titleBar.Attributes["data-slot"] = "workbench-titlebar";
+        if (customChrome)
+            titleBar.Attributes["data-window-region"] = "caption";
         return titleBar;
     }
 
@@ -1182,6 +1188,8 @@ public sealed partial class Workbench
                     }
                     if (IsMarkdownPreviewSource(tab))
                     {
+                        actions.Add(MarkdownPreviewTool(L("layout.openMarkdownEditor"), "tabstrip-markdown-editor", ArcIcons.Pencil,
+                            () => DispatchUiCommand("markdown.openEditor", CommandOrigin.Toolbar, CaptureTabTarget(tab))));
                         actions.Add(MarkdownPreviewTool(L("layout.openPreviewToSide"), "tabstrip-markdown-preview", ArcIcons.BookOpen,
                             () => DispatchUiCommand("markdown.showPreviewToSide", CommandOrigin.Toolbar, CaptureTabTarget(tab))));
                         actions.Add(showMarkdownPreview
@@ -1250,12 +1258,18 @@ public sealed partial class Workbench
         return host;
     }
 
-    private Node MarkdownPreviewFileBar(EditorTab tab, bool showBreadcrumbs, bool showReturn)
+    private Node MarkdownPreviewFileBar(MarkdownPreviewSession session, bool showBreadcrumbs, bool showReturn)
     {
-        var items = new NodeList(3);
+        var tab = session.SourceTab;
+        var items = new NodeList(4);
         if (showBreadcrumbs || showReturn)
             items.Add(new Text(tab.Document.Name) { Class = "wb-truncate" });
-        items.Add(new Text("Markdown Preview") { Class = "wb-crumb-caption" });
+        items.Add(new Text(session.IsLiveEditor ? "Markdown Editor" : "Markdown Preview") { Class = "wb-crumb-caption" });
+        items.Add(MarkdownPreviewTool(
+            session.IsLiveEditor ? L("layout.switchToPreviewOnly") : L("layout.switchToLiveEditor"),
+            "markdown-editor-mode-toggle",
+            session.IsLiveEditor ? ArcIcons.BookOpen : ArcIcons.Pencil,
+            () => SetMarkdownPreviewLiveEditorModeOnUi(!session.IsLiveEditor)));
         if (showReturn)
             items.Add(MarkdownPreviewReturnTool(tab));
         return new Div { Class = "wb-crumbs", Children = items };
@@ -1393,7 +1407,7 @@ public sealed partial class Workbench
         return new Div { Class = "wb-group", Children =
         [
             tabStripNode,
-            inPlacePreview is not null ? MarkdownPreviewFileBar(inPlacePreview.SourceTab, showBreadcrumbs, hideTabStrip)
+            inPlacePreview is not null ? MarkdownPreviewFileBar(inPlacePreview, showBreadcrumbs, hideTabStrip)
                 : tab == null || !showBreadcrumbs ? new Div { Class = "wb-hidden" } : new BreadcrumbsBar(this, tab, caption) { Key = tab },
             Editors(group, tab, inPlacePreview),
         ] };

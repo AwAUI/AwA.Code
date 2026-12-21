@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using AwA.Arc;
 using AwA.Arc.Terminal;
 using AwA.Code.Core.Terminal;
@@ -362,10 +363,13 @@ internal sealed class TerminalPanel(Workbench owner) : Component
     private readonly Ref<Element> contextMenuRef = new();
     private readonly State<bool> isViewportFocused = new(false);
     private readonly State<int> draggingSplitDividerIndex = new(-1);
+    private readonly State<string?> imePreeditText = new((string?)null);
+    private string? imePreeditTerminalId;
 
     private readonly HashSet<string> realMetricsReportedIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (int Cols, int Rows)> lastSyncedGrids = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Ref<Element>> splitPaneViewportRefs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TerminalSurfaceImeBridge> imeBridges = new(StringComparer.Ordinal);
     private string? activeRenderedTerminalId;
     private bool activeRenderedIsSplit;
     private bool isSplitDividerPointerActive;
@@ -385,6 +389,11 @@ internal sealed class TerminalPanel(Workbench owner) : Component
     protected override void AdoptProps(Component other) =>
         owner = ((TerminalPanel)other).owner;
 
+    protected override void OnUnmount()
+    {
+        ClearAllTerminalImeBridges();
+    }
+
     protected override Node Build()
     {
         var listRev = owner.TerminalListRevisionState.Value;
@@ -393,6 +402,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         _ = owner.TerminalSplitRatiosRevisionState.Value;
         _ = owner.AppearanceRevisionState.Value;
         _ = owner.SettingsUiRevisionState.Value;
+        var currentImePreedit = imePreeditText.Value;
         var effectiveTheme = owner.EffectivePreviewOrConfiguredThemeIdOnUi;
         var terminalTheme = Workbench.ResolveTerminalThemeKind(effectiveTheme);
         owner.SyncTerminalPalettesForCurrentThemeOnUi();
@@ -440,10 +450,12 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 realMetricsReportedIds.Clear();
                 lastSyncedGrids.Clear();
                 splitPaneViewportRefs.Clear();
+                ClearAllTerminalImeBridges();
                 return null;
             }
 
             PruneClosedTerminalCaches(instances);
+            AttachTerminalImeBridges(isSplit ? splitGroup : [active], fontSize);
 
             if (SyncViewportGeometry(active, fontSize))
                 return null;
@@ -452,13 +464,17 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             bool cancelled = false;
             var capturedActive = active;
             var capturedFontSize = fontSize;
+            IReadOnlyList<ManagedTerminalInstance> capturedPanes = isSplit ? splitGroup : [active];
             Reactive.CurrentThreadDispatcher?.Post(() =>
             {
                 if (!cancelled)
+                {
+                    AttachTerminalImeBridges(capturedPanes, capturedFontSize);
                     SyncViewportGeometry(capturedActive, capturedFontSize);
+                }
             });
             return () => cancelled = true;
-        }, active?.TerminalId, listRev, splitGroup.Count, panelHeight, maximized, showSidebar, showExitedBanner, findOpen, showLinksBar, fontSize);
+        }, active?.TerminalId, listRev, splitGroup.Count, panelHeight, maximized, showSidebar, showExitedBanner, findOpen, showLinksBar, fontSize, effectiveTheme);
 
         UseEffect(() =>
         {
@@ -554,6 +570,9 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 ShowBorder = false,
                 FillContainer = true,
                 IsFocused = isViewportFocused.Value,
+                ImeCompositionText = string.Equals(imePreeditTerminalId, active.TerminalId, StringComparison.Ordinal)
+                    ? currentImePreedit
+                    : null,
                 Class = "bg-transparent",
                 Rest = terminalViewRest,
                 OnViewportSizeChanged = (cols, rows) => HandleTerminalViewportSizeChanged(capturedActive, cols, rows),
@@ -592,11 +611,13 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 },
                 OnFocusIn = _ =>
                 {
+                    AttachTerminalImeBridge(capturedActive, fontSize);
                     if (!isViewportFocused.Peek())
                         isViewportFocused.Value = true;
                 },
                 OnFocusOut = _ =>
                 {
+                    ClearTerminalImePreeditOnBlur(capturedActive.TerminalId);
                     if (isViewportFocused.Peek())
                         isViewportFocused.Value = false;
                 },
@@ -867,6 +888,9 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 ShowBorder = false,
                 FillContainer = true,
                 IsFocused = isPaneActive && isViewportFocused.Value,
+                ImeCompositionText = string.Equals(imePreeditTerminalId, paneId, StringComparison.Ordinal)
+                    ? imePreeditText.Peek()
+                    : null,
                 Class = "bg-transparent",
                 Rest = terminalViewRest,
                 OnViewportSizeChanged = (cols, rows) => HandleTerminalViewportSizeChanged(capturedPane, cols, rows),
@@ -908,6 +932,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 },
                 OnFocusIn = _ =>
                 {
+                    AttachTerminalImeBridge(capturedPane, fontSize);
                     if (!string.Equals(owner.ActiveTerminalId, capturedPane.TerminalId, StringComparison.Ordinal))
                         owner.SelectTerminalSession(capturedPane.TerminalId);
                     if (!isViewportFocused.Peek())
@@ -915,6 +940,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 },
                 OnFocusOut = _ =>
                 {
+                    ClearTerminalImePreeditOnBlur(capturedPane.TerminalId);
                     if (isViewportFocused.Peek())
                         isViewportFocused.Value = false;
                 },
@@ -1036,7 +1062,8 @@ internal sealed class TerminalPanel(Workbench owner) : Component
     {
         if (realMetricsReportedIds.Count == 0 &&
             lastSyncedGrids.Count == 0 &&
-            splitPaneViewportRefs.Count == 0)
+            splitPaneViewportRefs.Count == 0 &&
+            imeBridges.Count == 0)
         {
             return;
         }
@@ -1074,6 +1101,24 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             {
                 for (int i = 0; i < staleRefs.Count; i++)
                     splitPaneViewportRefs.Remove(staleRefs[i]);
+            }
+        }
+
+        if (imeBridges.Count > 0)
+        {
+            List<string>? staleBridges = null;
+            foreach (var key in imeBridges.Keys)
+            {
+                if (!liveIds.Contains(key))
+                    (staleBridges ??= []).Add(key);
+            }
+            if (staleBridges is not null)
+            {
+                for (int i = 0; i < staleBridges.Count; i++)
+                {
+                    if (imeBridges.Remove(staleBridges[i], out var bridge))
+                        bridge.Detach();
+                }
             }
         }
     }
@@ -1707,6 +1752,32 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             e.StopPropagation();
             owner.OpenTerminalFindOnUi();
             findInputRef.Current?.Focus();
+            return;
+        }
+
+        // When our fallback ITextInputClient bridge is active on the terminal surface (AwAUI.Arc.Terminal 0.1.16),
+        // suppress raw KeyDown delivery during IME composition and for plain printable characters that the
+        // platform TextInputMethod will immediately commit via ITextInputClient.Commit.
+        if (e.Target is { } target && target.CustomTextInputClient is TerminalSurfaceImeBridge bridge)
+        {
+            if (bridge.IsComposing)
+            {
+                e.PreventDefault();
+                e.StopPropagation();
+                return;
+            }
+
+            if ((e.Modifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) == 0 &&
+                string.IsNullOrEmpty(e.Text) &&
+                !string.IsNullOrEmpty(e.Key) &&
+                e.Key.Length == 1 &&
+                !char.IsControl(e.Key[0]) &&
+                target.Root?.Input.TextInputMethod is not null &&
+                ReferenceEquals(target.Root.Input.ActiveTextInputElement, target))
+            {
+                e.PreventDefault();
+                e.StopPropagation();
+            }
         }
     }
 
@@ -1729,6 +1800,20 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         if (ResolveViewportElement(terminalId) is not { IsAttached: true } viewportEl)
             return;
 
+        var targetId = terminalId ?? activeRenderedTerminalId ?? owner.ActiveTerminalId;
+        if (!string.IsNullOrEmpty(targetId))
+        {
+            var instances = owner.GetTerminalInstancesSnapshot();
+            for (int i = 0; i < instances.Count; i++)
+            {
+                if (string.Equals(instances[i].TerminalId, targetId, StringComparison.Ordinal))
+                {
+                    AttachTerminalImeBridge(instances[i], owner.ResolveTerminalFontSizeOnUi());
+                    break;
+                }
+            }
+        }
+
         var surfaceEl = FindDescendantBySlot(viewportEl, "arc-terminal-surface");
         if (surfaceEl is { IsAttached: true })
         {
@@ -1741,6 +1826,315 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         if (!isViewportFocused.Peek())
             isViewportFocused.Value = true;
+    }
+
+    private void AttachTerminalImeBridges(IReadOnlyList<ManagedTerminalInstance> panes, float fontSize)
+    {
+        for (int i = 0; i < panes.Count; i++)
+            AttachTerminalImeBridge(panes[i], fontSize);
+    }
+
+    private void AttachTerminalImeBridge(ManagedTerminalInstance pane, float fontSize)
+    {
+        if (ResolveViewportElement(pane.TerminalId) is not { IsAttached: true } viewportEl)
+            return;
+
+        if (FindDescendantBySlot(viewportEl, "arc-terminal-surface") is not { IsAttached: true } surfaceEl)
+            return;
+
+        // Self-yielding: once upstream AwAUI.Arc.Terminal provides its own ITextInputClient on the surface,
+        // do not overwrite it.
+        if (surfaceEl.CustomTextInputClient is not null and not TerminalSurfaceImeBridge)
+            return;
+
+        if (!imeBridges.TryGetValue(pane.TerminalId, out var bridge))
+        {
+            bridge = new TerminalSurfaceImeBridge(pane, OnTerminalImePreeditChanged);
+            imeBridges[pane.TerminalId] = bridge;
+        }
+
+        bridge.Bind(pane, surfaceEl, fontSize > 0f ? fontSize : TerminalFontSize);
+    }
+
+    private void OnTerminalImePreeditChanged(string terminalId, string? preedit)
+    {
+        if (string.IsNullOrEmpty(preedit))
+        {
+            if (string.Equals(imePreeditTerminalId, terminalId, StringComparison.Ordinal))
+            {
+                imePreeditTerminalId = null;
+                if (imePreeditText.Peek() is not null)
+                    imePreeditText.Value = null;
+            }
+            return;
+        }
+
+        imePreeditTerminalId = terminalId;
+        if (!string.Equals(imePreeditText.Peek(), preedit, StringComparison.Ordinal))
+            imePreeditText.Value = preedit;
+    }
+
+    private void ClearTerminalImePreeditOnBlur(string terminalId)
+    {
+        if (imeBridges.TryGetValue(terminalId, out var bridge))
+            bridge.ClearPreedit(resetPlatformComposition: true);
+    }
+
+    private void ClearAllTerminalImeBridges()
+    {
+        foreach (var bridge in imeBridges.Values)
+            bridge.Detach();
+        imeBridges.Clear();
+        imePreeditTerminalId = null;
+        if (imePreeditText.Peek() is not null)
+            imePreeditText.Value = null;
+    }
+
+    /// <summary>
+    /// Fallback <see cref="ITextInputClient"/> bridge attached to <c>arc-terminal-surface</c> when the installed
+    /// <see cref="TerminalView"/> does not yet expose a built-in client, enabling native OS IME switching and
+    /// CJK composition/commit across Windows, macOS, and Linux.
+    /// </summary>
+    private sealed class TerminalSurfaceImeBridge(
+        ManagedTerminalInstance instance,
+        Action<string, string?> onPreeditChanged) : ITextInputClient
+    {
+        private ManagedTerminalInstance instance = instance;
+        private Element? surfaceElement;
+        private float fontSize = TerminalFontSize;
+        private string preedit = string.Empty;
+        private TextInputRange preeditSelection;
+        private int lastCursorRow = -1;
+        private int lastCursorCol = -1;
+        private bool subscribedFrameChanged;
+
+        public bool IsComposing => preedit.Length > 0;
+
+        public TextInputOptions Options => new(TextInputContentType.Text, multiline: false, autoCorrect: false)
+        {
+            IsReadOnly = false,
+            ShowSuggestions = false,
+        };
+
+        public int Length => preedit.Length;
+
+        public TextInputRange Selection
+        {
+            get => preeditSelection;
+            set => preeditSelection = ClampRange(value, preedit.Length);
+        }
+
+        public TextInputRange? Composition =>
+            preedit.Length > 0 ? new TextInputRange(0, preedit.Length) : null;
+
+        public void Bind(ManagedTerminalInstance nextInstance, Element nextSurface, float nextFontSize)
+        {
+            if (!ReferenceEquals(instance, nextInstance))
+            {
+                UnsubscribeBackend();
+                instance = nextInstance;
+            }
+
+            if (surfaceElement is not null && !ReferenceEquals(surfaceElement, nextSurface))
+            {
+                if (ReferenceEquals(surfaceElement.CustomTextInputClient, this))
+                    surfaceElement.CustomTextInputClient = null;
+            }
+
+            surfaceElement = nextSurface;
+            fontSize = nextFontSize;
+            SubscribeBackend();
+
+            if (!ReferenceEquals(nextSurface.CustomTextInputClient, this))
+                nextSurface.CustomTextInputClient = this;
+        }
+
+        public void Detach()
+        {
+            ClearPreedit(resetPlatformComposition: true);
+            UnsubscribeBackend();
+            if (surfaceElement is not null && ReferenceEquals(surfaceElement.CustomTextInputClient, this))
+                surfaceElement.CustomTextInputClient = null;
+            surfaceElement = null;
+        }
+
+        public string GetText(TextInputRange range)
+        {
+            if (preedit.Length == 0)
+                return string.Empty;
+
+            int start = Math.Clamp(Math.Min(range.Start, range.End), 0, preedit.Length);
+            int end = Math.Clamp(Math.Max(range.Start, range.End), start, preedit.Length);
+            return end > start ? preedit.Substring(start, end - start) : string.Empty;
+        }
+
+        public Rect GetCaretRect() => ComputeCaretRect(preeditSelection.End);
+
+        public Rect GetTextBounds(TextInputRange range)
+        {
+            if (preedit.Length == 0)
+                return GetCaretRect();
+
+            int start = Math.Clamp(Math.Min(range.Start, range.End), 0, preedit.Length);
+            int end = Math.Clamp(Math.Max(range.Start, range.End), start, preedit.Length);
+            var startRect = ComputeCaretRect(start);
+            var endRect = ComputeCaretRect(end);
+            float width = MathF.Max(startRect.Width, endRect.Left - startRect.Left);
+            return new Rect(startRect.Left, startRect.Top, width, startRect.Height);
+        }
+
+        public void SetComposition(string text, TextInputRange selection)
+        {
+            text ??= string.Empty;
+            preedit = text;
+            preeditSelection = ClampRange(selection, text.Length);
+            onPreeditChanged(instance.TerminalId, text.Length > 0 ? text : null);
+            surfaceElement?.NotifyTextInputStateChanged();
+        }
+
+        public void Commit(string text)
+        {
+            ClearPreedit(resetPlatformComposition: false);
+            if (!string.IsNullOrEmpty(text))
+                instance.EnqueueRawInput(Encoding.UTF8.GetBytes(text));
+            surfaceElement?.NotifyTextInputStateChanged();
+        }
+
+        public void ReplaceRange(TextInputRange range, string text)
+        {
+            text ??= string.Empty;
+            if (preedit.Length == 0)
+            {
+                if (text.Length > 0)
+                    instance.EnqueueRawInput(Encoding.UTF8.GetBytes(text));
+                surfaceElement?.NotifyTextInputStateChanged();
+                return;
+            }
+
+            int start = Math.Clamp(Math.Min(range.Start, range.End), 0, preedit.Length);
+            int end = Math.Clamp(Math.Max(range.Start, range.End), start, preedit.Length);
+            string updated = string.Concat(preedit.AsSpan(0, start), text, preedit.AsSpan(end));
+            int caret = start + text.Length;
+            SetComposition(updated, new TextInputRange(caret, caret));
+        }
+
+        public void ClearPreedit(bool resetPlatformComposition)
+        {
+            bool hadPreedit = preedit.Length > 0 || preeditSelection.Start != 0 || preeditSelection.End != 0;
+            preedit = string.Empty;
+            preeditSelection = default;
+            if (hadPreedit)
+            {
+                onPreeditChanged(instance.TerminalId, null);
+                if (resetPlatformComposition)
+                    surfaceElement?.ResetTextInputComposition();
+            }
+        }
+
+        private void SubscribeBackend()
+        {
+            if (subscribedFrameChanged)
+                return;
+
+            instance.Backend.FrameChanged += OnBackendFrameChanged;
+            subscribedFrameChanged = true;
+        }
+
+        private void UnsubscribeBackend()
+        {
+            if (!subscribedFrameChanged)
+                return;
+
+            instance.Backend.FrameChanged -= OnBackendFrameChanged;
+            subscribedFrameChanged = false;
+        }
+
+        private void OnBackendFrameChanged(object? sender, EventArgs e)
+        {
+            if (surfaceElement is not { IsAttached: true } surface)
+                return;
+
+            if (!ReferenceEquals(surface.Root?.Input.ActiveTextInputElement, surface))
+                return;
+
+            var cursor = instance.Backend.CaptureFrame().Cursor;
+            if (cursor.Row == lastCursorRow && cursor.Column == lastCursorCol)
+                return;
+
+            lastCursorRow = cursor.Row;
+            lastCursorCol = cursor.Column;
+            surface.NotifyTextInputStateChanged();
+        }
+
+        private Rect ComputeCaretRect(int utf16Index)
+        {
+            var frame = instance.Backend.CaptureFrame();
+            lastCursorRow = frame.Cursor.Row;
+            lastCursorCol = frame.Cursor.Column;
+
+            var metrics = CellMetrics.FromFont(fontSize, TerminalLineHeight);
+            float cw = MathF.Max(1f, metrics.CellWidth);
+            float ch = MathF.Max(1f, metrics.CellHeight);
+
+            float ox = 0f;
+            float oy = 0f;
+            float maxRight = float.PositiveInfinity;
+            float maxBottom = float.PositiveInfinity;
+            if (surfaceElement is { IsAttached: true } el)
+            {
+                var box = el.GetBoundingClientRect();
+                if (!box.IsFinite || box.Width <= 0f)
+                    box = el.BoundingRect;
+                if (box.IsFinite)
+                {
+                    ox = box.Left;
+                    oy = box.Top;
+                    if (box.Width > 0f) maxRight = box.Right;
+                    if (box.Height > 0f) maxBottom = box.Bottom;
+                }
+            }
+
+            float preeditCells = MeasurePreeditCells(preedit, utf16Index);
+            float x = ox + TerminalPadding + (frame.Cursor.Column + preeditCells) * cw;
+            float y = oy + TerminalPadding + frame.Cursor.Row * ch;
+            if (float.IsFinite(maxRight))
+                x = Math.Clamp(x, ox, maxRight);
+            if (float.IsFinite(maxBottom))
+                y = Math.Clamp(y, oy, maxBottom);
+
+            return new Rect(x, y, MathF.Max(2f, cw), ch);
+        }
+
+        private static float MeasurePreeditCells(string text, int length)
+        {
+            if (string.IsNullOrEmpty(text) || length <= 0)
+                return 0f;
+
+            int end = Math.Clamp(length, 0, text.Length);
+            int cells = 0;
+            for (int i = 0; i < end; i++)
+            {
+                int cp;
+                if (char.IsHighSurrogate(text[i]) && i + 1 < end && char.IsLowSurrogate(text[i + 1]))
+                {
+                    cp = char.ConvertToUtf32(text[i], text[i + 1]);
+                    i++;
+                }
+                else
+                {
+                    cp = text[i];
+                }
+                cells += cp >= 0x1100 ? 2 : 1;
+            }
+            return cells;
+        }
+
+        private static TextInputRange ClampRange(TextInputRange range, int maxLength)
+        {
+            int start = Math.Clamp(range.Start, 0, maxLength);
+            int end = Math.Clamp(range.End, 0, maxLength);
+            return new TextInputRange(start, end);
+        }
     }
 
     private static Element? FindDescendantBySlot(Element root, string slot)

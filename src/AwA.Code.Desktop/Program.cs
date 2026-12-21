@@ -349,7 +349,7 @@ public sealed class CodeApplication : Application
             MinHeight = 420,
             Icon = windowIcon,
             AppId = "com.awa.code",
-            Decorations = useCustomChrome ? WindowDecorations.None : WindowDecorations.System,
+            Decorations = Workbench.ResolveWindowDecorations(useCustomChrome, OperatingSystem.IsWindows()),
             TransparentBackground = preferTransparentRoundedFrame,
         }) { Content = mainWorkbench };
 

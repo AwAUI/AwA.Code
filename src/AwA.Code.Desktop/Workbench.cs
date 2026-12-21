@@ -131,6 +131,7 @@ public sealed partial class Workbench : Component
 
     public CodeEditor? ActiveEditor => comparison.Peek() is null ? current.Peek()?.View : null;
     public WorkingCopy? ActiveDocument => current.Peek()?.Document;
+    internal EditorTab? ActiveTab => current.Peek();
     public bool IsBusy => busy.Peek();
     public int TabCount => tabs.Peek().Length;
     public int GroupCount => groups.Peek().Length;

@@ -177,4 +177,47 @@ public sealed class AppBrandingTests
             Workbench.ResolveWindowFrameClasses(
                 customChrome: false, transparentRounded: true, nativeWindowsRounded: true, maximized: false, inactive: false));
     }
+
+    [Fact]
+    public void ResolveWindowDecorations_UsesExtendClientAreaOnWindows_AndDeclaresWindowRegions()
+    {
+        Assert.Equal(
+            AwAUI.Platform.WindowDecorations.ExtendClientArea,
+            Workbench.ResolveWindowDecorations(useCustomChrome: true, isWindows: true));
+        Assert.Equal(
+            AwAUI.Platform.WindowDecorations.None,
+            Workbench.ResolveWindowDecorations(useCustomChrome: true, isWindows: false));
+        Assert.Equal(
+            AwAUI.Platform.WindowDecorations.System,
+            Workbench.ResolveWindowDecorations(useCustomChrome: false, isWindows: true));
+        Assert.Equal(
+            AwAUI.Platform.WindowDecorations.System,
+            Workbench.ResolveWindowDecorations(useCustomChrome: false, isWindows: false));
+
+        using var host = new ArcTestHost(1360, 814);
+        var shell = new Workbench(new WorkbenchOptions
+        {
+            DisableExtensionHost = true,
+            DisableConfigurationWatching = true,
+            UseCustomWindowChrome = true,
+            UseMacWindowControlsOverride = false,
+            ShowResizeGripsOverride = false,
+        });
+        host.Mount(shell);
+        host.Frame();
+
+        var titleBar = Assert.Single(host.FindAll(e => e.GetAttribute("data-slot") == "workbench-titlebar"));
+        var minBtn = Assert.Single(host.FindAll(e => e.GetAttribute("data-slot") == "window-chrome-minimize"));
+        var maxBtn = Assert.Single(host.FindAll(e => e.GetAttribute("data-slot") == "window-chrome-maximize"));
+        var closeBtn = Assert.Single(host.FindAll(e => e.GetAttribute("data-slot") == "window-chrome-close"));
+        var backBtn = Assert.Single(host.FindAll(e => e.GetAttribute("data-slot") == "titlebar-nav-back"));
+        var quickOpenBtn = Assert.Single(host.FindAll(e => e.GetAttribute("data-slot") == "titlebar-quickopen"));
+
+        Assert.Equal("caption", titleBar.GetAttribute("data-window-region"));
+        Assert.Equal("minimize", minBtn.GetAttribute("data-window-region"));
+        Assert.Equal("maximize", maxBtn.GetAttribute("data-window-region"));
+        Assert.Equal("close", closeBtn.GetAttribute("data-window-region"));
+        Assert.Equal("client", backBtn.GetAttribute("data-window-region"));
+        Assert.Equal("client", quickOpenBtn.GetAttribute("data-window-region"));
+    }
 }

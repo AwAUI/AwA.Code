@@ -408,6 +408,7 @@ public sealed partial class Workbench
             compactBtn.Attributes["aria-haspopup"] = "menu";
             compactBtn.Attributes["aria-expanded"] = isOpen ? "true" : "false";
             compactBtn.Attributes["data-slot"] = "top-menubar-compact-btn";
+            compactBtn.Attributes["data-window-region"] = "client";
             compactBtn.Attributes["data-open"] = isOpen ? "true" : "false";
             return compactBtn;
         }
@@ -461,6 +462,7 @@ public sealed partial class Workbench
         bar.Attributes["role"] = "menubar";
         bar.Attributes["aria-label"] = L("topMenu.aria");
         bar.Attributes["data-slot"] = "top-menubar";
+        bar.Attributes["data-window-region"] = "client";
         return bar;
     }
 

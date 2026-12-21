@@ -2638,6 +2638,15 @@ internal sealed class WorkbenchCommandService :
             keybinding: "primary+shift+v",
             keyWhen: $"{noOverlay} && activeEditor && !activeEditorIsDiff && editorLangId == 'markdown'");
 
+        RegisterUi(
+            "markdown.openEditor",
+            "Markdown: 打开实时编辑器",
+            ctx => owner.OpenMarkdownPreviewFromCommandOnUi(ctx.Invocation.Target, toSide: false, liveEditor: true),
+            enablement: editorWriteEnablement,
+            requiresWrite: true,
+            keybinding: "primary+alt+m",
+            keyWhen: $"{noOverlay} && activeEditor && !activeEditorIsDiff && editorLangId == 'markdown'");
+
         Commands.Register(
             new CoreCommandDescriptor
             {

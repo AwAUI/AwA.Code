@@ -840,6 +840,112 @@ public sealed class WorkbenchTerminalTests : IDisposable
         return !IsOsProcessPresent(pid);
     }
 
+    [Fact]
+    public Task TerminalPanel_WiresNativeImeClient_CommitsCjk_AndAvoidsDoubleTyping() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var (_, filePath) = CreateWorkspaceFixture("terminal-ime");
+            using var host = new ArcTestHost(1360, 814);
+            var ime = new RecordingTextInputMethod();
+            host.Root.Input.TextInputMethod = ime;
+            var shell = new Workbench(filePath);
+
+            FakeTerminalSession? createdFake = null;
+            shell.ConfigureTerminalSessionFactory(opts =>
+            {
+                createdFake = new FakeTerminalSession(opts);
+                return createdFake;
+            });
+
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+
+            shell.OpenTerminalPanel();
+            await ui.DrainUiAsync(host, shell);
+
+            _ = await shell.CreateTerminalSessionAsync();
+            await ui.DrainUiAsync(host, shell);
+            Assert.NotNull(createdFake);
+
+            var surface = host.FindAllBySlot("arc-terminal-surface").Single();
+            Assert.NotNull(surface.CustomTextInputClient);
+
+            // Focusing the terminal surface activates the platform TextInputMethod client so OS IME can switch 中/英.
+            host.Click(surface);
+            await ui.DrainUiAsync(host, shell);
+            Assert.Same(surface.CustomTextInputClient, ime.Client);
+            Assert.Same(surface, host.Root.Input.ActiveTextInputElement);
+            Assert.True(ime.ShowCount >= 1);
+
+            var client = ime.Client!;
+            var caretBefore = client.GetCaretRect();
+            Assert.True(caretBefore.Width > 0f && caretBefore.Height > 0f);
+
+            // Composition updates preedit, advances caret rect, and suppresses raw KeyDown to the PTY.
+            client.SetComposition("nihao", new TextInputRange(5, 5));
+            await ui.DrainUiAsync(host, shell);
+            Assert.Equal(new TextInputRange(0, 5), client.Composition);
+            Assert.Equal("nihao", client.GetText(new TextInputRange(0, 5)));
+            Assert.True(client.GetCaretRect().Left > caretBefore.Left);
+
+            host.Root.Input.DispatchKey(new RawKeyEvent(
+                RawKeyEventType.Down, PhysicalKey.Enter, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(10), "Enter"));
+            await ui.DrainUiAsync(host, shell);
+            Assert.Empty(createdFake!.Writes);
+
+            // Committing CJK text sends UTF-8 once and exits composition.
+            client.Commit("你好");
+            await ui.WaitUntilAsync(host, () => createdFake.Writes.Count >= 1);
+            await ui.DrainUiAsync(host, shell);
+            Assert.Null(client.Composition);
+            Assert.Single(createdFake.Writes);
+            Assert.Equal("你好", Encoding.UTF8.GetString(createdFake.Writes[0]));
+
+            // Real platform English key: KeyDown (Text=null) followed by Commit("a") must write "a" ONCE.
+            host.Root.Input.DispatchKey(new RawKeyEvent(
+                RawKeyEventType.Down, PhysicalKey.KeyA, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(20), "a"));
+            client.Commit("a");
+            await ui.WaitUntilAsync(host, () => createdFake.Writes.Count >= 2);
+            await Task.Delay(50);
+            await ui.DrainUiAsync(host, shell);
+            Assert.Equal(2, createdFake.Writes.Count);
+            Assert.Equal("a", Encoding.UTF8.GetString(createdFake.Writes[1]));
+
+            // Control & special keys still write via KeyDown.
+            host.Root.Input.DispatchKey(new RawKeyEvent(
+                RawKeyEventType.Down, PhysicalKey.Enter, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(30), "Enter"));
+            host.Root.Input.DispatchKey(new RawKeyEvent(
+                RawKeyEventType.Down, PhysicalKey.KeyC, KeyModifiers.Control, false, 0, TimeSpan.FromMilliseconds(40), "c"));
+            await ui.WaitUntilAsync(host, () => createdFake.Writes.Count >= 4);
+            await ui.DrainUiAsync(host, shell);
+            Assert.Equal("\r", Encoding.ASCII.GetString(createdFake.Writes[2]));
+            Assert.Equal([0x03], createdFake.Writes[3]);
+
+            // Blurring clears active preedit and detaches the platform IME client.
+            client.SetComposition("zhong", new TextInputRange(5, 5));
+            await ui.DrainUiAsync(host, shell);
+            Assert.NotNull(client.Composition);
+            host.Root.FocusManager.ClearFocus();
+            await ui.DrainUiAsync(host, shell);
+            Assert.Null(ime.Client);
+            Assert.Null(client.Composition);
+
+            host.Dispose();
+            await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        });
+
+    private sealed class RecordingTextInputMethod : TextInputMethod
+    {
+        public int ShowCount { get; private set; }
+        public int NotifyCount { get; private set; }
+        public int ResetCount { get; private set; }
+
+        protected override void OnClientChanged(ITextInputClient? oldClient, ITextInputClient? newClient) { }
+        public override void Show() => ShowCount++;
+        public override void NotifyStateChanged() => NotifyCount++;
+        public override void ResetComposition() => ResetCount++;
+    }
+
     private static string CollectText(Element element)
     {
         var parts = new List<string>();
