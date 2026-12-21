@@ -5,6 +5,14 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.19] - 2026-12-21
+
+### Added
+
+- **Extension `editor/title` navigation actions in editor tab strips:** Rendered extension-contributed `editor/title` (`navigation` group) toolbar buttons directly in editor tab strips (`Workbench.Layout.TabStrip`), respecting `when` and `enablement` expressions so extensions such as AwAUI Studio expose Live Preview and Run buttons alongside editor actions.
+- **Extension `explorer/context` menu contributions:** Added `explorer/context` extension menu rendering for files and folders in `ExplorerContextMenu`, passing the target file/folder URI with `resourceScheme`, `resourceFilename`, `resourceExtname`, `resourceLangId`, and `explorerResourceIsFolder` context keys.
+- **Preview & toolbar codicon mappings:** Extended `ExtensionIconResolver` with SVG mappings for `$(open-preview)`, `$(preview)`, `$(eye)`, `$(flame)`, `$(zap)`, `$(trash)`, `$(device-camera)`, `$(output)`, and `$(split-horizontal)`.
+
 ## [v0.1.18] - 2026-12-21
 
 ### Added

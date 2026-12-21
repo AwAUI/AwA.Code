@@ -1,6 +1,8 @@
 using System.Globalization;
 using AwA.Arc;
 using AwA.Code.Core;
+using AwA.Code.Core.Commands;
+using AwA.Code.Core.Extensions;
 using AwA.Code.Core.Git;
 using AwAUI;
 using AwAUI.Platform;
@@ -362,6 +364,8 @@ public sealed partial class Workbench
                     L("explorer.openTerminal"),
                     IsDisabled: !hasWorkspace,
                     Invoke: () => OpenDirectoryInIntegratedTerminalOnUi(targetPath)));
+                if (!isRoot)
+                    AppendExplorerContextExtensionItemsOnUi(items, targetPath, isDirectory: true);
                 items.Add(ExplorerContextMenuItem.Separator("sep.folder.1"));
 
                 if (!isRoot)
@@ -433,6 +437,7 @@ public sealed partial class Workbench
                     "explorer.openToSide",
                     L("explorer.openToSide"),
                     Invoke: () => OpenFileToSideOnUi(targetPath)));
+                AppendExplorerContextExtensionItemsOnUi(items, targetPath, isDirectory: false);
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.selectForCompare",
                     L("explorer.selectCompare"),
@@ -503,6 +508,133 @@ public sealed partial class Workbench
         }
 
         return items;
+    }
+
+    private void AppendExplorerContextExtensionItemsOnUi(
+        List<ExplorerContextMenuItem> items,
+        string targetPath,
+        bool isDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(targetPath))
+            return;
+
+        _ = extensionContextRevision.Value;
+        var catalog = extensionCatalog.Value;
+        var menus = GetTrustedAvailableMenus(catalog);
+        if (menus.Count == 0)
+            return;
+
+        var commands = GetTrustedAvailableCommands(catalog);
+        if (commands.Count == 0)
+            return;
+
+        string fullPath;
+        string fileUri;
+        try
+        {
+            fullPath = Path.GetFullPath(targetPath);
+            fileUri = new Uri(fullPath).AbsoluteUri;
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        ContextKeySnapshot? context = null;
+        List<(string Group, int Order, int DeclOrder, string CommandId, string Label, bool Disabled)>? matched = null;
+        HashSet<string>? seen = null;
+
+        for (int i = 0; i < menus.Count; i++)
+        {
+            var menu = menus[i];
+            if (!string.Equals(menu.MenuId, MenuIds.ExplorerContext, StringComparison.Ordinal) ||
+                menu.Kind != ExtensionMenuItemKind.Command ||
+                string.IsNullOrWhiteSpace(menu.CommandId))
+            {
+                continue;
+            }
+
+            if (context is null)
+            {
+                var values = CollectContextValuesOnUi(explicitTarget: null, forEditorContextMenu: false);
+                values[ContextKeyNames.ResourceScheme] = "file";
+                values["resourceFilename"] = Path.GetFileName(fullPath);
+                values["explorerResourceIsFolder"] = isDirectory;
+                var ext = isDirectory ? string.Empty : Path.GetExtension(fullPath);
+                if (!string.IsNullOrEmpty(ext))
+                    values[ContextKeyNames.ResourceExtname] = ext;
+                else
+                    values.Remove(ContextKeyNames.ResourceExtname);
+                if (!isDirectory)
+                    values["resourceLangId"] = EditorTab.LanguageFor(fullPath);
+                else
+                    values.Remove("resourceLangId");
+                context = new ContextKeySnapshot(values, CommandService.ContextScope.Version);
+            }
+
+            if (!GetCachedWhenOnUi(menu.When).Evaluate(context).IsMatch)
+                continue;
+
+            ExtensionCommandContribution? command = null;
+            for (int c = 0; c < commands.Count; c++)
+            {
+                var candidate = commands[c];
+                if (string.Equals(candidate.CommandId, menu.CommandId, StringComparison.Ordinal) &&
+                    string.Equals(candidate.ExtensionId, menu.ExtensionId, StringComparison.OrdinalIgnoreCase))
+                {
+                    command = candidate;
+                    break;
+                }
+            }
+
+            if (command is null)
+                continue;
+
+            seen ??= new HashSet<string>(StringComparer.Ordinal);
+            if (!seen.Add(command.CommandId))
+                continue;
+
+            bool isDisabled = !string.IsNullOrWhiteSpace(command.Enablement) &&
+                              !GetCachedWhenOnUi(command.Enablement).Evaluate(context).IsMatch;
+
+            matched ??= [];
+            matched.Add((
+                menu.GroupName ?? string.Empty,
+                menu.GroupOrder ?? int.MaxValue,
+                menu.DeclarationOrder,
+                command.CommandId,
+                command.QualifiedTitle,
+                isDisabled));
+        }
+
+        if (matched is null || matched.Count == 0)
+            return;
+
+        matched.Sort(static (a, b) =>
+        {
+            int byGroup = string.Compare(a.Group, b.Group, StringComparison.Ordinal);
+            if (byGroup != 0) return byGroup;
+            int byOrder = a.Order.CompareTo(b.Order);
+            return byOrder != 0 ? byOrder : a.DeclOrder.CompareTo(b.DeclOrder);
+        });
+
+        items.Add(ExplorerContextMenuItem.Separator("sep.explorer.ext.start"));
+        foreach (var entry in matched)
+        {
+            var capturedCmd = entry.CommandId;
+            var capturedUri = fileUri;
+            var capturedContext = context;
+            items.Add(new ExplorerContextMenuItem(
+                "ext." + capturedCmd,
+                entry.Label,
+                IsDisabled: entry.Disabled,
+                Invoke: () => DispatchUiCommand(
+                    capturedCmd,
+                    CommandOrigin.ContextMenu,
+                    arguments: [capturedUri],
+                    contextOverride: capturedContext)));
+        }
+        items.Add(ExplorerContextMenuItem.Separator("sep.explorer.ext.end"));
     }
 
     private IReadOnlyList<ExplorerContextMenuItem> BuildTabContextMenuItems(EditorTab tab)

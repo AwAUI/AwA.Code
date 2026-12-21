@@ -5,6 +5,7 @@ using AwA.Arc.Editor.Lsp;
 using AwA.Arc.Themes.Corners;
 using AwA.Code.Core.Commands;
 using AwA.Code.Core.Editing;
+using AwA.Code.Core.Extensions;
 using AwA.Code.Core.Git;
 using AwA.Code.Core.Languages;
 using AwA.Code.Core.LanguageServices;
@@ -1197,6 +1198,23 @@ public sealed partial class Workbench
                             : MarkdownPreviewTool(L("layout.openPreview"), "tabstrip-markdown-preview-in-place", ArcIcons.FileText,
                                 () => DispatchUiCommand("markdown.showPreview", CommandOrigin.Toolbar, CaptureTabTarget(tab))));
                     }
+                    foreach (var extAction in GetEditorTitleExtensionActionsOnUi(tab))
+                    {
+                        var capturedAction = extAction;
+                        var capturedTab = tab;
+                        actions.Add(EditorTitleExtensionTool(
+                            capturedAction,
+                            () =>
+                            {
+                                if (capturedTab.Session.IsDisposed) return;
+                                Activate(capturedTab);
+                                DispatchUiCommand(
+                                    capturedAction.CommandId,
+                                    CommandOrigin.Toolbar,
+                                    CaptureTabTarget(capturedTab),
+                                    contextOverride: CommandService.CaptureContextSnapshotOnUi(capturedTab));
+                            }));
+                    }
                 }
                 if (groups.Value.Length < 8)
                 {
@@ -1238,6 +1256,111 @@ public sealed partial class Workbench
         var button = ActionButton(label, "wb-tool", onClick, Glyph(icon, 14));
         button.Attributes["data-slot"] = slot;
         return new Tooltip { Key = slot, Content = label, Side = Side.Bottom, Children = [button] };
+    }
+
+    internal readonly record struct EditorTitleExtensionAction(string CommandId, string Title, string? Icon);
+
+    internal IReadOnlyList<EditorTitleExtensionAction> GetEditorTitleExtensionActionsOnUi(EditorTab tab)
+    {
+        if (tab.Session.IsDisposed)
+            return [];
+
+        _ = extensionContextRevision.Value;
+        var catalog = extensionCatalog.Value;
+        var menus = GetTrustedAvailableMenus(catalog);
+        if (menus.Count == 0)
+            return [];
+
+        var commands = GetTrustedAvailableCommands(catalog);
+        if (commands.Count == 0)
+            return [];
+
+        ContextKeySnapshot? context = null;
+        List<(int Order, int DeclOrder, EditorTitleExtensionAction Action)>? matched = null;
+        HashSet<string>? seen = null;
+
+        for (int i = 0; i < menus.Count; i++)
+        {
+            var menu = menus[i];
+            if (!string.Equals(menu.MenuId, MenuIds.EditorTitle, StringComparison.Ordinal) ||
+                menu.Kind != ExtensionMenuItemKind.Command ||
+                string.IsNullOrWhiteSpace(menu.CommandId))
+            {
+                continue;
+            }
+
+            if (!string.Equals(menu.GroupName, MenuGroupOrder.NavigationGroup, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            context ??= CommandService.CaptureContextSnapshotOnUi(tab);
+            if (!GetCachedWhenOnUi(menu.When).Evaluate(context).IsMatch)
+                continue;
+
+            ExtensionCommandContribution? command = null;
+            for (int c = 0; c < commands.Count; c++)
+            {
+                var candidate = commands[c];
+                if (string.Equals(candidate.CommandId, menu.CommandId, StringComparison.Ordinal) &&
+                    string.Equals(candidate.ExtensionId, menu.ExtensionId, StringComparison.OrdinalIgnoreCase))
+                {
+                    command = candidate;
+                    break;
+                }
+            }
+
+            if (command is null)
+                continue;
+
+            if (!string.IsNullOrWhiteSpace(command.Enablement) &&
+                !GetCachedWhenOnUi(command.Enablement).Evaluate(context).IsMatch)
+            {
+                continue;
+            }
+
+            seen ??= new HashSet<string>(StringComparer.Ordinal);
+            if (!seen.Add(command.CommandId))
+                continue;
+
+            matched ??= [];
+            matched.Add((
+                menu.GroupOrder ?? int.MaxValue,
+                menu.DeclarationOrder,
+                new EditorTitleExtensionAction(
+                    command.CommandId,
+                    command.ShortTitle ?? command.QualifiedTitle,
+                    command.Icon)));
+        }
+
+        if (matched is null || matched.Count == 0)
+            return [];
+
+        matched.Sort(static (a, b) =>
+        {
+            int byOrder = a.Order.CompareTo(b.Order);
+            return byOrder != 0 ? byOrder : a.DeclOrder.CompareTo(b.DeclOrder);
+        });
+
+        var result = new EditorTitleExtensionAction[matched.Count];
+        for (int i = 0; i < matched.Count; i++)
+            result[i] = matched[i].Action;
+        return result;
+    }
+
+    private Node EditorTitleExtensionTool(EditorTitleExtensionAction action, Action onClick)
+    {
+        var glyph = ExtensionIconResolver.BuildThemeIconGlyph(action.Icon, size: 14, inheritColor: true);
+        var button = ActionButton(action.Title, "wb-tool", onClick, glyph);
+        button.Attributes["data-slot"] = "tabstrip-ext-action";
+        button.Attributes["data-command"] = action.CommandId;
+        return new Tooltip
+        {
+            Key = "ext-editor-title:" + action.CommandId,
+            Content = action.Title,
+            Side = Side.Bottom,
+            Children = [button],
+        };
     }
 
     private Node MarkdownPreviewReturnTool(EditorTab tab) =>

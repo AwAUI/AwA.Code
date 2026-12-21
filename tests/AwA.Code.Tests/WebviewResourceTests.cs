@@ -125,4 +125,23 @@ public sealed class WebviewResourceTests
         Assert.Contains("background-attachment", script, StringComparison.Ordinal);
         Assert.Contains("pointerDown", script, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ThemeIconsMapPreviewAndAwauiToolbarCodicons()
+    {
+        var (previewIcon, _) = ExtensionIconResolver.ResolveThemeIcon("$(open-preview)");
+        Assert.Same(AwA.Arc.ArcIcons.BookOpen, previewIcon);
+
+        var (flameIcon, _) = ExtensionIconResolver.ResolveThemeIcon("$(flame)");
+        Assert.Same(AwA.Arc.ArcIcons.Zap, flameIcon);
+
+        var (trashIcon, _) = ExtensionIconResolver.ResolveThemeIcon("$(trash)");
+        Assert.Same(AwA.Arc.ArcIcons.Trash2, trashIcon);
+
+        var (cameraIcon, _) = ExtensionIconResolver.ResolveThemeIcon("$(device-camera)");
+        Assert.Same(AwA.Arc.ArcIcons.Image, cameraIcon);
+
+        var (outputIcon, _) = ExtensionIconResolver.ResolveThemeIcon("$(output)");
+        Assert.Same(AwA.Arc.ArcIcons.Terminal, outputIcon);
+    }
 }

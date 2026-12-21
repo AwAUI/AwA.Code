@@ -276,6 +276,95 @@ public sealed class WorkbenchMenuTests : IDisposable
         Assert.Empty(host.Diagnostics);
     }
 
+    [Fact]
+    public void EditorTitleAndExplorerContextRenderContributedAwauiPreviewActions()
+    {
+        var awauiFile = Path.Combine(WorkspaceDir, "App.awaui");
+        var textFile = Path.Combine(WorkspaceDir, "notes.txt");
+        File.WriteAllText(awauiFile, "<div><text>Hello</text></div>\n");
+        File.WriteAllText(textFile, "plain text\n");
+
+        var vsix = CreateAwauiEditorTitleVsix("awacode.awaui.preview-test-1.0.0.vsix");
+
+        using var host = new ArcTestHost(1360, 814);
+        var shell = new Workbench(new WorkbenchOptions
+        {
+            InitialPath = WorkspaceDir,
+            ProfileDirectory = ProfileDir,
+            DisableExtensionHost = true,
+        });
+        host.Mount(shell);
+        DrainUi(host, shell);
+
+        var installed = RunAndPump(host, () => shell.InstallVsixAsync(vsix));
+        Assert.True(installed.Succeeded, installed.FailureMessage);
+        Assert.True(RunAndPump(host, () => shell.TrustAndEnableExtensionAsync(installed.Extension!.ExtensionId)).Succeeded);
+
+        // Open App.awaui -> editor tab strip shows both contributed editor/title actions in navigation order.
+        ClickByAriaLabel(host, shell, awauiFile);
+        Assert.Equal("App.awaui", shell.ActiveDocument?.Name);
+        var extButtons = host.FindAllBySlot("tabstrip-ext-action");
+        Assert.Equal(
+            ["awaui.preview.open", "awaui.run"],
+            extButtons.Select(b => b.GetAttribute("data-command") ?? "").ToArray());
+
+        // Right-clicking App.awaui in Explorer exposes the contributed explorer/context preview action.
+        shell.OpenExplorerContextMenuOnUi(awauiFile, isDirectory: false, isWorkspaceRoot: false, isEmptyArea: false, new AwAUI.Point(120, 120));
+        host.Frame();
+        var explorerMenuItems = host.FindAllBySlot("explorer-context-menu-item");
+        Assert.Contains(explorerMenuItems, item => item.GetAttribute("data-action-id") == "ext.awaui.preview.open");
+        shell.CloseExplorerOrTabContextMenuOnUi();
+        host.Frame();
+
+        // Switching to notes.txt hides the editorLangId == awaui editor/title actions.
+        ClickByAriaLabel(host, shell, textFile);
+        Assert.Equal("notes.txt", shell.ActiveDocument?.Name);
+        Assert.Empty(host.FindAllBySlot("tabstrip-ext-action"));
+        Assert.Empty(host.Diagnostics);
+    }
+
+    private string CreateAwauiEditorTitleVsix(string fileName)
+    {
+        var vsixPath = Path.Combine(PackagesDir, fileName);
+        if (File.Exists(vsixPath)) File.Delete(vsixPath);
+
+        var packageJson = """
+            {
+              "name": "awaui-preview-test",
+              "publisher": "awacode",
+              "version": "1.0.0",
+              "displayName": "AwAUI Preview Test",
+              "engines": { "vscode": "^1.85.0" },
+              "contributes": {
+                "languages": [
+                  { "id": "awaui", "extensions": [".awaui"] }
+                ],
+                "commands": [
+                  { "command": "awaui.preview.open", "title": "Open Live Preview", "category": "AwAUI", "icon": "$(open-preview)" },
+                  { "command": "awaui.run", "title": "Run with Hot Reload", "category": "AwAUI", "icon": "$(play)" },
+                  { "command": "awaui.overflowOnly", "title": "Overflow Only", "category": "AwAUI" }
+                ],
+                "menus": {
+                  "editor/title": [
+                    { "command": "awaui.run", "when": "editorLangId == awaui", "group": "navigation@2" },
+                    { "command": "awaui.preview.open", "when": "editorLangId == awaui", "group": "navigation@1" },
+                    { "command": "awaui.overflowOnly", "when": "editorLangId == awaui" }
+                  ],
+                  "explorer/context": [
+                    { "command": "awaui.preview.open", "when": "resourceExtname == .awaui", "group": "navigation@1" }
+                  ]
+                }
+              }
+            }
+            """;
+
+        using var archive = ZipFile.Open(vsixPath, ZipArchiveMode.Create);
+        var entry = archive.CreateEntry("extension/package.json");
+        using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        writer.Write(packageJson);
+        return vsixPath;
+    }
+
     private string CreateDeclarativeMenuVsix(string fileName)
     {
         var vsixPath = Path.Combine(PackagesDir, fileName);
