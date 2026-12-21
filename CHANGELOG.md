@@ -5,6 +5,25 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.18] - 2026-12-21
+
+### Added
+
+- **Live Markdown block editor & bidirectional scroll sync:**
+  - Added `MarkdownBlockEditor` and `MarkdownScrollSyncMapper` in `AwA.Code.Core` for extracting editable 1-based source regions, building exact `EditorDocumentEdit` replacements, and mapping scroll positions bidirectionally between source editors and rendered previews.
+  - Added the `markdown.openEditor` command (`primary+alt+m`) and enhanced `MarkdownPreviewView`, `Workbench.MarkdownPreview`, and `EditorPane` with inline block editing and synchronized scrolling.
+- **Terminal surface IME bridge:** Added `TerminalSurfaceImeBridge` in `TerminalPanel` to track cursor geometry, manage preedit composition state, and clear composition cleanly on blur.
+- **Explorer middle-click open:** Middle-clicking a file row in Explorer now opens it directly (`OnExplorerFileRowMiddleClickedOnUi`), matching standard tab/editor opening behavior.
+- **Windows `ExtendClientArea` custom window chrome:** Updated `Workbench.ResolveWindowDecorations` to use `WindowDecorations.ExtendClientArea` on Windows and declare `data-window-region` attributes (`caption`, `minimize`, `maximize`, `close`, `client`) so native dragging, top-edge auto-maximize, edge snapping, and Windows 11 Snap Layouts work seamlessly with custom chrome.
+
+### Changed
+
+- **AwAUI 0.3.0 & AwAUI.Arc 0.3.0:** Upgraded `AwAUI.Desktop.App` and `AwAUI.WebView.Desktop` to `0.3.0` (migrating to `Platform.Files`, `AppTheme.Use("arc")`, and streamlined `AwAUI.Desktop.App` bootstrap), and upgraded all `AwAUI.Arc.*` packages from `0.1.16` to `0.3.0`.
+
+### Fixed
+
+- **Windows LSP file URI normalization & Ctrl+Click deduplication ([#41](https://github.com/AwAUI/AwA.Code/pull/41)):** Normalized Windows percent-encoded LSP `file://` URIs and deduplicated Ctrl+Click definition targets across `WorkspaceEditTransaction`, `EditorHoverAndNavigationProviders`, `WorkspaceLanguageServiceManager`, and `Workbench.LanguageServices`.
+
 ## [v0.1.17] - 2026-12-19
 
 ### Added
