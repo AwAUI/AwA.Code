@@ -562,6 +562,12 @@ public sealed partial class Workbench
     internal bool HasActiveEditorForTopMenuOnUi() =>
         current.Peek() is { Session.IsDisposed: false } tab && comparison.Peek()?.Tab != tab;
 
+    internal bool HasOpenWorkspaceForTopMenuOnUi() =>
+        folder.Peek().Length > 0 ||
+        workspaceRoots.Peek().Count > 0 ||
+        CurrentCodeWorkspace is not null ||
+        !string.IsNullOrWhiteSpace(WorkspaceScope?.WorkspaceRootPath);
+
     internal bool HasWritableActiveEditorForTopMenuOnUi() =>
         current.Peek() is { Session.IsDisposed: false } tab &&
         comparison.Peek()?.Tab != tab &&
@@ -956,6 +962,8 @@ public sealed partial class Workbench
                     MenuItem("file.closeAllEditors", Mod("⌘K ⌘W", "Ctrl+K Ctrl+W"), "workbench.action.closeAllEditors",
                         DirectAction: static w => w.CloseAllOpenEditorsOnUi(),
                         IsEnabled: static w => w.TabCount > 0),
+                    MenuItem("file.closeFolder", Mod("⌘K F", "Ctrl+K F"), "workbench.action.closeFolder",
+                        IsEnabled: static w => w.HasOpenWorkspaceForTopMenuOnUi()),
                 ]),
 
             Category("edit",
@@ -1207,6 +1215,9 @@ internal sealed class TopMenuDropdownOverlay(Workbench owner) : Component
         _ = owner.SettingsUiRevisionState.Value;
         _ = owner.AppearanceRevisionState.Value;
         _ = owner.ActiveTabState.Value;
+        _ = owner.WorkspaceFolderState.Value;
+        _ = owner.WorkspaceRootsState.Value;
+        _ = owner.CurrentCodeWorkspaceState.Value;
         _ = owner.NavHistoryRevisionState.Value;
         _ = owner.DebugSessionState.Value;
         _ = owner.AppUpdateStateState.Value;

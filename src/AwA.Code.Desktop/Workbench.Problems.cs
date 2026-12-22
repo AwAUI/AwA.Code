@@ -464,10 +464,6 @@ public sealed partial class Workbench
             // Headless test hosts may not expose a native OS clipboard.
         }
 
-        ShowNotificationOnUi(
-            NotificationSeverity.Info,
-            L("problems.copied"),
-            source: L("panel.problems"));
         return formatted;
     }
 

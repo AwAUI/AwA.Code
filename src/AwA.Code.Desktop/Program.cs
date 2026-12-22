@@ -329,6 +329,10 @@ public sealed class CodeApplication : Application
             UpdateService = sharedUpdateService,
         };
 
+        var platformDispatcher = desktop.PlatformBackend?.Dispatcher ?? Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher;
+        if (platformDispatcher is not null)
+            Reactive.DefaultDispatcher = platformDispatcher;
+
         // macOS apps use Info.plist / AppIcon.icns; AwAUI.MacOS ignores WindowOptions.Icon, so skip decoding 256x256 PNG on startup.
         if (!OperatingSystem.IsMacOS())
             windowIcon ??= AppBranding.CreateWindowIconBitmap();
@@ -336,7 +340,8 @@ public sealed class CodeApplication : Application
             applicationScope,
             windowOptions,
             windowIconProvider: () => windowIcon,
-            configureWindowOpened: ConfigureOpenedWindow);
+            configureWindowOpened: ConfigureOpenedWindow,
+            uiDispatcher: platformDispatcher);
 
         mainWorkbench = new Workbench(windowOptions);
         bool useCustomChrome = windowOptions.UseCustomWindowChrome;
@@ -349,7 +354,10 @@ public sealed class CodeApplication : Application
             MinHeight = 420,
             Icon = windowIcon,
             AppId = "com.awa.code",
-            Decorations = Workbench.ResolveWindowDecorations(useCustomChrome, OperatingSystem.IsWindows()),
+            Decorations = Workbench.ResolveWindowDecorations(
+                useCustomChrome,
+                OperatingSystem.IsWindows(),
+                OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)),
             TransparentBackground = preferTransparentRoundedFrame,
         }) { Content = mainWorkbench };
 
@@ -391,6 +399,12 @@ public sealed class CodeApplication : Application
 
     private void ConfigureOpenedWindow(Window openedWindow)
     {
+        if (openedWindow.Host?.Dispatcher is { } hostDispatcher)
+        {
+            Reactive.DefaultDispatcher ??= hostDispatcher;
+            multiWindowCoordinator?.AttachUiDispatcher(hostDispatcher);
+        }
+
         if (ReferenceEquals(openedWindow, mainWindowRef))
             MarkExternalActivationReadyAndFlush();
 
@@ -819,7 +833,7 @@ public sealed class CodeApplication : Application
                 "app.secondary_instance_activation_failed",
                 ex,
                 applicationScope.ScopeId);
-            AppendRuntimeDiag($"activation.secondary_instance_failed error={ex.GetType().Name}");
+            AppendRuntimeDiag(FormatActivationFailureDiag("activation.secondary_instance_failed", ex));
         }
     }
 
@@ -851,8 +865,63 @@ public sealed class CodeApplication : Application
                 "app.external_activation_failed",
                 ex,
                 applicationScope.ScopeId);
-            AppendRuntimeDiag($"activation.external_paths_failed error={ex.GetType().Name}");
+            AppendRuntimeDiag(FormatActivationFailureDiag("activation.external_paths_failed", ex));
         }
+    }
+
+    internal static string FormatActivationFailureDiag(string prefix, Exception ex)
+    {
+        var message = SanitizeSingleLineDiagText(ex.Message, maxLength: 240);
+        if (ex.InnerException is { } inner)
+        {
+            var innerMessage = SanitizeSingleLineDiagText(inner.Message, maxLength: 160);
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"{prefix} error={ex.GetType().Name} message=\"{message}\" inner={inner.GetType().Name} innerMessage=\"{innerMessage}\"");
+        }
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{prefix} error={ex.GetType().Name} message=\"{message}\"");
+    }
+
+    private static string SanitizeSingleLineDiagText(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return string.Empty;
+
+        int limit = Math.Min(value.Length, maxLength);
+        Span<char> buffer = limit <= 256 ? stackalloc char[limit] : new char[limit];
+        int written = 0;
+        bool lastWasSpace = false;
+        for (int i = 0; i < value.Length && written < limit; i++)
+        {
+            char c = value[i];
+            if (c is '\r' or '\n' or '\t')
+                c = ' ';
+            else if (c < ' ')
+                continue;
+            else if (c == '"')
+                c = '\'';
+
+            if (c == ' ')
+            {
+                if (written == 0 || lastWasSpace)
+                    continue;
+                lastWasSpace = true;
+            }
+            else
+            {
+                lastWasSpace = false;
+            }
+
+            buffer[written++] = c;
+        }
+
+        while (written > 0 && buffer[written - 1] == ' ')
+            written--;
+
+        return new string(buffer[..written]);
     }
 
     internal static IReadOnlyList<string> ExtractExternalActivationPaths(AppActivationArgs activationArgs)

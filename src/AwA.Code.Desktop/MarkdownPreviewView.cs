@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using AwA.Arc;
 using AwA.Code.Core.Markdown;
 using AwAUI.Platform;
@@ -594,13 +595,135 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
         return false;
     }
 
+    private const double DefaultInlineEditorAvailableWidthPx = 520.0;
+    private const double InlineEditorApproxMonoCharWidthPx = 8.0;
+    private const int InlineEditorLineHeightPx = 20;
+    private const int InlineEditorVerticalPaddingAndSlackPx = 24;
+    private const int InlineEditorMinHeightPx = 44;
+    private const int InlineEditorMaxHeightPx = 640;
+
+    internal static int EstimateInlineEditorVisualLineCount(string? text, double availableWidthPx)
+    {
+        if (string.IsNullOrEmpty(text))
+            return 1;
+
+        double effectiveWidth = double.IsFinite(availableWidthPx) && availableWidthPx > 0
+            ? availableWidthPx
+            : DefaultInlineEditorAvailableWidthPx;
+        int columnsPerLine = Math.Max(16, (int)Math.Floor(effectiveWidth / InlineEditorApproxMonoCharWidthPx));
+
+        int totalVisualLines = 0;
+        int currentLineColumns = 0;
+        int i = 0;
+        while (i < text.Length)
+        {
+            char c = text[i];
+            if (c == '\r')
+            {
+                totalVisualLines += currentLineColumns == 0
+                    ? 1
+                    : (currentLineColumns + columnsPerLine - 1) / columnsPerLine;
+                currentLineColumns = 0;
+                i += (i + 1 < text.Length && text[i + 1] == '\n') ? 2 : 1;
+                continue;
+            }
+            if (c == '\n')
+            {
+                totalVisualLines += currentLineColumns == 0
+                    ? 1
+                    : (currentLineColumns + columnsPerLine - 1) / columnsPerLine;
+                currentLineColumns = 0;
+                i++;
+                continue;
+            }
+            if (c == '\t')
+            {
+                currentLineColumns += 4 - (currentLineColumns % 4);
+                i++;
+                continue;
+            }
+
+            if (Rune.DecodeFromUtf16(text.AsSpan(i), out var rune, out int charsConsumed) == System.Buffers.OperationStatus.Done &&
+                charsConsumed > 0)
+            {
+                currentLineColumns += IsWideDisplayRune(rune) ? 2 : 1;
+                i += charsConsumed;
+            }
+            else
+            {
+                currentLineColumns += 1;
+                i++;
+            }
+        }
+
+        totalVisualLines += currentLineColumns == 0
+            ? 1
+            : (currentLineColumns + columnsPerLine - 1) / columnsPerLine;
+
+        return Math.Max(1, totalVisualLines);
+    }
+
+    internal static int ComputeInlineEditorHeightPx(string? text, double availableWidthPx)
+    {
+        int visualLines = EstimateInlineEditorVisualLineCount(text, availableWidthPx);
+        return Math.Clamp(
+            visualLines * InlineEditorLineHeightPx + InlineEditorVerticalPaddingAndSlackPx,
+            InlineEditorMinHeightPx,
+            InlineEditorMaxHeightPx);
+    }
+
+    private static bool IsWideDisplayRune(Rune rune)
+    {
+        int cp = rune.Value;
+        return cp >= 0x1100 && (
+            cp <= 0x115F ||
+            cp is 0x2329 or 0x232A ||
+            (cp >= 0x2E80 && cp <= 0x303E) ||
+            (cp >= 0x3040 && cp <= 0xA4CF) ||
+            (cp >= 0xAC00 && cp <= 0xD7A3) ||
+            (cp >= 0xF900 && cp <= 0xFAFF) ||
+            (cp >= 0xFE10 && cp <= 0xFE19) ||
+            (cp >= 0xFE30 && cp <= 0xFE6F) ||
+            (cp >= 0xFF00 && cp <= 0xFF60) ||
+            (cp >= 0xFFE0 && cp <= 0xFFE6) ||
+            (cp >= 0x1F300 && cp <= 0x1FAFF) ||
+            (cp >= 0x20000 && cp <= 0x3FFFD));
+    }
+
+    private double ResolveInlineEditorAvailableWidthPx(bool inlineListItem)
+    {
+        double containerWidth = 0;
+        if (previewContentRef.Current is { IsAttached: true } contentEl)
+        {
+            var rect = contentEl.GetBoundingClientRect();
+            if (rect.IsFinite && rect.Width > 0f)
+                containerWidth = rect.Width;
+        }
+        if (containerWidth <= 0 && previewBodyRef.Current is { IsAttached: true } bodyEl)
+        {
+            var rect = bodyEl.GetBoundingClientRect();
+            if (rect.IsFinite && rect.Width > 0f)
+                containerWidth = Math.Max(0, rect.Width - 48.0);
+        }
+
+        if (containerWidth <= 0)
+            return DefaultInlineEditorAvailableWidthPx;
+
+        double deduction = inlineListItem ? 64.0 : 32.0;
+        return Math.Max(180.0, containerWidth - deduction);
+    }
+
     private Node BuildInlineSourceEditor(
         MarkdownInlineEditSession edit,
         MarkdownPreviewPalette palette,
         bool inlineListItem)
     {
-        int lineCount = Math.Max(1, MarkdownBlockEditor.CountLines(edit.DraftText));
-        int inputHeightPx = Math.Clamp(lineCount * 20 + 18, 38, 460);
+        double availableWidthPx = ResolveInlineEditorAvailableWidthPx(inlineListItem);
+        int visualLineCount = EstimateInlineEditorVisualLineCount(edit.DraftText, availableWidthPx);
+        int inputHeightPx = Math.Clamp(
+            visualLineCount * InlineEditorLineHeightPx + InlineEditorVerticalPaddingAndSlackPx,
+            InlineEditorMinHeightPx,
+            InlineEditorMaxHeightPx);
         string lineBadge = edit.StartLine == edit.EndLine
             ? string.Create(CultureInfo.InvariantCulture, $"L{edit.StartLine}")
             : string.Create(CultureInfo.InvariantCulture, $"L{edit.StartLine}–L{edit.EndLine}");
@@ -626,7 +749,7 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
 
         var metaBar = new Div
         {
-            Style = $"display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;background-color:{palette.CodeBlockHeaderBg};border-bottom:1px solid {palette.CodeBlockBorder};",
+            Style = $"display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;padding:4px 8px;border-top-left-radius:5px;border-top-right-radius:5px;background-color:{palette.CodeBlockHeaderBg};border-bottom:1px solid {palette.CodeBlockBorder};",
             Children =
             [
                 new Div
@@ -654,7 +777,7 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
             Value = edit.DraftText,
             Style = string.Create(
                 CultureInfo.InvariantCulture,
-                $"width:100%;min-height:{inputHeightPx}px;padding:8px 10px;border:none;outline:none;background-color:{palette.CodeBlockBg};color:{palette.CodeBlockText};font-family:{MonoFontStack};font-size:13px;line-height:20px;"),
+                $"width:100%;height:{inputHeightPx}px;min-height:{inputHeightPx}px;max-height:{InlineEditorMaxHeightPx}px;box-sizing:border-box;flex-shrink:0;overflow-y:auto;overflow-x:hidden;white-space:pre-wrap;word-break:break-word;padding:8px 10px;border:none;border-bottom-left-radius:5px;border-bottom-right-radius:5px;outline:none;background-color:{palette.CodeBlockBg};color:{palette.CodeBlockText};font-family:{MonoFontStack};font-size:13px;line-height:{InlineEditorLineHeightPx}px;"),
             OnInput = e => owner.UpdateMarkdownInlineEditDraftOnUi(e.Value),
             OnKeyDown = e =>
             {
@@ -669,12 +792,14 @@ internal sealed class MarkdownPreviewView(Workbench owner) : Component
             },
         };
         input.Attributes["data-slot"] = "md-inline-editor-input";
+        input.Attributes["data-visual-lines"] = visualLineCount.ToString(CultureInfo.InvariantCulture);
+        input.Attributes["data-editor-height-px"] = inputHeightPx.ToString(CultureInfo.InvariantCulture);
         input.Attributes["aria-label"] = owner.L("markdown.clickToEditBlock", edit.StartLine);
 
         var wrapper = new Div
         {
             Key = $"md-inline-editor:{edit.SessionId}",
-            Style = $"display:flex;flex-direction:column;flex-shrink:0;min-width:0;width:100%;border-radius:6px;overflow:hidden;border:1px solid {palette.LinkText};background-color:{palette.CodeBlockBg};{(inlineListItem ? "margin:2px 0;" : string.Empty)}",
+            Style = $"display:flex;flex-direction:column;flex-shrink:0;min-width:0;width:100%;border-radius:6px;overflow:visible;border:1px solid {palette.LinkText};background-color:{palette.CodeBlockBg};{(inlineListItem ? "margin:2px 0;" : string.Empty)}",
             OnClick = e => e.StopPropagation(),
             Children = [metaBar, input],
         };

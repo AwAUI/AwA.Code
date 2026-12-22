@@ -226,6 +226,10 @@ internal sealed partial class WorkbenchCatalog
         map.Add("scm.recentCommits", ("Recent Commits", "最近提交"));
         map.Add("scm.noHistory", ("No commit history", "暂无提交历史"));
         map.Add("scm.loadingHistory", ("Loading commit history…", "正在加载提交历史…"));
+        map.Add("scm.loadMoreCommits", ("Load More Commits", "加载更多提交"));
+        map.Add("scm.loadingMoreCommits", ("Loading more commits…", "正在加载更多提交…"));
+        map.Add("scm.showMoreFiles", ("Show {0} more files ({1} remaining)", "再显示 {0} 个文件（剩余 {1} 个）"));
+        map.Add("scm.openFileDirect", ("Open file: {0}", "打开文件: {0}"));
         map.Add("scm.loadingCommitFiles", ("Loading changed files…", "正在加载变更文件…"));
         map.Add("scm.noCommitFiles", ("No changed files in this commit", "此提交无变更文件"));
         map.Add("scm.stagedChanges", ("Staged Changes", "暂存的更改"));

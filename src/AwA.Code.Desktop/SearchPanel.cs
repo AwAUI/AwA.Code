@@ -87,18 +87,34 @@ internal sealed class SearchPanel(Workbench owner) : Component
     private Workbench owner = owner;
     private readonly Ref<Element> searchInputRef = new();
     private readonly Ref<Element> replaceInputRef = new();
-    private readonly ScrollController resultsScrollController = new();
-    private readonly State<double> resultsScrollTopPx = new(0.0);
+    private readonly ScrollController resultsScrollController = new() { ScrollAnchoring = false };
+    private string lastQuerySignature = string.Empty;
+    private long lastWorkspaceEpoch = -1;
+    private long lastCompletedQueryId = -1;
 
-    private void HandleResultsScroll(ScrollEvent e)
+    private bool ResetResultsScrollIfQueryChanged(
+        string querySignature,
+        long workspaceEpoch,
+        long completedQueryId,
+        bool isSearching)
     {
-        double nextY = Math.Max(0.0, e.Offset.Y);
-        double currentY = resultsScrollTopPx.Peek();
-        if (Math.Abs(nextY - currentY) >= VirtualRowHeightPx * 2.0 ||
-            (nextY <= 1.0 && currentY > 1.0))
-        {
-            resultsScrollTopPx.Value = nextY;
-        }
+        bool queryChanged = !string.Equals(lastQuerySignature, querySignature, StringComparison.Ordinal) ||
+            lastWorkspaceEpoch != workspaceEpoch;
+        bool newResultCompleted = !isSearching && completedQueryId > 0 && lastCompletedQueryId != completedQueryId;
+
+        if (!queryChanged && !newResultCompleted)
+            return false;
+
+        lastQuerySignature = querySignature;
+        lastWorkspaceEpoch = workspaceEpoch;
+        if (!isSearching && completedQueryId > 0)
+            lastCompletedQueryId = completedQueryId;
+
+        if (!queryChanged)
+            return false;
+
+        resultsScrollController.JumpTo(0, 0);
+        return true;
     }
 
     protected override bool CanAdoptProps(Component other) =>
@@ -189,10 +205,19 @@ internal sealed class SearchPanel(Workbench owner) : Component
             ? streamedFiles
             : (latestResult?.Files ?? []);
 
+        var querySignature = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{(matchCase ? 1 : 0)}{(wholeWord ? 1 : 0)}{(useRegex ? 1 : 0)}{(onlyOpenEditors ? 1 : 0)}|{includeGlob}|{excludeGlob}|{pattern}");
+        bool queryChanged = ResetResultsScrollIfQueryChanged(
+            querySignature,
+            owner.WorkspaceEpoch,
+            latestResult?.QueryId ?? -1,
+            isSearching);
+
         var rootChildren = new NodeList();
 
         // 1. Search / Replace compact form
-        rootChildren.Add(BuildSearchForm(
+        var searchForm = BuildSearchForm(
             pattern,
             replaceText,
             replaceExpanded,
@@ -207,15 +232,18 @@ internal sealed class SearchPanel(Workbench owner) : Component
             isSearching,
             isReplacing,
             latestResult,
-            excludedMatchIds));
+            excludedMatchIds);
+        searchForm.Key = "search-form";
+        rootChildren.Add(searchForm);
 
         // 2. Pattern error / truncation warning / operation notice banners
         if (latestResult is { HasError: true } errResult)
         {
             var errBanner = new Div
             {
+                Key = "search-error",
                 Class = "wb-qi-validation wb-qi-validation-error wb-search-error",
-                Style = "margin:0 8px 6px;",
+                Style = "margin:0 8px 6px;flex-shrink:0;",
                 Children =
                 [
                     Workbench.Glyph(ArcIcons.CircleAlert, 13),
@@ -237,8 +265,9 @@ internal sealed class SearchPanel(Workbench owner) : Component
 
             var warnBanner = new Div
             {
+                Key = "search-truncated-warning",
                 Class = "wb-qi-validation wb-qi-validation-warning wb-search-truncated",
-                Style = "margin:0 8px 6px;flex-direction:column;align-items:flex-start;gap:5px;",
+                Style = "margin:0 8px 6px;flex-direction:column;align-items:flex-start;gap:5px;flex-shrink:0;",
                 Children =
                 [
                     new Div
@@ -261,8 +290,9 @@ internal sealed class SearchPanel(Workbench owner) : Component
         {
             var noticeBanner = new Div
             {
+                Key = "search-notice",
                 Class = "wb-ext-notice wb-search-notice",
-                Style = "margin:0 8px 6px;",
+                Style = "margin:0 8px 6px;flex-shrink:0;",
                 Children =
                 [
                     new Text(notice!) { Class = "wb-truncate" },
@@ -279,10 +309,13 @@ internal sealed class SearchPanel(Workbench owner) : Component
 
         // 3. Summary row
         if (BuildSummaryRow(pattern, isSearching, isReplacing, latestResult, activeFiles, excludedMatchIds) is { } summary)
+        {
+            summary.Key = "search-summary";
             rootChildren.Add(summary);
+        }
 
         // 4. Grouped results tree
-        rootChildren.Add(BuildResultsTree(
+        var resultsTree = BuildResultsTree(
             pattern,
             replaceText,
             replaceExpanded,
@@ -293,7 +326,10 @@ internal sealed class SearchPanel(Workbench owner) : Component
             activeFiles,
             collapsedFiles,
             excludedMatchIds,
-            selectedMatchId));
+            selectedMatchId,
+            forceScrollTopZero: queryChanged);
+        resultsTree.Key = "search-results";
+        rootChildren.Add(resultsTree);
 
         var panel = new Div
         {
@@ -668,7 +704,8 @@ internal sealed class SearchPanel(Workbench owner) : Component
         IReadOnlyList<WorkspaceSearchFileResult> activeFiles,
         HashSet<string> collapsedFiles,
         HashSet<string> excludedMatchIds,
-        string? selectedMatchId)
+        string? selectedMatchId,
+        bool forceScrollTopZero = false)
     {
         if (string.IsNullOrEmpty(pattern) && !isSearching && latestResult is null)
         {
@@ -676,8 +713,10 @@ internal sealed class SearchPanel(Workbench owner) : Component
             hint.Attributes["data-slot"] = "search-empty-hint";
             var emptyList = new Div
             {
+                Key = "search-results",
                 Class = "wb-search-results",
                 Style = "display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-bottom:6px;",
+                ScrollController = resultsScrollController,
                 Children = [with(capacity: 1), hint],
             };
             emptyList.Attributes["data-slot"] = "search-results";
@@ -725,7 +764,13 @@ internal sealed class SearchPanel(Workbench owner) : Component
 
         if (virtualize)
         {
-            double scrollTop = resultsScrollTopPx.Value;
+            // Read the live reactive scroll offset directly so the virtualized window can never
+            // drift out of sync with ScrollController.OffsetY (which caused blank panels when scrolled; cf. #55).
+            double maxScrollTop = Math.Max(0.0, (totalRows - 1) * VirtualRowHeightPx);
+            double liveOffsetY = resultsScrollController.ReactiveOffsetY;
+            double scrollTop = forceScrollTopZero
+                ? 0.0
+                : Math.Clamp(liveOffsetY, 0.0, maxScrollTop);
             double viewportH = resultsScrollController.ViewportSize.Height > 1.0
                 ? resultsScrollController.ViewportSize.Height
                 : DefaultViewportHeightPx;
@@ -751,19 +796,16 @@ internal sealed class SearchPanel(Workbench owner) : Component
 
         for (int idx = firstIdx; idx < lastIdx; idx++)
         {
-            switch (flatRows[idx])
+            var rowItem = flatRows[idx];
+            // Use typed union accessors to avoid .NET 11 union switch IL issues (cf. PR #38).
+            if (rowItem.TryGetValue(out SearchFileGroupRowData groupRowData))
             {
-                case SearchFileGroupRowData groupRowData:
-                    rows.Add(BuildFileGroupRow(groupRowData.File, groupRowData.VisibleMatchCount, groupRowData.IsCollapsed, replaceExpanded));
-                    break;
-                case SearchMatchRowData matchRowData:
-                {
-                    bool isSelected = string.Equals(selectedMatchId, matchRowData.Match.MatchId, StringComparison.Ordinal);
-                    rows.Add(BuildMatchRow(matchRowData.File, matchRowData.Match, replaceExpanded, replaceText, useRegex, preserveCase, isSelected));
-                    break;
-                }
-                case null:
-                    break;
+                rows.Add(BuildFileGroupRow(groupRowData.File, groupRowData.VisibleMatchCount, groupRowData.IsCollapsed, replaceExpanded));
+            }
+            else if (rowItem.TryGetValue(out SearchMatchRowData matchRowData))
+            {
+                bool isSelected = string.Equals(selectedMatchId, matchRowData.Match.MatchId, StringComparison.Ordinal);
+                rows.Add(BuildMatchRow(matchRowData.File, matchRowData.Match, replaceExpanded, replaceText, useRegex, preserveCase, isSelected));
             }
         }
 
@@ -781,10 +823,10 @@ internal sealed class SearchPanel(Workbench owner) : Component
 
         var list = new Div
         {
+            Key = "search-results",
             Class = "wb-search-results",
             Style = "display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-bottom:6px;",
             ScrollController = resultsScrollController,
-            OnScroll = virtualize ? HandleResultsScroll : null,
             Children = rows,
         };
         list.Attributes["data-slot"] = "search-results";

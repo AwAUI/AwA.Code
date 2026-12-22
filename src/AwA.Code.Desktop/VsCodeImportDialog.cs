@@ -282,7 +282,7 @@ public sealed partial class Workbench
         if (vsCodeImportBusy.Peek())
             return;
 
-        if (Root?.Platform.Files is not { IsSupported: true } storage)
+        if (ResolveSupportedStorageProviderOnUi() is not { } storage)
         {
             vsCodeImportStatus.Value = ImportText("import.pickerUnavailable");
             return;
@@ -295,7 +295,7 @@ public sealed partial class Workbench
                 {
                     Title = ImportText("import.pickerTitle"),
                 };
-                return (await storage.OpenFolderAsync(pickerOptions))?.Path;
+                return (await OpenFolderDialogOnUiAsync(storage, pickerOptions).ConfigureAwait(false))?.Path;
             },
             pickedPath =>
             {

@@ -777,7 +777,7 @@ public sealed partial class Workbench
         for (int i = 0; i < configFolders.Count; i++)
             TryAddRoot(configFolders[i].FullPath);
 
-        if (roots.Count == 0)
+        if (roots.Count == 0 && !IsWorkspaceExplicitlyClosed)
             TryAddRoot(initialPath);
 
         return roots;

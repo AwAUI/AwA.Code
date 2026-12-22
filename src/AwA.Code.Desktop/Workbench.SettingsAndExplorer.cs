@@ -2617,10 +2617,6 @@ public sealed partial class Workbench
         UpdateOnUiOrInline(() =>
         {
             selectedFileForComparePath.Value = rebased;
-            ShowNotificationOnUi(
-                NotificationSeverity.Info,
-                L("explorer.selectedForCompare", Path.GetFileName(rebased)),
-                source: L("explorer.title"));
         });
     }
 
@@ -2791,11 +2787,6 @@ public sealed partial class Workbench
         {
             // Headless test hosts may not expose a native OS clipboard.
         }
-
-        ShowNotificationOnUi(
-            NotificationSeverity.Info,
-            relative ? L("explorer.copiedRelative", textToCopy) : L("explorer.copiedPath", textToCopy),
-            source: L("explorer.title"));
     }
 
     public void RevealInOsFileManagerOnUi(string path)

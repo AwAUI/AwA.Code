@@ -5,6 +5,34 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.20] - 2026-12-23
+
+### Added
+
+- **Close Folder command & menu item ([#46](https://github.com/AwAUI/AwA.Code/issues/46)):** Added `workbench.action.closeFolder` (default chord `primary+k f`), localized **File -> Close Folder**, and `Workbench.CloseFolderAsync` with unsaved-document confirmation to return cleanly to an Empty Workspace / Welcome window without spurious trust prompts.
+- **Middle-click to close editor tabs & persistent image preview fit-to-window ([#44](https://github.com/AwAUI/AwA.Code/issues/44)):** Middle-clicking an editor tab closes it with full reopen-history and dirty-save guards. Image previews now default to **Fit to Window** and persist the preference via `workbench.imagePreview.defaultFitToWindow`.
+- **Incremental infinite-scroll loading for Recent Commits ([#50](https://github.com/AwAUI/AwA.Code/issues/50)):** Added `skip` pagination in `GitRepositoryService.GetRecentCommitsAsync`, scroll-triggered lazy loading with a fallback **Load More Commits** button, reentrancy guards, and stale-response cancellation in Source Control.
+- **Multi-line auto-resizing commit message input ([#52](https://github.com/AwAUI/AwA.Code/issues/52)):** Replaced the single-line commit box with an auto-resizing multi-line `TextArea` (supporting soft wrapping and CJK column widths) capped at a max height with vertical scrolling; `Enter` inserts a newline and `Ctrl/Cmd+Enter` commits.
+- **Full commit messages in Git history graph ([#56](https://github.com/AwAUI/AwA.Code/issues/56)):** Parsed full commit bodies (`%b`) with NUL record framing in `GitRepositoryService.GetCommitGraphAsync` and `GitGraphLayoutEngine` (backward-compatible with legacy `0x1E` / 8-field records), included body text in graph search matching, removed subject truncation, and added a scrollable commit body panel in `GitGraphView`.
+
+### Changed
+
+- **AwAUI 0.3.8 & AwAUI.Arc 0.3.4:** Upgraded `AwAUI.Desktop.App` and `AwAUI.WebView.Desktop` to `0.3.8`, and upgraded all `AwAUI.Arc.*` packages to `0.3.4`.
+- **Notification auto-dismiss & noise filtering ([#49](https://github.com/AwAUI/AwA.Code/issues/49)):** Added hover-pausable auto-dismiss timers for transient notifications (Info 4.5s, Warning 7s) while keeping errors and actionable notices persistent, cleaning up timers on dispose, and silencing routine clipboard/compare/revert toasts.
+- **Open newly added files directly in Source Control ([#51](https://github.com/AwAUI/AwA.Code/issues/51)):** Clicking untracked or newly staged-added files in Source Control opens them directly in a regular editor instead of an empty side-by-side diff; modified, deleted, renamed, and unmerged entries continue opening diff views.
+- **Direct UI-thread native file/folder picker launch ([#59](https://github.com/AwAUI/AwA.Code/issues/59)):** Started OS open/save pickers directly on the UI thread in `Workbench.Pick` and `Workbench.MultiRootWorkspace` (with `CheckAccess()` marshaling guards), removing redundant `ThreadPool -> UI` round-trips before showing native dialogs such as macOS `NSOpenPanel`.
+
+### Fixed
+
+- **Untitled file Save / Save As crash on macOS ([#54](https://github.com/AwAUI/AwA.Code/issues/54)):** Marshaled all `Platform.Files` save/open file and folder dialogs onto the UI thread (`SaveFileDialogOnUiAsync`, `OpenFileDialogOnUiAsync`, `OpenFolderDialogOnUiAsync`) to prevent off-UI-thread AppKit crashes when saving untitled files or opening workspace dialogs.
+- **Secondary-instance new window & Jump List activation failures ([#45](https://github.com/AwAUI/AwA.Code/issues/45), [#48](https://github.com/AwAUI/AwA.Code/issues/48), [#46](https://github.com/AwAUI/AwA.Code/issues/46)):** Captured the UI `IDispatcher` in `Program.cs` and `MultiWindowCoordinator` (setting `Reactive.DefaultDispatcher` and failing explicitly if detached) so secondary-instance launches, CLI activations, and Windows taskbar Jump List clicks marshal window spawning and focus onto the UI thread instead of throwing `InvalidOperationException`. Included sanitized exception messages and inner exceptions in `activation.*_failed` diagnostics.
+- **Windows 10 extra native border in custom chrome ([#53](https://github.com/AwAUI/AwA.Code/issues/53)):** Restricted `WindowDecorations.ExtendClientArea` (and the borderless `.wb-frame-extended` CSS class) to Windows 11 (build >= 22000), falling back to `WindowDecorations.None` on Windows 10 to eliminate stacked DWM borders and duplicate window buttons.
+- **Live Markdown editor multi-line & CJK clipping ([#42](https://github.com/AwAUI/AwA.Code/issues/42)):** Updated inline Markdown editor height estimation to account for soft wrapping and double-width CJK characters (capped at 640px with `overflow-y:auto`) and prevented the outer wrapper from clipping expanded text areas.
+- **Source Control expand/collapse lag on large change lists ([#47](https://github.com/AwAUI/AwA.Code/issues/47)):** Built zero rows when collapsed, bypassed spring disclosure animations above threshold, and paginated huge **Staged Changes** / **Changes** lists with a **Show More** control (resetting on collapse).
+- **Search results disappearing on query changes ([#55](https://github.com/AwAUI/AwA.Code/issues/55)):** Bound `SearchPanel` virtualization directly to `ScrollController.ReactiveOffsetY` (eliminating stale scroll-state drift), added stable reconciler keys across banners and results, reset scroll to row 0 immediately on query changes without a blank spacer flash, cleared stale results on cancellation/error, and switched `SearchVirtualRow` dispatch to typed `TryGetValue` accessors.
+- **Recent Commits hover card bottom clipping ([#57](https://github.com/AwAUI/AwA.Code/issues/57)):** Enabled `AvoidCollisions = true`, `CollisionPadding = 8f`, and `Sticky = PopperSticky.Always`, and constrained `max-height` with `var(--aw-popper-available-height, calc(100vh - 16px))`.
+- **Duplicate vertical scrollbar in diff right pane ([#58](https://github.com/AwAUI/AwA.Code/issues/58)):** Suppressed `DiffEditor`'s secondary `[data-slot="arc-diff-overview"]` strip across `.wb-scm-diff-view`, `[data-slot="saved-diff-view"]`, and `[data-slot="extension-diff-view"]`, leaving a single interactive scrollbar on the right editor pane.
+
 ## [v0.1.19] - 2026-12-21
 
 ### Added

@@ -1,4 +1,5 @@
 using AwA.Code.Core;
+using AwA.Code.Core.Configuration;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.Workspace;
 using AwA.Code.Desktop.Foundation;
@@ -15,9 +16,14 @@ public sealed partial class Workbench : IAsyncDisposable
     private readonly State<CodeWorkspaceDocument?> currentCodeWorkspace = new((CodeWorkspaceDocument?)null);
     private CodeWorkspaceDocument? activeCodeWorkspace;
     private string? lastRecordedRecentWorkspaceKey;
+    private int workspaceClosedToEmpty;
     private Task? teardownTask;
     private int resourcesDetached;
     private int uiVisualsDetached;
+
+    internal bool IsWorkspaceExplicitlyClosed =>
+        Volatile.Read(ref workspaceClosedToEmpty) != 0 ||
+        Volatile.Read(ref activeWorkspaceTarget) is EmptyWorkspaceConfigurationTarget;
 
     internal State<CodeWorkspaceDocument?> CurrentCodeWorkspaceState => currentCodeWorkspace;
     public CodeWorkspaceDocument? CurrentCodeWorkspace =>
@@ -66,6 +72,53 @@ public sealed partial class Workbench : IAsyncDisposable
         string? category = null,
         string? operationName = null) =>
         uiDispatcher.InvokeAsync(func, expectedEpoch, cancellation, category, operationName);
+
+    internal StorageProvider? StorageProviderOverrideForTesting { get; set; }
+
+    private StorageProvider? ResolveSupportedStorageProviderOnUi()
+    {
+        var candidate = StorageProviderOverrideForTesting ?? Root?.Platform.Files;
+        return candidate is { IsSupported: true } ? candidate : null;
+    }
+
+    internal async Task<StorageFile?> SaveFileDialogOnUiAsync(
+        StorageProvider storage,
+        FilePickerOptions options,
+        CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(storage);
+        ArgumentNullException.ThrowIfNull(options);
+        var dialogTask = uiDispatcher.CheckAccess()
+            ? storage.SaveFileAsync(options)
+            : await InvokeOnUiAsync(() => storage.SaveFileAsync(options), cancellation).ConfigureAwait(false);
+        return await dialogTask.ConfigureAwait(false);
+    }
+
+    internal async Task<StorageFile?> OpenFileDialogOnUiAsync(
+        StorageProvider storage,
+        FilePickerOptions options,
+        CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(storage);
+        ArgumentNullException.ThrowIfNull(options);
+        var dialogTask = uiDispatcher.CheckAccess()
+            ? storage.OpenFileAsync(options)
+            : await InvokeOnUiAsync(() => storage.OpenFileAsync(options), cancellation).ConfigureAwait(false);
+        return await dialogTask.ConfigureAwait(false);
+    }
+
+    internal async Task<StorageFolder?> OpenFolderDialogOnUiAsync(
+        StorageProvider storage,
+        FilePickerOptions options,
+        CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(storage);
+        ArgumentNullException.ThrowIfNull(options);
+        var dialogTask = uiDispatcher.CheckAccess()
+            ? storage.OpenFolderAsync(options)
+            : await InvokeOnUiAsync(() => storage.OpenFolderAsync(options), cancellation).ConfigureAwait(false);
+        return await dialogTask.ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Cancels any pending window-close confirmation without revoking window resources, commands, or subscriptions.
@@ -236,6 +289,7 @@ public sealed partial class Workbench : IAsyncDisposable
             if (!WindowScope.IsActive || !uiDispatcher.IsAlive)
                 return;
 
+            Volatile.Write(ref workspaceClosedToEmpty, 0);
             var nextLease = ApplicationScope.AcquireWorkspaceLease(resolvedRoot, WindowId.Value);
             (previousLease, targetWorkspaceEpoch, targetWorkspaceId) = WindowScope.SwapWorkspaceLeaseAtomic(nextLease);
             if (targetWorkspaceId is null)
@@ -343,6 +397,254 @@ public sealed partial class Workbench : IAsyncDisposable
     }
 
     /// <summary>
+    /// Closes the currently open folder or multi-root workspace and returns this window to a clean
+    /// Empty Workspace / Welcome state. When unsaved dirty documents exist and <paramref name="discardDirty"/>
+    /// is <see langword="false"/>, opens the standard save confirmation dialog without silently discarding edits.
+    /// </summary>
+    public async Task<bool> CloseFolderAsync(bool discardDirty = false, CancellationToken cancellation = default)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return false;
+
+        var preCheck = await RunOnUiOrInlineAsync(() =>
+        {
+            if (IsTeardownStarted || !WindowScope.IsActive)
+                return (CanProceed: false, NeedsConfirmation: false);
+
+            if (!HasOpenWorkspaceForTopMenuOnUi())
+                return (CanProceed: false, NeedsConfirmation: false);
+
+            if (busy.Peek() || HasPendingSavesCore())
+                return (CanProceed: false, NeedsConfirmation: false);
+
+            var dirty = GetDirtyOpenTabsCore();
+            if (!discardDirty && dirty.Length > 0)
+            {
+                prompt.Value = new CloseRequest(dirty, Window: false, Kind: CloseRequestKind.Folder);
+                return (CanProceed: false, NeedsConfirmation: true);
+            }
+
+            CloseTopMenuOnUi();
+            CloseManageMenuOnUi();
+            CloseEditorContextMenu(restoreFocus: false);
+            CloseExplorerOrTabContextMenuOnUi();
+            CloseSettingsModalOnUi();
+            CloseSettingsEditorTabOnUi();
+            CloseKeybindingsEditorTabOnUi();
+            CloseGitGraphOnUi();
+            CloseExtensionDetailTabOnUi();
+            CloseWorkspaceTrustPromptOnUi();
+            if (gitDiff.Peek() is not null)
+                CloseGitDiff();
+
+            if (!CloseAllTabsForCloseFolderOnUi(discardDirty))
+                return (CanProceed: false, NeedsConfirmation: prompt.Peek() is not null);
+
+            StopWorkspaceFileWatcherOnUi();
+            StopAllAdditionalRootWatchers();
+
+            explorerDrag = default;
+            if (explorerDragTargetFolder.Peek() is not null)
+                explorerDragTargetFolder.Value = null;
+            explorerDropTargetRefs.Clear();
+            ClearExplorerFilterOnUi();
+            ClearExplorerFileClipboardOnUi();
+            if (selectedFileForComparePath.Peek() is not null)
+                selectedFileForComparePath.Value = null;
+
+            Volatile.Write(ref activeCodeWorkspace, null);
+            currentCodeWorkspace.Value = null;
+            folder.Value = string.Empty;
+            expanded.Value = new(Documents.PathComparer);
+            workspaceRoots.Value = Array.Empty<WorkspaceRootFolder>();
+            restrictedBannerDismissed.Value = false;
+            workspaceTrustBannerRequested.Value = false;
+            InvalidateQuickOpenFileIndex();
+            Volatile.Write(ref workspaceClosedToEmpty, 1);
+
+            return (CanProceed: true, NeedsConfirmation: false);
+        }, cancellation).ConfigureAwait(false);
+
+        if (!preCheck.CanProceed)
+            return false;
+
+        lock (recentRecordGate)
+            lastRecordedRecentWorkspaceKey = null;
+
+        WorkspaceLease? previousLease;
+        WorkspaceId? targetWorkspaceId;
+        long targetWorkspaceEpoch;
+        long targetUiEpoch;
+
+        lock (workspaceSwitchLock)
+        {
+            if (IsTeardownStarted || !WindowScope.IsActive)
+                return false;
+
+            Volatile.Write(ref workspaceClosedToEmpty, 1);
+            var emptyLease = ApplicationScope.AcquireWorkspaceLease(workspaceRootPath: null, ownerWindowId: WindowId.Value);
+            (previousLease, targetWorkspaceEpoch, targetWorkspaceId) = WindowScope.SwapWorkspaceLeaseAtomic(emptyLease);
+            if (targetWorkspaceId is null)
+                return false;
+
+            targetUiEpoch = uiDispatcher.AdvanceEpoch();
+            CancelActiveSearchToken();
+        }
+
+        if (previousLease is not null)
+        {
+            try
+            {
+                await previousLease.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.RecordException(
+                    DiagnosticCategories.Workspace,
+                    "workspace.close_folder_lease_dispose_failed",
+                    ex,
+                    WindowId.Value,
+                    targetWorkspaceEpoch);
+            }
+        }
+
+        if (cancellation.IsCancellationRequested ||
+            IsTeardownStarted ||
+            !WindowScope.IsActive ||
+            WindowScope.WorkspaceEpoch != targetWorkspaceEpoch ||
+            WorkspaceScope?.Id != targetWorkspaceId)
+        {
+            return false;
+        }
+
+        var updatedConfigSnapshot = await UpdateConfigurationWorkspaceAsync(string.Empty, targetWorkspaceEpoch, cancellation)
+            .ConfigureAwait(false);
+
+        if (cancellation.IsCancellationRequested ||
+            updatedConfigSnapshot is null ||
+            IsTeardownStarted ||
+            !WindowScope.IsActive ||
+            WindowScope.WorkspaceEpoch != targetWorkspaceEpoch ||
+            WorkspaceScope?.Id != targetWorkspaceId)
+        {
+            return false;
+        }
+
+        NotifyLanguageServicesWorkspaceChanged(targetWorkspaceEpoch);
+        OnDebugWorkspaceChanged();
+        OnTasksWorkspaceChanged();
+        OnLayoutRecoveryWorkspaceChanged(string.Empty);
+
+        void ApplyEmptyWorkspaceOnUi()
+        {
+            if (IsTeardownStarted ||
+                !WindowScope.IsActive ||
+                WindowScope.WorkspaceEpoch != targetWorkspaceEpoch ||
+                WorkspaceScope?.Id != targetWorkspaceId)
+            {
+                return;
+            }
+
+            ResetTransientWorkspaceUiStateOnUi();
+            CloseWorkspaceTrustPromptOnUi();
+            Volatile.Write(ref activeCodeWorkspace, null);
+            currentCodeWorkspace.Value = null;
+            if (folder.Peek().Length > 0)
+                folder.Value = string.Empty;
+            if (workspaceRoots.Peek().Count > 0)
+                workspaceRoots.Value = Array.Empty<WorkspaceRootFolder>();
+            if (expanded.Peek().Count > 0)
+                expanded.Value = new(Documents.PathComparer);
+            restrictedBannerDismissed.Value = false;
+            workspaceTrustBannerRequested.Value = false;
+            ApplyConfigurationToUiOnUiThread(updatedConfigSnapshot, change: null, forceApplyWindowGlobals: true);
+            workspaceTrustRevision.Value = workspaceTrustRevision.Peek() + 1;
+            extensions.NotifyWorkbenchLayoutChanged();
+        }
+
+        if (uiDispatcher.IsAlive)
+        {
+            try
+            {
+                await InvokeOnUiForEpochAsync(
+                    targetUiEpoch,
+                    () =>
+                    {
+                        ApplyEmptyWorkspaceOnUi();
+                        return true;
+                    },
+                    cancellation,
+                    DiagnosticCategories.Workspace,
+                    "workspace.close_folder").ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+            {
+                // Window unmounted or epoch advanced while completing close folder.
+            }
+        }
+        else if (uiDispatcher.CheckAccess() || !IsMounted)
+        {
+            ApplyEmptyWorkspaceOnUi();
+        }
+
+        return true;
+    }
+
+    private bool CloseAllTabsForCloseFolderOnUi(bool discardDirty)
+    {
+        var openTabs = tabs.Peek();
+        if (openTabs.Length == 0)
+        {
+            comparison.Value = null;
+            current.Value = null;
+            return true;
+        }
+
+        if (!discardDirty && GetDirtyOpenTabsCore().Length > 0)
+        {
+            prompt.Value = new CloseRequest(GetDirtyOpenTabsCore(), Window: false, Kind: CloseRequestKind.Folder);
+            return false;
+        }
+
+        suppressClosedTabHistoryRecording = true;
+        try
+        {
+            var snapshotGroups = groups.Peek();
+            for (int i = snapshotGroups.Length - 1; i >= 0; i--)
+            {
+                var group = snapshotGroups[i];
+                if (groups.Peek().Contains(group) && !CloseGroupNestedOnUi(group, discard: discardDirty))
+                    return false;
+            }
+        }
+        finally
+        {
+            suppressClosedTabHistoryRecording = false;
+        }
+
+        if (tabs.Peek().Length == 0)
+        {
+            comparison.Value = null;
+            current.Value = null;
+            var remainingGroups = groups.Peek();
+            if (remainingGroups.Length > 1)
+            {
+                var primaryGroup = remainingGroups[0];
+                primaryGroup.Selected.Value = null;
+                groups.Value = [primaryGroup];
+                SyncLayoutTreeWithLegacyGroupsOnUi();
+            }
+            else if (remainingGroups.Length == 1)
+            {
+                remainingGroups[0].Selected.Value = null;
+            }
+        }
+
+        return tabs.Peek().Length == 0;
+    }
+
+    /// <summary>
     /// Starts idempotent, non-blocking off-UI teardown for this window (and its owned ApplicationScope if standalone).
     /// Safe to invoke synchronously from <see cref="OnUnmount"/> or from any non-UI thread without deadlocking or leaking subscriptions/documents.
     /// </summary>
@@ -402,6 +704,7 @@ public sealed partial class Workbench : IAsyncDisposable
             CloseGutterBreakpointEditorOnUi(restoreEditorFocus: false);
             ClosePeekViewOnUi(restoreEditorFocus: false);
             DisposeMarkdownPreviewOnUi();
+            pendingMiddleClickCloseTab = null;
             CancelAllQuickPicks();
         }
 
@@ -427,6 +730,7 @@ public sealed partial class Workbench : IAsyncDisposable
         }
 
         CancelActiveSearchToken();
+        CancelAllNotificationAutoDismissTimers();
 
         // Complete any active QuickPick from host even when invoked off the UI thread.
         quickPick.Peek()?.CancelFromHost();
@@ -468,6 +772,7 @@ public sealed partial class Workbench : IAsyncDisposable
             navHistoryIndex = -1;
         }
         pendingHistoryNavigationTarget = null;
+        pendingMiddleClickCloseTab = null;
         startupReadmeAttempted = false;
         navHistoryRevision.Value = navHistoryRevision.Peek() + 1;
         timelineLoading.Value = false;
@@ -562,6 +867,7 @@ public sealed partial class Workbench : IAsyncDisposable
             if (!WindowScope.IsActive || !uiDispatcher.IsAlive)
                 return;
 
+            Volatile.Write(ref workspaceClosedToEmpty, 0);
             var nextLease = ApplicationScope.AcquireWorkspaceLease(resolvedRoot, WindowId.Value);
             (previousLease, nextEpoch, _) = WindowScope.SwapWorkspaceLeaseAtomic(nextLease);
             uiDispatcher.AdvanceEpoch();

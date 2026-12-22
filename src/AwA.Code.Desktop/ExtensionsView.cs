@@ -365,7 +365,7 @@ public sealed partial class Workbench
             return;
         }
 
-        if (Root?.Platform.Files is not { IsSupported: true } storage)
+        if (ResolveSupportedStorageProviderOnUi() is not { } storage)
         {
             showLocalVsixInput.Value = true;
             if (targetExtensionId is not null)
@@ -391,7 +391,7 @@ public sealed partial class Workbench
                 vsixType.Patterns.Add("*.vsix");
                 picker.FileTypes.Add(vsixType);
 
-                var picked = await storage.OpenFileAsync(picker).ConfigureAwait(false);
+                var picked = await OpenFileDialogOnUiAsync(storage, picker).ConfigureAwait(false);
                 if (picked is null || string.IsNullOrWhiteSpace(picked.Path))
                     return null;
 

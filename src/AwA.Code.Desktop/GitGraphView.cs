@@ -164,17 +164,26 @@ internal sealed class GitGraphView(Workbench owner) : Component
         var inspectorFiles = selectedRow is not null ? selectedFiles : retainedSelectedFiles;
         if (inspectorRow is not null)
         {
-            rootChildren.Add(new ArcSpringDisclosure
+            var inspectorWrap = new Div
             {
-                Key = "git-graph-inspector-disclosure",
-                IsOpen = selectedRow is not null,
-                Spring = ArcSpring.Smooth,
-                Class = "shrink-0",
+                Key = "git-graph-inspector-wrap",
+                Style = "flex-shrink:0;max-height:50%;overflow:hidden;display:flex;flex-direction:column;",
                 Children =
                 [
-                    BuildCommitInspector(palette, inspectorRow, inspectorFiles, selectedRow is not null && selectedFilesLoading),
+                    new ArcSpringDisclosure
+                    {
+                        Key = "git-graph-inspector-disclosure",
+                        IsOpen = selectedRow is not null,
+                        Spring = ArcSpring.Smooth,
+                        Class = "shrink-0",
+                        Children =
+                        [
+                            BuildCommitInspector(palette, inspectorRow, inspectorFiles, selectedRow is not null && selectedFilesLoading),
+                        ],
+                    },
                 ],
-            });
+            };
+            rootChildren.Add(inspectorWrap);
         }
 
         var hoverBg = palette.IsLight ? "rgba(0, 0, 0, 0.045)" : "rgba(255, 255, 255, 0.065)";
@@ -571,9 +580,12 @@ internal sealed class GitGraphView(Workbench owner) : Component
             Workbench.Glyph(ArcIcons.X, 13));
         closeInspectorBtn.Attributes["data-slot"] = "git-graph-inspector-close";
 
+        var commitBodyText = commit.Body?.Trim() ?? string.Empty;
+        var hasCommitBody = commitBodyText.Length > 0;
+
         var subjectTitle = new Div
         {
-            Style = "flex:1;min-width:0;overflow:hidden;display:flex;align-items:center;",
+            Style = "flex:1;min-width:0;max-height:60px;overflow-y:auto;display:flex;align-items:flex-start;",
             Children =
             [
                 new ArcBlurSwap
@@ -583,12 +595,12 @@ internal sealed class GitGraphView(Workbench owner) : Component
                     Mode = ArcSwapMode.BlurSwap,
                     Content = new Text(string.IsNullOrEmpty(commit.Subject) ? owner.L("gitGraph.noMessage") : commit.Subject)
                     {
-                        Class = "wb-truncate",
-                        Style = $"font-size:13px;font-weight:600;color:{palette.Fg};",
+                        Style = $"font-size:13px;font-weight:600;color:{palette.Fg};white-space:pre-wrap;word-break:break-word;line-height:1.35;",
                     },
                 },
             ],
         };
+        subjectTitle.Attributes["data-slot"] = "git-graph-inspector-subject";
 
         var headerRowChildren = new NodeList(commit.Refs.Count + 3)
         {
@@ -676,41 +688,61 @@ internal sealed class GitGraphView(Workbench owner) : Component
 
         var filesList = new Div
         {
-            Style = "display:flex;flex-direction:column;gap:2px;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;",
+            Style = "display:flex;flex-direction:column;gap:2px;flex:1;min-height:64px;overflow-y:auto;overflow-x:hidden;",
             Children = fileNodes,
         };
         filesList.Attributes["data-slot"] = "git-graph-files-list";
+
+        var inspectorBodyChildren = new NodeList(hasCommitBody ? 4 : 3)
+        {
+            metaLine,
+        };
+        if (hasCommitBody)
+        {
+            var bodyView = new Div
+            {
+                Key = "graph-commit-body:" + commit.Hash,
+                Style = $"padding:6px 8px;border-radius:3px;background:{palette.PillBg};border:1px solid {palette.PillBorder};max-height:110px;overflow-y:auto;flex-shrink:0;",
+                Children =
+                [
+                    new Text(commitBodyText)
+                    {
+                        Style = $"font-size:12px;color:{palette.Fg};white-space:pre-wrap;word-break:break-word;line-height:1.45;",
+                    },
+                ],
+            };
+            bodyView.Attributes["data-slot"] = "git-graph-commit-body";
+            inspectorBodyChildren.Add(bodyView);
+        }
+        inspectorBodyChildren.Add(new Div
+        {
+            Style = $"display:inline-flex;flex-direction:row;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:{palette.FgMuted};margin-top:2px;flex-shrink:0;",
+            Children =
+            [
+                new Text(owner.L("gitGraph.changedFiles")),
+                new ArcRollingDigits { Key = "git-graph-files-count", Text = files.Count.ToString(CultureInfo.InvariantCulture) },
+                new Text(")"),
+            ],
+        });
+        inspectorBodyChildren.Add(filesList);
 
         var inspectorBody = new Div
         {
             Key = "graph-inspector-body:" + commit.Hash,
             Class = "wb-view-enter",
             Style = "display:flex;flex-direction:column;gap:6px;flex:1;min-height:0;min-width:0;overflow:hidden;",
-            Children =
-            [
-                metaLine,
-                new Div
-                {
-                    Style = $"display:inline-flex;flex-direction:row;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:{palette.FgMuted};margin-top:2px;flex-shrink:0;",
-                    Children =
-                    [
-                        new Text(owner.L("gitGraph.changedFiles")),
-                        new ArcRollingDigits { Key = "git-graph-files-count", Text = files.Count.ToString(CultureInfo.InvariantCulture) },
-                        new Text(")"),
-                    ],
-                },
-                filesList,
-            ],
+            Children = inspectorBodyChildren,
         };
 
+        var inspectorMaxHeight = hasCommitBody ? "320px" : "210px";
         var inspector = new Div
         {
-            Style = $"display:flex;flex-direction:column;gap:6px;height:210px;min-height:150px;padding:10px 14px;background:{palette.InspectorBg};border-top:2px solid {palette.Border};flex-shrink:0;overflow:hidden;",
+            Style = $"display:flex;flex-direction:column;gap:6px;min-height:150px;max-height:{inspectorMaxHeight};padding:10px 14px;background:{palette.InspectorBg};border-top:2px solid {palette.Border};flex-shrink:0;overflow:hidden;",
             Children =
             [
                 new Div
                 {
-                    Style = "display:flex;flex-direction:row;align-items:center;gap:8px;min-width:0;flex-shrink:0;",
+                    Style = "display:flex;flex-direction:row;align-items:flex-start;gap:8px;min-width:0;flex-shrink:0;",
                     Children = headerRowChildren,
                 },
                 inspectorBody,

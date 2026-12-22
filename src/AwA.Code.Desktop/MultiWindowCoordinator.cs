@@ -30,18 +30,29 @@ public sealed class MultiWindowCoordinator
     private readonly WorkbenchOptions baseOptions;
     private readonly Func<Bitmap?>? windowIconProvider;
     private readonly Action<Window>? configureWindowOpened;
+    private IDispatcher? uiDispatcher;
     private int cascadeCounter;
 
     public MultiWindowCoordinator(
         ApplicationScope applicationScope,
         WorkbenchOptions baseOptions,
         Func<Bitmap?>? windowIconProvider = null,
-        Action<Window>? configureWindowOpened = null)
+        Action<Window>? configureWindowOpened = null,
+        IDispatcher? uiDispatcher = null)
     {
         this.applicationScope = applicationScope ?? throw new ArgumentNullException(nameof(applicationScope));
         this.baseOptions = baseOptions ?? throw new ArgumentNullException(nameof(baseOptions));
         this.windowIconProvider = windowIconProvider;
         this.configureWindowOpened = configureWindowOpened;
+        this.uiDispatcher = uiDispatcher ?? Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher;
+    }
+
+    internal IDispatcher? AttachedUiDispatcher => Volatile.Read(ref uiDispatcher);
+
+    internal void AttachUiDispatcher(IDispatcher? dispatcher)
+    {
+        if (dispatcher is not null)
+            Volatile.Write(ref uiDispatcher, dispatcher);
     }
 
     public ApplicationScope ApplicationScope => applicationScope;
@@ -53,6 +64,12 @@ public sealed class MultiWindowCoordinator
     /// and mount child <see cref="Workbench"/> instances without requiring a live OS desktop lifetime.
     /// </summary>
     public Func<WorkbenchOptions, Task<Workbench?>>? WindowSpawnerOverride { get; set; }
+
+    /// <summary>
+    /// Optional test hook invoked on the UI dispatcher when exercising the real non-<see cref="WindowSpawnerOverride"/>
+    /// desktop spawn dispatch path without a live OS window lifetime.
+    /// </summary>
+    internal Func<WorkbenchOptions, Workbench?>? DesktopWindowSpawnerOnUiForTesting { get; set; }
 
     /// <summary>
     /// Optional hook invoked whenever the coordinator activates/focuses an existing window (for testing).
@@ -116,6 +133,11 @@ public sealed class MultiWindowCoordinator
     {
         ArgumentNullException.ThrowIfNull(workbench);
 
+        AttachUiDispatcher(
+            window?.Host?.Dispatcher ??
+            workbench.AttachedUiDispatcher ??
+            Reactive.CurrentThreadDispatcher ??
+            Reactive.DefaultDispatcher);
         workbench.AttachMultiWindowCoordinator(this);
 
         bool added = false;
@@ -274,15 +296,39 @@ public sealed class MultiWindowCoordinator
             return spawned;
         }
 
-        if (Application.Current?.Lifetime is not DesktopApplicationLifetime desktop)
+        DesktopApplicationLifetime? desktop = null;
+        Func<Workbench?>? spawnOnUi = null;
+        if (DesktopWindowSpawnerOnUiForTesting is { } testOnUiSpawner)
+        {
+            spawnOnUi = () =>
+            {
+                var spawned = testOnUiSpawner(childOptions);
+                if (spawned is not null)
+                    RegisterWindow(spawned, window: null);
+                return spawned;
+            };
+        }
+        else if (Application.Current?.Lifetime is DesktopApplicationLifetime liveDesktop)
+        {
+            desktop = liveDesktop;
+            spawnOnUi = () => SpawnDesktopWindowOnUi(liveDesktop, childOptions);
+        }
+
+        if (spawnOnUi is null)
             return null;
 
-        var uiDispatcher = Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher;
-        if (uiDispatcher is not null && !uiDispatcher.CheckAccess())
+        var dispatcher = ResolveUiDispatcher(desktop);
+        if (dispatcher is null)
+        {
+            throw new InvalidOperationException(
+                "Cannot open a new desktop window because no UI dispatcher is attached.");
+        }
+
+        if (!dispatcher.CheckAccess())
         {
             var tcs = new TaskCompletionSource<Workbench?>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var reg = ct.Register(static state => ((TaskCompletionSource<Workbench?>)state!).TrySetCanceled(), tcs);
-            uiDispatcher.Post(() =>
+            dispatcher.Post(() =>
             {
                 if (ct.IsCancellationRequested || !applicationScope.IsActive)
                 {
@@ -291,7 +337,7 @@ public sealed class MultiWindowCoordinator
                 }
                 try
                 {
-                    tcs.TrySetResult(SpawnDesktopWindowOnUi(desktop, childOptions));
+                    tcs.TrySetResult(spawnOnUi());
                 }
                 catch (Exception ex)
                 {
@@ -301,7 +347,7 @@ public sealed class MultiWindowCoordinator
             return await tcs.Task.ConfigureAwait(false);
         }
 
-        return SpawnDesktopWindowOnUi(desktop, childOptions);
+        return spawnOnUi();
     }
 
     /// <summary>
@@ -901,19 +947,75 @@ public sealed class MultiWindowCoordinator
         }
     }
 
-    private void BringWindowToFront(TrackedWindowEntry entry)
+    private IDispatcher? ResolveUiDispatcher(DesktopApplicationLifetime? desktop = null, Window? window = null)
     {
-        WindowFocusOverride?.Invoke(entry.Workbench, entry.Window);
-        BringWindowToFront(entry.Window);
+        if (window?.Host?.Dispatcher is { } windowDispatcher)
+        {
+            AttachUiDispatcher(windowDispatcher);
+            return windowDispatcher;
+        }
+
+        desktop ??= Application.Current?.Lifetime as DesktopApplicationLifetime;
+        if (desktop?.PlatformBackend?.Dispatcher is { } platformDispatcher)
+        {
+            AttachUiDispatcher(platformDispatcher);
+            return platformDispatcher;
+        }
+
+        if (Volatile.Read(ref uiDispatcher) is { } attached)
+            return attached;
+
+        lock (gate)
+        {
+            for (int i = entries.Count - 1; i >= 0; i--)
+            {
+                var candidate = entries[i].Window?.Host?.Dispatcher ?? entries[i].Workbench.AttachedUiDispatcher;
+                if (candidate is not null)
+                {
+                    Volatile.Write(ref uiDispatcher, candidate);
+                    return candidate;
+                }
+            }
+        }
+
+        return Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher;
     }
 
-    private static void BringWindowToFront(Window? window)
+    private void BringWindowToFront(TrackedWindowEntry entry)
+    {
+        var focusOverride = WindowFocusOverride;
+        var window = entry.Window;
+        var dispatcher = ResolveUiDispatcher(window: window);
+
+        void FocusOnUi()
+        {
+            focusOverride?.Invoke(entry.Workbench, window);
+            if (window is not null && !window.IsClosed)
+                window.BringToFront();
+        }
+
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+        {
+            dispatcher.Post(FocusOnUi);
+            return;
+        }
+
+        if (window is not null && dispatcher is null)
+            return;
+
+        FocusOnUi();
+    }
+
+    private void BringWindowToFront(Window? window)
     {
         if (window is null || window.IsClosed)
             return;
 
-        var dispatcher = Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher;
-        if (dispatcher is not null && !dispatcher.CheckAccess())
+        var dispatcher = ResolveUiDispatcher(window: window);
+        if (dispatcher is null)
+            return;
+
+        if (!dispatcher.CheckAccess())
         {
             dispatcher.Post(() =>
             {
@@ -947,7 +1049,10 @@ public sealed class MultiWindowCoordinator
             StartupLocation = WindowStartupLocation.Manual,
             Icon = windowIconProvider?.Invoke(),
             AppId = "com.awa.code",
-            Decorations = Workbench.ResolveWindowDecorations(useCustomChrome, OperatingSystem.IsWindows()),
+            Decorations = Workbench.ResolveWindowDecorations(
+                useCustomChrome,
+                OperatingSystem.IsWindows(),
+                OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)),
             TransparentBackground = preferTransparentRoundedFrame,
         })
         {
@@ -1053,6 +1158,8 @@ public sealed partial class Workbench
     {
         ArgumentNullException.ThrowIfNull(coordinator);
         Volatile.Write(ref multiWindowCoordinator, coordinator);
+        if (Volatile.Read(ref dispatcher) is { } currentDispatcher)
+            coordinator.AttachUiDispatcher(currentDispatcher);
     }
 
     /// <summary>

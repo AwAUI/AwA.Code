@@ -204,7 +204,6 @@ public sealed partial class Workbench
 
     internal void OnLayoutRecoveryWorkspaceChanged(string workspaceRoot)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
         EnsureLayoutTreeAndRecoveryInitialized();
 
         var normalizedRoot = NormalizeWorkspaceRootPath(workspaceRoot);
@@ -1033,6 +1032,9 @@ public sealed partial class Workbench
 
     private string ResolveCurrentRecoveryWorkspaceRoot()
     {
+        if (IsWorkspaceExplicitlyClosed)
+            return string.Empty;
+
         var candidate = WorkspaceFolderPath
             ?? WorkspaceScope?.WorkspaceRootPath
             ?? composition.InitialWorkspaceRoot

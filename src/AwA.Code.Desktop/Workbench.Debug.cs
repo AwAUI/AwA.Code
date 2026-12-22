@@ -4303,6 +4303,9 @@ public sealed partial class Workbench
         if (WorkspaceFolderPath is { Length: > 0 } ws && Directory.Exists(ws))
             return ws;
 
+        if (IsWorkspaceExplicitlyClosed)
+            return null;
+
         if (!string.IsNullOrWhiteSpace(initialPath))
         {
             if (Directory.Exists(initialPath))
@@ -4326,6 +4329,8 @@ public sealed partial class Workbench
         var active = current.Peek();
         if (active is not null && !active.Session.IsDisposed && !string.IsNullOrWhiteSpace(active.Document.Path))
             return active.Document.Path;
+        if (IsWorkspaceExplicitlyClosed)
+            return null;
         return !string.IsNullOrWhiteSpace(initialPath) && File.Exists(initialPath)
             ? Path.GetFullPath(initialPath)
             : null;

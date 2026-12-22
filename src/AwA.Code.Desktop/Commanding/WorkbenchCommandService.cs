@@ -1018,6 +1018,31 @@ internal sealed class WorkbenchCommandService :
             "文件: 打开文件夹",
             _ => owner.OpenFolderPickerFromCommandOnUi());
 
+        Commands.Register(
+            new CoreCommandDescriptor
+            {
+                Id = "workbench.action.closeFolder",
+                Owner = builtinOwner,
+                Title = CmdTitle("workbench.action.closeFolder", "文件: 关闭文件夹"),
+            },
+            async ctx =>
+            {
+                if (!ctx.IsStillValid(out _))
+                    return false;
+                return await owner.CloseFolderAsync(discardDirty: false, ctx.CancellationToken).ConfigureAwait(false);
+            });
+        Keybindings.Register(KeybindingRule.FromRaw(
+            owner: builtinOwner,
+            rawCommandId: "workbench.action.closeFolder",
+            key: "primary+k f",
+            mac: null,
+            win: null,
+            linux: null,
+            when: noOverlay,
+            source: KeybindingSource.Builtin,
+            targetPlatform: Keybindings.HostPlatform,
+            ruleId: "workbench:1:closeFolder:primary+k f"));
+
         RegisterUi(
             "workbench.action.quickOpen",
             "文件: 快速打开...",

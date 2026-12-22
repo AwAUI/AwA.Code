@@ -37,12 +37,37 @@ public sealed partial class Workbench
 {
     private const int MaxNotificationHistory = 50;
     private const int MaxVisibleToasts = 4;
+    internal static readonly TimeSpan DefaultInfoToastAutoDismissDelay = TimeSpan.FromMilliseconds(4500);
+    internal static readonly TimeSpan DefaultWarningToastAutoDismissDelay = TimeSpan.FromMilliseconds(7000);
+
+    private sealed class NotificationAutoDismissState(string id, TimeSpan fullDelay)
+    {
+        public string Id { get; } = id;
+        public TimeSpan FullDelay { get; } = fullDelay;
+        public TimeSpan Remaining { get; set; } = fullDelay;
+        public long StartedTickMs { get; set; }
+        public bool IsPaused { get; set; }
+        public CancellationTokenSource? TimerCts { get; set; }
+    }
 
     private readonly State<IReadOnlyList<WorkbenchNotificationItem>> notifications = new(Array.Empty<WorkbenchNotificationItem>());
     private readonly State<bool> notificationDrawerOpen = new(false);
     private readonly State<int> unreadNotificationCount = new(0);
+    private readonly Lock notificationTimerGate = new();
+    private readonly Dictionary<string, NotificationAutoDismissState> notificationAutoDismissTimers = new(StringComparer.Ordinal);
     private long nextNotificationSeq;
     private bool settingsNotificationBridgeHooked;
+
+    internal TimeSpan? InfoToastAutoDismissDelayOverrideForTesting { get; set; }
+    internal TimeSpan? WarningToastAutoDismissDelayOverrideForTesting { get; set; }
+    internal int ActiveNotificationAutoDismissTimerCount
+    {
+        get
+        {
+            lock (notificationTimerGate)
+                return notificationAutoDismissTimers.Count;
+        }
+    }
 
     public IReadOnlyList<WorkbenchNotificationItem> Notifications => notifications.Peek();
 
@@ -97,9 +122,12 @@ public sealed partial class Workbench
             var next = new List<WorkbenchNotificationItem>(Math.Min(existing.Count + 1, MaxNotificationHistory)) { item };
             for (int i = 0; i < existing.Count && next.Count < MaxNotificationHistory; i++)
                 next.Add(existing[i]);
+            for (int i = MaxNotificationHistory - 1; i < existing.Count; i++)
+                CancelNotificationAutoDismissTimer(existing[i].Id);
             notifications.Value = next;
             if (!notificationDrawerOpen.Peek())
                 unreadNotificationCount.Value = unreadNotificationCount.Peek() + 1;
+            ScheduleNotificationAutoDismissIfEligible(item);
         }
 
         if (uiDispatcher.CheckAccess() || !IsMounted)
@@ -117,6 +145,8 @@ public sealed partial class Workbench
     {
         if (string.IsNullOrWhiteSpace(id))
             return;
+
+        CancelNotificationAutoDismissTimer(id);
 
         void Commit()
         {
@@ -162,6 +192,8 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(id))
             return;
 
+        CancelNotificationAutoDismissTimer(id);
+
         void Commit()
         {
             var existing = notifications.Peek();
@@ -204,6 +236,8 @@ public sealed partial class Workbench
 
     public void ClearAllNotificationsOnUi()
     {
+        CancelAllNotificationAutoDismissTimers();
+
         void Commit()
         {
             var existing = notifications.Peek();
@@ -268,6 +302,218 @@ public sealed partial class Workbench
             Commit();
         else
             Post(Commit);
+    }
+
+    private TimeSpan? ResolveAutoDismissDelay(WorkbenchNotificationItem item)
+    {
+        if (item.Actions.Count > 0)
+            return null;
+
+        var delay = item.Severity switch
+        {
+            NotificationSeverity.Info => InfoToastAutoDismissDelayOverrideForTesting ?? DefaultInfoToastAutoDismissDelay,
+            NotificationSeverity.Warning => WarningToastAutoDismissDelayOverrideForTesting ?? DefaultWarningToastAutoDismissDelay,
+            _ => (TimeSpan?)null,
+        };
+
+        return delay is { } d && d > TimeSpan.Zero ? d : null;
+    }
+
+    private void ScheduleNotificationAutoDismissIfEligible(WorkbenchNotificationItem item)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return;
+
+        if (ResolveAutoDismissDelay(item) is not { } delay)
+            return;
+
+        CancellationTokenSource? previousCts = null;
+        CancellationTokenSource? nextCts = null;
+        var state = new NotificationAutoDismissState(item.Id, delay);
+
+        lock (notificationTimerGate)
+        {
+            if (IsTeardownStarted || !WindowScope.IsActive)
+                return;
+
+            if (notificationAutoDismissTimers.TryGetValue(item.Id, out var existing))
+            {
+                previousCts = existing.TimerCts;
+                existing.TimerCts = null;
+            }
+
+            notificationAutoDismissTimers[item.Id] = state;
+            nextCts = StartNotificationAutoDismissCountdownLocked(state);
+        }
+
+        CancelAndDisposeTimerCts(previousCts);
+        if (nextCts is not null)
+            RunNotificationAutoDismissDelay(state, nextCts, delay);
+    }
+
+    internal void PauseNotificationAutoDismissOnUi(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return;
+
+        CancellationTokenSource? toCancel = null;
+        lock (notificationTimerGate)
+        {
+            if (!notificationAutoDismissTimers.TryGetValue(id, out var state) || state.IsPaused)
+                return;
+
+            long elapsedMs = Math.Max(0L, Environment.TickCount64 - state.StartedTickMs);
+            double minResumeMs = Math.Min(500.0, state.FullDelay.TotalMilliseconds * 0.5);
+            double remainingMs = Math.Max(minResumeMs, state.Remaining.TotalMilliseconds - elapsedMs);
+            state.Remaining = TimeSpan.FromMilliseconds(remainingMs);
+            state.IsPaused = true;
+            toCancel = state.TimerCts;
+            state.TimerCts = null;
+        }
+
+        CancelAndDisposeTimerCts(toCancel);
+    }
+
+    internal void ResumeNotificationAutoDismissOnUi(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id) || IsTeardownStarted || !WindowScope.IsActive)
+            return;
+
+        CancellationTokenSource? nextCts = null;
+        NotificationAutoDismissState? targetState = null;
+        TimeSpan delay = TimeSpan.Zero;
+
+        lock (notificationTimerGate)
+        {
+            if (IsTeardownStarted || !WindowScope.IsActive)
+                return;
+
+            if (!notificationAutoDismissTimers.TryGetValue(id, out var state) || !state.IsPaused)
+                return;
+
+            state.IsPaused = false;
+            delay = state.Remaining;
+            targetState = state;
+            nextCts = StartNotificationAutoDismissCountdownLocked(state);
+        }
+
+        if (targetState is not null && nextCts is not null)
+            RunNotificationAutoDismissDelay(targetState, nextCts, delay);
+    }
+
+    private CancellationTokenSource? StartNotificationAutoDismissCountdownLocked(NotificationAutoDismissState state)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return null;
+
+        CancellationTokenSource cts;
+        try
+        {
+            cts = CancellationTokenSource.CreateLinkedTokenSource(WindowScope.LifetimeToken);
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+
+        state.StartedTickMs = Environment.TickCount64;
+        state.TimerCts = cts;
+        return cts;
+    }
+
+    private void RunNotificationAutoDismissDelay(
+        NotificationAutoDismissState state,
+        CancellationTokenSource cts,
+        TimeSpan delay)
+    {
+        var token = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delay, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
+            bool shouldDismiss = false;
+            lock (notificationTimerGate)
+            {
+                if (!IsTeardownStarted &&
+                    WindowScope.IsActive &&
+                    notificationAutoDismissTimers.TryGetValue(state.Id, out var current) &&
+                    ReferenceEquals(current, state) &&
+                    ReferenceEquals(current.TimerCts, cts) &&
+                    !current.IsPaused)
+                {
+                    notificationAutoDismissTimers.Remove(state.Id);
+                    current.TimerCts = null;
+                    shouldDismiss = true;
+                }
+            }
+
+            if (shouldDismiss)
+            {
+                try { cts.Dispose(); } catch { }
+                DismissNotificationCoreOnUi(state.Id, invokeDismissCallback: true);
+            }
+        });
+    }
+
+    private void CancelNotificationAutoDismissTimer(string id)
+    {
+        CancellationTokenSource? toCancel = null;
+        lock (notificationTimerGate)
+        {
+            if (notificationAutoDismissTimers.Remove(id, out var state))
+            {
+                toCancel = state.TimerCts;
+                state.TimerCts = null;
+            }
+        }
+
+        CancelAndDisposeTimerCts(toCancel);
+    }
+
+    internal void CancelAllNotificationAutoDismissTimers()
+    {
+        List<CancellationTokenSource>? toCancel = null;
+        lock (notificationTimerGate)
+        {
+            if (notificationAutoDismissTimers.Count > 0)
+            {
+                toCancel = [with(capacity: notificationAutoDismissTimers.Count)];
+                foreach (var state in notificationAutoDismissTimers.Values)
+                {
+                    if (state.TimerCts is { } cts)
+                    {
+                        toCancel.Add(cts);
+                        state.TimerCts = null;
+                    }
+                }
+                notificationAutoDismissTimers.Clear();
+            }
+        }
+
+        if (toCancel is not null)
+        {
+            for (int i = 0; i < toCancel.Count; i++)
+                CancelAndDisposeTimerCts(toCancel[i]);
+        }
+    }
+
+    private static void CancelAndDisposeTimerCts(CancellationTokenSource? cts)
+    {
+        if (cts is null)
+            return;
+        try { cts.Cancel(); } catch { }
+        try { cts.Dispose(); } catch { }
     }
 
     internal void InvokeNotificationActionOnUi(string notificationId, WorkbenchNotificationAction action)
@@ -628,11 +874,16 @@ internal sealed class NotificationCenter(Workbench owner) : Component
         {
             Key = (inDrawer ? "drawer:" : "toast:") + capturedId,
             Class = inDrawer ? "wb-toast-card wb-notif-drawer-item" : "wb-toast-card wb-toast-enter",
+            OnPointerEnter = inDrawer ? null : _ => owner.PauseNotificationAutoDismissOnUi(capturedId),
+            OnPointerLeave = inDrawer ? null : _ => owner.ResumeNotificationAutoDismissOnUi(capturedId),
             Children = cardChildren,
         };
         card.Attributes["data-slot"] = inDrawer ? "notification-drawer-item" : "notification-toast";
         card.Attributes["data-notification-id"] = capturedId;
         card.Attributes["data-severity"] = item.Severity.ToString().ToLowerInvariant();
+        card.Attributes["data-auto-dismiss"] = (item.Actions.Count == 0 && item.Severity is NotificationSeverity.Info or NotificationSeverity.Warning)
+            ? "true"
+            : "false";
         return card;
     }
 

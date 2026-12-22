@@ -1711,9 +1711,9 @@ public sealed partial class Workbench
         }
 
         var storage = uiDispatcher.CheckAccess()
-            ? Root?.Platform.Files
+            ? ResolveSupportedStorageProviderOnUi()
             : uiDispatcher.IsAlive
-                ? await InvokeOnUiAsync(() => Root?.Platform.Files, cancellation).ConfigureAwait(false)
+                ? await InvokeOnUiAsync(ResolveSupportedStorageProviderOnUi, cancellation).ConfigureAwait(false)
                 : null;
 
         if (storage is { IsSupported: true })
@@ -1723,7 +1723,7 @@ public sealed partial class Workbench
             wsType.Patterns.Add("*.code-workspace");
             picker.FileTypes.Add(wsType);
 
-            var picked = await storage.OpenFileAsync(picker).ConfigureAwait(false);
+            var picked = await OpenFileDialogOnUiAsync(storage, picker, cancellation).ConfigureAwait(false);
             if (picked is null || string.IsNullOrWhiteSpace(picked.Path))
                 return null;
 
@@ -1868,6 +1868,7 @@ public sealed partial class Workbench
             "explorer.newFolder" or
             ConfigureLocaleCommand or
             "workbench.action.closeActiveEditor" or
+            "workbench.action.closeFolder" or
             "workbench.action.files.openFile" or
             "workbench.action.files.openFolder" or
             "workbench.action.files.save" or

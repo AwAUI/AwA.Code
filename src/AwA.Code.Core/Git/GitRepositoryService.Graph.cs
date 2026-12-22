@@ -59,7 +59,7 @@ public sealed partial class GitRepositoryService
             args.Add("--topo-order");
             args.Add("--decorate=short");
             args.Add(string.Create(CultureInfo.InvariantCulture, $"--max-count={clampedMax + 1}"));
-            args.Add("--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%D%x1f%s%x1e");
+            args.Add("--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%D%x1f%s%x1f%b%x00");
 
             if (validatedBranchOrRef is not null)
             {

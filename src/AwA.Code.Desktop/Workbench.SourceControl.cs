@@ -106,7 +106,9 @@ internal sealed record GitPendingDiscardTarget(
 public sealed partial class Workbench
 {
     private const int MaxWorkingTreeDiffBytes = 16 * 1024 * 1024;
-    private const int DefaultRecentCommitLimit = 15;
+    internal const int DefaultRecentCommitLimit = 15;
+    internal const int ScmFileSectionPageSize = 100;
+    internal const double ScmCommitsAutoLoadThresholdPx = 120.0;
 
     private static readonly UTF8Encoding ScmStrictUtf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly UnicodeEncoding ScmStrictUtf16LeNoBom = new(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true);
@@ -134,6 +136,12 @@ public sealed partial class Workbench
     private readonly State<bool> gitCommitsExpanded = new(true);
     private readonly State<bool> gitUnsavedExpanded = new(true);
     private readonly State<bool> gitCommitsLoaded = new(false);
+    private readonly State<bool> hasMoreRecentCommits = new(false);
+    private readonly State<bool> isLoadingMoreRecentCommits = new(false);
+    private readonly State<int> scmStagedVisibleLimit = new(ScmFileSectionPageSize);
+    private readonly State<int> scmChangesVisibleLimit = new(ScmFileSectionPageSize);
+    private readonly ScrollController scmSidebarScrollController = new();
+    private readonly Ref<Element> scmCommitInputRef = new();
     private readonly State<int> recentCommitExpansionRevision = new(0);
     private readonly HashSet<string> expandedRecentCommitOids = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<GitCommitFileChange>> recentCommitFilesByOid = new(StringComparer.Ordinal);
@@ -164,6 +172,8 @@ public sealed partial class Workbench
     private long gitStatusAppliedSequence;
     private long gitDiffRequestSequence;
     private long gitCommitsRequestSequence;
+    private int loadMoreRecentCommitsInFlight;
+    private string? recentCommitsLoadedRepoKey;
     private int gitSaveRefreshQueued;
     private GitDiffSnapshot? cachedGitDiffMetaSnapshot;
     private IReadOnlyList<GitDiffHunk> cachedGitDiffPatchHunks = Array.Empty<GitDiffHunk>();
@@ -213,6 +223,12 @@ public sealed partial class Workbench
     internal State<bool> GitCommitsExpandedState => gitCommitsExpanded;
     internal State<bool> GitUnsavedExpandedState => gitUnsavedExpanded;
     internal State<bool> GitCommitsLoadedState => gitCommitsLoaded;
+    internal State<bool> HasMoreRecentCommitsState => hasMoreRecentCommits;
+    internal State<bool> IsLoadingMoreRecentCommitsState => isLoadingMoreRecentCommits;
+    internal State<int> ScmStagedVisibleLimitState => scmStagedVisibleLimit;
+    internal State<int> ScmChangesVisibleLimitState => scmChangesVisibleLimit;
+    internal ScrollController ScmSidebarScrollController => scmSidebarScrollController;
+    internal Ref<Element> ScmCommitInputRef => scmCommitInputRef;
     internal State<int> RecentCommitExpansionRevisionState => recentCommitExpansionRevision;
     internal State<bool> GitDiffHideUnchangedRegionsState => gitDiffHideUnchangedRegions;
     internal State<int> GitDiffCurrentHunkIndexState => gitDiffCurrentHunkIndex;
@@ -247,6 +263,10 @@ public sealed partial class Workbench
     public string? GitDiffModifiedDraft => gitDiffModifiedDraft.Peek();
 
     public IReadOnlyList<GitCommitSummary> RecentGitCommits => recentGitCommits.Peek();
+
+    public bool HasMoreRecentCommits => hasMoreRecentCommits.Peek();
+
+    public bool IsLoadingMoreRecentCommits => isLoadingMoreRecentCommits.Peek();
 
     public string GitCommitMessage => gitCommitMessage.Peek();
 
@@ -397,6 +417,11 @@ public sealed partial class Workbench
             ResetGitDiffDraftStateOnUi();
             recentGitCommits.Value = Array.Empty<GitCommitSummary>();
             gitCommitsLoaded.Value = false;
+            hasMoreRecentCommits.Value = false;
+            isLoadingMoreRecentCommits.Value = false;
+            recentCommitsLoadedRepoKey = null;
+            scmStagedVisibleLimit.Value = ScmFileSectionPageSize;
+            scmChangesVisibleLimit.Value = ScmFileSectionPageSize;
             ResetRecentCommitExpansionStateOnUi();
             gitFeedback.Value = null;
             gitPendingDiscard.Value = null;
@@ -434,6 +459,16 @@ public sealed partial class Workbench
 
     internal void RenderSourceControlSidebarOnUi(NodeList heading, NodeList body) =>
         SourceControlView.RenderSidebar(this, heading, body);
+
+    internal Node BuildSourceControlSidebarContentOnUi(NodeList body) =>
+        SourceControlView.BuildSidebarContent(this, body);
+
+    internal double GetCurrentSidebarWidthPxOnUi()
+    {
+        double widthPx = DefaultSidebarWidthPx;
+        QuerySidebarWidthPxOnUi(ref widthPx);
+        return widthPx;
+    }
 
     internal Node BuildStatusBarGitBranchButton() =>
         new Fragment
@@ -1306,6 +1341,7 @@ public sealed partial class Workbench
 
     /// <summary>
     /// Queries recent commits from the active Git repository for the collapsible "最近提交" sidebar section.
+    /// Requests <c>maxCount + 1</c> commits to accurately determine whether additional pages exist.
     /// </summary>
     public async Task<IReadOnlyList<GitCommitSummary>> LoadRecentGitCommitsAsync(
         int maxCount = DefaultRecentCommitLimit,
@@ -1328,6 +1364,8 @@ public sealed partial class Workbench
         var token = linked.Token;
 
         IReadOnlyList<GitCommitSummary> commits;
+        bool hasMore = false;
+        string? loadedRepoKey = null;
         if (!service.IsGitAvailable)
         {
             commits = Array.Empty<GitCommitSummary>();
@@ -1341,9 +1379,23 @@ public sealed partial class Workbench
             }
             else
             {
+                loadedRepoKey = NormalizeRealPathKey(repoRoot);
                 try
                 {
-                    commits = await service.GetRecentCommitsAsync(repoRoot, maxCount, token).ConfigureAwait(false);
+                    int fetchCount = maxCount == int.MaxValue ? int.MaxValue : maxCount + 1;
+                    var rawCommits = await service.GetRecentCommitsAsync(repoRoot, fetchCount, skip: 0, token).ConfigureAwait(false);
+                    if (rawCommits.Count > maxCount)
+                    {
+                        hasMore = true;
+                        var page = new GitCommitSummary[maxCount];
+                        for (int i = 0; i < maxCount; i++)
+                            page[i] = rawCommits[i];
+                        commits = page;
+                    }
+                    else
+                    {
+                        commits = rawCommits;
+                    }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -1378,10 +1430,160 @@ public sealed partial class Workbench
 
             recentGitCommits.Value = commits;
             gitCommitsLoaded.Value = true;
+            hasMoreRecentCommits.Value = hasMore;
+            isLoadingMoreRecentCommits.Value = false;
+            recentCommitsLoadedRepoKey = loadedRepoKey;
             PruneRecentCommitExpansionStateOnUi(commits);
         }, ct).ConfigureAwait(false);
 
         return commits;
+    }
+
+    /// <summary>
+    /// Incrementally loads the next page of recent commits for the active Git repository and appends
+    /// deduplicated entries to <see cref="RecentGitCommits"/>. Protected against re-entrancy, stale
+    /// refreshes, and repository/workspace switches.
+    /// </summary>
+    public async Task<IReadOnlyList<GitCommitSummary>> LoadMoreRecentGitCommitsAsync(
+        int pageSize = DefaultRecentCommitLimit,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        if (pageSize <= 0 || Volatile.Read(ref sourceControlDetached) != 0 || !WindowScope.IsActive)
+            return Array.Empty<GitCommitSummary>();
+
+        if (!gitCommitsLoaded.Peek() || !hasMoreRecentCommits.Peek())
+            return Array.Empty<GitCommitSummary>();
+
+        if (Interlocked.CompareExchange(ref loadMoreRecentCommitsInFlight, 1, 0) != 0)
+            return Array.Empty<GitCommitSummary>();
+
+        var capturedEpoch = WorkspaceEpoch;
+        var capturedWorkspaceId = WorkspaceScope?.Id;
+        var expectedReqSeq = Volatile.Read(ref gitCommitsRequestSequence);
+
+        try
+        {
+            var service = GetGitService();
+            if (!service.IsGitAvailable)
+                return Array.Empty<GitCommitSummary>();
+
+            int skip = recentGitCommits.Peek().Count;
+            var expectedRepoKey = recentCommitsLoadedRepoKey;
+
+            await InvokeOnUiSoftAsync(() =>
+            {
+                if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                    return;
+                if (Volatile.Read(ref gitCommitsRequestSequence) != expectedReqSeq)
+                    return;
+                isLoadingMoreRecentCommits.Value = true;
+            }, ct).ConfigureAwait(false);
+
+            using var linked = CreateLinkedSourceControlTokenSource(ct);
+            var token = linked.Token;
+
+            var repoRoot = await ResolveActiveRepositoryRootAsync(service, token).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(repoRoot))
+                return Array.Empty<GitCommitSummary>();
+
+            var currentRepoKey = NormalizeRealPathKey(repoRoot);
+            if (expectedRepoKey is not null && !string.Equals(expectedRepoKey, currentRepoKey, StringComparison.Ordinal))
+                return Array.Empty<GitCommitSummary>();
+
+            IReadOnlyList<GitCommitSummary> rawPage;
+            try
+            {
+                int fetchCount = pageSize == int.MaxValue ? int.MaxValue : pageSize + 1;
+                rawPage = await service.GetRecentCommitsAsync(repoRoot, fetchCount, skip, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                return Array.Empty<GitCommitSummary>();
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.RecordException(
+                    GitRepositoryService.DiagnosticCategory,
+                    "scm.commits_load_more_failed",
+                    ex,
+                    WindowId.Value,
+                    capturedEpoch);
+                return Array.Empty<GitCommitSummary>();
+            }
+
+            if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch) ||
+                Volatile.Read(ref gitCommitsRequestSequence) != expectedReqSeq)
+            {
+                return Array.Empty<GitCommitSummary>();
+            }
+
+            bool hasMore = rawPage.Count > pageSize;
+            int take = Math.Min(rawPage.Count, pageSize);
+            List<GitCommitSummary> appended = [with(capacity: take)];
+
+            await InvokeOnUiSoftAsync(() =>
+            {
+                if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+                    return;
+                if (Volatile.Read(ref gitCommitsRequestSequence) != expectedReqSeq)
+                    return;
+                if (recentCommitsLoadedRepoKey is not null &&
+                    !string.Equals(recentCommitsLoadedRepoKey, currentRepoKey, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                var existing = recentGitCommits.Peek();
+                HashSet<string> seen = [with(existing.Count + take, StringComparer.Ordinal)];
+                for (int i = 0; i < existing.Count; i++)
+                    seen.Add(existing[i].Oid);
+
+                for (int i = 0; i < take; i++)
+                {
+                    var candidate = rawPage[i];
+                    if (seen.Add(candidate.Oid))
+                        appended.Add(candidate);
+                }
+
+                if (appended.Count > 0)
+                {
+                    var merged = new GitCommitSummary[existing.Count + appended.Count];
+                    for (int i = 0; i < existing.Count; i++)
+                        merged[i] = existing[i];
+                    for (int i = 0; i < appended.Count; i++)
+                        merged[existing.Count + i] = appended[i];
+                    recentGitCommits.Value = merged;
+                }
+
+                hasMoreRecentCommits.Value = hasMore && appended.Count > 0;
+                isLoadingMoreRecentCommits.Value = false;
+            }, ct).ConfigureAwait(false);
+
+            return appended;
+        }
+        finally
+        {
+            Interlocked.Exchange(ref loadMoreRecentCommitsInFlight, 0);
+            if (isLoadingMoreRecentCommits.Peek())
+            {
+                await InvokeOnUiSoftAsync(() =>
+                {
+                    if (Volatile.Read(ref sourceControlDetached) != 0)
+                        return;
+                    if (Volatile.Read(ref gitCommitsRequestSequence) == expectedReqSeq &&
+                        isLoadingMoreRecentCommits.Peek())
+                    {
+                        isLoadingMoreRecentCommits.Value = false;
+                    }
+                }, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
     }
 
     // ---- Internal UI interaction helpers called by SourceControlView.cs ----
@@ -1415,11 +1617,21 @@ public sealed partial class Workbench
                 gitConflictsExpanded.Value = !gitConflictsExpanded.Peek();
                 break;
             case "staged":
-                gitStagedExpanded.Value = !gitStagedExpanded.Peek();
+            {
+                var next = !gitStagedExpanded.Peek();
+                gitStagedExpanded.Value = next;
+                if (!next && scmStagedVisibleLimit.Peek() != ScmFileSectionPageSize)
+                    scmStagedVisibleLimit.Value = ScmFileSectionPageSize;
                 break;
+            }
             case "changes":
-                gitChangesExpanded.Value = !gitChangesExpanded.Peek();
+            {
+                var next = !gitChangesExpanded.Peek();
+                gitChangesExpanded.Value = next;
+                if (!next && scmChangesVisibleLimit.Peek() != ScmFileSectionPageSize)
+                    scmChangesVisibleLimit.Value = ScmFileSectionPageSize;
                 break;
+            }
             case "commits":
             {
                 var next = !gitCommitsExpanded.Peek();
@@ -1542,8 +1754,14 @@ public sealed partial class Workbench
 
                 gitDiff.Value = null;
                 ResetGitDiffDraftStateOnUi();
+                Interlocked.Increment(ref gitCommitsRequestSequence);
                 recentGitCommits.Value = Array.Empty<GitCommitSummary>();
                 gitCommitsLoaded.Value = false;
+                hasMoreRecentCommits.Value = false;
+                isLoadingMoreRecentCommits.Value = false;
+                recentCommitsLoadedRepoKey = null;
+                scmStagedVisibleLimit.Value = ScmFileSectionPageSize;
+                scmChangesVisibleLimit.Value = ScmFileSectionPageSize;
                 ResetRecentCommitExpansionStateOnUi();
                 gitPendingDiscard.Value = null;
                 collapsedScmFolders.Clear();
@@ -1886,6 +2104,21 @@ public sealed partial class Workbench
             gitScmSelectionRevision.Value = gitScmSelectionRevision.Peek() + 1;
     }
 
+    internal static bool ShouldOpenScmFileDirectly(bool staged, GitFileChange change)
+    {
+        if (change.IsConflict)
+            return false;
+
+        if (!staged)
+        {
+            return change.Kind == GitFileChangeKind.Untracked ||
+                   (change.Kind == GitFileChangeKind.Added && string.IsNullOrWhiteSpace(change.OriginalRelativePath));
+        }
+
+        return change.Kind == GitFileChangeKind.Added &&
+               string.IsNullOrWhiteSpace(change.OriginalRelativePath);
+    }
+
     internal void HandleScmFileRowClickOnUi(
         bool staged,
         GitFileChange change,
@@ -1904,10 +2137,68 @@ public sealed partial class Workbench
             return;
         }
 
+        if (ShouldOpenScmFileDirectly(staged, change) &&
+            !string.IsNullOrWhiteSpace(change.FullPath) &&
+            File.Exists(change.FullPath))
+        {
+            OpenFileFromGitDiff(change.FullPath);
+            return;
+        }
+
         if (staged)
             TriggerOpenGitStagedDiff(change.RelativePath);
         else
             TriggerOpenGitWorkingTreeDiff(change.RelativePath);
+    }
+
+    internal void ShowMoreScmSectionFilesOnUi(bool staged) => RunSourceControlUiMutation(() =>
+    {
+        var state = staged ? scmStagedVisibleLimit : scmChangesVisibleLimit;
+        int currentLimit = state.Peek();
+        state.Value = currentLimit > int.MaxValue - ScmFileSectionPageSize
+            ? int.MaxValue
+            : currentLimit + ScmFileSectionPageSize;
+    });
+
+    internal static bool ShouldAutoLoadMoreRecentCommits(
+        double offsetY,
+        double maxOffsetY,
+        double contentHeight,
+        double viewportHeight,
+        double thresholdPx = ScmCommitsAutoLoadThresholdPx)
+    {
+        double clampedOffset = Math.Max(0.0, offsetY);
+        double effectiveThreshold = Math.Max(0.0, thresholdPx);
+
+        if (maxOffsetY > 0.0)
+            return clampedOffset >= maxOffsetY - effectiveThreshold;
+
+        if (contentHeight > 0.0 && viewportHeight > 0.0 && contentHeight > viewportHeight)
+            return (contentHeight - (clampedOffset + viewportHeight)) <= effectiveThreshold;
+
+        return false;
+    }
+
+    internal void HandleScmSidebarScrollOnUi(ScrollEvent e)
+    {
+        if (!gitCommitsExpanded.Peek() ||
+            !gitCommitsLoaded.Peek() ||
+            !hasMoreRecentCommits.Peek() ||
+            isLoadingMoreRecentCommits.Peek() ||
+            Volatile.Read(ref loadMoreRecentCommitsInFlight) != 0)
+        {
+            return;
+        }
+
+        var controller = e.Controller ?? scmSidebarScrollController;
+        if (ShouldAutoLoadMoreRecentCommits(
+                offsetY: e.Offset.Y,
+                maxOffsetY: controller.MaxOffset.Y,
+                contentHeight: controller.ContentSize.Height,
+                viewportHeight: controller.ViewportSize.Height))
+        {
+            TriggerLoadMoreRecentGitCommits();
+        }
     }
 
     internal void TriggerStageSelectedGitChangesOnUi()
@@ -2333,6 +2624,19 @@ public sealed partial class Workbench
     internal void TriggerLoadRecentGitCommits() =>
         TrackSourceControlUiOperation("scm.ui_commits", ct => LoadRecentGitCommitsAsync(DefaultRecentCommitLimit, ct));
 
+    internal void TriggerLoadMoreRecentGitCommits()
+    {
+        if (!gitCommitsLoaded.Peek() ||
+            !hasMoreRecentCommits.Peek() ||
+            isLoadingMoreRecentCommits.Peek() ||
+            Volatile.Read(ref loadMoreRecentCommitsInFlight) != 0)
+        {
+            return;
+        }
+
+        TrackSourceControlUiOperation("scm.ui_commits_more", ct => LoadMoreRecentGitCommitsAsync(DefaultRecentCommitLimit, ct));
+    }
+
     internal void ArmGitDiscardConfirmation(GitFileChange change) => RunSourceControlUiMutation(() =>
     {
         var dirtyKeys = CaptureDirtyRealPathKeysOnUi();
@@ -2550,6 +2854,71 @@ public sealed partial class Workbench
         return keys;
     }
 
+    internal HashSet<string>? CaptureDirtyRepoRelativePathsOnUi(string? repoRoot)
+    {
+        var allTabs = tabs.Value;
+        bool anyDirty = false;
+        for (int i = 0; i < allTabs.Length; i++)
+        {
+            var tab = allTabs[i];
+            if (!tab.Session.IsDisposed && (tab.Dirty.Value || tab.Document.Dirty))
+            {
+                anyDirty = true;
+                break;
+            }
+        }
+
+        if (!anyDirty)
+        {
+            foreach (var session in GetAllOpenSessionsCore())
+            {
+                if (!session.IsDisposed && session.Document.Dirty)
+                {
+                    anyDirty = true;
+                    break;
+                }
+            }
+        }
+
+        if (!anyDirty || string.IsNullOrWhiteSpace(repoRoot))
+            return null;
+
+        var canonicalRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(repoRoot);
+        var realRootKey = NormalizeRealPathKey(canonicalRoot);
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        HashSet<string>? relativePaths = null;
+
+        void TryAddDirtyPath(string docPath)
+        {
+            if (string.IsNullOrWhiteSpace(docPath))
+                return;
+            var realDocPath = LanguageServerConfigParser.NormalizePathWithRealTarget(docPath);
+            var docKey = NormalizeRealPathKey(realDocPath);
+            if (!IsRealPathWithinOrEqual(docKey, realRootKey) || string.Equals(docKey, realRootKey, StringComparison.Ordinal))
+                return;
+            var rel = Path.GetRelativePath(canonicalRoot, realDocPath);
+            if (rel.Contains('\\'))
+                rel = rel.Replace('\\', '/');
+            relativePaths ??= new HashSet<string>(comparer);
+            relativePaths.Add(rel);
+        }
+
+        for (int i = 0; i < allTabs.Length; i++)
+        {
+            var tab = allTabs[i];
+            if (!tab.Session.IsDisposed && (tab.Dirty.Value || tab.Document.Dirty))
+                TryAddDirtyPath(tab.Document.Path);
+        }
+
+        foreach (var session in GetAllOpenSessionsCore())
+        {
+            if (!session.IsDisposed && session.Document.Dirty)
+                TryAddDirtyPath(session.Document.Path);
+        }
+
+        return relativePaths;
+    }
+
     internal EditorTab[] GetUnsavedDirtyTabsOnUi() =>
         UniqueFiles.Where(static t => !t.Session.IsDisposed && t.Dirty.Value).ToArray();
 
@@ -2646,6 +3015,9 @@ public sealed partial class Workbench
 
         if (!string.IsNullOrWhiteSpace(scopeRoot))
             return scopeRoot;
+
+        if (IsWorkspaceExplicitlyClosed)
+            return null;
 
         if (!string.IsNullOrWhiteSpace(initialPath))
             return Directory.Exists(initialPath) ? initialPath : Path.GetDirectoryName(initialPath);
@@ -3010,6 +3382,11 @@ public sealed partial class Workbench
                 if (recentGitCommits.Peek().Count > 0)
                     recentGitCommits.Value = Array.Empty<GitCommitSummary>();
                 gitCommitsLoaded.Value = false;
+                hasMoreRecentCommits.Value = false;
+                isLoadingMoreRecentCommits.Value = false;
+                recentCommitsLoadedRepoKey = null;
+                scmStagedVisibleLimit.Value = ScmFileSectionPageSize;
+                scmChangesVisibleLimit.Value = ScmFileSectionPageSize;
                 ResetRecentCommitExpansionStateOnUi();
                 gitPendingDiscard.Value = null;
                 collapsedScmFolders.Clear();

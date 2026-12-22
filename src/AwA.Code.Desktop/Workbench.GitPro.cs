@@ -2014,7 +2014,7 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(text))
             return;
 
-        CopyScmTextToClipboardOnUi(text, L("scm.commitOp.copiedHash", shortHash ? commit.ShortOid : commit.ShortOid));
+        CopyScmTextToClipboardOnUi(text);
     }
 
     internal void CopyCommitMessageOnUi(GitCommitSummary commit)
@@ -2026,10 +2026,10 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(text))
             return;
 
-        CopyScmTextToClipboardOnUi(text, L("scm.commitOp.copiedMessage"));
+        CopyScmTextToClipboardOnUi(text);
     }
 
-    private void CopyScmTextToClipboardOnUi(string textToCopy, string notificationMessage)
+    private void CopyScmTextToClipboardOnUi(string textToCopy)
     {
         LastCopiedClipboardText = textToCopy;
 
@@ -2042,8 +2042,6 @@ public sealed partial class Workbench
         {
             // Headless test hosts may not expose a native OS clipboard.
         }
-
-        ShowGitProNotificationOnUi(NotificationSeverity.Info, notificationMessage);
     }
 
     internal void OpenGitCommitDetailsOnUi(GitCommitSummary commit)

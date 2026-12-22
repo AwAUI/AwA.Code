@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using AwA.Arc;
 using AwA.Code.Core;
+using AwA.Code.Core.Configuration;
+using AwA.Code.Core.Foundation;
 using AwAUI.Graphics;
 using AwAUI.Imaging;
 using AwAUI.Platform;
@@ -239,6 +241,8 @@ internal static class PreviewFormatting
 /// </summary>
 internal sealed partial class ImagePreviewView : Component
 {
+    internal const string FitToWindowSettingKey = "workbench.imagePreview.defaultFitToWindow";
+
     private const double MinZoom = 0.1;
     private const double MaxZoom = 8.0;
     private const long MaxPreviewFileBytes = 64L * 1024L * 1024L;
@@ -247,6 +251,9 @@ internal sealed partial class ImagePreviewView : Component
     private static readonly double[] ZoomSteps = [0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
     private static readonly Lock MountedInstancesGate = new();
     private static readonly HashSet<ImagePreviewView> MountedInstances = [with(ReferenceEqualityComparer.Instance)];
+    private static readonly Lock PreferenceGate = new();
+    private static readonly Dictionary<string, bool> FitToWindowPreferenceByProfile = new(Documents.PathComparer);
+    private static int sharedDefaultFitToWindow = 1;
     private static long svgParseCountForTesting;
 
     private readonly Workbench? owner;
@@ -258,7 +265,7 @@ internal sealed partial class ImagePreviewView : Component
     private Action? onOpenInSystem;
 
     private readonly State<double> zoom = new(1.0);
-    private readonly State<bool> fitToWindow = new(false);
+    private readonly State<bool> fitToWindow;
     private readonly State<ImagePreviewLoadResult> loadState;
     private readonly Ref<Element> viewportRef = new();
 
@@ -296,16 +303,69 @@ internal sealed partial class ImagePreviewView : Component
         this.onRevealInOs = onRevealInOs;
         this.onOpenInSystem = onOpenInSystem;
 
+        fitToWindow = new(ResolveInitialFitToWindow(owner));
+
         // Defer SVG parsing and raster decoding strictly until OnMount / AdoptProps so parent rebuilds stay allocation-light.
         loadState = new(new ImagePreviewLoadingState());
     }
 
     internal static long SvgParseCountForTesting => Interlocked.Read(ref svgParseCountForTesting);
     internal double CurrentZoom => zoom.Peek();
+    internal bool IsFitToWindow => fitToWindow.Peek();
     internal string FilePath => descriptor.FilePath;
     internal bool HasOwnedBitmap => ownedBitmap is not null;
     internal ImagePreviewLoadResult CurrentLoadStateForTesting => loadState.Peek();
     internal bool CheckPropsEqualForTesting(Component other) => PropsEqual(other);
+
+    internal static void ResetInMemoryPreferencesForTesting()
+    {
+        Volatile.Write(ref sharedDefaultFitToWindow, 1);
+        lock (PreferenceGate)
+            FitToWindowPreferenceByProfile.Clear();
+    }
+
+    private static string? NormalizeProfileKey(Workbench? owner)
+    {
+        var dir = owner?.ProfileDirectory;
+        if (string.IsNullOrWhiteSpace(dir))
+            return null;
+        try { return Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir)); }
+        catch { return dir; }
+    }
+
+    internal static bool ResolveInitialFitToWindow(Workbench? owner)
+    {
+        if (owner is null)
+            return Volatile.Read(ref sharedDefaultFitToWindow) != 0;
+
+        var profileKey = NormalizeProfileKey(owner);
+        if (profileKey is not null)
+        {
+            lock (PreferenceGate)
+            {
+                if (FitToWindowPreferenceByProfile.TryGetValue(profileKey, out var cached))
+                    return cached;
+            }
+        }
+
+        return owner.ConfigurationSnapshot.Get<bool>(FitToWindowSettingKey, fallback: true);
+    }
+
+    private void RememberFitToWindowPreference(bool fit)
+    {
+        Volatile.Write(ref sharedDefaultFitToWindow, fit ? 1 : 0);
+        if (owner is null)
+            return;
+
+        var profileKey = NormalizeProfileKey(owner);
+        if (profileKey is not null)
+        {
+            lock (PreferenceGate)
+                FitToWindowPreferenceByProfile[profileKey] = fit;
+        }
+
+        owner.PersistImagePreviewFitToWindowPreferenceOnUi(fit);
+    }
 
     /// <summary>
     /// Releases any decoded raster bitmap held by this view while hidden and resets <see cref="loadState"/>
@@ -482,7 +542,10 @@ internal sealed partial class ImagePreviewView : Component
             CancelActiveLoad();
             DisposeOwnedBitmap();
             loadedDescriptor = currentDesc;
-            loadState.Value = ParseSvgTextSafe(currentDesc.SvgSourceText);
+            var parsed = ParseSvgTextSafe(currentDesc.SvgSourceText);
+            loadState.Value = parsed;
+            if (fitToWindow.Peek())
+                ApplyFitZoomIfPossibleOnUi(parsed);
             return;
         }
 
@@ -610,6 +673,8 @@ internal sealed partial class ImagePreviewView : Component
                 DisposeOwnedBitmap();
                 ownedBitmap = decodedBitmap;
                 loadState.Value = result;
+                if (fitToWindow.Peek())
+                    ApplyFitZoomIfPossibleOnUi(result);
             }
 
             if (uiDispatcher is not null && !uiDispatcher.CheckAccess())
@@ -651,6 +716,7 @@ internal sealed partial class ImagePreviewView : Component
             }
         }
         fitToWindow.Value = false;
+        RememberFitToWindowPreference(false);
         zoom.Value = Math.Clamp(next, MinZoom, MaxZoom);
     }
 
@@ -667,27 +733,40 @@ internal sealed partial class ImagePreviewView : Component
             }
         }
         fitToWindow.Value = false;
+        RememberFitToWindowPreference(false);
         zoom.Value = Math.Clamp(next, MinZoom, MaxZoom);
     }
 
     private void ResetZoomOnUi()
     {
         fitToWindow.Value = false;
+        RememberFitToWindowPreference(false);
         zoom.Value = 1.0;
     }
 
     private void FitToWindowOnUi()
     {
         fitToWindow.Value = true;
-        if (TryGetNaturalDimensions(loadState.Peek(), out double naturalW, out double naturalH) &&
+        RememberFitToWindowPreference(true);
+        ApplyFitZoomIfPossibleOnUi(loadState.Peek());
+    }
+
+    private void ApplyFitZoomIfPossibleOnUi(ImagePreviewLoadResult state)
+    {
+        if (TryGetNaturalDimensions(state, out double naturalW, out double naturalH) &&
             naturalW > 0 && naturalH > 0 &&
             viewportRef.Current is { IsAttached: true } viewportEl)
         {
             var rect = viewportEl.GetBoundingClientRect();
-            double availW = Math.Max(32.0, rect.Width - 48.0);
-            double availH = Math.Max(32.0, rect.Height - 48.0);
-            double fitScale = Math.Min(availW / naturalW, availH / naturalH);
-            zoom.Value = Math.Clamp(Math.Round(fitScale, 2), MinZoom, MaxZoom);
+            if (rect.Width > 1.0 && rect.Height > 1.0)
+            {
+                double availW = Math.Max(32.0, rect.Width - 48.0);
+                double availH = Math.Max(32.0, rect.Height - 48.0);
+                double fitScale = Math.Min(availW / naturalW, availH / naturalH);
+                double clamped = Math.Clamp(Math.Round(fitScale, 2), MinZoom, MaxZoom);
+                if (Math.Abs(zoom.Peek() - clamped) > 0.001)
+                    zoom.Value = clamped;
+            }
         }
     }
 
@@ -760,6 +839,13 @@ internal sealed partial class ImagePreviewView : Component
         var state = loadState.Value;
         var palette = PreviewSurfacePalette.Resolve(isDarkTheme);
 
+        UseEffect(() =>
+        {
+            if (isFit)
+                ApplyFitZoomIfPossibleOnUi(state);
+            return null;
+        }, isFit, state);
+
         var zoomLabelText = string.Create(CultureInfo.InvariantCulture, $"{Math.Round(currentZoom * 100.0):0}%");
         var metaText = BuildMetaText(state);
 
@@ -775,6 +861,7 @@ internal sealed partial class ImagePreviewView : Component
         root.Attributes["data-file-path"] = descriptor.FilePath;
         root.Attributes["data-format"] = descriptor.FormatLabel;
         root.Attributes["data-theme"] = isDarkTheme ? "dark" : "light";
+        root.Attributes["data-fit-to-window"] = isFit ? "true" : "false";
         return root;
     }
 
@@ -802,17 +889,20 @@ internal sealed partial class ImagePreviewView : Component
             onClick: ZoomOutOnUi);
         leftChildren.Add(zoomOutBtn);
 
+        bool isActualSizeActive = !isFit && Math.Abs(currentZoom - 1.0) < 0.005;
         var zoomResetBtn = BuildToolbarButton(
             slot: "image-preview-zoom-label",
             label: zoomLabelText,
             title: T("image.resetZoom"),
             icon: null,
             palette: palette,
-            isActive: !isFit && Math.Abs(currentZoom - 1.0) < 0.005,
+            isActive: isActualSizeActive,
             disabled: false,
             onClick: ResetZoomOnUi);
         zoomResetBtn.Attributes["aria-label"] = "100%";
-        zoomResetBtn.Style = $"display:flex;flex-direction:row;align-items:center;justify-content:center;gap:4px;min-width:48px;height:24px;padding:0 8px;border-radius:4px;cursor:pointer;background-color:{palette.ButtonBg};border:1px solid {palette.ButtonBorder};color:{palette.HeadingText};font-size:11.5px;font-weight:600;line-height:16px;font-variant-numeric:tabular-nums;";
+        zoomResetBtn.Style = isActualSizeActive
+            ? $"display:flex;flex-direction:row;align-items:center;justify-content:center;gap:4px;min-width:48px;height:24px;padding:0 8px;border-radius:4px;cursor:pointer;background-color:{palette.PrimaryButtonBg};border:1px solid {palette.PrimaryButtonBg};color:{palette.PrimaryButtonText};font-size:11.5px;font-weight:600;line-height:16px;font-variant-numeric:tabular-nums;"
+            : $"display:flex;flex-direction:row;align-items:center;justify-content:center;gap:4px;min-width:48px;height:24px;padding:0 8px;border-radius:4px;cursor:pointer;background-color:{palette.ButtonBg};border:1px solid {palette.ButtonBorder};color:{palette.HeadingText};font-size:11.5px;font-weight:600;line-height:16px;font-variant-numeric:tabular-nums;";
         leftChildren.Add(zoomResetBtn);
 
         var zoomInBtn = BuildToolbarButton(
@@ -948,7 +1038,7 @@ internal sealed partial class ImagePreviewView : Component
         };
         imgNode.Attributes["data-slot"] = "image-preview-raster";
 
-        return WrapInCheckerboardFrame(palette, imgNode);
+        return WrapInCheckerboardFrame(palette, imgNode, isFit);
     }
 
     private Node BuildSvgStage(
@@ -976,13 +1066,14 @@ internal sealed partial class ImagePreviewView : Component
         };
         svgNode.Attributes["data-slot"] = "image-preview-svg";
 
-        return WrapInCheckerboardFrame(palette, svgNode);
+        return WrapInCheckerboardFrame(palette, svgNode, isFit);
     }
 
-    private static Node WrapInCheckerboardFrame(PreviewSurfacePalette palette, Node content)
+    private static Node WrapInCheckerboardFrame(PreviewSurfacePalette palette, Node content, bool isFit)
     {
+        var fitConstraint = isFit ? "max-width:100%;max-height:100%;" : string.Empty;
         var checkerboardStyle =
-            $"display:flex;align-items:center;justify-content:center;flex-shrink:0;border:1px solid {palette.SubtleBorder};border-radius:4px;overflow:hidden;" +
+            $"display:flex;align-items:center;justify-content:center;flex-shrink:0;{fitConstraint}border:1px solid {palette.SubtleBorder};border-radius:4px;overflow:hidden;" +
             $"background-color:{palette.CheckerLight};" +
             $"background-image:conic-gradient({palette.CheckerDark} 90deg, transparent 90deg 180deg, {palette.CheckerDark} 180deg 270deg, transparent 270deg);" +
             "background-size:16px 16px;";
@@ -1061,7 +1152,33 @@ internal sealed partial class ImagePreviewView : Component
         btn.Attributes["title"] = title;
         btn.Attributes["aria-label"] = label;
         btn.Attributes["data-slot"] = slot;
+        btn.Attributes["data-active"] = isActive ? "true" : "false";
         return btn;
+    }
+}
+
+public sealed partial class Workbench
+{
+    internal void PersistImagePreviewFitToWindowPreferenceOnUi(bool fitToWindow)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return;
+
+        var jsonVal = AotJson.Element(fitToWindow);
+        Tasks.Run(
+            DiagnosticCategories.Workspace,
+            "image_preview.persist_fit_preference",
+            async ct =>
+            {
+                if (IsTeardownStarted || !WindowScope.IsActive)
+                    return;
+                _ = await UpdateSettingValueAsync(
+                    ImagePreviewView.FitToWindowSettingKey,
+                    jsonVal,
+                    SettingsScope.User,
+                    ct).ConfigureAwait(false);
+            },
+            epoch: WindowEpoch);
     }
 }
 

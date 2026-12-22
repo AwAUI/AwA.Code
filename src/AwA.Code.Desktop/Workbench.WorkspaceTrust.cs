@@ -63,6 +63,9 @@ public sealed partial class Workbench
         WorkspaceConfigurationTarget target,
         ConfigurationSnapshot? snapshot)
     {
+        if (target is EmptyWorkspaceConfigurationTarget)
+            return null;
+
         string? raw = null;
         switch (target)
         {
@@ -101,6 +104,9 @@ public sealed partial class Workbench
         WorkspaceConfigurationTarget target,
         ConfigurationSnapshot? currentSnapshot)
     {
+        if (target is EmptyWorkspaceConfigurationTarget)
+            return true;
+
         bool trustEnabled = currentSnapshot?.Get<bool>("security.workspace.trust.enabled", fallback: true) ?? true;
         if (!trustEnabled)
             return true;
@@ -478,7 +484,7 @@ public sealed partial class Workbench
 
     private bool IsInitialWorkspaceFolderLaunch()
     {
-        if (string.IsNullOrWhiteSpace(initialPath))
+        if (IsWorkspaceExplicitlyClosed || string.IsNullOrWhiteSpace(initialPath))
             return false;
         try
         {

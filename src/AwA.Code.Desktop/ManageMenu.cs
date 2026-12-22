@@ -202,10 +202,6 @@ public sealed partial class Workbench
             }
 
             Open(snippetsFile);
-            ShowNotificationOnUi(
-                NotificationSeverity.Info,
-                L("manage.menu.snippetsOpened", snippetsFile),
-                source: L("workbench.snippets"));
         }
         catch (Exception ex)
         {

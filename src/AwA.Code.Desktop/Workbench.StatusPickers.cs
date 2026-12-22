@@ -761,7 +761,6 @@ public sealed partial class Workbench
 
             sessionEncodingLabelOverrides[tab.Session.SessionId] = choice.Label;
             BumpStatusPickerRevisionOnUi();
-            ShowNotificationOnUi(NotificationSeverity.Info, L("encoding.reopened", choice.Label, tab.Document.Name), source: L("panel.problems"));
             return true;
         }, ct).ConfigureAwait(false);
     }
@@ -957,7 +956,6 @@ public sealed partial class Workbench
                         Activate(tabToActivate);
                     pendingEncodingReopen.Value = null;
                     BumpStatusPickerRevisionOnUi();
-                    ShowNotificationOnUi(NotificationSeverity.Info, L("encoding.saved", choice.Label, Path.GetFileName(snapshot.Path)), source: L("panel.problems"));
                     return true;
                 }, ct).ConfigureAwait(false);
             }

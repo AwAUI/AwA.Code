@@ -29,6 +29,7 @@ public sealed partial class Workbench
     private readonly State<string?> liveLayoutDensityOverride = new((string?)null);
     private readonly State<double?> liveZoomLevelOverride = new((double?)null);
     private readonly State<long> appearanceRevision = new(0);
+    private EditorTab? pendingMiddleClickCloseTab;
     private bool wrappedByExternalSettingsHarness;
     private bool startupReadmeAttempted;
     private GitRepositorySnapshot? cachedGitVisualSnapshot;
@@ -1105,17 +1106,42 @@ public sealed partial class Workbench
         var button = ActionButton(title, "wb-tab-name", () => HandleTabButtonClickOnUi(tab), [.. tabLabelChildren]);
         button.OnPointerDown = e =>
         {
+            if (e.Button == PointerButtons.Middle)
+            {
+                if (!e.IsPropagationStopped)
+                    HandleTabMiddlePointerDownOnUi(tab, e);
+                return;
+            }
             if (e.Button == PointerButtons.Right)
             {
+                pendingMiddleClickCloseTab = null;
                 e.StopPropagation();
                 OpenTabContextMenuOnUi(tab, e.Position);
                 return;
             }
+            pendingMiddleClickCloseTab = null;
             StartDrag(tab, e);
         };
         button.OnPointerMove = DragTab;
-        button.OnPointerUp = e => EndDrag(e, false);
-        button.OnPointerCancel = e => EndDrag(e, true);
+        button.OnPointerUp = e =>
+        {
+            if (e.Button == PointerButtons.Middle)
+            {
+                if (!e.IsPropagationStopped)
+                    HandleTabMiddlePointerUpOnUi(tab, e);
+                return;
+            }
+            EndDrag(e, false);
+        };
+        button.OnPointerCancel = e =>
+        {
+            if (e.Button == PointerButtons.Middle)
+            {
+                HandleTabMiddlePointerCancelOnUi(tab, e);
+                return;
+            }
+            EndDrag(e, true);
+        };
 
         bool isActiveTab = current.Value == tab;
         var tabClass = "wb-tab";
@@ -1154,11 +1180,27 @@ public sealed partial class Workbench
             Class = tabClass,
             OnPointerDownCapture = e =>
             {
+                if (e.Button == PointerButtons.Middle)
+                {
+                    HandleTabMiddlePointerDownOnUi(tab, e);
+                    return;
+                }
+                pendingMiddleClickCloseTab = null;
                 if (e.Button == PointerButtons.Right)
                 {
                     e.StopPropagation();
                     OpenTabContextMenuOnUi(tab, e.Position);
                 }
+            },
+            OnPointerUpCapture = e =>
+            {
+                if (e.Button == PointerButtons.Middle)
+                    HandleTabMiddlePointerUpOnUi(tab, e);
+            },
+            OnPointerCancel = e =>
+            {
+                if (e.Button == PointerButtons.Middle || ReferenceEquals(pendingMiddleClickCloseTab, tab))
+                    HandleTabMiddlePointerCancelOnUi(tab, e);
             },
             Children = [button, actionTrailingBtn],
         };
@@ -1168,6 +1210,34 @@ public sealed partial class Workbench
         tabDiv.Attributes["data-pinned"] = isPinned ? "true" : "false";
         tabDiv.Attributes["data-preview"] = isPreview ? "true" : "false";
         return tabDiv;
+    }
+
+    private void HandleTabMiddlePointerDownOnUi(EditorTab tab, PointerEvent e)
+    {
+        e.PreventDefault();
+        e.StopPropagation();
+        pendingMiddleClickCloseTab = tab;
+    }
+
+    private void HandleTabMiddlePointerUpOnUi(EditorTab tab, PointerEvent e)
+    {
+        e.PreventDefault();
+        e.StopPropagation();
+        var pending = pendingMiddleClickCloseTab;
+        pendingMiddleClickCloseTab = null;
+        if (ReferenceEquals(pending, tab) && !tab.Session.IsDisposed && tabs.Peek().Contains(tab))
+            DispatchUiCommand("workbench.action.closeActiveEditor", CommandOrigin.Toolbar, CaptureTabTarget(tab));
+    }
+
+    private void HandleTabMiddlePointerCancelOnUi(EditorTab tab, PointerEvent e)
+    {
+        if (e.Button == PointerButtons.Middle)
+        {
+            e.PreventDefault();
+            e.StopPropagation();
+        }
+        if (ReferenceEquals(pendingMiddleClickCloseTab, tab))
+            pendingMiddleClickCloseTab = null;
     }
 
     private Node TabStrip(EditorGroup group, EditorTab? tab, string showTabsMode, bool showMarkdownPreview)

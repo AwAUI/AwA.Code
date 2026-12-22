@@ -757,7 +757,11 @@ public sealed partial class Workbench
                 Post(() =>
                 {
                     if (Volatile.Read(ref latestWorkspaceSearchQueryId) == queryId)
+                    {
                         workspaceSearchRunning.Value = false;
+                        workspaceSearchResult.Value = EmptySearchResult(queryId, expectedEpoch, pattern);
+                        workspaceSearchStreamingFiles.Value = [];
+                    }
                 });
             }
             return EmptySearchResult(queryId, expectedEpoch, pattern);
@@ -771,6 +775,8 @@ public sealed partial class Workbench
                     if (Volatile.Read(ref latestWorkspaceSearchQueryId) == queryId)
                     {
                         workspaceSearchRunning.Value = false;
+                        workspaceSearchResult.Value = EmptySearchResult(queryId, expectedEpoch, pattern);
+                        workspaceSearchStreamingFiles.Value = [];
                         workspaceSearchNotice.Value = L("search.failed", ex.Message);
                     }
                 });

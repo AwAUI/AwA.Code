@@ -26,6 +26,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("topMenu.file.importVsCode", ("Import from VS Code or another editor…", "从 VS Code / Cursor 等导入配置..."));
         map.Add("topMenu.file.closeEditor", ("Close Editor", "关闭编辑器"));
         map.Add("topMenu.file.closeAllEditors", ("Close All Editors", "关闭所有编辑器"));
+        map.Add("topMenu.file.closeFolder", ("Close Folder", "关闭文件夹"));
         map.Add("topMenu.edit", ("Edit", "编辑"));
         map.Add("topMenu.edit.undo", ("Undo", "撤销"));
         map.Add("topMenu.edit.redo", ("Redo", "重做"));

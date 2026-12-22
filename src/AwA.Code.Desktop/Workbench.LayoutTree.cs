@@ -2279,9 +2279,11 @@ public sealed partial class Workbench
 
             if (!owner.IsMounted && owner.dispatcher is null)
             {
-                var d = Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher;
+                var d = Root?.Host?.Dispatcher ?? Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher;
                 owner.dispatcher = d;
                 owner.uiDispatcher.Attach(d, () => IsMounted);
+                if (d is not null)
+                    owner.MultiWindowCoordinator?.AttachUiDispatcher(d);
             }
         }
 

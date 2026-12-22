@@ -14,6 +14,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("workbench.action.showCommands", ("View: Show All Commands", "视图: 显示所有命令"));
         map.Add("workbench.action.files.openFile", ("File: Open File", "文件: 打开文件"));
         map.Add("workbench.action.files.openFolder", ("File: Open Folder", "文件: 打开文件夹"));
+        map.Add("workbench.action.closeFolder", ("File: Close Folder", "文件: 关闭文件夹"));
         map.Add("workbench.action.quickOpen", ("File: Quick Open...", "文件: 快速打开..."));
         map.Add("workbench.action.gotoLine", ("Editor: Go to Line/Column...", "编辑: 转到行/列..."));
         map.Add("workbench.action.gotoSymbol", ("Editor: Go to Symbol in File...", "编辑: 转到文件中的符号..."));

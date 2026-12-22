@@ -183,16 +183,22 @@ public sealed class AppBrandingTests
     {
         Assert.Equal(
             AwAUI.Platform.WindowDecorations.ExtendClientArea,
-            Workbench.ResolveWindowDecorations(useCustomChrome: true, isWindows: true));
+            Workbench.ResolveWindowDecorations(useCustomChrome: true, isWindows: true, isWindows11: true));
         Assert.Equal(
             AwAUI.Platform.WindowDecorations.None,
-            Workbench.ResolveWindowDecorations(useCustomChrome: true, isWindows: false));
+            Workbench.ResolveWindowDecorations(useCustomChrome: true, isWindows: true, isWindows11: false));
+        Assert.Equal(
+            AwAUI.Platform.WindowDecorations.None,
+            Workbench.ResolveWindowDecorations(useCustomChrome: true, isWindows: false, isWindows11: false));
         Assert.Equal(
             AwAUI.Platform.WindowDecorations.System,
-            Workbench.ResolveWindowDecorations(useCustomChrome: false, isWindows: true));
+            Workbench.ResolveWindowDecorations(useCustomChrome: false, isWindows: true, isWindows11: true));
         Assert.Equal(
             AwAUI.Platform.WindowDecorations.System,
-            Workbench.ResolveWindowDecorations(useCustomChrome: false, isWindows: false));
+            Workbench.ResolveWindowDecorations(useCustomChrome: false, isWindows: true, isWindows11: false));
+        Assert.Equal(
+            AwAUI.Platform.WindowDecorations.System,
+            Workbench.ResolveWindowDecorations(useCustomChrome: false, isWindows: false, isWindows11: false));
 
         using var host = new ArcTestHost(1360, 814);
         var shell = new Workbench(new WorkbenchOptions

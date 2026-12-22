@@ -1,7 +1,10 @@
+using System.Buffers;
 using System.Globalization;
+using System.Text;
 using AwA.Arc;
 using AwA.Arc.Motion;
 using AwA.Code.Core.Git;
+using AwA.Code.Desktop.Commanding;
 using AwAUI;
 using AwAUI.Platform;
 using AwAUI.Svg;
@@ -72,6 +75,15 @@ internal sealed class StatusBarGitBranchButton(Workbench owner) : Component
 /// </summary>
 internal static class SourceControlView
 {
+    internal const int SectionSpringAnimationItemLimit = 24;
+    internal const int CommitInputLineHeightPx = 18;
+    internal const int CommitInputVerticalChromePx = 12;
+    internal const int CommitInputMinHeightPx = 30;
+    internal const int CommitInputMaxHeightPx = 148;
+    internal const double CommitInputApproxCharWidthPx = 7.0;
+
+    internal readonly record struct CommitInputMetrics(int VisualLines, int HeightPx, bool NeedsScroll);
+
     private static readonly SvgDocument GitMergeIcon = SvgDocument.Parse(
         """
         <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -106,13 +118,15 @@ internal static class SourceControlView
                 Subfolders[i].CollectAllChanges(destination);
         }
 
-        public void CollectVisiblePaths(bool isRoot, string groupPrefix, Workbench owner, List<string> destination)
+        public void CollectVisiblePaths(bool isRoot, string groupPrefix, Workbench owner, List<string> destination, int maxFiles = int.MaxValue)
         {
+            if (destination.Count >= maxFiles)
+                return;
             if (!isRoot && owner.IsScmFolderCollapsedOnUi(groupPrefix + FullPath))
                 return;
-            for (int i = 0; i < Subfolders.Count; i++)
-                Subfolders[i].CollectVisiblePaths(false, groupPrefix, owner, destination);
-            for (int i = 0; i < Files.Count; i++)
+            for (int i = 0; i < Subfolders.Count && destination.Count < maxFiles; i++)
+                Subfolders[i].CollectVisiblePaths(false, groupPrefix, owner, destination, maxFiles);
+            for (int i = 0; i < Files.Count && destination.Count < maxFiles; i++)
                 destination.Add(Files[i].RelativePath);
         }
     }
@@ -123,7 +137,9 @@ internal static class SourceControlView
         for (int i = 0; i < changes.Count; i++)
         {
             var change = changes[i];
-            var normalized = change.RelativePath.Replace('\\', '/');
+            var normalized = change.RelativePath.Contains('\\')
+                ? change.RelativePath.Replace('\\', '/')
+                : change.RelativePath;
             var parts = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length <= 1)
             {
@@ -180,6 +196,123 @@ internal static class SourceControlView
         }
     }
 
+    internal static Node BuildSidebarContent(Workbench owner, NodeList body)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(body);
+
+        var scrollContainer = new Div
+        {
+            Key = "scm-sidebar-scroll",
+            Class = "wb-tree wb-view-enter",
+            ScrollController = owner.ScmSidebarScrollController,
+            OnScroll = owner.HandleScmSidebarScrollOnUi,
+            Children = body,
+        };
+        scrollContainer.Attributes["data-slot"] = "scm-sidebar-scroll";
+        return scrollContainer;
+    }
+
+    internal static CommitInputMetrics ComputeCommitInputMetrics(string? text, double availableWidthPx)
+    {
+        double effectiveWidth = Math.Max(100.0, availableWidthPx);
+        int columnsPerLine = Math.Max(12, (int)Math.Floor(effectiveWidth / CommitInputApproxCharWidthPx));
+        int visualLines = EstimateCommitInputVisualLineCount(text, columnsPerLine);
+        int rawHeightPx = visualLines * CommitInputLineHeightPx + CommitInputVerticalChromePx;
+        int heightPx = Math.Clamp(rawHeightPx, CommitInputMinHeightPx, CommitInputMaxHeightPx);
+        return new CommitInputMetrics(visualLines, heightPx, rawHeightPx > CommitInputMaxHeightPx);
+    }
+
+    private static int EstimateCommitInputVisualLineCount(string? text, int columnsPerLine)
+    {
+        if (string.IsNullOrEmpty(text))
+            return 1;
+
+        int totalVisualLines = 0;
+        int currentLineColumns = 0;
+        int i = 0;
+        while (i < text.Length)
+        {
+            char c = text[i];
+            if (c == '\r')
+            {
+                if (i + 1 < text.Length && text[i + 1] == '\n')
+                    i++;
+                totalVisualLines += currentLineColumns == 0
+                    ? 1
+                    : (currentLineColumns + columnsPerLine - 1) / columnsPerLine;
+                currentLineColumns = 0;
+                i++;
+                continue;
+            }
+
+            if (c == '\n')
+            {
+                totalVisualLines += currentLineColumns == 0
+                    ? 1
+                    : (currentLineColumns + columnsPerLine - 1) / columnsPerLine;
+                currentLineColumns = 0;
+                i++;
+                continue;
+            }
+
+            if (c == '\t')
+            {
+                currentLineColumns += 4 - (currentLineColumns % 4);
+                i++;
+                continue;
+            }
+
+            if (Rune.DecodeFromUtf16(text.AsSpan(i), out var rune, out int charsConsumed) == OperationStatus.Done &&
+                charsConsumed > 0)
+            {
+                currentLineColumns += IsWideDisplayRune(rune) ? 2 : 1;
+                i += charsConsumed;
+            }
+            else
+            {
+                currentLineColumns += 1;
+                i++;
+            }
+        }
+
+        totalVisualLines += currentLineColumns == 0
+            ? 1
+            : (currentLineColumns + columnsPerLine - 1) / columnsPerLine;
+
+        return Math.Max(1, totalVisualLines);
+    }
+
+    private static bool IsWideDisplayRune(Rune rune)
+    {
+        int cp = rune.Value;
+        return cp >= 0x1100 && (
+            cp <= 0x115F ||
+            cp is 0x2329 or 0x232A ||
+            (cp >= 0x2E80 && cp <= 0x303E) ||
+            (cp >= 0x3040 && cp <= 0xA4CF) ||
+            (cp >= 0xAC00 && cp <= 0xD7A3) ||
+            (cp >= 0xF900 && cp <= 0xFAFF) ||
+            (cp >= 0xFE10 && cp <= 0xFE19) ||
+            (cp >= 0xFE30 && cp <= 0xFE6F) ||
+            (cp >= 0xFF00 && cp <= 0xFF60) ||
+            (cp >= 0xFFE0 && cp <= 0xFFE6) ||
+            (cp >= 0x1F300 && cp <= 0x1FAFF) ||
+            (cp >= 0x20000 && cp <= 0x3FFFD));
+    }
+
+    private static double ResolveCommitInputAvailableWidthPx(Workbench owner)
+    {
+        if (owner.ScmCommitInputRef.Current is { IsAttached: true } inputEl)
+        {
+            var rect = inputEl.GetBoundingClientRect();
+            if (rect.IsFinite && rect.Width > 24f)
+                return Math.Max(100.0, rect.Width - 18.0);
+        }
+
+        return Math.Max(100.0, owner.GetCurrentSidebarWidthPxOnUi() - 38.0);
+    }
+
     internal static void RenderSidebar(Workbench owner, NodeList heading, NodeList body)
     {
         ArgumentNullException.ThrowIfNull(owner);
@@ -199,6 +332,8 @@ internal static class SourceControlView
         var pendingDiscard = owner.GitPendingDiscardState.Value;
         var commits = owner.RecentGitCommitsState.Value;
         var commitsLoaded = owner.GitCommitsLoadedState.Value;
+        var hasMoreCommits = owner.HasMoreRecentCommitsState.Value;
+        var isLoadingMoreCommits = owner.IsLoadingMoreRecentCommitsState.Value;
         _ = owner.RecentCommitExpansionRevisionState.Value;
         bool isTreeView = owner.GitScmTreeViewState.Value;
         _ = owner.GitScmTreeRevisionState.Value;
@@ -208,9 +343,17 @@ internal static class SourceControlView
         var changesExpanded = owner.GitChangesExpandedState.Value;
         var commitsExpanded = owner.GitCommitsExpandedState.Value;
         var unsavedExpanded = owner.GitUnsavedExpandedState.Value;
+        int stagedVisibleLimit = owner.ScmStagedVisibleLimitState.Value;
+        int changesVisibleLimit = owner.ScmChangesVisibleLimitState.Value;
 
-        var dirtyRealPathKeys = owner.CaptureDirtyRealPathKeysOnUi();
         var unsavedTabs = owner.GetUnsavedDirtyTabsOnUi();
+        HashSet<string>? dirtyRelativePaths = gitEnabled &&
+                                              status.IsGitAvailable &&
+                                              status.IsRepository &&
+                                              changesExpanded &&
+                                              (status.WorkingTreeChanges.Count + status.UntrackedFiles.Count) > 0
+            ? owner.CaptureDirtyRepoRelativePathsOnUi(status.RepositoryRoot)
+            : null;
 
         // Heading bar toolbar actions: Refresh, View Mode (Tree/List), Git Graph, Stage All, Unstage All.
         heading.Add(ScmTool(
@@ -320,11 +463,15 @@ internal static class SourceControlView
                 pendingDiscard,
                 commits,
                 commitsLoaded,
+                hasMoreCommits,
+                isLoadingMoreCommits,
                 conflictsExpanded,
                 stagedExpanded,
                 changesExpanded,
                 commitsExpanded,
-                dirtyRealPathKeys);
+                stagedVisibleLimit,
+                changesVisibleLimit,
+                dirtyRelativePaths);
         }
 
         // Always keep the "未保存的更改" section at the bottom for 100% compatibility with dirty tabs.
@@ -950,21 +1097,21 @@ internal static class SourceControlView
         GitPendingDiscardTarget? pendingDiscard,
         IReadOnlyList<GitCommitSummary> commits,
         bool commitsLoaded,
+        bool hasMoreCommits,
+        bool isLoadingMoreCommits,
         bool conflictsExpanded,
         bool stagedExpanded,
         bool changesExpanded,
         bool commitsExpanded,
-        HashSet<string> dirtyRealPathKeys)
+        int stagedVisibleLimit,
+        int changesVisibleLimit,
+        HashSet<string>? dirtyRelativePaths)
     {
         bool mergeInProgress = owner.IsGitMergeInProgressOnUi;
 
         // Multi-repository selector section (rendered only when 2+ repositories are discovered in the workspace).
         if (repositories.Count > 1)
         {
-            var activeKey = string.IsNullOrWhiteSpace(activeRepoRoot)
-                ? (string.IsNullOrWhiteSpace(status.RepositoryRoot) ? null : Workbench.NormalizeRealPathKey(status.RepositoryRoot))
-                : Workbench.NormalizeRealPathKey(activeRepoRoot);
-
             body.Add(BuildGroupHeader(
                 slot: "scm-section-repositories",
                 title: owner.L("scm.repositories"),
@@ -974,23 +1121,31 @@ internal static class SourceControlView
                 badgeSlot: "scm-repositories-badge",
                 onToggle: () => owner.ToggleGitSectionExpanded("repositories")));
 
-            var repoRows = new NodeList(repositories.Count);
-            for (int i = 0; i < repositories.Count; i++)
+            NodeList? repoRows = null;
+            if (reposExpanded)
             {
-                var repo = repositories[i];
-                bool isActive = activeKey is not null &&
-                    !string.IsNullOrWhiteSpace(repo.RepositoryRoot) &&
-                    string.Equals(Workbench.NormalizeRealPathKey(repo.RepositoryRoot), activeKey, StringComparison.Ordinal);
-                repoRows.Add(BuildRepositoryRow(owner, repo, isActive, isBusy));
+                var activeKey = string.IsNullOrWhiteSpace(activeRepoRoot)
+                    ? (string.IsNullOrWhiteSpace(status.RepositoryRoot) ? null : Workbench.NormalizeRealPathKey(status.RepositoryRoot))
+                    : Workbench.NormalizeRealPathKey(activeRepoRoot);
+
+                repoRows = new NodeList(repositories.Count);
+                for (int i = 0; i < repositories.Count; i++)
+                {
+                    var repo = repositories[i];
+                    bool isActive = activeKey is not null &&
+                        !string.IsNullOrWhiteSpace(repo.RepositoryRoot) &&
+                        string.Equals(Workbench.NormalizeRealPathKey(repo.RepositoryRoot), activeKey, StringComparison.Ordinal);
+                    repoRows.Add(BuildRepositoryRow(owner, repo, isActive, isBusy));
+                }
             }
 
-            body.Add(new ArcSpringDisclosure
-            {
-                Key = "scm-disclosure-repositories",
-                IsOpen = reposExpanded,
-                Spring = ArcSpring.Smooth,
-                Children = repoRows,
-            });
+            AppendCollapsibleSectionBody(
+                body,
+                key: "scm-disclosure-repositories",
+                slot: "scm-list-repositories",
+                expanded: reposExpanded,
+                itemCount: repositories.Count,
+                rows: repoRows);
         }
 
         // Compact repository picker (when multi-repo) + branch picker row + Pro Git quick action bar.
@@ -1097,23 +1252,46 @@ internal static class SourceControlView
         proActions.Attributes["data-slot"] = "scm-pro-actions";
         body.Add(proActions);
 
-        // Commit message input + primary Commit button.
+        // Commit message multiline auto-growing TextArea + primary Commit button.
         int stagedCount = status.StagedChanges.Count;
-        var commitInputAttrs = new AttributeDictionary
+        var commitMetrics = ComputeCommitInputMetrics(commitMessage, ResolveCommitInputAvailableWidthPx(owner));
+        var commitPlaceholder = owner.L("scm.commitPlaceholder");
+        var commitAria = owner.L("scm.commitMessageAria");
+        var commitInput = new TextArea
         {
-            ["data-slot"] = "scm-commit-input",
-            ["aria-label"] = owner.L("scm.commitMessageAria"),
-        };
-        var commitInput = new AwA.Arc.Input
-        {
-            Size = ControlSize.Small,
+            Key = "scm-commit-input",
+            Ref = owner.ScmCommitInputRef,
             Value = commitMessage,
-            Placeholder = owner.L("scm.commitPlaceholder"),
+            Placeholder = commitPlaceholder,
             Disabled = isBusy,
-            ValueChanged = owner.SetGitCommitMessage,
-            OnSubmit = _ => owner.TriggerCommitGitChanges(),
-            Rest = commitInputAttrs,
+            AriaLabel = commitAria,
+            Style = string.Create(
+                CultureInfo.InvariantCulture,
+                $"width:100%;height:{commitMetrics.HeightPx}px;min-height:{CommitInputMinHeightPx}px;max-height:{CommitInputMaxHeightPx}px;box-sizing:border-box;flex-shrink:0;overflow-y:auto;overflow-x:hidden;white-space:pre-wrap;word-break:break-word;padding:5px 8px;border:1px solid var(--wb-border-strong);border-radius:4px;background-color:var(--wb-editor);color:var(--wb-text-bright);font-size:12px;line-height:{CommitInputLineHeightPx}px;outline:none;{(isBusy ? "opacity:0.55;" : string.Empty)}"),
+            OnInput = e => owner.SetGitCommitMessage(e.Value),
+            OnKeyDown = e =>
+            {
+                if (DesktopKeyMapper.IsImeOrDeadKey(e) ||
+                    (owner.ScmCommitInputRef.Current is InputElement ie && ie.IsComposing))
+                {
+                    return;
+                }
+
+                if (e.PhysicalKey is PhysicalKey.Enter or PhysicalKey.NumpadEnter &&
+                    (e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0)
+                {
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    if (!isBusy)
+                        owner.TriggerCommitGitChanges();
+                }
+            },
         };
+        commitInput.Attributes["data-slot"] = "scm-commit-input";
+        commitInput.Attributes["aria-label"] = commitAria;
+        commitInput.Attributes["data-visual-lines"] = commitMetrics.VisualLines.ToString(CultureInfo.InvariantCulture);
+        commitInput.Attributes["data-input-height-px"] = commitMetrics.HeightPx.ToString(CultureInfo.InvariantCulture);
+        commitInput.Attributes["data-scrollable"] = commitMetrics.NeedsScroll ? "true" : "false";
 
         bool commitDisabled = isBusy || status.HasConflicts || stagedCount == 0;
         var commitButtonText = stagedCount > 0
@@ -1223,44 +1401,68 @@ internal static class SourceControlView
                 onToggle: () => owner.ToggleGitSectionExpanded("staged"),
                 groupUnstageBtn));
 
-            var stagedRows = new NodeList(status.StagedChanges.Count);
-            if (isTreeView)
+            NodeList? stagedRows = null;
+            if (stagedExpanded)
             {
-                var tree = BuildCompactChangeTree(status.StagedChanges);
-                var visiblePaths = new List<string>(status.StagedChanges.Count);
-                tree.CollectVisiblePaths(isRoot: true, "staged:", owner, visiblePaths);
-                RenderChangeTreeNodes(
-                    owner,
-                    tree,
-                    depth: 0,
-                    staged: true,
-                    groupPrefix: "staged:",
-                    dirtyRealPathKeys,
-                    orderedVisiblePaths: visiblePaths,
-                    isBusy: isBusy,
-                    hasConflicts: status.HasConflicts,
-                    destination: stagedRows);
-            }
-            else
-            {
-                var orderedPaths = new List<string>(status.StagedChanges.Count);
-                for (int i = 0; i < status.StagedChanges.Count; i++)
-                    orderedPaths.Add(status.StagedChanges[i].RelativePath);
-                for (int i = 0; i < status.StagedChanges.Count; i++)
+                bool hasSelectedStaged = selectedStagedCount > 0;
+                int maxVisible = Math.Max(Workbench.ScmFileSectionPageSize, stagedVisibleLimit);
+                if (isTreeView)
                 {
-                    var item = status.StagedChanges[i];
-                    bool isSelected = owner.IsScmPathSelectedOnUi(staged: true, item.RelativePath);
-                    stagedRows.Add(BuildStagedRow(owner, item, isBusy, indentDepth: 0, isTreeView: false, isSelected, orderedPaths));
+                    var tree = BuildCompactChangeTree(status.StagedChanges);
+                    int visibleCap = Math.Min(status.StagedChanges.Count, maxVisible);
+                    List<string> visiblePaths = [with(capacity: visibleCap)];
+                    tree.CollectVisiblePaths(isRoot: true, "staged:", owner, visiblePaths, maxFiles: visibleCap);
+                    stagedRows = new NodeList(visibleCap + 1);
+                    int remainingBudget = visibleCap;
+                    int renderedFiles = 0;
+                    bool truncatedByBudget = false;
+                    RenderChangeTreeNodes(
+                        owner,
+                        tree,
+                        depth: 0,
+                        staged: true,
+                        groupPrefix: "staged:",
+                        dirtyRelativePaths: null,
+                        orderedVisiblePaths: visiblePaths,
+                        hasSelectionInGroup: hasSelectedStaged,
+                        isBusy: isBusy,
+                        hasConflicts: status.HasConflicts,
+                        remainingFileBudget: ref remainingBudget,
+                        renderedFileCount: ref renderedFiles,
+                        truncatedByBudget: ref truncatedByBudget,
+                        destination: stagedRows);
+
+                    int totalRemaining = status.StagedChanges.Count - renderedFiles;
+                    if (truncatedByBudget && totalRemaining > 0)
+                        stagedRows.Add(BuildShowMoreFilesButton(owner, staged: true, totalRemaining));
+                }
+                else
+                {
+                    int renderCount = Math.Min(status.StagedChanges.Count, maxVisible);
+                    stagedRows = new NodeList(renderCount + (renderCount < status.StagedChanges.Count ? 1 : 0));
+                    List<string> orderedPaths = [with(capacity: renderCount)];
+                    for (int i = 0; i < renderCount; i++)
+                        orderedPaths.Add(status.StagedChanges[i].RelativePath);
+                    for (int i = 0; i < renderCount; i++)
+                    {
+                        var item = status.StagedChanges[i];
+                        bool isSelected = hasSelectedStaged && owner.IsScmPathSelectedOnUi(staged: true, item.RelativePath);
+                        stagedRows.Add(BuildStagedRow(owner, item, isBusy, indentDepth: 0, isTreeView: false, isSelected, orderedPaths));
+                    }
+
+                    int remaining = status.StagedChanges.Count - renderCount;
+                    if (remaining > 0)
+                        stagedRows.Add(BuildShowMoreFilesButton(owner, staged: true, remaining));
                 }
             }
 
-            body.Add(new ArcSpringDisclosure
-            {
-                Key = "scm-disclosure-staged",
-                IsOpen = stagedExpanded,
-                Spring = ArcSpring.Smooth,
-                Children = stagedRows,
-            });
+            AppendCollapsibleSectionBody(
+                body,
+                key: "scm-disclosure-staged",
+                slot: "scm-list-staged",
+                expanded: stagedExpanded,
+                itemCount: status.StagedChanges.Count,
+                rows: stagedRows);
         }
 
         // Group 3: Working Tree Changes + Untracked Files (Index ↔ Working Tree).
@@ -1288,69 +1490,100 @@ internal static class SourceControlView
             groupDiscardAllBtn,
             groupStageBtn));
 
-        var changeRows = new NodeList(Math.Max(1, changesTotal));
-        if (changesTotal == 0)
+        NodeList? changeRows = null;
+        if (changesExpanded)
         {
-            if (status.StagedChanges.Count == 0 && !status.HasConflicts)
-                changeRows.Add(new Text(owner.L("scm.noChanges")) { Class = "wb-hint" });
-        }
-        else if (isTreeView)
-        {
-            var combined = new List<GitFileChange>(changesTotal);
-            for (int i = 0; i < status.WorkingTreeChanges.Count; i++)
-                combined.Add(status.WorkingTreeChanges[i]);
-            for (int i = 0; i < status.UntrackedFiles.Count; i++)
-                combined.Add(status.UntrackedFiles[i]);
-
-            var tree = BuildCompactChangeTree(combined);
-            var visiblePaths = new List<string>(changesTotal);
-            tree.CollectVisiblePaths(isRoot: true, "working:", owner, visiblePaths);
-            RenderChangeTreeNodes(
-                owner,
-                tree,
-                depth: 0,
-                staged: false,
-                groupPrefix: "working:",
-                dirtyRealPathKeys,
-                orderedVisiblePaths: visiblePaths,
-                isBusy: isBusy,
-                hasConflicts: status.HasConflicts,
-                destination: changeRows);
-        }
-        else
-        {
-            bool hasDirtyTabs = dirtyRealPathKeys.Count > 0;
-            var orderedPaths = new List<string>(changesTotal);
-            for (int i = 0; i < status.WorkingTreeChanges.Count; i++)
-                orderedPaths.Add(status.WorkingTreeChanges[i].RelativePath);
-            for (int i = 0; i < status.UntrackedFiles.Count; i++)
-                orderedPaths.Add(status.UntrackedFiles[i].RelativePath);
-
-            for (int i = 0; i < status.WorkingTreeChanges.Count; i++)
+            if (changesTotal == 0)
             {
-                var item = status.WorkingTreeChanges[i];
-                bool isDirty = hasDirtyTabs && dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
-                bool isSelected = owner.IsScmPathSelectedOnUi(staged: false, item.RelativePath);
-                changeRows.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy, indentDepth: 0, isTreeView: false, isSelected, orderedPaths));
+                changeRows = new NodeList(1);
+                if (status.StagedChanges.Count == 0 && !status.HasConflicts)
+                    changeRows.Add(new Text(owner.L("scm.noChanges")) { Class = "wb-hint" });
             }
-
-            for (int i = 0; i < status.UntrackedFiles.Count; i++)
+            else
             {
-                var item = status.UntrackedFiles[i];
-                bool isDirty = hasDirtyTabs && dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
-                bool isSelected = owner.IsScmPathSelectedOnUi(staged: false, item.RelativePath);
-                changeRows.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy, indentDepth: 0, isTreeView: false, isSelected, orderedPaths));
+                bool hasSelectedWorking = selectedWorkingCount > 0;
+                int maxVisible = Math.Max(Workbench.ScmFileSectionPageSize, changesVisibleLimit);
+                if (isTreeView)
+                {
+                    List<GitFileChange> combined = [with(capacity: changesTotal)];
+                    for (int i = 0; i < status.WorkingTreeChanges.Count; i++)
+                        combined.Add(status.WorkingTreeChanges[i]);
+                    for (int i = 0; i < status.UntrackedFiles.Count; i++)
+                        combined.Add(status.UntrackedFiles[i]);
+
+                    var tree = BuildCompactChangeTree(combined);
+                    int visibleCap = Math.Min(changesTotal, maxVisible);
+                    List<string> visiblePaths = [with(capacity: visibleCap)];
+                    tree.CollectVisiblePaths(isRoot: true, "working:", owner, visiblePaths, maxFiles: visibleCap);
+                    changeRows = new NodeList(visibleCap + 1);
+                    int remainingBudget = visibleCap;
+                    int renderedFiles = 0;
+                    bool truncatedByBudget = false;
+                    RenderChangeTreeNodes(
+                        owner,
+                        tree,
+                        depth: 0,
+                        staged: false,
+                        groupPrefix: "working:",
+                        dirtyRelativePaths: dirtyRelativePaths,
+                        orderedVisiblePaths: visiblePaths,
+                        hasSelectionInGroup: hasSelectedWorking,
+                        isBusy: isBusy,
+                        hasConflicts: status.HasConflicts,
+                        remainingFileBudget: ref remainingBudget,
+                        renderedFileCount: ref renderedFiles,
+                        truncatedByBudget: ref truncatedByBudget,
+                        destination: changeRows);
+
+                    int totalRemaining = changesTotal - renderedFiles;
+                    if (truncatedByBudget && totalRemaining > 0)
+                        changeRows.Add(BuildShowMoreFilesButton(owner, staged: false, totalRemaining));
+                }
+                else
+                {
+                    int renderCount = Math.Min(changesTotal, maxVisible);
+                    int workingRenderCount = Math.Min(status.WorkingTreeChanges.Count, renderCount);
+                    int untrackedRenderCount = Math.Min(status.UntrackedFiles.Count, renderCount - workingRenderCount);
+
+                    changeRows = new NodeList(renderCount + (renderCount < changesTotal ? 1 : 0));
+                    List<string> orderedPaths = [with(capacity: renderCount)];
+                    for (int i = 0; i < workingRenderCount; i++)
+                        orderedPaths.Add(status.WorkingTreeChanges[i].RelativePath);
+                    for (int i = 0; i < untrackedRenderCount; i++)
+                        orderedPaths.Add(status.UntrackedFiles[i].RelativePath);
+
+                    for (int i = 0; i < workingRenderCount; i++)
+                    {
+                        var item = status.WorkingTreeChanges[i];
+                        bool isDirty = dirtyRelativePaths is not null && dirtyRelativePaths.Contains(item.RelativePath);
+                        bool isSelected = hasSelectedWorking && owner.IsScmPathSelectedOnUi(staged: false, item.RelativePath);
+                        changeRows.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy, indentDepth: 0, isTreeView: false, isSelected, orderedPaths));
+                    }
+
+                    for (int i = 0; i < untrackedRenderCount; i++)
+                    {
+                        var item = status.UntrackedFiles[i];
+                        bool isDirty = dirtyRelativePaths is not null && dirtyRelativePaths.Contains(item.RelativePath);
+                        bool isSelected = hasSelectedWorking && owner.IsScmPathSelectedOnUi(staged: false, item.RelativePath);
+                        changeRows.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy, indentDepth: 0, isTreeView: false, isSelected, orderedPaths));
+                    }
+
+                    int remaining = changesTotal - renderCount;
+                    if (remaining > 0)
+                        changeRows.Add(BuildShowMoreFilesButton(owner, staged: false, remaining));
+                }
             }
         }
-        body.Add(new ArcSpringDisclosure
-        {
-            Key = "scm-disclosure-changes",
-            IsOpen = changesExpanded,
-            Spring = ArcSpring.Smooth,
-            Children = changeRows,
-        });
 
-        // Group 4: Recent Commits (collapsible).
+        AppendCollapsibleSectionBody(
+            body,
+            key: "scm-disclosure-changes",
+            slot: "scm-list-changes",
+            expanded: changesExpanded,
+            itemCount: changesTotal,
+            rows: changeRows);
+
+        // Group 4: Recent Commits (collapsible, with infinite scroll + Load More fallback).
         var refreshCommitsBtn = ScmMiniButton(
             owner.L("scm.refreshHistory"),
             ArcIcons.RefreshCw,
@@ -1367,23 +1600,120 @@ internal static class SourceControlView
             onToggle: () => owner.ToggleGitSectionExpanded("commits"),
             refreshCommitsBtn));
 
-        var commitRows = new NodeList(Math.Max(1, commits.Count));
-        if (commits.Count == 0)
+        NodeList? commitRows = null;
+        if (commitsExpanded)
         {
-            commitRows.Add(new Text(commitsLoaded ? owner.L("scm.noHistory") : owner.L("scm.loadingHistory")) { Class = "wb-hint" });
+            commitRows = new NodeList(Math.Max(1, commits.Count + 1));
+            if (commits.Count == 0)
+            {
+                commitRows.Add(new Text(commitsLoaded ? owner.L("scm.noHistory") : owner.L("scm.loadingHistory")) { Class = "wb-hint" });
+            }
+            else
+            {
+                for (int i = 0; i < commits.Count; i++)
+                    commitRows.Add(BuildCommitRow(owner, commits[i]));
+
+                if (isLoadingMoreCommits)
+                {
+                    var loadingMore = new Div
+                    {
+                        Key = "scm-commits-loading-more",
+                        Style = "display:flex;align-items:center;justify-content:center;padding:6px 10px;",
+                        Children =
+                        [
+                            new Text(owner.L("scm.loadingMoreCommits"))
+                            {
+                                Style = "font-size:11px;color:var(--wb-muted);",
+                            },
+                        ],
+                    };
+                    loadingMore.Attributes["data-slot"] = "scm-commits-loading-more";
+                    commitRows.Add(loadingMore);
+                }
+                else if (hasMoreCommits)
+                {
+                    var loadMoreBtn = CreateActionButton(
+                        label: owner.L("scm.loadMoreCommits"),
+                        cls: "wb-ext-btn",
+                        onClick: owner.TriggerLoadMoreRecentGitCommits,
+                        disabled: isBusy,
+                        new Text(owner.L("scm.loadMoreCommits")));
+                    loadMoreBtn.Style = "width:100%;height:24px;justify-content:center;font-size:11px;";
+                    loadMoreBtn.Attributes["data-slot"] = "scm-commits-load-more";
+
+                    commitRows.Add(new Div
+                    {
+                        Key = "scm-commits-load-more-wrap",
+                        Style = "padding:6px 10px;",
+                        Children = [loadMoreBtn],
+                    });
+                }
+            }
         }
-        else
+
+        AppendCollapsibleSectionBody(
+            body,
+            key: "scm-disclosure-commits",
+            slot: "scm-list-commits",
+            expanded: commitsExpanded,
+            itemCount: commits.Count,
+            rows: commitRows);
+    }
+
+    private static void AppendCollapsibleSectionBody(
+        NodeList body,
+        string key,
+        string slot,
+        bool expanded,
+        int itemCount,
+        NodeList? rows)
+    {
+        if (itemCount > SectionSpringAnimationItemLimit)
         {
-            for (int i = 0; i < commits.Count; i++)
-                commitRows.Add(BuildCommitRow(owner, commits[i]));
+            if (!expanded || rows is null || rows.Count == 0)
+                return;
+
+            var instantContainer = new Div
+            {
+                Key = key + ":instant",
+                Style = "display:flex;flex-direction:column;min-width:0;",
+                Children = rows,
+            };
+            instantContainer.Attributes["data-slot"] = slot;
+            instantContainer.Attributes["data-animated"] = "false";
+            body.Add(instantContainer);
+            return;
         }
+
         body.Add(new ArcSpringDisclosure
         {
-            Key = "scm-disclosure-commits",
-            IsOpen = commitsExpanded,
+            Key = key,
+            IsOpen = expanded,
             Spring = ArcSpring.Smooth,
-            Children = commitRows,
+            Children = expanded && rows is not null ? rows : [],
         });
+    }
+
+    private static Node BuildShowMoreFilesButton(Workbench owner, bool staged, int remainingCount)
+    {
+        int nextBatch = Math.Min(Workbench.ScmFileSectionPageSize, remainingCount);
+        var label = owner.L("scm.showMoreFiles", nextBatch, remainingCount);
+        var btn = CreateActionButton(
+            label: label,
+            cls: "wb-ext-btn",
+            onClick: () => owner.ShowMoreScmSectionFilesOnUi(staged),
+            disabled: false,
+            new Text(label));
+        btn.Style = "width:100%;height:24px;justify-content:center;font-size:11px;";
+        btn.Attributes["data-slot"] = staged ? "scm-staged-show-more" : "scm-changes-show-more";
+        btn.Attributes["data-remaining"] = remainingCount.ToString(CultureInfo.InvariantCulture);
+
+        return new Div
+        {
+            Key = staged ? "scm-staged-show-more-wrap" : "scm-changes-show-more-wrap",
+            Style = "padding:6px 10px;",
+            Children = [btn],
+        };
     }
 
     private static void RenderUnsavedChangesSection(
@@ -1401,23 +1731,28 @@ internal static class SourceControlView
             badgeSlot: "scm-unsaved-badge",
             onToggle: () => owner.ToggleGitSectionExpanded("unsaved")));
 
-        var unsavedRows = new NodeList(Math.Max(1, unsavedTabs.Length));
-        if (unsavedTabs.Length == 0)
+        NodeList? unsavedRows = null;
+        if (expanded)
         {
-            unsavedRows.Add(new Text(owner.L("scm.noUnsavedChanges")) { Class = "wb-hint" });
+            unsavedRows = new NodeList(Math.Max(1, unsavedTabs.Length));
+            if (unsavedTabs.Length == 0)
+            {
+                unsavedRows.Add(new Text(owner.L("scm.noUnsavedChanges")) { Class = "wb-hint" });
+            }
+            else
+            {
+                for (int i = 0; i < unsavedTabs.Length; i++)
+                    unsavedRows.Add(owner.BuildUnsavedDirtyRowOnUi(unsavedTabs[i]));
+            }
         }
-        else
-        {
-            for (int i = 0; i < unsavedTabs.Length; i++)
-                unsavedRows.Add(owner.BuildUnsavedDirtyRowOnUi(unsavedTabs[i]));
-        }
-        body.Add(new ArcSpringDisclosure
-        {
-            Key = "scm-disclosure-unsaved",
-            IsOpen = expanded,
-            Spring = ArcSpring.Smooth,
-            Children = unsavedRows,
-        });
+
+        AppendCollapsibleSectionBody(
+            body,
+            key: "scm-disclosure-unsaved",
+            slot: "scm-list-unsaved",
+            expanded: expanded,
+            itemCount: unsavedTabs.Length,
+            rows: unsavedRows);
     }
 
     private static Node BuildRepositoryRow(Workbench owner, GitRepositorySnapshot repo, bool isActive, bool isBusy)
@@ -1616,14 +1951,24 @@ internal static class SourceControlView
         int depth,
         bool staged,
         string groupPrefix,
-        HashSet<string> dirtyRealPathKeys,
+        HashSet<string>? dirtyRelativePaths,
         IReadOnlyList<string> orderedVisiblePaths,
+        bool hasSelectionInGroup,
         bool isBusy,
         bool hasConflicts,
+        ref int remainingFileBudget,
+        ref int renderedFileCount,
+        ref bool truncatedByBudget,
         NodeList destination)
     {
         for (int i = 0; i < folder.Subfolders.Count; i++)
         {
+            if (remainingFileBudget <= 0)
+            {
+                truncatedByBudget = true;
+                return;
+            }
+
             var sub = folder.Subfolders[i];
             var folderKey = groupPrefix + sub.FullPath;
             bool expanded = !owner.IsScmFolderCollapsedOnUi(folderKey);
@@ -1639,28 +1984,40 @@ internal static class SourceControlView
                     depth + 1,
                     staged,
                     groupPrefix,
-                    dirtyRealPathKeys,
+                    dirtyRelativePaths,
                     orderedVisiblePaths,
+                    hasSelectionInGroup,
                     isBusy,
                     hasConflicts,
+                    ref remainingFileBudget,
+                    ref renderedFileCount,
+                    ref truncatedByBudget,
                     destination);
             }
         }
 
-        bool hasDirtyTabs = dirtyRealPathKeys.Count > 0;
         for (int i = 0; i < folder.Files.Count; i++)
         {
+            if (remainingFileBudget <= 0)
+            {
+                truncatedByBudget = true;
+                return;
+            }
+
             var item = folder.Files[i];
-            bool isSelected = owner.IsScmPathSelectedOnUi(staged, item.RelativePath);
+            bool isSelected = hasSelectionInGroup && owner.IsScmPathSelectedOnUi(staged, item.RelativePath);
             if (staged)
             {
                 destination.Add(BuildStagedRow(owner, item, isBusy, depth, isTreeView: true, isSelected, orderedVisiblePaths));
             }
             else
             {
-                bool isDirty = hasDirtyTabs && dirtyRealPathKeys.Contains(Workbench.NormalizeRealPathKey(item.FullPath));
+                bool isDirty = dirtyRelativePaths is not null && dirtyRelativePaths.Contains(item.RelativePath);
                 destination.Add(BuildWorkingTreeRow(owner, item, isDirty, isBusy, depth, isTreeView: true, isSelected, orderedVisiblePaths));
             }
+
+            remainingFileBudget--;
+            renderedFileCount++;
         }
     }
 
@@ -1785,6 +2142,11 @@ internal static class SourceControlView
         if (!string.IsNullOrEmpty(secondary))
             labelChildren.Add(new Text(secondary) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-muted);" });
 
+        bool openDirectly = Workbench.ShouldOpenScmFileDirectly(staged: true, change);
+        var mainTooltip = openDirectly
+            ? owner.L("scm.openFileDirect", change.RelativePath)
+            : owner.L("scm.viewStaged", change.RelativePath);
+
         var mainBtn = new Button
         {
             Class = "wb-button wb-scm-row-main",
@@ -1793,8 +2155,8 @@ internal static class SourceControlView
             Children = labelChildren,
         };
         mainBtn.Attributes["type"] = "button";
-        mainBtn.Attributes["title"] = owner.L("scm.viewStaged", change.RelativePath);
-        mainBtn.Attributes["aria-label"] = owner.L("scm.viewStaged", change.RelativePath);
+        mainBtn.Attributes["title"] = mainTooltip;
+        mainBtn.Attributes["aria-label"] = mainTooltip;
 
         var historyBtn = ScmMiniButton(
             owner.L("scm.fileHistory", fileName),
@@ -1825,6 +2187,7 @@ internal static class SourceControlView
         row.Attributes["data-path"] = change.RelativePath;
         row.Attributes["data-status-letter"] = letter;
         row.Attributes["data-selected"] = isSelected ? "true" : "false";
+        row.Attributes["data-open-direct"] = openDirectly ? "true" : "false";
         return row;
     }
 
@@ -1854,9 +2217,12 @@ internal static class SourceControlView
         if (!isTreeView && !string.IsNullOrEmpty(dirPath))
             labelChildren.Add(new Text(dirPath) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-muted);" });
 
-        var tooltip = isDirtyInMemory
-            ? owner.L("scm.viewWorkingDirty", change.RelativePath)
-            : owner.L("scm.viewWorking", change.RelativePath);
+        bool openDirectly = Workbench.ShouldOpenScmFileDirectly(staged: false, change);
+        var tooltip = openDirectly
+            ? owner.L("scm.openFileDirect", change.RelativePath)
+            : isDirtyInMemory
+                ? owner.L("scm.viewWorkingDirty", change.RelativePath)
+                : owner.L("scm.viewWorking", change.RelativePath);
 
         var mainBtn = new Button
         {
@@ -1927,6 +2293,7 @@ internal static class SourceControlView
         row.Attributes["data-status-letter"] = letter;
         row.Attributes["data-dirty"] = isDirtyInMemory ? "true" : "false";
         row.Attributes["data-selected"] = isSelected ? "true" : "false";
+        row.Attributes["data-open-direct"] = openDirectly ? "true" : "false";
         return row;
     }
 
@@ -2009,10 +2376,13 @@ internal static class SourceControlView
                     Side = Side.Right,
                     Align = PopperAlign.Start,
                     SideOffset = 8f,
+                    AvoidCollisions = true,
+                    CollisionPadding = 8f,
+                    Sticky = AwAUI.Controls.Primitives.PopperSticky.Always,
                     Class = "p-3",
                     Rest = new AttributeDictionary
                     {
-                        ["style"] = "width:320px;max-width:360px;max-height:460px;overflow-y:auto;padding:12px;",
+                        ["style"] = "width:320px;max-width:360px;max-height:min(460px, var(--aw-popper-available-height, calc(100vh - 16px)));overflow-y:auto;padding:12px;",
                     },
                     Children = [BuildCommitHoverDetails(owner, capturedCommit, timeText)],
                 },
@@ -2514,7 +2884,7 @@ internal static class SourceControlView
 
     private static (string FileName, string DirectoryPath) SplitDisplayPath(string relativePath)
     {
-        var normalized = relativePath.Replace('\\', '/');
+        var normalized = relativePath.Contains('\\') ? relativePath.Replace('\\', '/') : relativePath;
         var slash = normalized.LastIndexOf('/');
         if (slash < 0)
             return (normalized, string.Empty);

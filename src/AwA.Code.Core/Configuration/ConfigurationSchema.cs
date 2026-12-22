@@ -678,6 +678,8 @@ public static class BuiltInConfigurationDefinitions
             Description: "Controls the editor tab bar: multiple tabs, a single tab, or none."),
         new("workbench.editor.enablePreview", ConfigurationValueType.Boolean, JsonValue(true), ConfigurationScopeKind.Window,
             Description: "Opens files clicked in Explorer as italicized preview tabs. Double-clicking, editing, or pinning keeps the tab open."),
+        new("workbench.imagePreview.defaultFitToWindow", ConfigurationValueType.Boolean, JsonValue(true), ConfigurationScopeKind.Application,
+            Description: "Opens image previews scaled to fit the editor viewport by default and remembers your last zoom mode preference."),
         new("breadcrumbs.enabled", ConfigurationValueType.Boolean, JsonValue(true), ConfigurationScopeKind.Window,
             Description: "Shows breadcrumbs above the editor."),
 

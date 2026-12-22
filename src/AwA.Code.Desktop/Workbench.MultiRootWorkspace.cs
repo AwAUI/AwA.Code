@@ -395,19 +395,20 @@ public sealed partial class Workbench
             return;
         }
 
-        if (Root?.Platform.Files is not { IsSupported: true } storage)
+        if (ResolveSupportedStorageProviderOnUi() is not { } storage)
             return;
 
-        var startDir = folder.Peek() is { Length: > 0 } currentDir ? currentDir : null;
+        var folderDialogTask = storage.OpenFolderAsync(
+            new FilePickerOptions
+            {
+                Title = L("multiRoot.addFolderTitle"),
+            });
         Tasks.Run(
             DiagnosticCategories.Workspace,
             "workspace.add_root_folder",
             async ct =>
             {
-                var picked = (await storage.OpenFolderAsync(new FilePickerOptions
-                {
-                    Title = L("multiRoot.addFolderTitle"),
-                }).ConfigureAwait(false))?.Path;
+                var picked = (await folderDialogTask.ConfigureAwait(false))?.Path;
 
                 if (!string.IsNullOrWhiteSpace(picked))
                     await AddFolderToWorkspaceAsync(picked, displayName: null, ct).ConfigureAwait(false);
@@ -448,21 +449,23 @@ public sealed partial class Workbench
             return;
         }
 
-        if (Root?.Platform.Files is not { IsSupported: true } storage)
+        if (ResolveSupportedStorageProviderOnUi() is not { } storage)
             return;
 
         var suggestedName = FolderName is { Length: > 0 } fn ? fn + ".code-workspace" : "workspace.code-workspace";
+        var saveDialogTask = storage.SaveFileAsync(
+            new FilePickerOptions
+            {
+                Title = L("multiRoot.saveWorkspaceAsTitle"),
+                SuggestedFileName = suggestedName,
+                DefaultExtension = "code-workspace",
+            });
         Tasks.Run(
             DiagnosticCategories.Workspace,
             "workspace.save_as",
             async ct =>
             {
-                var dest = (await storage.SaveFileAsync(new FilePickerOptions
-                {
-                    Title = L("multiRoot.saveWorkspaceAsTitle"),
-                    SuggestedFileName = suggestedName,
-                    DefaultExtension = "code-workspace",
-                }).ConfigureAwait(false))?.Path;
+                var dest = (await saveDialogTask.ConfigureAwait(false))?.Path;
 
                 if (!string.IsNullOrWhiteSpace(dest))
                 {

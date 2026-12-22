@@ -31,7 +31,8 @@ public sealed record GitGraphCommit(
     string AuthorEmail,
     DateTimeOffset AuthoredAt,
     string Subject,
-    IReadOnlyList<GitRefDecoration> Refs);
+    IReadOnlyList<GitRefDecoration> Refs,
+    string Body = "");
 
 /// <summary>
 /// Directed lane connector edge entering or leaving a commit row in the visual commit DAG.

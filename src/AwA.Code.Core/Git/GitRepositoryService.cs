@@ -29,6 +29,28 @@ public interface IGitRepositoryService
     Task<GitBlobSnapshot> ReadIndexFileAsync(string repoRoot, string relativePath, CancellationToken ct = default);
     Task<GitBlobSnapshot> ReadIndexStageFileAsync(string repoRoot, string relativePath, int stage, CancellationToken ct = default);
     Task<IReadOnlyList<GitCommitSummary>> GetRecentCommitsAsync(string repoRoot, int maxCount = 20, CancellationToken ct = default);
+    async Task<IReadOnlyList<GitCommitSummary>> GetRecentCommitsAsync(
+        string repoRoot,
+        int maxCount,
+        int skip,
+        CancellationToken ct = default)
+    {
+        if (maxCount <= 0)
+            return Array.Empty<GitCommitSummary>();
+        if (skip <= 0)
+            return await GetRecentCommitsAsync(repoRoot, maxCount, ct).ConfigureAwait(false);
+
+        int fetchCount = skip > int.MaxValue - maxCount ? int.MaxValue : skip + maxCount;
+        var all = await GetRecentCommitsAsync(repoRoot, fetchCount, ct).ConfigureAwait(false);
+        if (skip >= all.Count)
+            return Array.Empty<GitCommitSummary>();
+
+        int take = Math.Min(maxCount, all.Count - skip);
+        var page = new GitCommitSummary[take];
+        for (int i = 0; i < take; i++)
+            page[i] = all[skip + i];
+        return page;
+    }
     Task<IReadOnlyList<GitCommitSummary>> GetFileCommitsAsync(string repoRoot, string relativePath, int maxCount = 20, CancellationToken ct = default) =>
         GetRecentCommitsAsync(repoRoot, maxCount, ct);
 
@@ -596,9 +618,16 @@ public sealed partial class GitRepositoryService : IGitRepositoryService
         return ReadObjectFileAsync(repoRoot, relativePath, $":{stage}:", "git.show.index", ct);
     }
 
-    public async Task<IReadOnlyList<GitCommitSummary>> GetRecentCommitsAsync(
+    public Task<IReadOnlyList<GitCommitSummary>> GetRecentCommitsAsync(
         string repoRoot,
         int maxCount = 20,
+        CancellationToken ct = default) =>
+        GetRecentCommitsAsync(repoRoot, maxCount, skip: 0, ct);
+
+    public async Task<IReadOnlyList<GitCommitSummary>> GetRecentCommitsAsync(
+        string repoRoot,
+        int maxCount,
+        int skip,
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
@@ -606,6 +635,7 @@ public sealed partial class GitRepositoryService : IGitRepositoryService
         if (maxCount <= 0 || !IsGitAvailable || string.IsNullOrWhiteSpace(repoRoot))
             return Array.Empty<GitCommitSummary>();
 
+        int effectiveSkip = Math.Max(0, skip);
         var timed = diagnostics.BeginTimed(DiagnosticCategory, "git.log");
         try
         {
@@ -616,15 +646,22 @@ public sealed partial class GitRepositoryService : IGitRepositoryService
                 return Array.Empty<GitCommitSummary>();
             }
 
+            List<string> args =
+            [
+                with(capacity: effectiveSkip > 0 ? 8 : 7),
+                "-c", "i18n.logOutputEncoding=utf-8",
+                "log",
+            ];
+            if (effectiveSkip > 0)
+                args.Add(string.Create(CultureInfo.InvariantCulture, $"--skip={effectiveSkip}"));
+            args.Add("-n");
+            args.Add(maxCount.ToString(CultureInfo.InvariantCulture));
+            args.Add("-z");
+            args.Add("--format=%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%P%x1f%s%x1f%b");
+
             var result = await RunGitAsync(
                 effectiveRoot,
-                [
-                    "-c", "i18n.logOutputEncoding=utf-8",
-                    "log",
-                    "-n", maxCount.ToString(CultureInfo.InvariantCulture),
-                    "-z",
-                    "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%P%x1f%s%x1f%b",
-                ],
+                args,
                 isReadOnly: true,
                 timeout: options.ReadTimeout,
                 maxStdoutBytes: options.MaxCommandOutputBytes,

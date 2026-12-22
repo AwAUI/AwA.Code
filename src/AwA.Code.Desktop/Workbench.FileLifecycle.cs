@@ -638,7 +638,6 @@ public sealed partial class Workbench
         if (externalFileConflictsBySession.TryGetValue(tab.Session.SessionId, out var conflict))
         {
             ApplyRevertedDiskTextToSessionOnUi(tab.Session, conflict.FreshDisk);
-            ShowNotificationOnUi(NotificationSeverity.Info, L("file.reloaded", tab.Document.Name), source: L("file.source"));
             return;
         }
 
@@ -1531,7 +1530,7 @@ public sealed partial class Workbench
                 Baseline: baseline,
                 Eol: eol,
                 ViewState: tab.CaptureViewState(),
-                Storage: Root?.Platform.Files is { IsSupported: true } files ? files : null);
+                Storage: ResolveSupportedStorageProviderOnUi());
         }, ct).ConfigureAwait(false);
 
         if (!captured.Valid || captured.Tab is null || captured.Baseline is null)
@@ -1552,7 +1551,7 @@ public sealed partial class Workbench
                 SuggestedFileName = suggestedName,
                 DefaultExtension = string.IsNullOrWhiteSpace(ext) ? null : ext,
             };
-            var picked = await storage.SaveFileAsync(pickerOpts).ConfigureAwait(false);
+            var picked = await SaveFileDialogOnUiAsync(storage, pickerOpts, ct).ConfigureAwait(false);
             destinationPath = picked?.Path;
         }
         else
@@ -1615,7 +1614,6 @@ public sealed partial class Workbench
                      !captured.Tab.Session.IsDisposed)
             {
                 ApplyRevertedDiskTextToSessionOnUi(captured.Tab.Session, written);
-                ShowNotificationOnUi(NotificationSeverity.Info, L("file.saved", Path.GetFileName(fullDest)), source: L("file.source"));
                 return true;
             }
 
@@ -1649,7 +1647,6 @@ public sealed partial class Workbench
             if (IsPathInsideActiveWorkspace(fullDest) && !string.IsNullOrWhiteSpace(folder.Peek()))
                 ScheduleBackgroundExplorerRefreshOnUi(folder.Peek(), WorkspaceEpoch, uiDispatcher.CurrentEpoch);
 
-            ShowNotificationOnUi(NotificationSeverity.Info, L("file.savedAs", Path.GetFileName(fullDest)), source: L("file.source"));
             return true;
         }, ct).ConfigureAwait(false);
     }
@@ -1706,7 +1703,6 @@ public sealed partial class Workbench
                 return false;
 
             ApplyRevertedDiskTextToSessionOnUi(info.Session, freshDisk);
-            ShowNotificationOnUi(NotificationSeverity.Info, L("file.reverted", info.Name), source: L("file.source"));
             return true;
         }, ct).ConfigureAwait(false);
     }

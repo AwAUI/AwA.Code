@@ -3,6 +3,7 @@ using System.Text.Json;
 using AwA.Code.Core;
 using AwAUI;
 using AwAUI.Platform;
+using AwAUI.Threading;
 using AwAUI.UI;
 using AwAUI.WebView;
 using Text = AwAUI.UI.Text;
@@ -18,6 +19,7 @@ internal sealed class ExtensionWebview(ExtensionHostClient client, string handle
     private readonly State<int> revision = new(0);
     private readonly State<string?> failure = new((string?)null);
     private WebViewController? controller;
+    private IDispatcher? uiDispatcher;
     private string? html, state;
     private string[] roots = [];
     private bool scripts, binary, retain, ready, disposed;
@@ -237,11 +239,17 @@ internal sealed class ExtensionWebview(ExtensionHostClient client, string handle
         controller.PostWebMessage(theme.Packet);
     }
 
+    public void AttachUiDispatcher(IDispatcher? dispatcher)
+    {
+        if (dispatcher is not null)
+            Volatile.Write(ref uiDispatcher, dispatcher);
+    }
+
     // A notification or picker can keep an old snapshot on screen across a theme change.
     // Capture the updated document once, then leave visibility under the overlay's control.
-    private static async Task RefreshOverlayAsync(WebViewController surface)
+    private async Task RefreshOverlayAsync(WebViewController surface)
     {
-        var dispatcher = Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher;
+        var dispatcher = Volatile.Read(ref uiDispatcher) ?? Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher;
         if (dispatcher is null) return;
         try
         {
@@ -392,6 +400,7 @@ internal sealed class WebviewPane(Workbench owner, ExtensionWebview view) : Comp
     {
         // Retained editors and sidebar views can skip parent renders. Track preview and settings changes here.
         _ = owner.AppearanceRevisionState.Value;
+        session.AttachUiDispatcher(Root?.Host?.Dispatcher ?? owner.AttachedUiDispatcher ?? Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher);
         return session.Build(WebviewTheme.Resolve(owner.EffectivePreviewOrConfiguredThemeIdOnUi), owner.EffectiveZoomScaleOnUi);
     }
 

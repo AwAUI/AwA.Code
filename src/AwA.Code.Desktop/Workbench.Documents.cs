@@ -239,6 +239,11 @@ public sealed partial class Workbench
 
         var registry = EnsureDocumentSessionsInitialized();
         var saveCt = WindowScope.LifetimeToken;
+        if (busy.Peek() || !uiDispatcher.IsAlive)
+        {
+            onFailed?.Invoke();
+            return;
+        }
         Run(async () =>
         {
             var outcomes = await Task.WhenAll(uniqueTabs.Select(async tab =>

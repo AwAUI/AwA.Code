@@ -14,28 +14,36 @@ public static class GitGraphLayoutEngine
 {
     public const int ColorPaletteSize = 8;
 
+    private const byte NullRecordSeparatorByte = 0x00;
     private const byte RecordSeparatorByte = 0x1E;
     private const byte FieldSeparatorByte = 0x1F;
-    private const int ExpectedFieldCount = 8;
+    private const int MinimumFieldCount = 8;
+    private const int ExpectedFieldCount = 9;
 
     private static readonly UTF8Encoding LenientUtf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
     private static readonly SearchValues<byte> LineBreakBytes = SearchValues.Create("\r\n"u8);
 
     /// <summary>
     /// Parses raw UTF-8 bytes from
-    /// <c>git log --topo-order --format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%D%x1f%s%x1e</c>.
+    /// <c>git log --topo-order --format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%D%x1f%s%x1f%b%x00</c>.
+    /// Uses NUL record framing when present (so literal <c>0x1E</c> bytes in commit messages never
+    /// split records), and remains backward-compatible with legacy <c>0x1E</c>-delimited / 8-field records.
     /// </summary>
     public static IReadOnlyList<GitGraphCommit> ParseGitLogOutput(ReadOnlySpan<byte> stdoutBytes)
     {
         if (stdoutBytes.IsEmpty)
             return [];
 
-        List<GitGraphCommit> commits = [with(capacity: EstimateCommitCount(stdoutBytes))];
+        byte recordSeparator = stdoutBytes.IndexOf(NullRecordSeparatorByte) >= 0
+            ? NullRecordSeparatorByte
+            : RecordSeparatorByte;
+
+        List<GitGraphCommit> commits = [with(capacity: EstimateCommitCount(stdoutBytes, recordSeparator))];
         ReadOnlySpan<byte> remaining = stdoutBytes;
 
         while (!remaining.IsEmpty)
         {
-            int rsIndex = remaining.IndexOf(RecordSeparatorByte);
+            int rsIndex = remaining.IndexOf(recordSeparator);
             ReadOnlySpan<byte> recordBytes;
             if (rsIndex >= 0)
             {
@@ -260,6 +268,7 @@ public static class GitGraphLayoutEngine
             return true;
 
         if (commit.Subject.AsSpan().Contains(needle, StringComparison.OrdinalIgnoreCase) ||
+            commit.Body.AsSpan().Contains(needle, StringComparison.OrdinalIgnoreCase) ||
             commit.AuthorName.AsSpan().Contains(needle, StringComparison.OrdinalIgnoreCase) ||
             commit.AuthorEmail.AsSpan().Contains(needle, StringComparison.OrdinalIgnoreCase) ||
             commit.ShortHash.AsSpan().Contains(needle, StringComparison.OrdinalIgnoreCase) ||
@@ -282,7 +291,7 @@ public static class GitGraphLayoutEngine
     {
         commit = null!;
 
-        // Split into 8 fields delimited by 0x1F (US). Field 7 (%s) consumes the remainder of the record.
+        // Split into up to 9 fields delimited by 0x1F (US). Field 8 (%b) consumes the remainder of the record.
         Span<Range> fieldRanges = stackalloc Range[ExpectedFieldCount];
         int fieldCount = 0;
         int offset = 0;
@@ -298,7 +307,7 @@ public static class GitGraphLayoutEngine
         }
 
         fieldRanges[fieldCount++] = new Range(offset, recordBytes.Length);
-        if (fieldCount < ExpectedFieldCount)
+        if (fieldCount < MinimumFieldCount)
             return false;
 
         var hashBytes = TrimLineBreaks(recordBytes[fieldRanges[0]]);
@@ -333,6 +342,9 @@ public static class GitGraphLayoutEngine
             : ParseRefDecorations(LenientUtf8NoBom.GetString(refsSpan).AsSpan());
 
         var subject = LenientUtf8NoBom.GetString(TrimTrailingLineBreaks(recordBytes[fieldRanges[7]]));
+        var body = fieldCount >= ExpectedFieldCount
+            ? LenientUtf8NoBom.GetString(TrimTrailingLineBreaks(recordBytes[fieldRanges[8]])).Replace("\r\n", "\n", StringComparison.Ordinal)
+            : string.Empty;
 
         commit = new GitGraphCommit(
             Hash: hash,
@@ -342,7 +354,8 @@ public static class GitGraphLayoutEngine
             AuthorEmail: authorEmail,
             AuthoredAt: authoredAt,
             Subject: subject,
-            Refs: refs);
+            Refs: refs,
+            Body: body);
         return true;
     }
 
@@ -545,9 +558,9 @@ public static class GitGraphLayoutEngine
         return span;
     }
 
-    private static int EstimateCommitCount(ReadOnlySpan<byte> stdoutBytes)
+    private static int EstimateCommitCount(ReadOnlySpan<byte> stdoutBytes, byte recordSeparator)
     {
-        int count = stdoutBytes.Count(RecordSeparatorByte);
+        int count = stdoutBytes.Count(recordSeparator);
         return Math.Clamp(count, 4, 2048);
     }
 }

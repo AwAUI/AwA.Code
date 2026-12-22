@@ -76,15 +76,29 @@ public sealed partial class Workbench
 
     internal bool IsCustomWindowChromeEnabled => options.UseCustomWindowChrome;
 
-    internal static WindowDecorations ResolveWindowDecorations(bool useCustomChrome, bool isWindows)
+    internal static WindowDecorations ResolveWindowDecorations(
+        bool useCustomChrome,
+        bool isWindows,
+        bool isWindows11)
     {
         if (!useCustomChrome)
             return WindowDecorations.System;
-        // On Windows, ExtendClientArea preserves WS_OVERLAPPEDWINDOW + WM_NCCALCSIZE + WM_NCHITTEST
-        // so dragging the custom title bar to the top edge auto-maximizes, edge snapping works,
-        // and hovering the maximize button opens Windows 11 Snap Layouts.
-        return isWindows ? WindowDecorations.ExtendClientArea : WindowDecorations.None;
+        // On Windows 11 (build >= 22000), ExtendClientArea preserves WS_OVERLAPPEDWINDOW +
+        // WM_NCCALCSIZE (0px top inset) + WM_NCHITTEST so dragging the custom title bar to the
+        // top edge auto-maximizes, edge snapping works, and hovering maximize opens Snap Layouts.
+        // On Windows 10 (build < 22000), ExtendClientArea leaves a visible DWM non-client border
+        // and 1px top inset (without DWMWA_BORDER_COLOR support) that stacks into an extra outer
+        // border around our custom frame; use WindowDecorations.None there with interactive grips.
+        return isWindows && isWindows11
+            ? WindowDecorations.ExtendClientArea
+            : WindowDecorations.None;
     }
+
+    internal static WindowDecorations ResolveWindowDecorations(bool useCustomChrome, bool isWindows) =>
+        ResolveWindowDecorations(
+            useCustomChrome,
+            isWindows,
+            isWindows11: isWindows && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000));
 
     internal bool UseMacWindowControls =>
         options.UseMacWindowControlsOverride ?? OperatingSystem.IsMacOS();
@@ -93,7 +107,7 @@ public sealed partial class Workbench
         IsCustomWindowChromeEnabled &&
         (ActiveHostWindow is { } w
             ? w.Options.Decorations == WindowDecorations.ExtendClientArea
-            : OperatingSystem.IsWindows() && !UseMacWindowControls);
+            : OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) && !UseMacWindowControls);
 
     private bool IsRoundedFrameActiveOnUi
     {
@@ -460,19 +474,23 @@ public sealed partial class Workbench
             transparentRounded: IsRoundedFrameActiveOnUi,
             nativeWindowsRounded: IsNativeWindowsRoundedFrameActiveOnUi,
             maximized: windowMaximized.Value || windowFullScreen.Value,
-            inactive: !windowActive.Value);
+            inactive: !windowActive.Value,
+            nativeExtendedFrame: UsesNativeExtendedTitleBarOnUi);
 
     internal static string ResolveWindowFrameClasses(
         bool customChrome,
         bool transparentRounded,
         bool nativeWindowsRounded,
         bool maximized,
-        bool inactive)
+        bool inactive,
+        bool nativeExtendedFrame = false)
     {
         if (!customChrome)
             return string.Empty;
 
-        var parts = new List<string>(4) { "wb-frame-custom" };
+        var parts = new List<string>(5) { "wb-frame-custom" };
+        if (nativeExtendedFrame && !maximized)
+            parts.Add("wb-frame-extended");
         if (!maximized)
         {
             if (transparentRounded) parts.Add("wb-frame-rounded");

@@ -21,7 +21,8 @@ public readonly record struct NavigationHistoryEntry(string FilePath, int LineNu
 public sealed partial class Workbench : Component
 {
     private enum View { Files, Search, Changes, Debug, Testing, Extensions, Settings }
-    private sealed record CloseRequest(EditorTab[] Targets, bool Window);
+    private enum CloseRequestKind { Tab = 0, Window = 1, Folder = 2 }
+    private sealed record CloseRequest(EditorTab[] Targets, bool Window, CloseRequestKind Kind = CloseRequestKind.Tab);
     private sealed record Comparison(EditorTab Tab, string Original, bool Conflict);
 
     private readonly WorkbenchOptions options;
@@ -150,8 +151,10 @@ public sealed partial class Workbench : Component
     internal State<long> NavHistoryRevisionState => navHistoryRevision;
     internal State<IReadOnlyList<string>> RecentFilePathsState => recentFilePaths;
     internal string? WorkspaceFolderPath => folder.Peek() is { Length: > 0 } root ? root : null;
+    public bool HasOpenWorkspace => HasOpenWorkspaceForTopMenuOnUi();
     internal string? InitialWorkspaceTargetPathForReuse =>
         !options.StartEmptyWindow &&
+        !IsWorkspaceExplicitlyClosed &&
         !string.IsNullOrWhiteSpace(initialPath) &&
         (Directory.Exists(initialPath) || IsCodeWorkspaceFile(initialPath))
             ? initialPath
@@ -195,8 +198,10 @@ public sealed partial class Workbench : Component
         EnsureExtensionUiBridgeOnMount();
         InitializeExtensionLanguageBridge();
         InitializeExtensionTerminalTestingDebugBridge();
-        dispatcher = Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher;
+        dispatcher = Root?.Host?.Dispatcher ?? Reactive.CurrentThreadDispatcher ?? Reactive.DefaultDispatcher;
         uiDispatcher.Attach(dispatcher, () => IsMounted);
+        if (dispatcher is not null)
+            MultiWindowCoordinator?.AttachUiDispatcher(dispatcher);
         window = HostWindow;
         if (window != null)
         {
@@ -436,16 +441,27 @@ public sealed partial class Workbench : Component
 
     private void Pick(bool folder)
     {
-        if (Root?.Platform.Files is not { IsSupported: true } storage)
+        if (!uiDispatcher.CheckAccess())
+        {
+            Post(() => Pick(folder));
+            return;
+        }
+        if (ResolveSupportedStorageProviderOnUi() is not { } storage)
         {
             error.Value = L("misc.noFilePicker");
             return;
         }
-        Run(async () =>
-        {
-            var options = new FilePickerOptions { Title = folder ? L("explorer.openFolder") : L("explorer.openFile") };
-            return folder ? (await storage.OpenFolderAsync(options))?.Path : (await storage.OpenFileAsync(options))?.Path;
-        }, path =>
+        if (busy.Peek() || !uiDispatcher.IsAlive)
+            return;
+
+        // Start native OS file/folder pickers directly on the UI thread to eliminate the extra
+        // UI -> ThreadPool -> UI round-trip before presenting NSOpenPanel / Win32 dialog (cf. #59).
+        var options = new FilePickerOptions { Title = folder ? L("explorer.openFolder") : L("explorer.openFile") };
+        Task<string?> dialogTask = folder
+            ? PickFolderPathDirectlyAsync(storage, options)
+            : PickFilePathDirectlyAsync(storage, options);
+
+        Run(() => dialogTask, path =>
         {
             if (string.IsNullOrEmpty(path)) return;
             if (folder)
@@ -458,6 +474,12 @@ public sealed partial class Workbench : Component
             else Open(path);
         });
     }
+
+    private static async Task<string?> PickFolderPathDirectlyAsync(StorageProvider storage, FilePickerOptions options) =>
+        (await storage.OpenFolderAsync(options).ConfigureAwait(false))?.Path;
+
+    private static async Task<string?> PickFilePathDirectlyAsync(StorageProvider storage, FilePickerOptions options) =>
+        (await storage.OpenFileAsync(options).ConfigureAwait(false))?.Path;
 
     private void Open(string path) => OpenDocumentCore(path);
 
@@ -750,23 +772,10 @@ public sealed partial class Workbench : Component
         extensions.NotifyWorkbenchLayoutChanged();
     }
 
-    private void Save(EditorTab[] targets, Action? onClean = null, Action? onFailed = null)
-    {
-        if (onFailed is null)
-        {
-            SaveTabsCore(targets, onClean);
-            return;
-        }
+    internal IDispatcher? AttachedUiDispatcher => Volatile.Read(ref dispatcher);
 
-        var completedClean = false;
-        SaveTabsCore(targets, () =>
-        {
-            completedClean = true;
-            onClean?.Invoke();
-        });
-        if (!completedClean && !busy.Peek())
-            onFailed();
-    }
+    private void Save(EditorTab[] targets, Action? onClean = null, Action? onFailed = null) =>
+        SaveTabsCore(targets, onClean, onFailed);
 
     private void CloseTab(EditorTab tab, bool discard = false) =>
         _ = CloseTabCore(tab, discard);
@@ -815,6 +824,11 @@ public sealed partial class Workbench : Component
                     window.Close();
                 else if (allowExit)
                     _ = BeginTeardownAsync();
+            }
+            else if (request.Kind == CloseRequestKind.Folder)
+            {
+                if (discard || !HasDirtyDocuments())
+                    _ = CloseFolderAsync(discardDirty: discard);
             }
             else CloseTab(request.Targets[0], discard);
         }

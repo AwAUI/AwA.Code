@@ -775,6 +775,7 @@ public sealed partial class Workbench
             explorerDropTargetRefs.Clear();
             ClearExplorerFilterOnUi();
 
+            Volatile.Write(ref workspaceClosedToEmpty, 0);
             folder.Value = data.root;
             StartWorkspaceFileWatcherOnUi(data.root);
             OnLayoutRecoveryWorkspaceChanged(data.root);
@@ -2075,7 +2076,7 @@ public sealed partial class Workbench
                 break;
             case View.Changes:
                 RenderSourceControlSidebarOnUi(heading, body);
-                content = new Div { Key = view, Class = "wb-tree wb-view-enter", Children = body };
+                content = BuildSourceControlSidebarContentOnUi(body);
                 break;
             case View.Debug:
                 RenderDebugSidebarOnUi(heading, body);

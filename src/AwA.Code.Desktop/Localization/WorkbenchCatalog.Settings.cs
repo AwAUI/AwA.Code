@@ -88,6 +88,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("settings.description.workbench.statusBar.visible", ("Shows the status bar at the bottom of the workbench.", "控制工作台底部状态栏的可见性。"));
         map.Add("settings.description.workbench.editor.showTabs", ("Controls the editor tab bar: multiple tabs, a single tab, or none.", "控制打开的编辑器标签页栏的显示方式（multiple / single / none）。"));
         map.Add("settings.description.workbench.editor.enablePreview", ("Opens files clicked in Explorer as italicized preview tabs. Double-clicking, editing, or pinning keeps the tab open.", "控制资源管理器单击文件时是否以斜体预览标签页打开；双击、编辑或固定后自动转为常驻标签页。"));
+        map.Add("settings.description.workbench.imagePreview.defaultFitToWindow", ("Opens image previews scaled to fit the editor viewport by default and remembers your last zoom mode preference.", "默认以适配窗口模式打开图片预览，并记住上次使用的缩放模式偏好。"));
         map.Add("settings.description.breadcrumbs.enabled", ("Shows breadcrumbs above the editor.", "启用或禁用编辑器顶部的导航痕迹（面包屑）。"));
         map.Add("settings.description.workbench.settings.editor", ("Chooses whether Settings opens as a graphical editor or a JSON file.", "确定默认使用图形界面还是 JSON 文本编辑器打开设置。"));
         map.Add("settings.description.workbench.settings.openMode", ("Chooses whether Settings opens in a floating window or an editor tab.", "控制打开设置时默认使用居中悬浮模态窗口还是编辑器标签页。"));

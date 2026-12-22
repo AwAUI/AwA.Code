@@ -853,14 +853,6 @@ public sealed partial class Workbench
         {
             // Headless test hosts may not expose a native OS clipboard.
         }
-
-        if (!IsTeardownStarted && WindowScope.IsActive)
-        {
-            ShowNotificationOnUi(
-                NotificationSeverity.Info,
-                L("mdPreview.codeCopied"),
-                source: L("mdPreview.source"));
-        }
     }
 
     /// <summary>

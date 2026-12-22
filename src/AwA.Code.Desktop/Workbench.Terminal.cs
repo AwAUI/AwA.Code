@@ -3797,7 +3797,7 @@ public sealed partial class Workbench
         [
             WorkspaceFolderPath,
             WorkspaceScope?.WorkspaceRootPath,
-            ResolveDirectoryFromInitialPath(initialPath),
+            IsWorkspaceExplicitlyClosed ? null : ResolveDirectoryFromInitialPath(initialPath),
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             Directory.GetCurrentDirectory(),
         ];
