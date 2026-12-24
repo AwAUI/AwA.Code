@@ -103,6 +103,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("workbench.action.evenEditorWidths", ("View: Reset Editor Group Sizes", "视图: 等分编辑器组尺寸"));
         map.Add("workbench.action.files.saveAll", ("File: Save All", "文件: 全部保存"));
         map.Add("workbench.action.files.newUntitledFile", ("File: New Untitled Text File", "文件: 新建无标题文本文件"));
+        map.Add("workbench.action.showWelcomePage", ("Help: Welcome", "帮助: 欢迎"));
         map.Add("workbench.action.files.saveAs", ("File: Save As...", "文件: 另存为..."));
         map.Add("workbench.action.files.revert", ("File: Revert File", "文件: 恢复文件"));
         map.Add("workbench.action.reopenClosedEditor", ("View: Reopen Closed Editor", "视图: 重新打开已关闭的编辑器"));

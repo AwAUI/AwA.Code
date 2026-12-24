@@ -773,6 +773,10 @@ public sealed partial class Workbench
         TryAddRoot(WorkspaceFolderPath);
         TryAddRoot(WorkspaceScope?.WorkspaceRootPath);
 
+        var mountedRoots = workspaceRoots.Peek();
+        for (int i = 0; i < mountedRoots.Count; i++)
+            TryAddRoot(mountedRoots[i].FullPath);
+
         var configFolders = ConfigurationSnapshot.WorkspaceFolders;
         for (int i = 0; i < configFolders.Count; i++)
             TryAddRoot(configFolders[i].FullPath);

@@ -483,13 +483,16 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         int parenIdx = FindMethodParameterListOpenParen(codeLine);
         if (parenIdx > 0)
         {
-            // Must not be a statement call like `Foo();` unless inside interface or abstract/partial/extern.
+            // Must not be a statement call like `Foo();` or an anonymous lambda like `async () =>` / `static () =>`.
             bool hasModifier = false;
             bool isAbstractOrPartialOrExtern = false;
+            int tokensBeforeParen = 0;
+            bool hasNonKeywordTokenBeforeParen = false;
             for (int i = 0; i < tokens.Count; i++)
             {
                 if (tokens[i].StartIndex >= parenIdx)
                     break;
+                tokensBeforeParen++;
                 var tok = SliceToken(codeLine, tokens[i]);
                 if (CSharpMemberModifiersLookup.Contains(tok))
                 {
@@ -497,9 +500,13 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
                     if (tok is "abstract" or "partial" or "extern")
                         isAbstractOrPartialOrExtern = true;
                 }
+                else if (!CSharpControlKeywordsLookup.Contains(tok))
+                {
+                    hasNonKeywordTokenBeforeParen = true;
+                }
             }
 
-            if (hasModifier || insideInterface)
+            if ((hasModifier || insideInterface) && tokensBeforeParen >= 2 && hasNonKeywordTokenBeforeParen)
             {
                 bool endsWithSemicolon = trimmed[^1] == ';';
                 bool hasArrowOrBody = trimmed.Contains("=>", StringComparison.Ordinal) || trimmed.Contains('{');
@@ -509,7 +516,8 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
                 if (isDeclarationLine && (eqIdx < 0 || eqIdx > parenIdx))
                 {
                     if (TryExtractIdentifierBeforeMethodParen(codeLine, parenIdx, out var methodName, out var startIdx) &&
-                        !CSharpControlKeywordsLookup.Contains(methodName))
+                        !CSharpControlKeywordsLookup.Contains(methodName) &&
+                        !CSharpMemberModifiersLookup.Contains(methodName))
                     {
                         declaration = new CodeLensDeclaration(
                             SymbolName: methodName.ToString(),
@@ -2033,18 +2041,21 @@ public sealed class WorkspaceReferenceCodeLensProvider : ICodeEditorCodeLensProv
     private readonly Func<string, CancellationToken, Task<IReadOnlyList<LspCodeLens>>>? lspCodeLensFetcher;
     private readonly Func<string, LspCodeLens, CancellationToken, Task<LspCodeLens?>>? lspCodeLensResolver;
     private readonly Func<int, string>? referenceLabelFormatter;
+    private readonly Func<Uri, bool>? shouldYieldToActiveLspCodeLens;
 
     public WorkspaceReferenceCodeLensProvider(
         Func<(string? WorkspaceRoot, IReadOnlyDictionary<string, string>? OpenDocumentsByRealPath)> contextProvider,
         Func<string, CancellationToken, Task<IReadOnlyList<LspCodeLens>>>? lspCodeLensFetcher = null,
         Func<string, LspCodeLens, CancellationToken, Task<LspCodeLens?>>? lspCodeLensResolver = null,
-        Func<int, string>? referenceLabelFormatter = null)
+        Func<int, string>? referenceLabelFormatter = null,
+        Func<Uri, bool>? shouldYieldToActiveLspCodeLens = null)
     {
         ArgumentNullException.ThrowIfNull(contextProvider);
         this.contextProvider = contextProvider;
         this.lspCodeLensFetcher = lspCodeLensFetcher;
         this.lspCodeLensResolver = lspCodeLensResolver;
         this.referenceLabelFormatter = referenceLabelFormatter;
+        this.shouldYieldToActiveLspCodeLens = shouldYieldToActiveLspCodeLens;
     }
 
     /// <summary>Raised when peer workspace files change and CodeLens counts should be refreshed.</summary>
@@ -2062,8 +2073,9 @@ public sealed class WorkspaceReferenceCodeLensProvider : ICodeEditorCodeLensProv
 
         var languageId = document.LanguageId;
         var documentUri = document.Resource;
+        bool arcLspHandlesCodeLens = shouldYieldToActiveLspCodeLens?.Invoke(documentUri) == true;
         bool supportsLocal = WorkspaceReferenceCodeLensAnalyzer.IsSupportedLanguage(languageId);
-        if (!supportsLocal && lspCodeLensFetcher is null)
+        if (!supportsLocal && (lspCodeLensFetcher is null || arcLspHandlesCodeLens))
             return [];
 
         // 1. Try active LSP CodeLens FIRST without eagerly snapshotting open documents or scanning 160 disk files.
@@ -2080,7 +2092,7 @@ public sealed class WorkspaceReferenceCodeLensProvider : ICodeEditorCodeLensProv
 
             if (lspLenses.Count > 0)
             {
-                lspDeduped = [with(capacity: lspLenses.Count)];
+                lspDeduped = arcLspHandlesCodeLens ? null : [with(capacity: lspLenses.Count)];
                 seenLenses = [with(capacity: lspLenses.Count)];
                 for (int i = 0; i < lspLenses.Count; i++)
                 {
@@ -2090,15 +2102,17 @@ public sealed class WorkspaceReferenceCodeLensProvider : ICodeEditorCodeLensProv
                     int line = Math.Max(1, lens.Range.StartLineNumber);
                     if (seenLenses.Add((line, cmd.Title)))
                     {
-                        lspDeduped.Add(lens);
+                        lspDeduped?.Add(lens);
                         if (!lspProvidedReferenceLens && IsReferenceCodeLens(cmd))
                             lspProvidedReferenceLens = true;
                     }
                 }
 
                 // When LSP already supplies reference CodeLenses, skip the 160-file local scan completely.
-                if (lspProvidedReferenceLens && lspDeduped.Count > 0)
-                    return lspDeduped;
+                // When AwA.Arc's native LSP CodeLens provider is already bound on this document, yield []
+                // so LSP reference lenses are never rendered twice ("0 个引用 | 0 个引用").
+                if (lspProvidedReferenceLens)
+                    return arcLspHandlesCodeLens ? [] : (lspDeduped ?? []);
             }
         }
 

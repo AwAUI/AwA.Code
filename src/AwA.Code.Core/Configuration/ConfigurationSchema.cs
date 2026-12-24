@@ -557,6 +557,9 @@ public static class BuiltInConfigurationDefinitions
             Description: "Displays differences side by side or inline."),
         new("diffEditor.ignoreTrimWhitespace", ConfigurationValueType.Boolean, JsonValue(true), ConfigurationScopeKind.LanguageOverridable,
             Description: "Ignores changes in leading and trailing whitespace when comparing files."),
+        new("diffEditor.overviewRulerWidth", ConfigurationValueType.Integer, JsonValue(14), ConfigurationScopeKind.LanguageOverridable,
+            Minimum: 10, Maximum: 36,
+            Description: "Width in pixels of the diff overview ruler showing added, modified, and deleted change markers on the right scrollbar."),
 
         // ---- Text Editor: Minimap (editor.minimap) ----
         new("editor.minimap.enabled", ConfigurationValueType.Boolean, JsonValue(true), ConfigurationScopeKind.LanguageOverridable,

@@ -299,13 +299,13 @@ public sealed class Wave26DailyDriverParityTests : IDisposable
             await ui.WaitUntilAsync(host, () => shell.TabCount == 2);
             Assert.Contains(host.FindAllBySlot("editor-tab"), t => t.GetAttribute("data-pinned") == "true");
 
-            // 3. Resizable Primary Sidebar Sash: clamp [170..560] and reset to 248.
+            // 3. Resizable Primary Sidebar Sash: clamp [170..760] and reset to 248.
             Assert.Equal(248.0, shell.PrimarySidebarWidthPx);
             shell.SetPrimarySidebarWidthPxOnUi(360);
             await ui.DrainUiAsync(host, shell);
             Assert.Equal(360.0, shell.PrimarySidebarWidthPx);
             shell.SetPrimarySidebarWidthPxOnUi(999);
-            Assert.Equal(560.0, shell.PrimarySidebarWidthPx);
+            Assert.Equal(760.0, shell.PrimarySidebarWidthPx);
             shell.SetPrimarySidebarWidthPxOnUi(50);
             Assert.Equal(170.0, shell.PrimarySidebarWidthPx);
             shell.ResetPrimarySidebarWidthPxOnUi();

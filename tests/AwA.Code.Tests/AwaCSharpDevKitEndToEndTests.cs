@@ -3,6 +3,8 @@ using System.IO.Pipelines;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using AwA.Arc;
+using AwA.Arc.Editor.Lsp;
 using AwA.Arc.Tests;
 using AwA.Code.Core;
 using AwA.Code.Core.Commands;
@@ -10,6 +12,7 @@ using AwA.Code.Core.Configuration;
 using AwA.Code.Core.Extensions;
 using AwA.Code.Core.LanguageServices;
 using AwA.Code.Desktop;
+using AwA.Code.Desktop.LanguageFeatures;
 using AwA.Code.Desktop.LanguageServices;
 using AwAUI;
 using AwAUI.Threading;
@@ -866,6 +869,636 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
             }
         });
 
+    [Fact]
+    public Task RoslynLsp_MultiProjectSlnxWorkspace_SendsSolutionOpenAfterInitializedAndSharesSolutionRoot() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var wsDir = Path.Combine(tempRoot.FullName, "roslyn-slnx-ws");
+            var profileDir = Path.Combine(tempRoot.FullName, "roslyn-slnx-profile");
+            var toolsDir = Path.Combine(tempRoot.FullName, "roslyn-slnx-tools");
+            Directory.CreateDirectory(wsDir);
+            Directory.CreateDirectory(profileDir);
+            Directory.CreateDirectory(toolsDir);
+
+            var roslynExe = Path.Combine(toolsDir, "Microsoft.CodeAnalysis.LanguageServer");
+            File.WriteAllText(roslynExe, "mock-roslyn-binary", Utf8NoBom);
+
+            var slnxPath = WriteFile(wsDir, "QuickLook.slnx", """
+                <Solution>
+                  <Project Path="QuickLook/QuickLook.csproj" />
+                  <Project Path="QuickLook.Plugin.Extra/QuickLook.Plugin.Extra.csproj" />
+                </Solution>
+                """);
+            WriteFile(wsDir, "QuickLook/QuickLook.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>");
+            WriteFile(wsDir, "QuickLook.Plugin.Extra/QuickLook.Plugin.Extra.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>");
+            WriteFile(wsDir, "QuickLook.Plugin.Extra/Extra.cs", "namespace Extra; public class Plugin {}");
+
+            var helperPath = WriteFile(wsDir, "QuickLook/Helpers/SettingHelper.cs", string.Join('\n',
+            [
+                "namespace QuickLook;",
+                "public static class SettingHelper",
+                "{",
+                "    public static bool IsPortableVersion() => true;",
+                "}",
+            ]) + "\n");
+
+            var appPath = WriteFile(wsDir, "QuickLook/App.xaml.cs", string.Join('\n',
+            [
+                "namespace QuickLook;",
+                "public partial class App",
+                "{",
+                "    public static readonly bool IsPortable = SettingHelper.IsPortableVersion();",
+                "}",
+            ]) + "\n");
+
+            WriteFile(profileDir, "settings.json", $$"""
+                {
+                  "awacode.languageServers": {
+                    "roslyn": {
+                      "enabled": true,
+                      "languages": ["csharp"],
+                      "command": {{JsonSerializer.Serialize(roslynExe)}},
+                      "args": ["--stdio"],
+                      "rootMarkers": ["*.slnx", "*.sln", "*.csproj", "global.json"],
+                      "allowedRoots": [{{JsonSerializer.Serialize(wsDir)}}]
+                    }
+                  }
+                }
+                """);
+
+            var expectedSlnxUri = new Uri(LanguageServerConfigParser.NormalizePathWithRealTarget(slnxPath)).AbsoluteUri;
+            var helperUri = new Uri(Path.GetFullPath(helperPath)).AbsoluteUri;
+            var startedWorkingDirs = new ConcurrentQueue<string>();
+            var receivedOrder = new ConcurrentQueue<string>();
+            var solutionOpenTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var transport = new PipeLspTransport(
+                configure: server =>
+                {
+                    server.OnNotification("initialized", _ => receivedOrder.Enqueue("initialized"));
+                    server.OnNotification("solution/open", p =>
+                    {
+                        receivedOrder.Enqueue("solution/open");
+                        if (p.ValueKind == JsonValueKind.Object &&
+                            p.TryGetProperty("solution", out var sol) &&
+                            sol.ValueKind == JsonValueKind.String)
+                        {
+                            solutionOpenTcs.TrySetResult(sol.GetString()!);
+                        }
+                    });
+                    server.OnNotification("textDocument/didOpen", _ => receivedOrder.Enqueue("textDocument/didOpen"));
+                    server.OnRequest("textDocument/codeLens", _ => new JsonArray
+                    {
+                        new JsonObject
+                        {
+                            ["range"] = new JsonObject
+                            {
+                                ["start"] = new JsonObject { ["line"] = 3, ["character"] = 32 },
+                                ["end"] = new JsonObject { ["line"] = 3, ["character"] = 42 },
+                            },
+                            ["command"] = new JsonObject
+                            {
+                                ["title"] = "3 个引用",
+                                ["command"] = "roslyn.client.peekReferences",
+                            },
+                        },
+                    });
+                    server.OnRequest("textDocument/definition", _ =>
+                    {
+                        if (!solutionOpenTcs.Task.IsCompletedSuccessfully)
+                            return new JsonArray();
+                        return new JsonArray
+                        {
+                            new JsonObject
+                            {
+                                ["uri"] = helperUri,
+                                ["range"] = new JsonObject
+                                {
+                                    ["start"] = new JsonObject { ["line"] = 3, ["character"] = 23 },
+                                    ["end"] = new JsonObject { ["line"] = 3, ["character"] = 40 },
+                                },
+                            },
+                        };
+                    });
+                },
+                onStart: wd => startedWorkingDirs.Enqueue(wd));
+
+            using var host = new ArcTestHost(1360, 840);
+            var shell = new Workbench(new WorkbenchOptions
+            {
+                DisplayLocaleOverride = "zh-CN",
+                InitialPath = wsDir,
+                ProfileDirectory = profileDir,
+                DisableExtensionHost = true,
+                IsWorkspaceTrusted = true,
+                ConfigurationDebounceDelay = TimeSpan.FromMilliseconds(20),
+            });
+            shell.ConfigureLanguageServicesForTesting(transport: transport);
+
+            host.Mount(shell);
+            try
+            {
+                await ui.DrainUiAsync(host, shell);
+                shell.OpenDocumentCore(appPath);
+                await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null, TimeSpan.FromSeconds(10));
+                await ui.DrainUiAsync(host, shell);
+
+                var appUri = new Uri(Path.GetFullPath(appPath));
+                Assert.True(await ui.PumpWhileWaitingAsync(host, shell.WaitForLanguageServerReadyAsync("roslyn"), TimeSpan.FromSeconds(10)));
+                Assert.True(await ui.PumpWhileWaitingAsync(host, shell.WaitForDocumentLanguageBindingAsync(appUri), TimeSpan.FromSeconds(10)));
+
+                var openedSolutionUri = await ui.PumpWhileWaitingAsync(host, solutionOpenTcs.Task, TimeSpan.FromSeconds(5));
+                Assert.Equal(expectedSlnxUri, openedSolutionUri, ignoreCase: !OperatingSystem.IsLinux());
+
+                // Roslyn root must be the solution directory (wsDir), not the inner QuickLook/ csproj directory.
+                Assert.True(startedWorkingDirs.TryDequeue(out var startedRoot));
+                Assert.Equal(
+                    LanguageServerConfigParser.NormalizePathWithRealTarget(wsDir),
+                    LanguageServerConfigParser.NormalizePathWithRealTarget(startedRoot),
+                    ignoreCase: !OperatingSystem.IsLinux());
+
+                // Verify strict ordering: initialized arrives before solution/open.
+                var order = receivedOrder.ToArray();
+                int idxInitialized = Array.IndexOf(order, "initialized");
+                int idxSolutionOpen = Array.IndexOf(order, "solution/open");
+                Assert.True(idxInitialized >= 0 && idxSolutionOpen > idxInitialized,
+                    $"Expected initialized before solution/open, got: [{string.Join(", ", order)}]");
+
+                // Active LSP with codeLensProvider must cause WorkspaceReferenceCodeLensProvider to yield
+                // so reference CodeLenses appear ONCE ("3 个引用"), never twice ("3 个引用 | 3 个引用").
+                Assert.True(shell.HasActiveLspCodeLensForDocument(appUri));
+                var editor = shell.ActiveEditor!;
+                await ui.PumpWhileWaitingAsync(host, editor.RefreshCodeLensesAsync());
+                await ui.WaitUntilAsync(
+                    host,
+                    () => editor.GetVisibleCodeLenses().Any(l => l.Command?.Title == "3 个引用"),
+                    TimeSpan.FromSeconds(10));
+                var refLensesOnLine4 = editor.GetVisibleCodeLenses()
+                    .Where(l => l.Range.StartLineNumber == 4)
+                    .ToArray();
+                Assert.Single(refLensesOnLine4);
+                Assert.Equal("3 个引用", refLensesOnLine4[0].Command?.Title);
+
+                // Go to definition on SettingHelper.IsPortableVersion() works without SettingHelper.cs being open.
+                editor.SetPosition(new AwA.Arc.Editor.TextPosition(4, 62));
+                await ui.DrainUiAsync(host, shell);
+
+                await ui.PumpWhileWaitingAsync(host, editor.GoToDefinitionAsync(peek: false), TimeSpan.FromSeconds(10));
+                await ui.WaitUntilAsync(
+                    host,
+                    () => shell.ActiveDocument is not null &&
+                          string.Equals(Path.GetFileName(shell.ActiveDocument.Path), "SettingHelper.cs", StringComparison.OrdinalIgnoreCase),
+                    TimeSpan.FromSeconds(10));
+
+                Assert.Equal(4, shell.ActiveEditor!.GetPosition()!.Value.LineNumber);
+                Assert.Empty(host.Diagnostics);
+            }
+            finally
+            {
+                host.Dispose();
+                await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        });
+
+    [Fact]
+    public Task RoslynLsp_StandaloneCsprojWorkspaceWithoutSolution_SendsProjectOpen() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var wsDir = Path.Combine(tempRoot.FullName, "roslyn-csproj-ws");
+            var profileDir = Path.Combine(tempRoot.FullName, "roslyn-csproj-profile");
+            var toolsDir = Path.Combine(tempRoot.FullName, "roslyn-csproj-tools");
+            Directory.CreateDirectory(wsDir);
+            Directory.CreateDirectory(profileDir);
+            Directory.CreateDirectory(toolsDir);
+
+            var roslynExe = Path.Combine(toolsDir, "Microsoft.CodeAnalysis.LanguageServer");
+            File.WriteAllText(roslynExe, "mock-roslyn-binary", Utf8NoBom);
+
+            var csprojPath = WriteFile(wsDir, "App/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>");
+            var programPath = WriteFile(wsDir, "App/Program.cs", "namespace App; public class Program { static void Main() {} }\n");
+
+            WriteFile(profileDir, "settings.json", $$"""
+                {
+                  "awacode.languageServers": {
+                    "roslyn": {
+                      "enabled": true,
+                      "languages": ["csharp"],
+                      "command": {{JsonSerializer.Serialize(roslynExe)}},
+                      "args": ["--stdio"],
+                      "rootMarkers": ["*.slnx", "*.sln", "*.csproj", "global.json"],
+                      "allowedRoots": [{{JsonSerializer.Serialize(wsDir)}}]
+                    }
+                  }
+                }
+                """);
+
+            var expectedProjUri = new Uri(LanguageServerConfigParser.NormalizePathWithRealTarget(csprojPath)).AbsoluteUri;
+            var projectOpenTcs = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            var transport = new PipeLspTransport(server =>
+            {
+                server.OnNotification("project/open", p =>
+                {
+                    if (p.ValueKind == JsonValueKind.Object &&
+                        p.TryGetProperty("projects", out var projs) &&
+                        projs.ValueKind == JsonValueKind.Array)
+                    {
+                        var list = new List<string>();
+                        foreach (var el in projs.EnumerateArray())
+                        {
+                            if (el.ValueKind == JsonValueKind.String && el.GetString() is { } s)
+                                list.Add(s);
+                        }
+                        projectOpenTcs.TrySetResult([.. list]);
+                    }
+                });
+            });
+
+            using var host = new ArcTestHost(1360, 840);
+            var shell = new Workbench(new WorkbenchOptions
+            {
+                DisplayLocaleOverride = "zh-CN",
+                InitialPath = wsDir,
+                ProfileDirectory = profileDir,
+                DisableExtensionHost = true,
+                IsWorkspaceTrusted = true,
+                ConfigurationDebounceDelay = TimeSpan.FromMilliseconds(20),
+            });
+            shell.ConfigureLanguageServicesForTesting(transport: transport);
+
+            host.Mount(shell);
+            try
+            {
+                await ui.DrainUiAsync(host, shell);
+                shell.OpenDocumentCore(programPath);
+                await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null, TimeSpan.FromSeconds(10));
+                await ui.DrainUiAsync(host, shell);
+
+                var progUri = new Uri(Path.GetFullPath(programPath));
+                Assert.True(await ui.PumpWhileWaitingAsync(host, shell.WaitForLanguageServerReadyAsync("roslyn"), TimeSpan.FromSeconds(10)));
+                Assert.True(await ui.PumpWhileWaitingAsync(host, shell.WaitForDocumentLanguageBindingAsync(progUri), TimeSpan.FromSeconds(10)));
+
+                var openedProjects = await ui.PumpWhileWaitingAsync(host, projectOpenTcs.Task, TimeSpan.FromSeconds(5));
+                Assert.Contains(openedProjects, uri =>
+                    string.Equals(uri, expectedProjUri, OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                host.Dispose();
+                await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        });
+
+    [Fact]
+    public void LocalFallbackNavigation_LargeMultiProjectWorkspace_FindsUnopenedSameProjectTargetWithoutOpeningFile()
+    {
+        var wsDir = Path.Combine(tempRoot.FullName, "large-multi-proj-fallback");
+        Directory.CreateDirectory(wsDir);
+
+        // Create 260 dummy C# files across 26 sibling plugin directories that sort before QuickLook/,
+        // exceeding the old 200-file root DFS cap that hid QuickLook/Helpers/SettingHelper.cs until manually opened.
+        for (int p = 0; p < 26; p++)
+        {
+            for (int f = 0; f < 10; f++)
+            {
+                WriteFile(wsDir, $"AAA_Plugin_{p:D2}/File_{f:D2}.cs", $"namespace Plugin{p:D2}; public class Dummy{f:D2} {{ }}\n");
+            }
+        }
+
+        WriteFile(wsDir, "QuickLook/QuickLook.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        var helperPath = WriteFile(wsDir, "QuickLook/Helpers/SettingHelper.cs", string.Join('\n',
+        [
+            "namespace QuickLook;",
+            "public static class SettingHelper",
+            "{",
+            "    /// <summary>Checks whether portable mode is enabled.</summary>",
+            "    public static bool IsPortableVersion() => true;",
+            "}",
+        ]) + "\n");
+
+        var appText = string.Join('\n',
+        [
+            "namespace QuickLook;",
+            "public partial class App",
+            "{",
+            "    public static readonly bool IsPortable = SettingHelper.IsPortableVersion();",
+            "}",
+        ]) + "\n";
+        var appPath = WriteFile(wsDir, "QuickLook/App.xaml.cs", appText);
+        var appUri = new Uri(Path.GetFullPath(appPath));
+        var helperUri = new Uri(Path.GetFullPath(helperPath));
+
+        int colStart = appText.Split('\n')[3].IndexOf("IsPortableVersion", StringComparison.Ordinal) + 1;
+        var originRange = new AwA.Arc.Editor.TextRange(4, colStart, 4, colStart + "IsPortableVersion".Length);
+
+        var defs = WorkspaceSymbolNavigationAnalyzer.FindDefinitions(
+            "IsPortableVersion",
+            originRange,
+            new AwA.Arc.Editor.TextPosition(4, colStart + 2),
+            appText,
+            appUri,
+            "csharp",
+            wsDir,
+            openDocs: null,
+            preferHeadersFirst: false,
+            CancellationToken.None);
+
+        var singleDef = Assert.Single(defs);
+        Assert.Equal(
+            LanguageServerConfigParser.NormalizePathWithRealTarget(helperPath),
+            LanguageServerConfigParser.NormalizePathWithRealTarget(singleDef.TargetUri.LocalPath),
+            ignoreCase: !OperatingSystem.IsLinux());
+        Assert.Equal(5, singleDef.TargetSelectionRange.StartLineNumber);
+
+        var hover = WorkspaceSymbolNavigationAnalyzer.BuildLocalHover(
+            "IsPortableVersion",
+            originRange,
+            appText,
+            appUri,
+            "csharp",
+            wsDir,
+            openDocs: null,
+            CancellationToken.None);
+
+        Assert.NotNull(hover);
+        Assert.Contains("IsPortableVersion", hover!.Markdown, StringComparison.Ordinal);
+        Assert.Contains("SettingHelper.cs:5", hover.Markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WorkspaceReferenceCodeLensProvider_YieldsWhenActiveLspCodeLensHandlesDocument()
+    {
+        var wsDir = Path.Combine(tempRoot.FullName, "codelens-yield-ws");
+        Directory.CreateDirectory(wsDir);
+        var filePath = WriteFile(wsDir, "Sample.cs", "public class Sample { public void Run() {} }\n");
+        var docUri = new Uri(Path.GetFullPath(filePath));
+        using var doc = new EditorDocument(docUri, "public class Sample { public void Run() {} }\n", "csharp");
+
+        int contextCalls = 0;
+        int lspFetchCalls = 0;
+        bool activeLspCodeLens = true;
+        IReadOnlyList<LspCodeLens> returnedLspLenses =
+        [
+            new LspCodeLens(
+                new LspRange(new LspPosition(0, 13), new LspPosition(0, 19)),
+                new LspCommand("2 个引用", "roslyn.client.peekReferences", null),
+                null),
+        ];
+
+        var provider = new WorkspaceReferenceCodeLensProvider(
+            contextProvider: () =>
+            {
+                Interlocked.Increment(ref contextCalls);
+                return (wsDir, null);
+            },
+            lspCodeLensFetcher: (_, _) =>
+            {
+                Interlocked.Increment(ref lspFetchCalls);
+                return Task.FromResult(returnedLspLenses);
+            },
+            shouldYieldToActiveLspCodeLens: _ => activeLspCodeLens);
+
+        // 1. When AwA.Arc's native LSP CodeLens provider is active AND LSP already returns reference lenses,
+        //    WorkspaceReferenceCodeLensProvider yields [] (no duplicate "2 个引用 | 2 个引用").
+        var yielded = await provider.ProvideCodeLensesAsync(doc, CancellationToken.None);
+        Assert.NotNull(yielded);
+        Assert.Empty(yielded!);
+        Assert.Equal(1, Volatile.Read(ref lspFetchCalls));
+        Assert.Equal(0, Volatile.Read(ref contextCalls));
+
+        // 2. When AwA.Arc's native LSP CodeLens provider is active but LSP only returns non-reference action lenses,
+        //    WorkspaceReferenceCodeLensProvider omits the LSP lens (avoiding duplicates) and supplies local reference counts.
+        returnedLspLenses =
+        [
+            new LspCodeLens(
+                new LspRange(new LspPosition(0, 13), new LspPosition(0, 19)),
+                new LspCommand("Run Sample (LSP)", "awacode.csharp.dotnetBuild", null),
+                null),
+        ];
+        var mergedLocalOnly = await provider.ProvideCodeLensesAsync(doc, CancellationToken.None);
+        Assert.NotNull(mergedLocalOnly);
+        Assert.DoesNotContain(mergedLocalOnly!, l => l.Command?.Title == "Run Sample (LSP)");
+        Assert.Contains(mergedLocalOnly!, l => l.Command?.Title is { } t && t.Contains("reference", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(1, Volatile.Read(ref contextCalls));
+
+        // 3. When LSP CodeLens is inactive, local fallback resumes cleanly.
+        activeLspCodeLens = false;
+        returnedLspLenses = [];
+        var fallback = await provider.ProvideCodeLensesAsync(doc, CancellationToken.None);
+        Assert.NotNull(fallback);
+        Assert.NotEmpty(fallback!);
+        Assert.Equal(2, Volatile.Read(ref contextCalls));
+    }
+
+    private sealed class RealRoslynFactAttribute : FactAttribute
+    {
+        public RealRoslynFactAttribute()
+        {
+            if (FindLocalRoslynLanguageServer() is null)
+                Skip = "No local Microsoft.CodeAnalysis.LanguageServer binary installed.";
+        }
+    }
+
+    private static string? FindLocalRoslynLanguageServer()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(home))
+            return null;
+
+        var exeName = OperatingSystem.IsWindows()
+            ? "Microsoft.CodeAnalysis.LanguageServer.exe"
+            : "Microsoft.CodeAnalysis.LanguageServer";
+
+        foreach (var parent in new[]
+        {
+            Path.Combine(home, ".vscode", "extensions"),
+            Path.Combine(home, ".cursor", "extensions"),
+            Path.Combine(home, ".windsurf", "extensions"),
+        })
+        {
+            if (!Directory.Exists(parent))
+                continue;
+
+            try
+            {
+                foreach (var dir in Directory.EnumerateDirectories(parent, "ms-dotnettools.csharp-*")
+                    .OrderByDescending(static d => d, StringComparer.OrdinalIgnoreCase))
+                {
+                    var candidate = Path.Combine(dir, ".roslyn", exeName);
+                    if (File.Exists(candidate))
+                        return candidate;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return null;
+    }
+
+    [RealRoslynFact]
+    public Task RealRoslynLsp_MultiProjectSlnx_JumpsToUnopenedProjectFileAndDeduplicatesCodeLens() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            var roslynExe = FindLocalRoslynLanguageServer();
+            Assert.NotNull(roslynExe);
+
+            var wsDir = LanguageServerConfigParser.NormalizePathWithRealTarget(
+                Directory.CreateDirectory(Path.Combine(tempRoot.FullName, "real-roslyn-slnx-ws")).FullName);
+            var profileDir = LanguageServerConfigParser.NormalizePathWithRealTarget(
+                Directory.CreateDirectory(Path.Combine(tempRoot.FullName, "real-roslyn-slnx-profile")).FullName);
+
+            var slnxPath = WriteFile(wsDir, "QuickLook.slnx", """
+                <Solution>
+                  <Project Path="QuickLook.Core/QuickLook.Core.csproj" />
+                  <Project Path="QuickLook/QuickLook.csproj" />
+                </Solution>
+                """);
+
+            WriteFile(wsDir, "QuickLook.Core/QuickLook.Core.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net11.0</TargetFramework>
+                    <Nullable>enable</Nullable>
+                    <ImplicitUsings>enable</ImplicitUsings>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            var helperPath = WriteFile(wsDir, "QuickLook.Core/Helpers/SettingHelper.cs", string.Join('\n',
+            [
+                "namespace QuickLook.Core.Helpers;",
+                "public static class SettingHelper",
+                "{",
+                "    /// <summary>Returns whether portable mode is active.</summary>",
+                "    public static bool IsPortableVersion() => true;",
+                "}",
+            ]) + "\n");
+
+            WriteFile(wsDir, "QuickLook/QuickLook.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net11.0</TargetFramework>
+                    <Nullable>enable</Nullable>
+                    <ImplicitUsings>enable</ImplicitUsings>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <ProjectReference Include="../QuickLook.Core/QuickLook.Core.csproj" />
+                  </ItemGroup>
+                </Project>
+                """);
+
+            var appPath = WriteFile(wsDir, "QuickLook/App.xaml.cs", string.Join('\n',
+            [
+                "using QuickLook.Core.Helpers;",
+                "namespace QuickLook;",
+                "public partial class App",
+                "{",
+                "    public static readonly bool IsPortable = SettingHelper.IsPortableVersion();",
+                "}",
+            ]) + "\n");
+
+            // Pre-restore the temp solution (mirroring a normal developer workspace) so Roslyn loads immediately
+            // without spending 25s running implicit dotnet restore sequentially across both projects.
+            using (var restoreProc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "dotnet",
+                Arguments = $"restore \"{slnxPath}\" --nologo -v q",
+                WorkingDirectory = wsDir,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            })!)
+            {
+                await restoreProc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+                Assert.Equal(0, restoreProc.ExitCode);
+            }
+
+            WriteFile(profileDir, "settings.json", $$"""
+                {
+                  "awacode.languageServers": {
+                    "roslyn": {
+                      "enabled": true,
+                      "languages": ["csharp"],
+                      "command": {{JsonSerializer.Serialize(roslynExe)}},
+                      "args": ["--stdio"],
+                      "rootMarkers": ["*.slnx", "*.sln", "*.csproj", "global.json"],
+                      "allowedRoots": [{{JsonSerializer.Serialize(wsDir)}}]
+                    }
+                  }
+                }
+                """);
+
+            using var host = new ArcTestHost(1360, 840);
+            var shell = new Workbench(new WorkbenchOptions
+            {
+                DisplayLocaleOverride = "zh-CN",
+                InitialPath = wsDir,
+                ProfileDirectory = profileDir,
+                DisableExtensionHost = true,
+                IsWorkspaceTrusted = true,
+                ConfigurationDebounceDelay = TimeSpan.FromMilliseconds(20),
+            });
+
+            host.Mount(shell);
+            try
+            {
+                await ui.DrainUiAsync(host, shell);
+                shell.OpenDocumentCore(appPath);
+                await ui.WaitUntilAsync(host, () => shell.ActiveEditor is not null, TimeSpan.FromSeconds(10));
+                await ui.DrainUiAsync(host, shell);
+
+                var appUri = new Uri(Path.GetFullPath(appPath));
+                Assert.True(await ui.PumpWhileWaitingAsync(host, shell.WaitForLanguageServerReadyAsync("roslyn"), TimeSpan.FromSeconds(20)));
+                Assert.True(await ui.PumpWhileWaitingAsync(host, shell.WaitForDocumentLanguageBindingAsync(appUri), TimeSpan.FromSeconds(20)));
+
+                // Wait for real Roslyn to finish loading QuickLook.slnx & resolving SettingHelper.IsPortableVersion() via LSP
+                // (without SettingHelper.cs ever being opened!).
+                IReadOnlyList<LanguageClientLocation> lspDefs = [];
+                var deadline = Environment.TickCount64 + 30_000;
+                while (Environment.TickCount64 < deadline)
+                {
+                    lspDefs = await ui.PumpWhileWaitingAsync(
+                        host,
+                        shell.RequestLspDefinitionAsync(appUri, lineNumber: 5, column: 64),
+                        TimeSpan.FromSeconds(10));
+                    if (lspDefs.Count > 0)
+                        break;
+                    await Task.Delay(300);
+                }
+
+                Assert.NotEmpty(lspDefs);
+                Assert.Equal(
+                    LanguageServerConfigParser.NormalizePathWithRealTarget(helperPath),
+                    LanguageServerConfigParser.NormalizePathWithRealTarget(AwA.Code.Core.Editing.WorkspaceEditTransactionCoordinator.GetNormalizedLocalPath(lspDefs[0].TargetUri)),
+                    ignoreCase: !OperatingSystem.IsLinux());
+
+                // Verify live GoToDefinitionAsync (Ctrl+Click path) jumps across projects to the unopened SettingHelper.cs!
+                var editor = shell.ActiveEditor!;
+                editor.SetPosition(new AwA.Arc.Editor.TextPosition(5, 64));
+                await ui.DrainUiAsync(host, shell);
+
+                await ui.PumpWhileWaitingAsync(host, editor.GoToDefinitionAsync(peek: false), TimeSpan.FromSeconds(10));
+                await ui.WaitUntilAsync(
+                    host,
+                    () => shell.ActiveDocument is not null &&
+                          string.Equals(Path.GetFileName(shell.ActiveDocument.Path), "SettingHelper.cs", StringComparison.OrdinalIgnoreCase),
+                    TimeSpan.FromSeconds(10));
+                await ui.DrainUiAsync(host, shell);
+
+                Assert.Equal(5, shell.ActiveEditor!.GetPosition()!.Value.LineNumber);
+                Assert.False(shell.IsPeekViewOpenOnUi);
+                Assert.Empty(host.Diagnostics);
+            }
+            finally
+            {
+                host.Dispose();
+                await shell.WaitForTeardownAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            }
+        });
+
     // ---- Helpers ----
 
     private static async Task CollectTreeLabelsRecursiveAsync(
@@ -1071,13 +1704,14 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
 
     // ---- Lightweight in-process Pipe LSP server for Roslyn metadata & CodeLens merge test ----
 
-    private sealed class PipeLspTransport(Action<PipeLspServer> configure) : ILanguageServerTransport
+    private sealed class PipeLspTransport(Action<PipeLspServer> configure, Action<string>? onStart = null) : ILanguageServerTransport
     {
         public Task<LanguageServerTransportConnection> StartAsync(
             LanguageServerDefinition definition,
             string workingDirectory,
             CancellationToken cancellation = default)
         {
+            onStart?.Invoke(workingDirectory);
             var server = new PipeLspServer();
             configure(server);
             server.StartBackgroundLoop();
@@ -1100,6 +1734,7 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
         private readonly Stream serverInput;
         private readonly Stream serverOutput;
         private readonly ConcurrentDictionary<string, Func<JsonElement, JsonNode?>> requestHandlers = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, Action<JsonElement>> notificationHandlers = new(StringComparer.Ordinal);
         private readonly CancellationTokenSource cts = new();
         private readonly Lock writeLock = new();
         private Task? readLoop;
@@ -1117,6 +1752,9 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
 
         public void OnRequest(string method, Func<JsonElement, JsonNode?> handler) =>
             requestHandlers[method] = handler;
+
+        public void OnNotification(string method, Action<JsonElement> handler) =>
+            notificationHandlers[method] = handler;
 
         public void StartBackgroundLoop() =>
             readLoop ??= Task.Run(() => ReadLoopAsync(cts.Token));
@@ -1177,7 +1815,11 @@ public sealed class AwaCSharpDevKitEndToEndTests : IDisposable
             }
 
             if (!hasId)
+            {
+                if (notificationHandlers.TryGetValue(method, out var notifHandler))
+                    notifHandler(parameters);
                 return;
+            }
 
             if (requestHandlers.TryGetValue(method, out var handler))
                 SendResult(id, handler(parameters));

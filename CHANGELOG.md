@@ -5,6 +5,33 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.21] - 2026-12-24
+
+### Added
+
+- **Editor context menu: Copy Path with Line Range ([#60](https://github.com/AwAUI/AwA.Code/issues/60)):** Added `editor.action.copyPathWithLineRange` to the editor context menu, copying the file path together with the selected line range (single-line and multi-line selections).
+- **Diff overview ruler with change markers ([#61](https://github.com/AwAUI/AwA.Code/issues/61)):** Added `DiffOverviewRuler`, rendering added, modified, and deleted change markers beside the diff scrollbar in Source Control diffs, with a new `diffEditor.overviewRulerWidth` setting (default 14px, range 10-36).
+- **Resizable Git history commit details panel ([#62](https://github.com/AwAUI/AwA.Code/issues/62)):** The commit inspector in the history graph now has a taller default height (320px) and a draggable sash (160-720px).
+- **Testing: multi-select batch execution and wider Test Explorer ([#63](https://github.com/AwAUI/AwA.Code/issues/63)):** Test nodes can be multi-selected and run together via a **Run Selected (N)** toolbar action, and the primary sidebar can now be resized up to 760px.
+- **Welcome page as an editor tab ([#67](https://github.com/AwAUI/AwA.Code/issues/67)):** Reworked the Welcome view (`Workbench.Welcome`) to open as a regular editor tab or in an empty editor group, aligned with the top-tab **New Untitled File** flow, with localized onboarding strings.
+- **Dynamic multi-root workspaces:** Added `MultiRootFoldersConfigurationTarget` and synchronized adding and removing workspace folders across Configuration (per-folder settings, preserving `.code-workspace` settings), Workspace Trust (fail-closed when adding an untrusted folder; trust all roots together), the Extension Host (`updateWorkspaceFolders` bridge and `onDidChangeWorkspaceFolders`), Language Services, Explorer file operations across roots, and Testing/Tasks discovery across all mounted roots.
+- **Roslyn workspace loader for C#:** Added `RoslynWorkspaceLoader` to discover and open `.slnx`/`.sln` solutions and standalone `.csproj` projects (`solution/open` / `project/open`) for the C# language server, with frame-atomic JSON-RPC notification injection.
+- **Linux system clipboard:** Added `LinuxSystemClipboard`, routing copy/paste through the native system clipboard transport with newline normalization.
+- **macOS Liquid Glass app icon:** Added the `AppIcon.icon` source and compiled `Assets.car`, and `package-release.mjs` now writes `CFBundleIconName` and bundles `Assets.car` in the `.app`.
+
+### Changed
+
+- **CI/release workflow actions:** Upgraded `actions/checkout` to v7, `setup-dotnet` to v6, `setup-node` to v7, `cache` to v6, `upload-artifact` to v7, and `download-artifact` to v8.
+
+### Fixed
+
+- **Incorrect "99+ references" CodeLens ([#64](https://github.com/AwAUI/AwA.Code/issues/64)):** Async methods and static lambdas are no longer treated as method declarations by the reference CodeLens provider.
+- **Search result click does not open the file ([#65](https://github.com/AwAUI/AwA.Code/issues/65)):** Clicking a search result now opens the file and jumps to the matching location.
+- **C# Go to Definition for types in other files ([#66](https://github.com/AwAUI/AwA.Code/issues/66)):** Fixed symbol resolution for classes declared as partial across different files, restoring **Go to Definition**.
+- **Duplicate characters in the integrated terminal on Windows ([#68](https://github.com/AwAUI/AwA.Code/issues/68)):** The terminal IME bridge now deduplicates the `WM_CHAR` / `insertText` echo while preserving repeated key presses and CJK composition.
+- **White border around the macOS app icon at large sizes ([#69](https://github.com/AwAUI/AwA.Code/issues/69)):** Shipped the Liquid Glass `Assets.car` icon so large Dock and Finder icons render without a white frame.
+- **Copy and paste unavailable on Linux ([#70](https://github.com/AwAUI/AwA.Code/issues/70)):** Copy and paste now use the Linux system clipboard.
+
 ## [v0.1.20] - 2026-12-23
 
 ### Added

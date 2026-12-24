@@ -64,6 +64,8 @@ internal sealed class TestingView(Workbench owner) : Component
         var filterText = owner.TestingFilterTextState.Value;
         var statusFilter = owner.TestingStatusFilterState.Value;
         var selectedNodeId = owner.SelectedTestNodeIdState.Value;
+        _ = owner.TestingSelectionRevisionState.Value;
+        var selectedCount = owner.SelectedTestNodeCount;
         _ = owner.TestingExpandedRevisionState.Value;
         var statusMessage = owner.TestingStatusMessageState.Value;
         _ = owner.AppearanceRevisionState.Value;
@@ -82,7 +84,7 @@ internal sealed class TestingView(Workbench owner) : Component
 
         var rootChildren = new NodeList(8)
         {
-            BuildToolbar(summary, isDiscovering, isRunning, palette),
+            BuildToolbar(summary, isDiscovering, isRunning, selectedCount, palette),
         };
 
         if (isDiscovering || isRunning)
@@ -121,6 +123,7 @@ internal sealed class TestingView(Workbench owner) : Component
         WorkspaceTestRunSummary summary,
         bool isDiscovering,
         bool isRunning,
+        int selectedCount,
         TestingThemePalette palette)
     {
         var refreshIcon = Workbench.Glyph(isDiscovering ? ArcIcons.LoaderCircle : ArcIcons.RefreshCw, 14, spin: isDiscovering);
@@ -151,11 +154,33 @@ internal sealed class TestingView(Workbench owner) : Component
 
         NodeList actions =
         [
-            with(capacity: isRunning ? 4 : 3),
+            with(capacity: isRunning ? 5 : 4),
             new Tooltip { Key = "testing-tip-refresh", Content = owner.L("testing.toolbar.refresh"), Side = Side.Bottom, Children = [refreshBtn] },
             new Tooltip { Key = "testing-tip-run-all", Content = owner.L("testing.toolbar.runAll"), Side = Side.Bottom, Children = [runAllBtn] },
             new Tooltip { Key = "testing-tip-run-failed", Content = owner.L("testing.toolbar.runFailed"), Side = Side.Bottom, Children = [runFailedBtn] },
         ];
+
+        if (selectedCount > 0)
+        {
+            var runSelectedLabel = selectedCount > 1
+                ? owner.L("testing.toolbar.runSelectedCount", selectedCount)
+                : owner.L("testing.toolbar.runSelected");
+            var runSelectedIcon = Workbench.Glyph(ArcIcons.ListChecks, 13);
+            runSelectedIcon.Style = $"width:13px;height:13px;flex-shrink:0;pointer-events:none;color:{palette.Accent};";
+            var runSelectedBtn = Workbench.ActionButton(
+                runSelectedLabel,
+                "wb-tool wb-testing-action",
+                owner.TriggerRunSelectedWorkspaceTestsFromUi,
+                runSelectedIcon,
+                new Text(selectedCount.ToString(CultureInfo.InvariantCulture))
+                {
+                    Style = $"font-size:10px;font-weight:600;color:{palette.Accent};font-variant-numeric:tabular-nums;",
+                });
+            runSelectedBtn.Style = "height:22px;padding:0 5px;gap:3px;border-radius:3px;";
+            runSelectedBtn.Attributes["data-slot"] = "testing-run-selected-btn";
+            runSelectedBtn.Attributes["data-selected-count"] = selectedCount.ToString(CultureInfo.InvariantCulture);
+            actions.Add(new Tooltip { Key = "testing-tip-run-selected", Content = runSelectedLabel, Side = Side.Bottom, Children = [runSelectedBtn] });
+        }
 
         if (isRunning)
         {
@@ -464,8 +489,11 @@ internal sealed class TestingView(Workbench owner) : Component
             return emptyFilteredTree;
         }
 
+        var visibleOrderedIds = new List<string>(32);
+        CollectVisibleNodeIds(filteredRoots, hasActiveFilter, visibleOrderedIds);
+
         var rows = new NodeList(32);
-        AppendTreeRows(rows, filteredRoots, depth: 0, selectedNodeId, hasActiveFilter, palette);
+        AppendTreeRows(rows, filteredRoots, depth: 0, selectedNodeId, hasActiveFilter, visibleOrderedIds, palette);
 
         var tree = new Div
         {
@@ -479,23 +507,39 @@ internal sealed class TestingView(Workbench owner) : Component
         return tree;
     }
 
+    private void CollectVisibleNodeIds(
+        IReadOnlyList<WorkspaceTestNode> nodes,
+        bool hasActiveFilter,
+        List<string> destination)
+    {
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            var node = nodes[i];
+            destination.Add(node.Id);
+            bool isCollapsed = node.IsContainer && !hasActiveFilter && owner.IsTestingNodeCollapsedOnUi(node.Id);
+            if (node.IsContainer && !isCollapsed && node.Children.Count > 0)
+                CollectVisibleNodeIds(node.Children, hasActiveFilter, destination);
+        }
+    }
+
     private void AppendTreeRows(
         NodeList target,
         IReadOnlyList<WorkspaceTestNode> nodes,
         int depth,
         string? selectedNodeId,
         bool hasActiveFilter,
+        IReadOnlyList<string> visibleOrderedIds,
         TestingThemePalette palette)
     {
         for (int i = 0; i < nodes.Count; i++)
         {
             var node = nodes[i];
             bool isCollapsed = node.IsContainer && !hasActiveFilter && owner.IsTestingNodeCollapsedOnUi(node.Id);
-            target.Add(BuildTreeRow(node, depth, isCollapsed, selectedNodeId, palette));
+            target.Add(BuildTreeRow(node, depth, isCollapsed, selectedNodeId, visibleOrderedIds, palette));
 
             if (node.IsContainer && !isCollapsed && node.Children.Count > 0)
             {
-                AppendTreeRows(target, node.Children, depth + 1, selectedNodeId, hasActiveFilter, palette);
+                AppendTreeRows(target, node.Children, depth + 1, selectedNodeId, hasActiveFilter, visibleOrderedIds, palette);
             }
         }
     }
@@ -505,13 +549,37 @@ internal sealed class TestingView(Workbench owner) : Component
         int depth,
         bool isCollapsed,
         string? selectedNodeId,
+        IReadOnlyList<string> visibleOrderedIds,
         TestingThemePalette palette)
     {
         var capturedId = node.Id;
         var capturedFilePath = node.FilePath;
         var capturedLine = Math.Max(1, node.LineNumber);
         var isContainer = node.IsContainer;
-        bool isSelected = string.Equals(selectedNodeId, node.Id, StringComparison.Ordinal);
+        bool isSelected = owner.IsTestingNodeSelectedOnUi(node.Id) ||
+                          string.Equals(selectedNodeId, node.Id, StringComparison.Ordinal);
+
+        var checkBox = new Button
+        {
+            Class = "wb-button wb-testing-node-checkbox",
+            Style = isSelected
+                ? $"width:14px;height:14px;border-radius:3px;border:1px solid {palette.Accent};background:{palette.Accent};color:#ffffff;justify-content:center;flex-shrink:0;padding:0;"
+                : $"width:14px;height:14px;border-radius:3px;border:1px solid {palette.BorderColor};background:transparent;color:transparent;justify-content:center;flex-shrink:0;padding:0;",
+            OnClick = e =>
+            {
+                e.StopPropagation();
+                owner.ToggleTestingNodeSelectionOnUi(capturedId);
+            },
+            Children = isSelected
+                ? [with(capacity: 1), Workbench.Glyph(ArcIcons.Check, 10)]
+                : [],
+        };
+        checkBox.Attributes["type"] = "button";
+        checkBox.Attributes["role"] = "checkbox";
+        checkBox.Attributes["aria-checked"] = isSelected ? "true" : "false";
+        checkBox.Attributes["aria-label"] = owner.L("testing.tree.toggleSelect", node.Label);
+        checkBox.Attributes["data-slot"] = "testing-node-checkbox";
+        checkBox.Attributes["data-test-id"] = node.Id;
 
         Node leadingToggle;
         if (isContainer)
@@ -551,9 +619,10 @@ internal sealed class TestingView(Workbench owner) : Component
                 : $"flex:1;min-width:0;font-size:12px;color:{(isSelected ? palette.BrightForeground : palette.Foreground)};",
         };
 
-        var rowChildren = new NodeList(6)
+        var rowChildren = new NodeList(7)
         {
             leadingToggle,
+            checkBox,
             statusIcon,
             labelText,
         };
@@ -622,8 +691,21 @@ internal sealed class TestingView(Workbench owner) : Component
             Style = string.Create(
                 CultureInfo.InvariantCulture,
                 $"display:flex;flex-direction:row;align-items:center;gap:4px;height:23px;flex-shrink:0;padding:0 6px 0 {paddingLeft}px;margin:0 4px;border-radius:4px;cursor:pointer;min-width:0;{bgStyle}{borderStyle}"),
-            OnClick = _ =>
+            OnClick = e =>
             {
+                bool hasToggleMod = (e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0;
+                bool hasRangeMod = (e.Modifiers & KeyModifiers.Shift) != 0;
+                if (hasRangeMod)
+                {
+                    owner.SelectTestingNodeRangeOnUi(capturedId, visibleOrderedIds);
+                    return;
+                }
+                if (hasToggleMod)
+                {
+                    owner.ToggleTestingNodeSelectionOnUi(capturedId);
+                    return;
+                }
+
                 owner.SelectTestingNodeOnUi(capturedId);
                 if (isContainer)
                 {

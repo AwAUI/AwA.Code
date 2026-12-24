@@ -126,6 +126,14 @@ internal sealed class NativeHostRuntime
                     return Task.CompletedTask;
                 }).ConfigureAwait(false);
                 return null;
+            case "updateWorkspaceFolders":
+                Workspace.ApplyWorkspaceFolders(request.Params);
+                await extensionThread.RunAsync(() =>
+                {
+                    Workspace.RaiseWorkspaceFoldersChanged();
+                    return Task.CompletedTask;
+                }).ConfigureAwait(false);
+                return null;
             case "syncConfigurationChanged":
                 if (request.Params.ValueKind == JsonValueKind.Object && request.Params.TryGetProperty("configuration", out var cfg))
                     Workspace.ApplyConfigurationSnapshot(cfg);

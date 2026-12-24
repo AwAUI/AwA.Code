@@ -28,6 +28,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("editor.context.save", ("Save", "保存"));
         map.Add("editor.context.splitRight", ("Split Editor Right", "向右拆分编辑器"));
         map.Add("editor.context.viewFileHistory", ("View File History", "查看文件历史记录"));
+        map.Add("editor.context.copyPathWithLineRange", ("Copy Path with Line Range", "复制路径与行号范围"));
         map.Add("editor.context.showCommands", ("Command Palette...", "命令面板..."));
         map.Add("editor.codeLens.reference", ("1 reference", "1 个引用"));
         map.Add("editor.codeLens.references", ("{0} references", "{0} 个引用"));
@@ -56,6 +57,8 @@ internal sealed partial class WorkbenchCatalog
         map.Add("testing.toolbar.refresh", ("Refresh Tests", "刷新测试"));
         map.Add("testing.toolbar.runAll", ("Run All Tests", "运行全部测试"));
         map.Add("testing.toolbar.runFailed", ("Run Failed Tests", "运行失败的测试"));
+        map.Add("testing.toolbar.runSelected", ("Run Selected Test", "运行选中的测试"));
+        map.Add("testing.toolbar.runSelectedCount", ("Run {0} Selected Tests", "运行已选中的 {0} 个测试"));
         map.Add("testing.toolbar.stop", ("Stop Test Run", "停止测试运行"));
         map.Add("testing.summary.passed", ("Passed {0}", "通过 {0}"));
         map.Add("testing.summary.failed", ("Failed {0}", "失败 {0}"));
@@ -90,6 +93,8 @@ internal sealed partial class WorkbenchCatalog
         map.Add("testing.status.noRunnable", ("There are no runnable tests in the current workspace.", "当前工作区没有可运行的测试。"));
         map.Add("testing.status.runningAll", ("Running all tests...", "正在运行全部测试..."));
         map.Add("testing.status.rerunningFailed", ("Rerunning {0} failed tests...", "正在重新运行 {0} 个失败测试..."));
+        map.Add("testing.status.runningSelectedCount", ("Running {0} selected tests...", "正在运行 {0} 个选中的测试..."));
+        map.Add("testing.tree.toggleSelect", ("Select test {0}", "选择测试 {0}"));
         map.Add("testing.status.runningSelected", ("Running the selected tests...", "正在运行选定测试..."));
         map.Add("testing.status.cancelled", ("Test run cancelled.", "已取消测试运行。"));
         map.Add("testing.status.noFailed", ("There are no failed tests.", "当前没有失败的测试。"));

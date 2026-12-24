@@ -40,7 +40,8 @@ public sealed partial class Workbench
                 owner.CaptureCodeLensContextOnUi,
                 owner.RequestLspCodeLensesForFileAsync,
                 owner.ResolveLspCodeLensForFileAsync,
-                owner.FormatReferenceCodeLensLabel);
+                owner.FormatReferenceCodeLensLabel,
+                owner.HasActiveLspCodeLensForDocument);
             languageChangedHandler = OnBufferLanguageChanged;
             savedHandler = OnSessionSaved;
             session.Buffer.LanguageChanged += languageChangedHandler;
@@ -130,6 +131,8 @@ public sealed partial class Workbench
         registry.SessionCreated += OnLanguageFeaturesSessionCreated;
 
         ConfigurationChanged += OnLanguageFeaturesConfigurationChanged;
+        LanguageServerStatusChanged += OnLanguageFeaturesServerStatusChanged;
+        LanguageServerDocumentBound += OnLanguageFeaturesDocumentBound;
         WindowScope.RegisterCleanup(DisposeLanguageFeaturesOnCleanup, "language_features");
         ReconcileOpenSessionsLanguageAssociationsOnUi(force: true);
     }
@@ -200,6 +203,12 @@ public sealed partial class Workbench
         else if (uiDispatcher.IsAlive)
             PostForEpoch(uiDispatcher.CurrentEpoch, Notify, DiagnosticCategories.Workspace, "codelens.peer_refresh");
     }
+
+    private void OnLanguageFeaturesServerStatusChanged(AwA.Code.Core.LanguageServices.LanguageServerSessionStatus _) =>
+        NotifyPeerCodeLensProvidersOnUi(sourceSessionId: -1);
+
+    private void OnLanguageFeaturesDocumentBound(Uri _) =>
+        NotifyPeerCodeLensProvidersOnUi(sourceSessionId: -1);
 
     private (string? WorkspaceRoot, IReadOnlyDictionary<string, string>? OpenDocumentsByRealPath) CaptureCodeLensContextOnUi()
     {
@@ -371,6 +380,8 @@ public sealed partial class Workbench
             return;
 
         ConfigurationChanged -= OnLanguageFeaturesConfigurationChanged;
+        LanguageServerStatusChanged -= OnLanguageFeaturesServerStatusChanged;
+        LanguageServerDocumentBound -= OnLanguageFeaturesDocumentBound;
         if (sessionRegistry is { } registry)
         {
             registry.SessionCreated -= OnLanguageFeaturesSessionCreated;

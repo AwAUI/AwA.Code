@@ -58,6 +58,8 @@ internal sealed partial class WorkbenchCatalog
         map.Add("multiRoot.saveWorkspaceAsTitle", ("Save Workspace As", "将工作区另存为"));
         map.Add("multiRoot.savedWorkspaceFile", ("Saved workspace file: {0}", "已保存工作区文件：{0}"));
         map.Add("multiRoot.cannotRemoveOnlyFolder", ("The current workspace contains only one folder, so it cannot be removed.", "当前工作区仅包含一个文件夹，无法移除。"));
+        map.Add("multiRoot.removeFolderTitle", ("Remove Folder from Workspace", "从工作区移除文件夹"));
+        map.Add("multiRoot.removeFolderPlaceholder", ("Select a workspace folder to remove", "选择要从工作区移除的文件夹"));
         map.Add("multiRoot.removedFolder", ("Removed folder from workspace: {0}", "已从工作区移除文件夹：{0}"));
 
         // Snippets.

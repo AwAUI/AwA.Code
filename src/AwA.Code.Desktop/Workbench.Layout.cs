@@ -1104,6 +1104,7 @@ public sealed partial class Workbench
         }
 
         var button = ActionButton(title, "wb-tab-name", () => HandleTabButtonClickOnUi(tab), [.. tabLabelChildren]);
+        button.Attributes["title"] = tab.Document.IsUntitled ? title : tab.Document.Path;
         button.OnPointerDown = e =>
         {
             if (e.Button == PointerButtons.Middle)
@@ -1143,7 +1144,7 @@ public sealed partial class Workbench
             EndDrag(e, true);
         };
 
-        bool isActiveTab = current.Value == tab;
+        bool isActiveTab = current.Value == tab && !IsWelcomeShownInGroupOnUi(tab.Group, tab);
         var tabClass = "wb-tab";
         if (isActiveTab) tabClass += " wb-active";
         else if (tab.Group.Selected.Value == tab) tabClass += " wb-inactive";
@@ -1242,8 +1243,19 @@ public sealed partial class Workbench
 
     private Node TabStrip(EditorGroup group, EditorTab? tab, string showTabsMode, bool showMarkdownPreview)
     {
-        var actions = new NodeList(6);
-        if (tab is not null)
+        var actions = new NodeList(7);
+        bool welcomeShown = IsWelcomeShownInGroupOnUi(group, tab);
+        var newUntitledLabel = L("tabstrip.newUntitledFile", OperatingSystem.IsMacOS() ? "⌘N" : "Ctrl+N");
+        var newUntitledBtn = ActionButton(
+            newUntitledLabel,
+            "wb-tool",
+            () => DispatchUiCommand("workbench.action.files.newUntitledFile", CommandOrigin.Toolbar),
+            Glyph(ArcIcons.Plus, 14));
+        newUntitledBtn.Attributes["data-slot"] = "tabstrip-new-untitled";
+        newUntitledBtn.Attributes["title"] = newUntitledLabel;
+        actions.Add(newUntitledBtn);
+
+        if (tab is not null && !welcomeShown)
         {
             bool isNonText = TryGetNonTextTabPayloadOnUi(tab, out _);
             if (comparison.Value?.Tab != tab)
@@ -1296,20 +1308,37 @@ public sealed partial class Workbench
         }
 
         var allTabs = tabs.Value;
+        bool showWelcomeTab = IsWelcomeTabPresentInGroupOnUi(group, tab);
         NodeList tabNodes;
         if (string.Equals(showTabsMode, "single", StringComparison.OrdinalIgnoreCase))
         {
-            tabNodes = tab is not null ? [Tab(tab)] : [];
+            tabNodes = [];
+            if (welcomeShown)
+                tabNodes.Add(BuildWelcomeTabNodeOnUi(isActive: true));
+            else if (tab is not null)
+                tabNodes.Add(Tab(tab));
         }
         else
         {
-            tabNodes = new NodeList(allTabs.Length);
+            tabNodes = new NodeList(allTabs.Length + (showWelcomeTab ? 2 : 1));
+            if (showWelcomeTab)
+                tabNodes.Add(BuildWelcomeTabNodeOnUi(isActive: welcomeShown));
             for (int i = 0; i < allTabs.Length; i++)
             {
                 if (ReferenceEquals(allTabs[i].Group, group))
                     tabNodes.Add(Tab(allTabs[i]));
             }
         }
+
+        var emptySpacer = new Div
+        {
+            Key = $"tab-empty-spacer:{group.Id}",
+            Class = "wb-tabs-spacer",
+            OnPointerDown = e => HandleTabStripEmptyPointerDownOnUi(group, e),
+        };
+        emptySpacer.Attributes["data-slot"] = "editor-tabs-empty-space";
+        emptySpacer.Attributes["title"] = L("tabstrip.doubleClickNewUntitled");
+        tabNodes.Add(emptySpacer);
 
         var strip = new Div { Class = "wb-strip", Children =
         [
@@ -1319,6 +1348,44 @@ public sealed partial class Workbench
         strip.Attributes["data-slot"] = "editor-tab-strip";
         strip.Attributes["data-show-tabs"] = showTabsMode;
         return strip;
+    }
+
+    private Node BuildWelcomeTabNodeOnUi(bool isActive)
+    {
+        var title = GetWelcomeTabTitleOnUi();
+        var closeBtn = ActionButton(
+            L("welcome.closeTab"),
+            "wb-close",
+            CloseWelcomeTabOnUi,
+            Glyph(ArcIcons.X, 14));
+        closeBtn.Attributes["data-slot"] = "welcome-tab-close";
+
+        var nameBtn = ActionButton(
+            title,
+            "wb-tab-name",
+            ActivateWelcomeTabOnUi,
+            Glyph(ArcIcons.BookOpen, 14),
+            new Text(title) { Class = "wb-truncate" });
+        nameBtn.Attributes["title"] = title;
+
+        var tabDiv = new Div
+        {
+            Key = "welcome-editor-tab",
+            Class = isActive ? "wb-tab wb-active" : "wb-tab",
+            OnPointerDownCapture = e =>
+            {
+                if (e.Button == PointerButtons.Middle)
+                {
+                    e.PreventDefault();
+                    e.StopPropagation();
+                    CloseWelcomeTabOnUi();
+                }
+            },
+            Children = [nameBtn, closeBtn],
+        };
+        tabDiv.Attributes["data-slot"] = "welcome-tab";
+        tabDiv.Attributes["data-active"] = isActive ? "true" : "false";
+        return tabDiv;
     }
 
     private Node MarkdownPreviewTool(string label, string slot, SvgDocument icon, Action onClick)
@@ -1472,6 +1539,7 @@ public sealed partial class Workbench
     {
         var groupIndex = Array.IndexOf(groups.Value, group);
         var panes = new NodeList();
+        bool showWelcome = IsWelcomeShownInGroupOnUi(group, active);
         var mountedTabs = SelectMountedTabsForGroupOnUi(group, active);
         bool isDarkTheme = !IsLightColorThemeOnUi;
         for (int i = 0; i < mountedTabs.Count; i++)
@@ -1508,17 +1576,53 @@ public sealed partial class Workbench
             }
             else
             {
-                paneContent = new EditorPane(tab, minimap, wrap)
+                var editorPane = new EditorPane(tab, minimap, wrap)
                 {
                     OnContextMenuRequested = HandleEditorPaneContextMenuRequested,
                     OnFocusChanged = HandleEditorPaneFocusChanged,
-                    IsActiveTab = t => current.Peek() == t,
+                    IsActiveTab = t => current.Peek() == t && !WelcomeTabActiveState.Peek(),
                 };
+
+                bool showUntitledHint = tab == active &&
+                                        !showWelcome &&
+                                        tab.Document.IsUntitled &&
+                                        !tab.Dirty.Value &&
+                                        tab.Document.Text.Length == 0;
+                if (showUntitledHint)
+                {
+                    var langShortcut = OperatingSystem.IsMacOS() ? "⌘K M" : "Ctrl+K M";
+                    var langLink = ActionButton(
+                        L("untitled.selectLanguage"),
+                        "wb-untitled-hint-link",
+                        OpenLanguageModePickerOnUi,
+                        new Text(L("untitled.selectLanguage")));
+                    langLink.Attributes["data-slot"] = "untitled-select-language";
+                    var hintOverlay = new Div
+                    {
+                        Class = "wb-untitled-hint",
+                        Children =
+                        [
+                            new Text(L("untitled.hintPrefix")) { Class = "wb-untitled-hint-text" },
+                            langLink,
+                            new Text(L("untitled.hintSuffix", langShortcut)) { Class = "wb-untitled-hint-text" },
+                        ],
+                    };
+                    hintOverlay.Attributes["data-slot"] = "untitled-editor-hint";
+                    paneContent = new Div
+                    {
+                        Class = "wb-pane wb-untitled-pane-host",
+                        Children = [editorPane, hintOverlay],
+                    };
+                }
+                else
+                {
+                    paneContent = editorPane;
+                }
             }
             var container = new Div
             {
                 Key = tab,
-                Class = tab == active && inPlacePreview is null && comparison.Value?.Tab != tab ? "wb-pane" : "wb-hidden",
+                Class = !showWelcome && tab == active && inPlacePreview is null && comparison.Value?.Tab != tab ? "wb-pane" : "wb-hidden",
                 Children = [paneContent],
             };
             container.Attributes["data-slot"] = "editor-pane";
@@ -1532,6 +1636,11 @@ public sealed partial class Workbench
             _ = DiffNavRevisionState.Value;
             bool sideBySide = EffectiveDiffRenderSideBySideOnUi;
             bool ignoreTrimWs = EffectiveDiffIgnoreTrimWhitespaceOnUi;
+            var isLightTheme = BuiltInColorThemeCatalog.ResolveDescriptor(ResolvedActiveColorThemeIdOnUi).IsLight;
+            var overviewWidth = CurrentDiffOverviewRulerWidthPx;
+            var savedHunks = AwA.Code.Core.Git.GitHunkPatchBuilder.ComputeHunks(diff.Original, diff.Tab.Document.Text);
+            var activeHunkIdx = savedHunks.Count > 0 ? Math.Clamp(diffActiveHunkIndex.Peek(), 0, savedHunks.Count - 1) : -1;
+            var savedHunkCount = savedHunks.Count;
             var diffHost = new Div
             {
                 Key = diff,
@@ -1539,15 +1648,34 @@ public sealed partial class Workbench
                 Children =
                 [
                     SourceControlView.BuildSavedDiffHeader(this, diff.Tab.Document.Path, diff.Original, diff.Tab.Document.Text, sideBySide, ignoreTrimWs),
-                    new DiffEditor
+                    new Div
                     {
-                        Key = diff, OriginalText = diff.Original, ModifiedText = diff.Tab.Document.Text,
-                        LanguageId = diff.Tab.Language, IsReadOnly = true,
-                        RenderSideBySide = sideBySide,
-                        IgnoreTrimWhitespace = ignoreTrimWs,
-                        HideUnchangedRegions = GitDiffHideUnchangedRegionsState.Value,
-                        OnReady = RegisterActiveDiffEditorOnUi,
-                        InlineStyle = "flex:1;min-height:0;height:100%;width:100%;border-width:0;border-radius:0",
+                        Key = ("saved-diff-body", diff),
+                        Style = "display:flex;flex-direction:row;flex:1;min-height:0;min-width:0;width:100%;overflow:hidden;",
+                        Children =
+                        [
+                            new DiffEditor
+                            {
+                                Key = diff, OriginalText = diff.Original, ModifiedText = diff.Tab.Document.Text,
+                                LanguageId = diff.Tab.Language, IsReadOnly = true,
+                                RenderSideBySide = sideBySide,
+                                IgnoreTrimWhitespace = ignoreTrimWs,
+                                HideUnchangedRegions = GitDiffHideUnchangedRegionsState.Value,
+                                OnReady = RegisterActiveDiffEditorOnUi,
+                                InlineStyle = "flex:1;min-width:0;min-height:0;height:100%;border-width:0;border-radius:0",
+                            },
+                            new DiffOverviewRuler
+                            {
+                                Key = ("saved-diff-overview", diff),
+                                OriginalText = diff.Original,
+                                ModifiedText = diff.Tab.Document.Text,
+                                PrecomputedHunks = savedHunks,
+                                ActiveHunkIndex = activeHunkIdx,
+                                WidthPx = overviewWidth,
+                                IsLightTheme = isLightTheme,
+                                OnSelectHunk = idx => JumpToDiffOverviewHunkOnUi(idx, savedHunkCount),
+                            },
+                        ],
                     },
                 ],
             };
@@ -1556,18 +1684,15 @@ public sealed partial class Workbench
             diffHost.Attributes["data-diff-ignore-trim-whitespace"] = ignoreTrimWs ? "true" : "false";
             panes.Add(diffHost);
         }
-        if (active is null)
+        if (showWelcome)
         {
-            if (string.Equals(CurrentStartupEditor, "none", StringComparison.OrdinalIgnoreCase))
-            {
-                var emptyStage = new Div { Key = "empty-editor-stage", Class = "wb-empty-stage" };
-                emptyStage.Attributes["data-slot"] = "empty-editor-stage";
-                panes.Add(emptyStage);
-            }
-            else
-            {
-                panes.Add(new WelcomeView(this) { Key = "welcome-view" });
-            }
+            panes.Add(new WelcomeView(this) { Key = "welcome-view" });
+        }
+        else if (active is null)
+        {
+            var emptyStage = new Div { Key = "empty-editor-stage", Class = "wb-empty-stage" };
+            emptyStage.Attributes["data-slot"] = "empty-editor-stage";
+            panes.Add(emptyStage);
         }
         if (inPlacePreview is not null)
             panes.Add(BuildMarkdownPreviewHost(inPlacePreview));
@@ -1580,7 +1705,8 @@ public sealed partial class Workbench
         _ = appearanceRevision.Value;
         var tab = group.Selected.Value;
         var caption = comparison.Value is { } diff && diff.Tab == tab ? (diff.Conflict ? L("layout.diffDiskCurrent") : L("layout.diffSavedCurrent")) : "";
-        bool showBreadcrumbs = CurrentBreadcrumbsEnabled &&
+        bool showWelcome = IsWelcomeShownInGroupOnUi(group, tab);
+        bool showBreadcrumbs = !showWelcome && CurrentBreadcrumbsEnabled &&
             !(tab is not null && TryGetNonTextTabPayloadOnUi(tab, out var payload) &&
               payload.Value is ExtensionWebview);
         var showTabs = CurrentShowTabs;

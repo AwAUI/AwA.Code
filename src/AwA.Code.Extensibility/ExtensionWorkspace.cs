@@ -118,6 +118,9 @@ public sealed class ExtensionWorkspace
     /// <summary>Raised on the extension thread after AwA.Code pushes a configuration change.</summary>
     public event Action? ConfigurationChanged;
 
+    /// <summary>Raised on the extension thread after AwA.Code updates the mounted workspace folders.</summary>
+    public event Action<IReadOnlyList<WorkspaceFolder>>? WorkspaceFoldersChanged;
+
     /// <summary>
     /// Reads a setting by full key (e.g. <c>editor.fontSize</c>). Layers are resolved workspace → user → defaults;
     /// each layer may store keys flat (<c>"editor.fontSize"</c>) or nested (<c>{ "editor": { "fontSize": … } }</c>).
@@ -191,6 +194,36 @@ public sealed class ExtensionWorkspace
             }
         }
         lock (gate) layers = [.. next];
+    }
+
+    internal void ApplyWorkspaceFolders(JsonElement paramsEl)
+    {
+        var list = new List<WorkspaceFolder>();
+        if (paramsEl.ValueKind == JsonValueKind.Object &&
+            paramsEl.TryGetProperty("workspaceFolders", out var wf) &&
+            wf.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var f in wf.EnumerateArray())
+            {
+                if (f.TryGetProperty("uri", out var u) && Uri.TryCreate(u.GetString(), UriKind.Absolute, out var uri))
+                {
+                    string name = f.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String
+                        ? n.GetString() ?? ""
+                        : Path.GetFileName(uri.LocalPath.TrimEnd('/', '\\'));
+                    int index = f.TryGetProperty("index", out var ix) && ix.ValueKind == JsonValueKind.Number ? ix.GetInt32() : list.Count;
+                    list.Add(new WorkspaceFolder(uri, name, index));
+                }
+            }
+        }
+
+        lock (gate) folders = list;
+    }
+
+    internal void RaiseWorkspaceFoldersChanged()
+    {
+        IReadOnlyList<WorkspaceFolder> snapshot;
+        lock (gate) snapshot = folders;
+        WorkspaceFoldersChanged?.Invoke(snapshot);
     }
 
     internal void RaiseConfigurationChanged() => ConfigurationChanged?.Invoke();

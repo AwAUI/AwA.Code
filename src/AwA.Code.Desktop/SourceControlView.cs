@@ -693,19 +693,43 @@ internal static class SourceControlView
         }
         else
         {
-            viewChildren.Add(new DiffEditor
+            var isLightTheme = BuiltInColorThemeCatalog.ResolveDescriptor(owner.ResolvedActiveColorThemeIdOnUi).IsLight;
+            var overviewWidth = owner.CurrentDiffOverviewRulerWidthPx;
+            var capturedHunkCount = patchHunks.Count;
+            var activeHunkIdx = capturedHunkCount > 0 ? Math.Clamp(currentGitHunkIndex, 0, capturedHunkCount - 1) : -1;
+
+            viewChildren.Add(new Div
             {
-                Key = (diff.Kind, diff.RelativePath, diff.LeftLabel, diff.RightLabel),
-                OriginalText = diff.LeftText,
-                ModifiedText = diff.RightText,
-                LanguageId = diff.LanguageId,
-                IsReadOnly = diff.IsReadOnly,
-                RenderSideBySide = renderSideBySide,
-                HideUnchangedRegions = hideUnchangedRegions,
-                IgnoreTrimWhitespace = ignoreTrimWhitespace,
-                OnReady = owner.RegisterActiveDiffEditorOnUi,
-                OnModifiedTextChanged = diff.IsReadOnly ? null : owner.OnGitDiffModifiedTextChangedOnUi,
-                InlineStyle = "flex:1;min-height:0;height:100%;width:100%;border-width:0;border-radius:0",
+                Key = ("git-diff-body", diff.Kind, diff.RelativePath),
+                Style = "display:flex;flex-direction:row;flex:1;min-height:0;min-width:0;width:100%;overflow:hidden;",
+                Children =
+                [
+                    new DiffEditor
+                    {
+                        Key = (diff.Kind, diff.RelativePath, diff.LeftLabel, diff.RightLabel),
+                        OriginalText = diff.LeftText,
+                        ModifiedText = diff.RightText,
+                        LanguageId = diff.LanguageId,
+                        IsReadOnly = diff.IsReadOnly,
+                        RenderSideBySide = renderSideBySide,
+                        HideUnchangedRegions = hideUnchangedRegions,
+                        IgnoreTrimWhitespace = ignoreTrimWhitespace,
+                        OnReady = owner.RegisterActiveDiffEditorOnUi,
+                        OnModifiedTextChanged = diff.IsReadOnly ? null : owner.OnGitDiffModifiedTextChangedOnUi,
+                        InlineStyle = "flex:1;min-width:0;min-height:0;height:100%;border-width:0;border-radius:0",
+                    },
+                    new DiffOverviewRuler
+                    {
+                        Key = ("git-diff-overview", diff.Kind, diff.RelativePath),
+                        OriginalText = diff.LeftText,
+                        ModifiedText = diff.RightText,
+                        PrecomputedHunks = patchHunks,
+                        ActiveHunkIndex = activeHunkIdx,
+                        WidthPx = overviewWidth,
+                        IsLightTheme = isLightTheme,
+                        OnSelectHunk = idx => owner.JumpToDiffOverviewHunkOnUi(idx, capturedHunkCount),
+                    },
+                ],
             });
         }
 

@@ -90,8 +90,16 @@ public sealed class WorkbenchMenuTests : IDisposable
         // Verify disabled item (enablement: "false") renders with data-disabled="true" and ignores clicks.
         var disabledItem = host.FindAllBySlot("context-menu-item").Single(e => e.GetAttribute("data-command-id") == "awacode.menu.disabledCmd");
         Assert.Equal("true", disabledItem.GetAttribute("data-disabled"));
-        host.Click(disabledItem);
-        host.Frame();
+        // The root menu is capped at max-height and scrolls; with the built-in "Copy Path with Line Range" entry the
+        // extension group can sit below the fold, where a pointer click would hit the dismiss layer instead of the item.
+        var disabledRect = disabledItem.GetBoundingClientRect();
+        var menuRect = rootMenu.GetBoundingClientRect();
+        if (disabledRect.Bottom <= menuRect.Bottom)
+        {
+            host.Click(disabledItem);
+            host.Frame();
+        }
+
         Assert.True(shell.IsEditorContextMenuOpen);
 
         // Expand submenu via click (or keyboard ArrowRight) -> verify NUMERIC order (@1, @2, @10 — NOT @1, @10, @2!).

@@ -56,7 +56,7 @@ jobs:
 
     steps:
       - name: Checkout AwA.Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve release metadata
         id: meta
@@ -112,13 +112,13 @@ jobs:
 
       - name: Setup Node.js 24
         if: steps.meta.outputs.include_extension_host == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
 
       - name: Cache locked Code OSS sources & runtime
         if: steps.meta.outputs.include_extension_host == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /tmp/awacode-exthost-cache
           key: exthost-release-${{ hashFiles('src/AwA.Code.ExtensionHost/baseline.json', 'src/AwA.Code.ExtensionHost/package.json') }}
@@ -133,7 +133,7 @@ jobs:
 
       - name: Upload Extension Host bundle artifact
         if: steps.meta.outputs.include_extension_host == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: extension-host-bundle
           path: artifacts/extension-host
@@ -170,16 +170,16 @@ jobs:
 
     steps:
       - name: Checkout AwA.Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup .NET 11 SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
             11.0.x
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
 
@@ -247,7 +247,7 @@ jobs:
 
       - name: Download Extension Host bundle
         if: needs.prepare.outputs.include_extension_host == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: extension-host-bundle
           path: artifacts/extension-host
@@ -373,7 +373,7 @@ jobs:
           rm -f "$RUNNER_TEMP/developer-id.p12" 2>/dev/null || true
 
       - name: Upload platform release asset (${{ matrix.rid }})
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-asset-${{ matrix.rid }}
           path: artifacts/release-out/*
@@ -390,15 +390,15 @@ jobs:
 
     steps:
       - name: Checkout AwA.Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
 
       - name: Download all platform release assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-asset-*
           path: artifacts/final-release
@@ -478,7 +478,7 @@ jobs:
           cat artifacts/final-release/update-manifest.json
 
       - name: Upload consolidated release bundle artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: awacode-release-${{ needs.prepare.outputs.tag }}
           path: artifacts/final-release/*

@@ -769,28 +769,11 @@ public sealed partial class Workbench
             epoch: WindowEpoch);
     }
 
-    private void TriggerAddFolderToWorkspaceFromTopMenuOnUi()
-    {
-        ShowNotificationOnUi(
-            NotificationSeverity.Info,
-            L("topMenu.addMultiRoot"),
-            source: L("workbench.workspace"),
-            actions:
-            [
-                new WorkbenchNotificationAction(
-                    Label: L("topMenu.openWorkspaceFile"),
-                    IsPrimary: true,
-                    OnInvoke: () => DispatchUiCommand("workbench.action.openWorkspaceFile", CommandOrigin.Menu)),
-            ]);
-    }
+    private void TriggerAddFolderToWorkspaceFromTopMenuOnUi() =>
+        PickAndAddFolderToWorkspaceOnUi();
 
-    private void TriggerSaveWorkspaceAsFromTopMenuOnUi()
-    {
-        ShowNotificationOnUi(
-            NotificationSeverity.Info,
-            L("topMenu.workspaceConfigHelp"),
-            source: L("workbench.workspace"));
-    }
+    private void TriggerSaveWorkspaceAsFromTopMenuOnUi() =>
+        PickAndSaveWorkspaceAsOnUi();
 
     private void OpenViewQuickPickFromTopMenuOnUi()
     {

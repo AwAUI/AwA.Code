@@ -1143,6 +1143,9 @@ public sealed partial class Workbench
             }
         }
 
+        double sidebarWidthPx = DefaultSidebarWidthPx;
+        QuerySidebarWidthPxOnUi(ref sidebarWidthPx);
+
         var sidebarNode = new Div
         {
             Key = "custom-sidebar:" + match.Id,
@@ -1153,8 +1156,11 @@ public sealed partial class Workbench
                 new Div { Class = "wb-explorer-split wb-custom-container-views", Children = bodyChildren },
             ],
         };
+        if (Math.Abs(sidebarWidthPx - DefaultSidebarWidthPx) > 0.5)
+            sidebarNode.Style = string.Create(CultureInfo.InvariantCulture, $"width:{sidebarWidthPx:0.#}px;max-width:none;");
         sidebarNode.Attributes["data-slot"] = "custom-activity-sidebar";
         sidebarNode.Attributes["data-container-id"] = match.Id;
+        sidebarNode.Attributes["data-width"] = ((int)Math.Round(sidebarWidthPx)).ToString(CultureInfo.InvariantCulture);
         return sidebarNode;
     }
 

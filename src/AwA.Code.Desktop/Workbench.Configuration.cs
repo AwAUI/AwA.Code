@@ -100,15 +100,23 @@ public sealed partial class Workbench
         var expectedEpoch = WorkspaceEpoch;
         if (persist && workspaceTrustStore is not null)
         {
-            var targetFolder = !string.IsNullOrWhiteSpace(customTrustPath)
-                ? customTrustPath
-                : GetCurrentWorkspaceTrustRoot();
-            if (!string.IsNullOrWhiteSpace(targetFolder))
+            if (!string.IsNullOrWhiteSpace(customTrustPath))
             {
                 if (isTrusted)
-                    await workspaceTrustStore.AddTrustedFolderAsync(targetFolder, cancellation).ConfigureAwait(false);
+                    await workspaceTrustStore.AddTrustedFolderAsync(customTrustPath, cancellation).ConfigureAwait(false);
                 else
-                    await workspaceTrustStore.RevokeTrustForFolderAsync(targetFolder, cancellation).ConfigureAwait(false);
+                    await workspaceTrustStore.RevokeTrustForFolderAsync(customTrustPath, cancellation).ConfigureAwait(false);
+            }
+            else
+            {
+                var trustRoots = GetCurrentWorkspaceTrustRoots();
+                for (int i = 0; i < trustRoots.Count; i++)
+                {
+                    if (isTrusted)
+                        await workspaceTrustStore.AddTrustedFolderAsync(trustRoots[i], cancellation).ConfigureAwait(false);
+                    else
+                        await workspaceTrustStore.RevokeTrustForFolderAsync(trustRoots[i], cancellation).ConfigureAwait(false);
+                }
             }
         }
 
@@ -470,6 +478,7 @@ public sealed partial class Workbench
               change.AffectsConfiguration("workbench.secondarySideBar.defaultVisibility") ||
               change.AffectsConfiguration("diffEditor.renderSideBySide") ||
               change.AffectsConfiguration("diffEditor.ignoreTrimWhitespace") ||
+              change.AffectsConfiguration("diffEditor.overviewRulerWidth") ||
               change.AffectsConfiguration("terminal.integrated.fontSize") ||
               change.AffectsConfiguration("terminal.integrated.fontFamily") ||
               change.AffectsConfiguration("terminal.integrated.cursorStyle") ||
@@ -488,6 +497,7 @@ public sealed partial class Workbench
               HasNonDefaultSource(snapshot, "workbench.secondarySideBar.defaultVisibility") ||
               HasNonDefaultSource(snapshot, "diffEditor.renderSideBySide") ||
               HasNonDefaultSource(snapshot, "diffEditor.ignoreTrimWhitespace") ||
+              HasNonDefaultSource(snapshot, "diffEditor.overviewRulerWidth") ||
               HasNonDefaultSource(snapshot, "terminal.integrated.fontSize") ||
               HasNonDefaultSource(snapshot, "terminal.integrated.fontFamily") ||
               HasNonDefaultSource(snapshot, "terminal.integrated.cursorStyle") ||

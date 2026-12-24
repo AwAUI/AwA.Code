@@ -619,7 +619,7 @@ public sealed partial class Workbench
             }
         }
 
-        if (!TryResolveWorkspaceDirectoryInsideRoot(targetFolderPath, wsRoot!, out var targetDirFull, out var targetReason, out var targetCode))
+        if (!TryResolveWorkspaceDirectoryInAnyRoot(targetFolderPath, out var targetRoot, out var targetDirFull, out var targetReason, out var targetCode))
         {
             return WorkspaceFileOperationResult.Failed(
                 targetFolderPath,
@@ -628,6 +628,8 @@ public sealed partial class Workbench
                 previousPath: sourceFull,
                 isDirectory: sourceIsDir);
         }
+
+        var effectiveTargetRoot = targetRoot ?? wsRoot!;
 
         var sourceReal = LanguageServerConfigParser.NormalizePathWithRealTarget(sourceFull!);
         var targetDirReal = LanguageServerConfigParser.NormalizePathWithRealTarget(targetDirFull!);
@@ -672,7 +674,7 @@ public sealed partial class Workbench
             var sourceName = Path.GetFileName(sourceFull!);
             var destFull = Path.GetFullPath(Path.Combine(targetDirFull!, sourceName));
             var destReal = LanguageServerConfigParser.NormalizePathWithRealTarget(destFull);
-            var rootReal = LanguageServerConfigParser.NormalizePathWithRealTarget(wsRoot!);
+            var rootReal = LanguageServerConfigParser.NormalizePathWithRealTarget(effectiveTargetRoot);
 
             if (string.Equals(destReal, rootReal, SettingsPathComparison) ||
                 !LanguageServerConfigParser.IsPathEqualOrUnderDirectory(destReal, rootReal))
@@ -718,8 +720,8 @@ public sealed partial class Workbench
                 await Task.Run(() =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    EnsureDirectoryInsideWorkspace(targetDirFull!, wsRoot!);
-                    EnsurePathStrictlyInsideWorkspace(destFull, wsRoot!);
+                    EnsureDirectoryInsideWorkspace(targetDirFull!, effectiveTargetRoot);
+                    EnsurePathStrictlyInsideWorkspace(destFull, effectiveTargetRoot);
                     if (sourceIsDir)
                         Directory.Move(sourceFull!, destFull);
                     else
@@ -746,7 +748,7 @@ public sealed partial class Workbench
             SyncExplorerSelectionAfterPathMutation(sourceFull!, destFull, sourceIsDir);
 
             await RefreshExplorerTreeAfterMutationAsync(
-                wsRoot!,
+                effectiveTargetRoot,
                 pathsToExpand: [targetDirFull!],
                 renamedDir: sourceIsDir ? (sourceFull!, destFull) : null,
                 ct: ct).ConfigureAwait(false);

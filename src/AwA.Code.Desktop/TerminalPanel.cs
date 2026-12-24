@@ -577,7 +577,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 Rest = terminalViewRest,
                 OnViewportSizeChanged = (cols, rows) => HandleTerminalViewportSizeChanged(capturedActive, cols, rows),
                 // Single write channel: TerminalView encodes keyboard/IME input and emits bytes strictly via OnData.
-                OnData = bytes => capturedActive.EnqueueRawInput(bytes),
+                OnData = bytes => HandleTerminalViewData(capturedActive, bytes),
             };
 
             var viewport = new Div
@@ -894,7 +894,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 Class = "bg-transparent",
                 Rest = terminalViewRest,
                 OnViewportSizeChanged = (cols, rows) => HandleTerminalViewportSizeChanged(capturedPane, cols, rows),
-                OnData = bytes => capturedPane.EnqueueRawInput(bytes),
+                OnData = bytes => HandleTerminalViewData(capturedPane, bytes),
             };
 
             var paneViewport = new Div
@@ -1828,6 +1828,17 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             isViewportFocused.Value = true;
     }
 
+    private void HandleTerminalViewData(ManagedTerminalInstance pane, byte[] bytes)
+    {
+        if (bytes is null || bytes.Length == 0)
+            return;
+
+        if (imeBridges.TryGetValue(pane.TerminalId, out var bridge))
+            bridge.RecordDirectTerminalData(bytes);
+
+        pane.EnqueueRawInput(bytes);
+    }
+
     private void AttachTerminalImeBridges(IReadOnlyList<ManagedTerminalInstance> panes, float fontSize)
     {
         for (int i = 0; i < panes.Count; i++)
@@ -1895,11 +1906,13 @@ internal sealed class TerminalPanel(Workbench owner) : Component
     /// <see cref="TerminalView"/> does not yet expose a built-in client, enabling native OS IME switching and
     /// CJK composition/commit across Windows, macOS, and Linux.
     /// </summary>
-    private sealed class TerminalSurfaceImeBridge(
-        ManagedTerminalInstance instance,
-        Action<string, string?> onPreeditChanged) : ITextInputClient
+    internal sealed class TerminalSurfaceImeBridge : ITextInputClient
     {
-        private ManagedTerminalInstance instance = instance;
+        private const long DirectKeyDedupWindowMs = 60;
+        private ManagedTerminalInstance? instance;
+        private readonly string fallbackTerminalId;
+        private readonly Action<byte[]>? enqueueOverrideForTesting;
+        private readonly Action<string, string?> onPreeditChanged;
         private Element? surfaceElement;
         private float fontSize = TerminalFontSize;
         private string preedit = string.Empty;
@@ -1907,6 +1920,37 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         private int lastCursorRow = -1;
         private int lastCursorCol = -1;
         private bool subscribedFrameChanged;
+        private string? pendingDirectKeyText;
+        private long pendingDirectKeyTickMs;
+
+        public TerminalSurfaceImeBridge(
+            ManagedTerminalInstance instance,
+            Action<string, string?> onPreeditChanged)
+        {
+            this.instance = instance;
+            fallbackTerminalId = instance.TerminalId;
+            this.onPreeditChanged = onPreeditChanged;
+        }
+
+        internal TerminalSurfaceImeBridge(
+            string terminalId,
+            Action<byte[]> enqueueRawInput,
+            Action<string, string?> onPreeditChanged)
+        {
+            fallbackTerminalId = terminalId;
+            enqueueOverrideForTesting = enqueueRawInput;
+            this.onPreeditChanged = onPreeditChanged;
+        }
+
+        private string CurrentTerminalId => instance?.TerminalId ?? fallbackTerminalId;
+
+        private void EnqueueInput(byte[] bytes)
+        {
+            if (enqueueOverrideForTesting is not null)
+                enqueueOverrideForTesting(bytes);
+            else
+                instance?.EnqueueRawInput(bytes);
+        }
 
         public bool IsComposing => preedit.Length > 0;
 
@@ -1985,18 +2029,56 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         public void SetComposition(string text, TextInputRange selection)
         {
+            pendingDirectKeyText = null;
             text ??= string.Empty;
             preedit = text;
             preeditSelection = ClampRange(selection, text.Length);
-            onPreeditChanged(instance.TerminalId, text.Length > 0 ? text : null);
+            onPreeditChanged(CurrentTerminalId, text.Length > 0 ? text : null);
             surfaceElement?.NotifyTextInputStateChanged();
         }
 
-        public void Commit(string text)
+        public void RecordDirectTerminalData(ReadOnlySpan<byte> bytes, long? nowTicksMs = null)
         {
+            if (preedit.Length > 0 || bytes.IsEmpty || bytes.Length > 16)
+                return;
+
+            // Only track plain printable text emitted by TerminalView.OnKeyDown (skip control/ESC sequences).
+            byte first = bytes[0];
+            if (first < 0x20 || first == 0x7F)
+                return;
+
+            pendingDirectKeyText = Encoding.UTF8.GetString(bytes);
+            pendingDirectKeyTickMs = nowTicksMs ?? Environment.TickCount64;
+        }
+
+        private bool ShouldSuppressDuplicateDirectCommit(string text, bool hadPreedit, long? nowTicksMs = null)
+        {
+            if (hadPreedit || string.IsNullOrEmpty(text) || pendingDirectKeyText is null)
+                return false;
+
+            long elapsed = (nowTicksMs ?? Environment.TickCount64) - pendingDirectKeyTickMs;
+            if (elapsed is >= 0 and <= DirectKeyDedupWindowMs &&
+                string.Equals(pendingDirectKeyText, text, StringComparison.Ordinal))
+            {
+                // Consume the single matching WM_CHAR / insertText commit so repeated presses of the same key still emit.
+                pendingDirectKeyText = null;
+                return true;
+            }
+
+            if (elapsed > DirectKeyDedupWindowMs)
+                pendingDirectKeyText = null;
+
+            return false;
+        }
+
+        public void Commit(string text) => CommitAtTick(text, nowTicksMs: null);
+
+        internal void CommitAtTick(string text, long? nowTicksMs)
+        {
+            bool hadPreedit = preedit.Length > 0;
             ClearPreedit(resetPlatformComposition: false);
-            if (!string.IsNullOrEmpty(text))
-                instance.EnqueueRawInput(Encoding.UTF8.GetBytes(text));
+            if (!string.IsNullOrEmpty(text) && !ShouldSuppressDuplicateDirectCommit(text, hadPreedit, nowTicksMs))
+                EnqueueInput(Encoding.UTF8.GetBytes(text));
             surfaceElement?.NotifyTextInputStateChanged();
         }
 
@@ -2005,8 +2087,8 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             text ??= string.Empty;
             if (preedit.Length == 0)
             {
-                if (text.Length > 0)
-                    instance.EnqueueRawInput(Encoding.UTF8.GetBytes(text));
+                if (text.Length > 0 && !ShouldSuppressDuplicateDirectCommit(text, hadPreedit: false))
+                    EnqueueInput(Encoding.UTF8.GetBytes(text));
                 surfaceElement?.NotifyTextInputStateChanged();
                 return;
             }
@@ -2025,7 +2107,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             preeditSelection = default;
             if (hadPreedit)
             {
-                onPreeditChanged(instance.TerminalId, null);
+                onPreeditChanged(CurrentTerminalId, null);
                 if (resetPlatformComposition)
                     surfaceElement?.ResetTextInputComposition();
             }
@@ -2033,7 +2115,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         private void SubscribeBackend()
         {
-            if (subscribedFrameChanged)
+            if (subscribedFrameChanged || instance is null)
                 return;
 
             instance.Backend.FrameChanged += OnBackendFrameChanged;
@@ -2042,7 +2124,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         private void UnsubscribeBackend()
         {
-            if (!subscribedFrameChanged)
+            if (!subscribedFrameChanged || instance is null)
                 return;
 
             instance.Backend.FrameChanged -= OnBackendFrameChanged;
@@ -2051,7 +2133,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         private void OnBackendFrameChanged(object? sender, EventArgs e)
         {
-            if (surfaceElement is not { IsAttached: true } surface)
+            if (instance is null || surfaceElement is not { IsAttached: true } surface)
                 return;
 
             if (!ReferenceEquals(surface.Root?.Input.ActiveTextInputElement, surface))
@@ -2068,6 +2150,9 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         private Rect ComputeCaretRect(int utf16Index)
         {
+            if (instance is null)
+                return new Rect(0, 0, 2, fontSize);
+
             var frame = instance.Backend.CaptureFrame();
             lastCursorRow = frame.Cursor.Row;
             lastCursorCol = frame.Cursor.Column;

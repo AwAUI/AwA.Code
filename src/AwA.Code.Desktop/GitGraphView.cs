@@ -4,6 +4,7 @@ using AwA.Arc;
 using AwA.Arc.Motion;
 using AwA.Code.Core.Git;
 using AwAUI;
+using AwAUI.Platform;
 using AwAUI.Svg;
 using AwAUI.UI;
 using Button = AwAUI.UI.Button;
@@ -88,7 +89,14 @@ internal sealed class GitGraphView(Workbench owner) : Component
     private Workbench owner = owner;
     private readonly Dictionary<string, SvgDocument> svgCache = new(StringComparer.Ordinal);
     private readonly RowFlipAnimator rowFlip = new() { Spring = ArcMotionPresets.Smooth };
+    private readonly Ref<Element> rootRef = new();
     private readonly Ref<Element> listRef = new();
+    private readonly State<bool> inspectorSashDragging = new(false);
+    private bool isInspectorSashPointerActive;
+    private long inspectorSashPointerId;
+    private double inspectorSashStartY;
+    private double inspectorSashStartHeight;
+    private long lastInspectorSashClickTicks;
     private string? cachedThemeKey;
     private string? lastRowOrderKey;
     private GitGraphRow? retainedSelectedRow;
@@ -162,26 +170,47 @@ internal sealed class GitGraphView(Workbench owner) : Component
 
         var inspectorRow = selectedRow ?? retainedSelectedRow;
         var inspectorFiles = selectedRow is not null ? selectedFiles : retainedSelectedFiles;
+        var inspectorHeightPx = owner.GitGraphInspectorHeightPxState.Value;
+        var isSashDragging = inspectorSashDragging.Value;
         if (inspectorRow is not null)
         {
+            var inspectorWrapChildren = new NodeList(2);
+            if (selectedRow is not null)
+            {
+                var sash = new Div
+                {
+                    Key = "git-graph-inspector-sash",
+                    Class = isSashDragging ? "wb-git-graph-sash wb-git-graph-sash-active" : "wb-git-graph-sash",
+                    Style = $"height:5px;flex-shrink:0;cursor:ns-resize;background:{(isSashDragging ? palette.Accent : "transparent")};border-top:1px solid {palette.Border};",
+                    OnPointerDown = OnInspectorSashPointerDown,
+                    OnPointerMove = OnInspectorSashPointerMove,
+                    OnPointerUp = OnInspectorSashPointerUp,
+                    OnPointerCancel = OnInspectorSashPointerCancel,
+                };
+                sash.Attributes["data-slot"] = "git-graph-inspector-sash";
+                sash.Attributes["aria-orientation"] = "horizontal";
+                sash.Attributes["aria-label"] = "Resize commit details panel";
+                inspectorWrapChildren.Add(sash);
+            }
+
+            inspectorWrapChildren.Add(
+                new ArcSpringDisclosure
+                {
+                    Key = "git-graph-inspector-disclosure",
+                    IsOpen = selectedRow is not null,
+                    Spring = ArcSpring.Smooth,
+                    Class = "shrink-0",
+                    Children =
+                    [
+                        BuildCommitInspector(palette, inspectorRow, inspectorFiles, selectedRow is not null && selectedFilesLoading, inspectorHeightPx),
+                    ],
+                });
+
             var inspectorWrap = new Div
             {
                 Key = "git-graph-inspector-wrap",
-                Style = "flex-shrink:0;max-height:50%;overflow:hidden;display:flex;flex-direction:column;",
-                Children =
-                [
-                    new ArcSpringDisclosure
-                    {
-                        Key = "git-graph-inspector-disclosure",
-                        IsOpen = selectedRow is not null,
-                        Spring = ArcSpring.Smooth,
-                        Class = "shrink-0",
-                        Children =
-                        [
-                            BuildCommitInspector(palette, inspectorRow, inspectorFiles, selectedRow is not null && selectedFilesLoading),
-                        ],
-                    },
-                ],
+                Style = "flex-shrink:0;max-height:75%;overflow:hidden;display:flex;flex-direction:column;",
+                Children = inspectorWrapChildren,
             };
             rootChildren.Add(inspectorWrap);
         }
@@ -190,6 +219,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
         var selectedHoverBg = palette.IsLight ? "#cbe2fc" : "#064470";
         var root = new Div
         {
+            Ref = rootRef,
             Class = "wb-git-graph-view",
             Style = $"display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;width:100%;height:100%;background:{palette.Bg};color:{palette.Fg};overflow:hidden;--wb-git-row-alt:{palette.RowAltBg};--wb-git-row-hover:{hoverBg};--wb-git-row-selected:{palette.SelectedBg};--wb-git-row-selected-hover:{selectedHoverBg};",
             Children = rootChildren,
@@ -565,11 +595,73 @@ internal sealed class GitGraphView(Workbench owner) : Component
         return rowBtn;
     }
 
+    private void OnInspectorSashPointerDown(PointerEvent e)
+    {
+        if (e.Button != PointerButtons.Left)
+            return;
+
+        e.StopPropagation();
+        long now = Environment.TickCount64;
+        if (now - lastInspectorSashClickTicks <= 350)
+        {
+            lastInspectorSashClickTicks = 0;
+            isInspectorSashPointerActive = false;
+            inspectorSashDragging.Value = false;
+            owner.ResetGitGraphInspectorHeightPxOnUi();
+            return;
+        }
+        lastInspectorSashClickTicks = now;
+
+        isInspectorSashPointerActive = true;
+        inspectorSashPointerId = e.PointerId;
+        inspectorSashStartY = e.Position.Y;
+        inspectorSashStartHeight = owner.GitGraphInspectorHeightPx;
+        inspectorSashDragging.Value = true;
+        e.CurrentTarget?.SetPointerCapture(e.PointerId);
+    }
+
+    private void OnInspectorSashPointerMove(PointerEvent e)
+    {
+        if (!isInspectorSashPointerActive || e.PointerId != inspectorSashPointerId)
+            return;
+
+        // Dragging upward (smaller Y) increases the bottom inspector height.
+        double deltaY = inspectorSashStartY - e.Position.Y;
+        double maxAllowed = Workbench.MaxGitGraphInspectorHeightPx;
+        if (rootRef.Current is { } rootEl)
+        {
+            var rootHeight = rootEl.GetBoundingClientRect().Height;
+            if (rootHeight > 240f)
+                maxAllowed = Math.Min(maxAllowed, Math.Max(Workbench.MinGitGraphInspectorHeightPx, rootHeight * 0.75));
+        }
+        owner.SetGitGraphInspectorHeightPxOnUi(Math.Clamp(inspectorSashStartHeight + deltaY, Workbench.MinGitGraphInspectorHeightPx, maxAllowed));
+    }
+
+    private void OnInspectorSashPointerUp(PointerEvent e)
+    {
+        if (!isInspectorSashPointerActive || e.PointerId != inspectorSashPointerId)
+            return;
+
+        isInspectorSashPointerActive = false;
+        inspectorSashDragging.Value = false;
+        e.CurrentTarget?.ReleasePointerCapture(e.PointerId);
+    }
+
+    private void OnInspectorSashPointerCancel(PointerEvent e)
+    {
+        if (!isInspectorSashPointerActive || e.PointerId != inspectorSashPointerId)
+            return;
+
+        isInspectorSashPointerActive = false;
+        inspectorSashDragging.Value = false;
+    }
+
     private Node BuildCommitInspector(
         GraphThemePalette palette,
         GitGraphRow selectedRow,
         IReadOnlyList<GitCommitFileChange> files,
-        bool filesLoading)
+        bool filesLoading,
+        double inspectorHeightPx)
     {
         var commit = selectedRow.Commit;
 
@@ -734,10 +826,12 @@ internal sealed class GitGraphView(Workbench owner) : Component
             Children = inspectorBodyChildren,
         };
 
-        var inspectorMaxHeight = hasCommitBody ? "320px" : "210px";
+        var inspectorHeightStyle = string.Create(
+            CultureInfo.InvariantCulture,
+            $"display:flex;flex-direction:column;gap:6px;height:{inspectorHeightPx:0.#}px;min-height:160px;padding:10px 14px;background:{palette.InspectorBg};flex-shrink:0;overflow:hidden;");
         var inspector = new Div
         {
-            Style = $"display:flex;flex-direction:column;gap:6px;min-height:150px;max-height:{inspectorMaxHeight};padding:10px 14px;background:{palette.InspectorBg};border-top:2px solid {palette.Border};flex-shrink:0;overflow:hidden;",
+            Style = inspectorHeightStyle,
             Children =
             [
                 new Div
@@ -750,6 +844,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
         };
         inspector.Attributes["data-slot"] = "git-graph-inspector";
         inspector.Attributes["data-commit-hash"] = commit.Hash;
+        inspector.Attributes["data-height"] = ((int)Math.Round(inspectorHeightPx)).ToString(CultureInfo.InvariantCulture);
         return inspector;
     }
 

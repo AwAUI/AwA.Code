@@ -88,7 +88,7 @@ public sealed partial class Workbench
 {
     internal const double DefaultPrimarySidebarWidthPx = 248.0;
     internal const double MinPrimarySidebarWidthPx = 170.0;
-    internal const double MaxPrimarySidebarWidthPx = 560.0;
+    internal const double MaxPrimarySidebarWidthPx = 760.0;
 
     private const int MaxClosedTabHistoryCount = 32;
     private const int FileHeaderProbeBytes = 16 * 1024;
@@ -822,7 +822,8 @@ public sealed partial class Workbench
             allowImagePreview: selection is null,
             cancellation).ConfigureAwait(false);
 
-        if (probeOutcome is StandardUtfFastPath)
+        // Use typed union TryGetValue accessors to avoid .NET 11 union pattern-match IL issues in Native AOT (cf. #38, #65).
+        if (probeOutcome.TryGetValue(out StandardUtfFastPath _))
         {
             try
             {
@@ -852,7 +853,7 @@ public sealed partial class Workbench
             }
         }
 
-        if (probeOutcome is FileOpenPayload inspectedPayload)
+        if (probeOutcome.TryGetValue(out FileOpenPayload inspectedPayload))
         {
             return await ApplyInspectedFilePayloadAsync(
                 registry,
@@ -983,16 +984,13 @@ public sealed partial class Workbench
                 if (registry.IsShuttingDown)
                     return;
 
-                switch (probeOutcome)
+                if (probeOutcome.TryGetValue(out StandardUtfFastPath _))
                 {
-                    case StandardUtfFastPath:
-                        OpenViaStandardRegistryOnUi(uri, group, openAsPreview, fallbackInspectPath: fullPath);
-                        break;
-                    case FileOpenPayload payload:
-                        ApplyInspectedFilePayloadOnUi(fullPath, uri, payload, group, openAsPreview);
-                        break;
-                    case null:
-                        break;
+                    OpenViaStandardRegistryOnUi(uri, group, openAsPreview, fallbackInspectPath: fullPath);
+                }
+                else if (probeOutcome.TryGetValue(out FileOpenPayload payload))
+                {
+                    ApplyInspectedFilePayloadOnUi(fullPath, uri, payload, group, openAsPreview);
                 }
             });
     }

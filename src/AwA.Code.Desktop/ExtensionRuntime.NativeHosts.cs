@@ -838,6 +838,27 @@ internal sealed partial class ExtensionRuntime
         await ReconcileNativeHostsAsync(manager.GetSnapshot(), cancellation).ConfigureAwait(false);
     }
 
+    private async Task SyncNativeWorkspaceFoldersAsync(
+        IReadOnlyList<ExtensionWorkspaceFolderData> folders,
+        CancellationToken cancellation)
+    {
+        foreach (var host in SnapshotLiveNativeHosts())
+        {
+            try
+            {
+                await host.Client.UpdateWorkspaceFoldersAsync(folders, cancellation).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch (ExtensionHostDisconnectedException) { }
+            catch (Exception ex)
+            {
+                owner.AppendOutputLine(
+                    Workbench.ExtensionHostOutputChannel,
+                    $"[native:{host.NativeExtensionId}] failed to sync workspaceFolders: {ex.Message}");
+            }
+        }
+    }
+
     private async Task SyncNativeWorkspaceTrustAsync()
     {
         var snapshot = owner.ConfigurationSnapshot;

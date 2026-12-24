@@ -3793,8 +3793,19 @@ public sealed partial class Workbench
         if (!string.IsNullOrWhiteSpace(explicitDirectory))
             return TerminalShellResolver.ValidateWorkingDirectory(explicitDirectory);
 
+        string? activeEditorRoot = null;
+        var activeTab = current.Peek();
+        if (activeTab is not null &&
+            !activeTab.Session.IsDisposed &&
+            !string.IsNullOrWhiteSpace(activeTab.Document.Path) &&
+            TryFindOwningWorkspaceRoot(activeTab.Document.Path, out var owningRoot))
+        {
+            activeEditorRoot = owningRoot;
+        }
+
         string?[] candidates =
         [
+            activeEditorRoot,
             WorkspaceFolderPath,
             WorkspaceScope?.WorkspaceRootPath,
             IsWorkspaceExplicitlyClosed ? null : ResolveDirectoryFromInitialPath(initialPath),

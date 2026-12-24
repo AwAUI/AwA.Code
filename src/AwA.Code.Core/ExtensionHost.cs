@@ -1013,6 +1013,33 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         await CallRawAsync("grantWorkspaceTrust", static _ => { }, options.RequestTimeout, cancellation).ConfigureAwait(false);
     }
 
+    public async Task UpdateWorkspaceFoldersAsync(
+        IReadOnlyList<ExtensionWorkspaceFolderData> folders,
+        CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(folders);
+        EnsureRunning();
+
+        await CallRawAsync(
+            "updateWorkspaceFolders",
+            writer =>
+            {
+                writer.WriteStartArray("workspaceFolders");
+                for (int i = 0; i < folders.Count; i++)
+                {
+                    var folder = folders[i];
+                    writer.WriteStartObject();
+                    writer.WriteString("uri", folder.Uri.AbsoluteUri);
+                    writer.WriteString("name", folder.Name);
+                    writer.WriteNumber("index", folder.Index);
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+            },
+            options.RequestTimeout,
+            cancellation).ConfigureAwait(false);
+    }
+
     public async Task<bool> SyncConfigurationChangedAsync(
         ExtensionConfigurationSnapshot configuration,
         ExtensionConfigurationChange? change = null,

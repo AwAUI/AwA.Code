@@ -983,7 +983,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
         var previewWrap = new Div
         {
             Class = "wb-truncate",
-            Style = "display:flex;flex-direction:row;align-items:center;flex:1;min-width:0;overflow:hidden;font-size:12px;",
+            Style = "display:flex;flex-direction:row;align-items:center;flex:1;min-width:0;overflow:hidden;font-size:12px;pointer-events:none;",
             Children = previewNodes,
         };
         if (showReplacePreview)
@@ -1000,7 +1000,7 @@ internal sealed class SearchPanel(Workbench owner) : Component
         {
             new Text(match.StartLineNumber.ToString(CultureInfo.InvariantCulture))
             {
-                Style = "font-size:11px;color:#8c8c8c;min-width:22px;text-align:right;flex-shrink:0;",
+                Style = "font-size:11px;color:#8c8c8c;min-width:22px;text-align:right;flex-shrink:0;pointer-events:none;",
             },
             previewWrap,
         };
@@ -1049,7 +1049,11 @@ internal sealed class SearchPanel(Workbench owner) : Component
             Key = "sm:" + match.MatchId,
             Class = isSelected ? "wb-button wb-problem-item wb-problem-item-selected wb-search-match" : "wb-button wb-problem-item wb-search-match",
             Style = "height:22px;padding:0 6px 0 26px;gap:5px;width:100%;",
-            OnClick = _ => owner.TriggerNavigateToSearchMatchFromUi(capturedFile, capturedMatch),
+            OnClick = e =>
+            {
+                e.StopPropagation();
+                owner.TriggerNavigateToSearchMatchFromUi(capturedFile, capturedMatch);
+            },
             Children = rowChildren,
         };
         row.Attributes["type"] = "button";

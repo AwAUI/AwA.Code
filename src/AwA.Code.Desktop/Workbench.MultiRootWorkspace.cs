@@ -4,6 +4,7 @@ using AwA.Code.Core.Configuration;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.LanguageServices;
 using AwA.Code.Core.Workspace;
+using AwA.Code.Desktop.Configuration;
 using AwAUI;
 using AwAUI.Platform;
 using AwAUI.UI;
@@ -126,7 +127,7 @@ public sealed partial class Workbench
             return true;
         }
 
-        bool added = await InvokeOnUiAsync(() =>
+        (bool added, WorkspaceRootFolder[] updatedRoots) = await InvokeOnUiAsync(() =>
         {
             var currentRoots = workspaceRoots.Peek();
             var targetReal = LanguageServerConfigParser.NormalizePathWithRealTarget(normalized);
@@ -149,7 +150,7 @@ public sealed partial class Workbench
             {
                 var existingReal = LanguageServerConfigParser.NormalizePathWithRealTarget(updated[i].FullPath);
                 if (comparer.Equals(existingReal, targetReal))
-                    return false;
+                    return (false, Array.Empty<WorkspaceRootFolder>());
             }
 
             var resolvedName = !string.IsNullOrWhiteSpace(displayName)
@@ -157,16 +158,22 @@ public sealed partial class Workbench
                 : (Path.GetFileName(normalized) is { Length: > 0 } bn ? bn : normalized);
             updated.Add(new WorkspaceRootFolder(normalized, resolvedName, IsPrimary: updated.Count == 0));
 
-            workspaceRoots.Value = updated.ToArray();
+            var snapshot = updated.ToArray();
+            workspaceRoots.Value = snapshot;
             SyncAdditionalRootWatchersOnUi();
             ExpandAdditionalWorkspaceRootsOnUi();
             InvalidateQuickOpenFileIndex();
             sidebar.Value = View.Files;
-            return true;
+            return (true, snapshot);
         }, ct).ConfigureAwait(false);
 
         if (added)
-            SyncWorkspaceFoldersToExtensionHostAsync();
+        {
+            await SyncDynamicWorkspaceRootsSubsystemsAsync(
+                updatedRoots,
+                savedWorkspaceFilePath: null,
+                ct).ConfigureAwait(false);
+        }
 
         return added;
     }
@@ -218,7 +225,8 @@ public sealed partial class Workbench
         if (!removed || remaining.Count == 0)
             return false;
 
-        workspaceRoots.Value = remaining.ToArray();
+        var remainingSnapshot = remaining.ToArray();
+        workspaceRoots.Value = remainingSnapshot;
 
         // Prune expanded directory entries rooted inside the removed folder.
         if (removedPath is not null)
@@ -236,14 +244,112 @@ public sealed partial class Workbench
 
         if (removedPrimary)
         {
-            var newPrimary = remaining[0].FullPath;
+            var newPrimary = remainingSnapshot[0].FullPath;
             folder.Value = newPrimary;
             StartWorkspaceFileWatcherOnUi(newPrimary);
         }
 
         SyncAdditionalRootWatchersOnUi();
         InvalidateQuickOpenFileIndex();
-        SyncWorkspaceFoldersToExtensionHostAsync();
+        ScheduleDynamicWorkspaceRootsSync(remainingSnapshot, savedWorkspaceFilePath: null);
+        return true;
+    }
+
+    /// <summary>
+    /// Removes a root folder from a multi-root workspace and awaits full synchronization across
+    /// Configuration, Workspace Trust, Extension Host, and Language Services.
+    /// </summary>
+    public async Task<bool> RemoveFolderFromWorkspaceAsync(string folderPath, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath) || IsTeardownStarted || !WindowScope.IsActive)
+            return false;
+
+        (bool removed, WorkspaceRootFolder[] remaining) = await InvokeOnUiAsync(() =>
+        {
+            if (!RemoveFolderFromWorkspaceCoreOnUi(folderPath, out var nextRoots))
+                return (false, Array.Empty<WorkspaceRootFolder>());
+            return (true, nextRoots);
+        }, ct).ConfigureAwait(false);
+
+        if (!removed)
+            return false;
+
+        await SyncDynamicWorkspaceRootsSubsystemsAsync(
+            remaining,
+            savedWorkspaceFilePath: null,
+            ct).ConfigureAwait(false);
+        return true;
+    }
+
+    private bool RemoveFolderFromWorkspaceCoreOnUi(string folderPath, out WorkspaceRootFolder[] remainingSnapshot)
+    {
+        remainingSnapshot = Array.Empty<WorkspaceRootFolder>();
+        if (string.IsNullOrWhiteSpace(folderPath) || IsTeardownStarted)
+            return false;
+
+        var currentRoots = workspaceRoots.Peek();
+        if (currentRoots.Count <= 1)
+            return false;
+
+        string targetReal;
+        try
+        {
+            targetReal = LanguageServerConfigParser.NormalizePathWithRealTarget(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(folderPath.Trim())));
+        }
+        catch
+        {
+            return false;
+        }
+
+        var comparer = OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        List<WorkspaceRootFolder> remaining = [with(capacity: currentRoots.Count - 1)];
+        bool removed = false;
+        bool removedPrimary = false;
+        string? removedPath = null;
+
+        for (int i = 0; i < currentRoots.Count; i++)
+        {
+            var r = currentRoots[i];
+            var real = LanguageServerConfigParser.NormalizePathWithRealTarget(r.FullPath);
+            if (!removed && comparer.Equals(real, targetReal))
+            {
+                removed = true;
+                removedPrimary = r.IsPrimary;
+                removedPath = r.FullPath;
+                continue;
+            }
+            remaining.Add(r with { IsPrimary = remaining.Count == 0 });
+        }
+
+        if (!removed || remaining.Count == 0)
+            return false;
+
+        remainingSnapshot = remaining.ToArray();
+        workspaceRoots.Value = remainingSnapshot;
+
+        if (removedPath is not null)
+        {
+            var map = expanded.Peek();
+            var nextMap = new Dictionary<string, Entry[]>(map.Count, Documents.PathComparer);
+            foreach (var kv in map)
+            {
+                var kvReal = LanguageServerConfigParser.NormalizePathWithRealTarget(kv.Key);
+                if (!LanguageServerConfigParser.IsPathEqualOrUnderDirectory(kvReal, targetReal))
+                    nextMap[kv.Key] = kv.Value;
+            }
+            expanded.Value = nextMap;
+        }
+
+        if (removedPrimary)
+        {
+            var newPrimary = remainingSnapshot[0].FullPath;
+            folder.Value = newPrimary;
+            StartWorkspaceFileWatcherOnUi(newPrimary);
+        }
+
+        SyncAdditionalRootWatchersOnUi();
+        InvalidateQuickOpenFileIndex();
         return true;
     }
 
@@ -323,6 +429,11 @@ public sealed partial class Workbench
             }, ct).ConfigureAwait(false);
         }
 
+        await SyncDynamicWorkspaceRootsSubsystemsAsync(
+            roots,
+            savedWorkspaceFilePath: destPath,
+            ct).ConfigureAwait(false);
+
         try
         {
             await RecordWorkspaceOrFileOpenedAsync(destPath, RecentEntryKind.WorkspaceFile, ct).ConfigureAwait(false);
@@ -360,16 +471,56 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(candidateFullPath))
             return false;
 
-        var realCandidate = LanguageServerConfigParser.NormalizePathWithRealTarget(candidateFullPath);
+        string realCandidate;
+        try
+        {
+            realCandidate = LanguageServerConfigParser.NormalizePathWithRealTarget(candidateFullPath);
+        }
+        catch
+        {
+            return false;
+        }
+
+        string? best = null;
+        int bestLen = -1;
+
+        void Consider(string? rootPath)
+        {
+            if (string.IsNullOrWhiteSpace(rootPath))
+                return;
+            try
+            {
+                var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootPath));
+                var realRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(full);
+                if (LanguageServerConfigParser.IsPathEqualOrUnderDirectory(realCandidate, realRoot) &&
+                    realRoot.Length > bestLen)
+                {
+                    best = full;
+                    bestLen = realRoot.Length;
+                }
+            }
+            catch
+            {
+            }
+        }
+
         var roots = workspaceRoots.Peek();
         for (int i = 0; i < roots.Count; i++)
+            Consider(roots[i].FullPath);
+
+        if (configuration is not null)
         {
-            var realRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(roots[i].FullPath);
-            if (LanguageServerConfigParser.IsPathEqualOrUnderDirectory(realCandidate, realRoot))
-            {
-                matchedRoot = roots[i].FullPath;
-                return true;
-            }
+            var configFolders = configuration.Snapshot.WorkspaceFolders;
+            for (int i = 0; i < configFolders.Count; i++)
+                Consider(configFolders[i].FullPath);
+        }
+
+        Consider(folder.Peek());
+
+        if (best is not null)
+        {
+            matchedRoot = best;
+            return true;
         }
 
         return false;
@@ -491,15 +642,47 @@ public sealed partial class Workbench
             return;
         }
 
-        // Remove the last added non-primary root directly when exactly 2 roots exist or pick via notification/command.
-        var last = roots[^1];
-        if (RemoveFolderFromWorkspaceOnUi(last.FullPath))
-        {
-            ShowNotificationOnUi(
-                NotificationSeverity.Info,
-                L("multiRoot.removedFolder", last.DisplayName),
-                source: L("workbench.workspace"));
-        }
+        var snapshot = roots.ToArray();
+        Tasks.Run(
+            DiagnosticCategories.Workspace,
+            "workspace.remove_root_folder_pick",
+            async ct =>
+            {
+                var items = new ExtensionQuickPickItem[snapshot.Length];
+                for (int i = 0; i < snapshot.Length; i++)
+                {
+                    var r = snapshot[i];
+                    items[i] = new ExtensionQuickPickItem(
+                        Handle: i + 1,
+                        Label: r.DisplayName,
+                        Description: r.FullPath);
+                }
+
+                var pick = await ShowQuickPickAsync(
+                    new ExtensionQuickPickOptions(
+                        Title: L("multiRoot.removeFolderTitle"),
+                        PlaceHolder: L("multiRoot.removeFolderPlaceholder")),
+                    Task.FromResult<IReadOnlyList<ExtensionQuickPickItem>>(items),
+                    ct).ConfigureAwait(false);
+
+                if (pick is not { SelectedHandles: { Count: > 0 } handles })
+                    return;
+
+                var idx = handles[0] - 1;
+                if (idx < 0 || idx >= snapshot.Length)
+                    return;
+
+                var chosen = snapshot[idx];
+                bool removed = await RemoveFolderFromWorkspaceAsync(chosen.FullPath, ct).ConfigureAwait(false);
+                if (removed && WindowScope.IsActive && !IsTeardownStarted)
+                {
+                    Post(() => ShowNotificationOnUi(
+                        NotificationSeverity.Info,
+                        L("multiRoot.removedFolder", chosen.DisplayName),
+                        source: L("workbench.workspace")));
+                }
+            },
+            epoch: WorkspaceEpoch);
     }
 
     private void ExpandAdditionalWorkspaceRootsOnUi()
@@ -631,14 +814,100 @@ public sealed partial class Workbench
         }
     }
 
-    private void SyncWorkspaceFoldersToExtensionHostAsync()
+    private void ScheduleDynamicWorkspaceRootsSync(
+        IReadOnlyList<WorkspaceRootFolder> roots,
+        string? savedWorkspaceFilePath)
     {
-        if (!extensions.IsHostRunning || IsTeardownStarted || !WindowScope.IsActive)
+        if (IsTeardownStarted || !WindowScope.IsActive)
             return;
 
-        // Extension host picks up updated workspace folders via next config sync or restart;
-        // also keep Quick Open and Search immediately synchronized.
+        Tasks.Run(
+            DiagnosticCategories.Workspace,
+            "workspace.sync_multi_root",
+            ct => SyncDynamicWorkspaceRootsSubsystemsAsync(roots, savedWorkspaceFilePath, ct),
+            epoch: WorkspaceEpoch);
+    }
+
+    internal async Task SyncDynamicWorkspaceRootsSubsystemsAsync(
+        IReadOnlyList<WorkspaceRootFolder> roots,
+        string? savedWorkspaceFilePath,
+        CancellationToken ct = default)
+    {
         InvalidateQuickOpenFileIndex();
+
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return;
+
+        var expectedEpoch = WorkspaceEpoch;
+        WorkspaceConfigurationTarget target;
+        if (!string.IsNullOrWhiteSpace(savedWorkspaceFilePath) && File.Exists(savedWorkspaceFilePath))
+        {
+            target = new MultiRootWorkspaceFileConfigurationTarget(Path.GetFullPath(savedWorkspaceFilePath));
+        }
+        else if (roots.Count == 0)
+        {
+            target = EmptyWorkspaceConfigurationTarget.Instance;
+        }
+        else if (roots.Count == 1)
+        {
+            target = new SingleFolderWorkspaceConfigurationTarget(roots[0].FullPath);
+        }
+        else
+        {
+            var descriptors = new WorkspaceFolderDescriptor[roots.Count];
+            for (int i = 0; i < roots.Count; i++)
+                descriptors[i] = new WorkspaceFolderDescriptor(new Uri(roots[i].FullPath), roots[i].FullPath, roots[i].DisplayName);
+
+            var existingFile = CurrentCodeWorkspace?.FilePath;
+            target = new MultiRootFoldersConfigurationTarget(
+                descriptors,
+                !string.IsNullOrWhiteSpace(existingFile) && File.Exists(existingFile) ? existingFile : null);
+        }
+
+        Volatile.Write(ref activeWorkspaceTarget, target);
+        bool nextTrusted = ComputeWorkspaceTrustForTargetAndRoots(target, roots, configuration.Snapshot);
+
+        var snapshot = await configuration
+            .UpdateWorkspaceAsync(target, expectedEpoch, nextTrusted, ct)
+            .ConfigureAwait(false);
+
+        if (!WindowScope.IsActive || IsTeardownStarted || WorkspaceEpoch != expectedEpoch)
+            return;
+
+        await extensions.SyncWorkspaceTrustAsync().ConfigureAwait(false);
+
+        var hostSnap = ProjectHostConfigurationSnapshot(snapshot);
+        extensions.SetConfigurationSnapshot(hostSnap);
+
+        var hostFolders = ConfigurationHostProjector.ToExtensionWorkspaceFolders(snapshot);
+        await extensions.SyncWorkspaceFoldersAsync(hostFolders, ct).ConfigureAwait(false);
+        await EnqueueHostConfigurationSyncAsync(hostSnap, hostChange: null, expectedEpoch, ct).ConfigureAwait(false);
+
+        if (uiDispatcher.IsAlive && WindowScope.IsActive)
+        {
+            var uiEpoch = uiDispatcher.CurrentEpoch;
+            try
+            {
+                await InvokeOnUiForEpochAsync(
+                    uiEpoch,
+                    () =>
+                    {
+                        ApplyConfigurationToUiOnUiThread(snapshot, change: null, forceApplyWindowGlobals: false);
+                        workspaceTrustRevision.Value = workspaceTrustRevision.Peek() + 1;
+                        BumpSettingsUiRevision();
+                        return true;
+                    },
+                    ct,
+                    DiagnosticCategories.Workspace,
+                    "workspace.multi_root_config_apply").ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // Window unmounted or epoch advanced.
+            }
+        }
+
+        NotifyLanguageServicesConfigurationOrTrustChanged();
     }
 
     private void InvalidateQuickOpenFileIndex()

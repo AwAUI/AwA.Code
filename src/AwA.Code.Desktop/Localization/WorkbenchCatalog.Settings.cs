@@ -64,6 +64,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("settings.description.editor.detectIndentation", ("Detects Tab Size and Insert Spaces from the file when it is opened.", "控制是否在打开文件时根据文件内容自动检测 Tab Size 和 Insert Spaces。"));
         map.Add("settings.description.diffEditor.renderSideBySide", ("Displays differences side by side or inline.", "控制差异编辑器以并排还是内联方式显示差异。"));
         map.Add("settings.description.diffEditor.ignoreTrimWhitespace", ("Ignores changes in leading and trailing whitespace when comparing files.", "启用后，差异编辑器将忽略前导空格或尾随空格中的更改。"));
+        map.Add("settings.description.diffEditor.overviewRulerWidth", ("Width in pixels of the diff overview ruler showing added, modified, and deleted change markers on the right scrollbar.", "差异编辑器右侧滚动条变更概览标尺的宽度（像素，10–36），用于展示新增、修改和删除色块。"));
         map.Add("settings.description.editor.minimap.enabled", ("Displays a minimap on the right side of the editor.", "控制是否在编辑器右侧显示代码缩略图。"));
         map.Add("settings.description.editor.minimap.scale", ("Scale of the minimap: 1, 2, or 3.", "缩略图中绘制内容的比例：1、2 或 3。"));
         map.Add("settings.description.editor.minimap.showSlider", ("Controls when the minimap slider is visible.", "控制何时显示缩略图滑块。"));

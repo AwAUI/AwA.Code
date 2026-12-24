@@ -489,6 +489,8 @@ public sealed partial class Workbench : Component
     private void Activate(EditorTab tab)
     {
         if (!tabs.Peek().Contains(tab)) return;
+        if (gitDiff.Peek() is not null)
+            CloseGitDiff();
         if (SettingsEditorTabOpenState.Peek())
             CloseSettingsEditorTabOnUi();
         if (KeybindingsEditorTabOpenState.Peek())
@@ -497,6 +499,8 @@ public sealed partial class Workbench : Component
             CloseGitGraphOnUi();
         if (ExtensionDetailTabOpenState.Peek())
             CloseExtensionDetailTabOnUi();
+        if (WelcomeTabActiveState.Peek())
+            DeactivateWelcomeTabOnUi();
         var previous = current.Peek();
         bool changed = previous != tab;
         if (changed && previous is { Session.IsDisposed: false })

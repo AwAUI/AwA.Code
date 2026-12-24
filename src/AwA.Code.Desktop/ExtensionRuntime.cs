@@ -186,6 +186,40 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         await step.WaitAsync(cancellation).ConfigureAwait(false);
     }
 
+    public async Task SyncWorkspaceFoldersAsync(
+        IReadOnlyList<ExtensionWorkspaceFolderData> folders,
+        CancellationToken cancellation = default)
+    {
+        ArgumentNullException.ThrowIfNull(folders);
+
+        await SyncNativeWorkspaceFoldersAsync(folders, cancellation).ConfigureAwait(false);
+
+        var host = Volatile.Read(ref activeHost);
+        if (host is null || host.Stopping || !host.Client.IsConnected)
+            return;
+
+        var step = EnqueueHostSync(host, async ct =>
+        {
+            if (host.Stopping || !host.Client.IsConnected)
+                return;
+
+            try
+            {
+                await host.Client.UpdateWorkspaceFoldersAsync(folders, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch (ExtensionHostDisconnectedException) { }
+            catch (Exception ex)
+            {
+                owner.AppendOutputLine(
+                    Workbench.ExtensionHostOutputChannel,
+                    $"[workspace] failed to sync workspaceFolders: {ex.Message}");
+            }
+        });
+
+        await step.WaitAsync(cancellation).ConfigureAwait(false);
+    }
+
     public void NotifyGitStateChanged(ExtensionGitStateSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);

@@ -1,3 +1,4 @@
+using System.Globalization;
 using AwA.Arc;
 using AwA.Code.Core.Foundation;
 using AwAUI.Svg;
@@ -7,9 +8,10 @@ using Text = AwAUI.UI.Text;
 namespace AwA.Code.Desktop;
 
 /// <summary>
-/// VS Code 1.150.0 Dark Modern Welcome view rendered inside an empty editor group when no tabs are open.
-/// Provides Start links, persisted Recent Workspaces (<c>recent-workspaces.json</c>) with pin/remove controls
-/// and a recent-workspace picker, plus interactive walkthrough cards.
+/// VS Code Dark Modern Welcome view rendered inside an editor tab or empty editor group.
+/// Provides Start links, persisted Recent Workspaces (<c>recent-workspaces.json</c>) with pin/remove controls,
+/// interactive walkthrough cards with real persisted progress, and a step-by-step Walkthrough Detail view
+/// with live theme previews and "Mark Done" controls.
 /// </summary>
 internal sealed class WelcomeView(Workbench owner) : Component
 {
@@ -23,6 +25,14 @@ internal sealed class WelcomeView(Workbench owner) : Component
 
     private static SvgDocument PinIcon => PinIconHolder.Value;
 
+    private static readonly (string ThemeId, string LabelKey, string Bg, string Sidebar, string Accent, string LineA, string LineB)[] ThemePreviewChoices =
+    [
+        ("Default Dark Modern", "walkthrough.theme.darkModern", "#1f1f1f", "#181818", "#0078d4", "#569cd6", "#ce9178"),
+        ("Default Light Modern", "walkthrough.theme.lightModern", "#ffffff", "#f3f3f3", "#005fb8", "#0000ff", "#a31515"),
+        ("Default High Contrast", "walkthrough.theme.highContrast", "#000000", "#000000", "#f38518", "#6fc3df", "#f48771"),
+        ("Tokyo Night", "walkthrough.theme.tokyoNight", "#1a1b26", "#16161e", "#7aa2f7", "#bb9af7", "#9ece6a"),
+    ];
+
     private Workbench owner = owner;
 
     protected override bool CanAdoptProps(Component other) =>
@@ -32,6 +42,18 @@ internal sealed class WelcomeView(Workbench owner) : Component
         owner = ((WelcomeView)other).owner;
 
     protected override Node Build()
+    {
+        _ = owner.WalkthroughRevisionState.Value;
+        _ = owner.SettingsUiRevisionState.Value;
+
+        var activeWtId = owner.ActiveWalkthroughIdState.Value;
+        if (!string.IsNullOrWhiteSpace(activeWtId) && Workbench.TryGetWalkthrough(activeWtId, out var walkthrough))
+            return BuildWalkthroughDetail(walkthrough);
+
+        return BuildOverview();
+    }
+
+    private Node BuildOverview()
     {
         var persistedRecents = owner.RecentWorkspacesState.Value;
         var sessionRecentFiles = owner.RecentFilePathsState.Value;
@@ -129,49 +151,20 @@ internal sealed class WelcomeView(Workbench owner) : Component
             Children = [.. startLinks, recentSection],
         };
 
+        var rightChildren = new NodeList(Workbench.BuiltInWalkthroughs.Count + 1)
+        {
+            new Text(owner.L("welcome.walkthroughs")) { Class = "wb-welcome-section-title" },
+        };
+        for (int i = 0; i < Workbench.BuiltInWalkthroughs.Count; i++)
+        {
+            var wt = Workbench.BuiltInWalkthroughs[i];
+            rightChildren.Add(BuildWalkthroughCard(wt));
+        }
+
         var rightCol = new Div
         {
             Class = "wb-welcome-col wb-welcome-right",
-            Children =
-            [
-                new Text(owner.L("welcome.walkthroughs")) { Class = "wb-welcome-section-title" },
-                BuildWalkthroughCard(
-                    slot: "welcome-card-settings",
-                    icon: ArcIcons.Settings,
-                    iconColor: "#3794ff",
-                    title: owner.L("welcome.settingsCard"),
-                    subtitle: owner.L("welcome.settingsDetail"),
-                    badge: null,
-                    progressPercent: 40,
-                    onClick: owner.OpenSettingsOnUi),
-                BuildWalkthroughCard(
-                    slot: "welcome-card-keybindings",
-                    icon: ArcIcons.Keyboard,
-                    iconColor: "#4fc1ff",
-                    title: owner.L("welcome.keybindingsCard"),
-                    subtitle: owner.L("welcome.keybindingsDetail"),
-                    badge: owner.L("welcome.new"),
-                    progressPercent: 100,
-                    onClick: () => owner.OpenKeybindingsEditorTabOnUi()),
-                BuildWalkthroughCard(
-                    slot: "welcome-card-openvsx",
-                    icon: ArcIcons.Package,
-                    iconColor: "#cca700",
-                    title: owner.L("welcome.extensionsCard"),
-                    subtitle: owner.L("welcome.extensionsDetail"),
-                    badge: owner.L("welcome.updated"),
-                    progressPercent: 55,
-                    onClick: owner.ShowExtensionsSidebarFromCommandOnUi),
-                BuildWalkthroughCard(
-                    slot: "welcome-card-debug",
-                    icon: ArcIcons.Bug,
-                    iconColor: "#89d185",
-                    title: owner.L("welcome.debugCard"),
-                    subtitle: owner.L("welcome.debugDetail"),
-                    badge: owner.L("welcome.ready"),
-                    progressPercent: 75,
-                    onClick: owner.OpenDebugSidebarFromCommandOnUi),
-            ],
+            Children = rightChildren,
         };
 
         var headerChildren = new NodeList();
@@ -198,6 +191,30 @@ internal sealed class WelcomeView(Workbench owner) : Component
             ],
         });
 
+        bool showOnStartup = owner.ShowWelcomeOnStartup;
+        Node startupCheckIcon = showOnStartup
+            ? Workbench.Glyph(ArcIcons.Check, 12)
+            : new Div { Style = "width:12px;height:12px;" };
+        var startupBox = new Div
+        {
+            Class = showOnStartup ? "wb-welcome-checkbox wb-welcome-checkbox-checked" : "wb-welcome-checkbox",
+            Children = [startupCheckIcon],
+        };
+        var startupToggleBtn = Workbench.ActionButton(
+            owner.L("welcome.showOnStartup"),
+            "wb-welcome-startup-toggle",
+            owner.ToggleShowWelcomeOnStartupOnUi,
+            startupBox,
+            new Text(owner.L("welcome.showOnStartup")));
+        startupToggleBtn.Attributes["data-slot"] = "welcome-startup-checkbox";
+        startupToggleBtn.Attributes["data-checked"] = showOnStartup ? "true" : "false";
+
+        var footer = new Div
+        {
+            Class = "wb-welcome-footer",
+            Children = [startupToggleBtn],
+        };
+
         var inner = new Div
         {
             Class = "wb-welcome-inner",
@@ -213,6 +230,7 @@ internal sealed class WelcomeView(Workbench owner) : Component
                     Class = "wb-welcome-columns",
                     Children = [leftCol, rightCol],
                 },
+                footer,
             ],
         };
 
@@ -224,6 +242,274 @@ internal sealed class WelcomeView(Workbench owner) : Component
         root.Attributes["data-slot"] = "welcome-view";
         return root;
     }
+
+    private Node BuildWalkthroughDetail(WalkthroughDefinition wt)
+    {
+        var (completed, total, percent) = owner.GetWalkthroughProgressOnUi(wt.Id);
+        bool allDone = total > 0 && completed >= total;
+        var expandedStepId = owner.ActiveWalkthroughStepIdState.Value;
+        if (string.IsNullOrWhiteSpace(expandedStepId) && wt.Steps.Count > 0)
+            expandedStepId = wt.Steps[0].Id;
+
+        var backBtn = Workbench.ActionButton(
+            owner.L("walkthrough.back"),
+            "wb-walkthrough-back",
+            owner.CloseWalkthroughDetailOnUi,
+            Workbench.Glyph(ArcIcons.ChevronLeft, 14),
+            new Text(owner.L("walkthrough.back")));
+        backBtn.Attributes["data-slot"] = "walkthrough-back";
+
+        var stepNodes = new NodeList(wt.Steps.Count);
+        for (int i = 0; i < wt.Steps.Count; i++)
+        {
+            var step = wt.Steps[i];
+            var capturedStep = step;
+            bool isDone = owner.IsWalkthroughStepCompletedOnUi(step.Id);
+            bool isExpanded = string.Equals(expandedStepId, step.Id, StringComparison.Ordinal);
+
+            Node checkGlyph = isDone
+                ? Workbench.Glyph(ArcIcons.Check, 11)
+                : new Div { Style = "width:11px;height:11px;" };
+            var toggleBtn = Workbench.ActionButton(
+                isDone ? owner.L("walkthrough.markStepUndone") : owner.L("walkthrough.markStepDone"),
+                isDone ? "wb-walkthrough-step-check wb-walkthrough-step-check-done" : "wb-walkthrough-step-check",
+                () => owner.ToggleWalkthroughStepCompletedOnUi(capturedStep.Id),
+                checkGlyph);
+            toggleBtn.Attributes["data-slot"] = "walkthrough-step-toggle";
+            toggleBtn.Attributes["data-step-id"] = step.Id;
+            toggleBtn.Attributes["data-done"] = isDone ? "true" : "false";
+
+            var titleBtn = Workbench.ActionButton(
+                owner.L(step.TitleKey),
+                "wb-walkthrough-step-title-btn",
+                () => owner.SelectWalkthroughStepOnUi(capturedStep.Id),
+                new Text(owner.L(step.TitleKey)) { Class = "wb-walkthrough-step-title" });
+
+            var headerRow = new Div
+            {
+                Class = "wb-walkthrough-step-head",
+                Children = [toggleBtn, titleBtn],
+            };
+
+            var stepChildren = new NodeList(3) { headerRow };
+            if (isExpanded)
+            {
+                var actionBtn = Workbench.ActionButton(
+                    owner.L(step.ActionLabelKey),
+                    "wb-dialog-button wb-primary wb-walkthrough-step-cta",
+                    () => owner.ExecuteWalkthroughStepActionOnUi(capturedStep.Id),
+                    new Text(owner.L(step.ActionLabelKey)));
+                actionBtn.Attributes["data-slot"] = "walkthrough-step-action";
+                actionBtn.Attributes["data-step-id"] = step.Id;
+
+                var stepBody = new Div
+                {
+                    Class = "wb-walkthrough-step-body",
+                    Children =
+                    [
+                        new Text(owner.L(step.DescriptionKey)) { Class = "wb-walkthrough-step-desc" },
+                        actionBtn,
+                    ],
+                };
+                stepChildren.Add(stepBody);
+            }
+
+            var stepBox = new Div
+            {
+                Key = $"wt-step:{step.Id}",
+                Class = isExpanded ? "wb-walkthrough-step wb-walkthrough-step-expanded" : "wb-walkthrough-step",
+                Children = stepChildren,
+            };
+            stepBox.Attributes["data-slot"] = "walkthrough-step";
+            stepBox.Attributes["data-step-id"] = step.Id;
+            stepBox.Attributes["data-done"] = isDone ? "true" : "false";
+            stepNodes.Add(stepBox);
+        }
+
+        var markAllBtn = Workbench.ActionButton(
+            allDone ? owner.L("walkthrough.resetProgress") : owner.L("walkthrough.markAllDone"),
+            "wb-welcome-link wb-walkthrough-footer-btn",
+            () => owner.MarkWalkthroughAllCompletedOnUi(wt.Id, !allDone),
+            Workbench.Glyph(allDone ? ArcIcons.RotateCcw : ArcIcons.CheckCheck, 14),
+            new Text(allDone ? owner.L("walkthrough.resetProgress") : owner.L("walkthrough.markAllDone")));
+        markAllBtn.Attributes["data-slot"] = "walkthrough-mark-all-done";
+        markAllBtn.Attributes["data-all-done"] = allDone ? "true" : "false";
+
+        var nextBtn = Workbench.ActionButton(
+            owner.L("walkthrough.nextSection"),
+            "wb-welcome-link wb-walkthrough-footer-btn",
+            () => owner.NavigateNextWalkthroughOnUi(wt.Id),
+            new Text(owner.L("walkthrough.nextSection")),
+            Workbench.Glyph(ArcIcons.ArrowRight, 14));
+        nextBtn.Attributes["data-slot"] = "walkthrough-next";
+
+        var detailFooter = new Div
+        {
+            Class = "wb-walkthrough-detail-footer",
+            Children = [markAllBtn, nextBtn],
+        };
+
+        var progressTrack = new Div
+        {
+            Class = "wb-welcome-card-progress",
+            Style = "height:4px;border-radius:2px;overflow:hidden;",
+            Children =
+            [
+                new Div
+                {
+                    Class = "wb-welcome-card-progress-fill",
+                    Style = $"width:{percent}%;",
+                },
+            ],
+        };
+
+        var progressMeta = new Text(owner.L("walkthrough.progressSummary", completed, total))
+        {
+            Class = "wb-welcome-muted",
+        };
+        progressMeta.Attributes["data-slot"] = "walkthrough-progress-summary";
+
+        var leftPane = new Div
+        {
+            Class = "wb-walkthrough-left",
+            Children =
+            [
+                new Text(owner.L(wt.TitleKey)) { Class = "wb-walkthrough-title" },
+                new Text(owner.L(wt.SubtitleKey)) { Class = "wb-walkthrough-subtitle" },
+                progressTrack,
+                progressMeta,
+                new Div { Class = "wb-walkthrough-steps", Children = stepNodes },
+                detailFooter,
+            ],
+        };
+
+        var rightPane = BuildWalkthroughVisualPane(wt);
+
+        var inner = new Div
+        {
+            Class = "wb-welcome-inner wb-walkthrough-inner",
+            Children =
+            [
+                new Div { Class = "wb-walkthrough-topbar", Children = [backBtn] },
+                new Div { Class = "wb-walkthrough-columns", Children = [leftPane, rightPane] },
+            ],
+        };
+
+        var root = new Div
+        {
+            Class = "wb-welcome",
+            Children = [inner],
+        };
+        root.Attributes["data-slot"] = "welcome-walkthrough-detail";
+        root.Attributes["data-walkthrough-id"] = wt.Id;
+        return root;
+    }
+
+    private Node BuildWalkthroughVisualPane(WalkthroughDefinition wt)
+    {
+        if (string.Equals(wt.Id, "welcome-card-settings", StringComparison.Ordinal))
+        {
+            var activeThemeId = owner.ResolvedActiveColorThemeIdOnUi;
+            var gridCards = new NodeList(ThemePreviewChoices.Length);
+            for (int i = 0; i < ThemePreviewChoices.Length; i++)
+            {
+                var choice = ThemePreviewChoices[i];
+                var capturedId = choice.ThemeId;
+                bool isSelected = string.Equals(activeThemeId, choice.ThemeId, StringComparison.OrdinalIgnoreCase);
+
+                var previewMock = new Div
+                {
+                    Class = isSelected ? "wb-wt-theme-preview wb-wt-theme-preview-active" : "wb-wt-theme-preview",
+                    Style = $"background:{choice.Bg};border-color:{(isSelected ? choice.Accent : "#3c3c3c")};",
+                    Children =
+                    [
+                        new Div
+                        {
+                            Style = $"width:26%;height:100%;background:{choice.Sidebar};display:flex;flex-direction:column;gap:5px;padding:8px 6px;",
+                            Children =
+                            [
+                                new Div { Style = $"height:4px;width:72%;border-radius:2px;background:{choice.Accent};opacity:0.9;" },
+                                new Div { Style = "height:4px;width:54%;border-radius:2px;background:#7a7a7a;opacity:0.45;" },
+                                new Div { Style = "height:4px;width:66%;border-radius:2px;background:#7a7a7a;opacity:0.35;" },
+                            ],
+                        },
+                        new Div
+                        {
+                            Style = "flex:1;height:100%;display:flex;flex-direction:column;gap:6px;padding:10px;",
+                            Children =
+                            [
+                                new Div { Style = $"height:5px;width:62%;border-radius:2px;background:{choice.LineA};" },
+                                new Div { Style = $"height:5px;width:78%;border-radius:2px;background:{choice.LineB};" },
+                                new Div { Style = $"height:5px;width:48%;border-radius:2px;background:{choice.Accent};" },
+                                new Div { Style = "height:5px;width:70%;border-radius:2px;background:#808080;opacity:0.45;" },
+                            ],
+                        },
+                    ],
+                };
+
+                var cardBtn = Workbench.ActionButton(
+                    owner.L(choice.LabelKey),
+                    "wb-wt-theme-card",
+                    () => owner.ApplyColorThemeFromWalkthroughOnUi(capturedId),
+                    previewMock,
+                    new Text(owner.L(choice.LabelKey)) { Class = "wb-wt-theme-label" });
+                cardBtn.Attributes["data-slot"] = "walkthrough-theme-card";
+                cardBtn.Attributes["data-theme-id"] = choice.ThemeId;
+                cardBtn.Attributes["data-selected"] = isSelected ? "true" : "false";
+                gridCards.Add(cardBtn);
+            }
+
+            var moreThemesBtn = Workbench.ActionButton(
+                owner.L("walkthrough.browseMoreThemes"),
+                "wb-welcome-link",
+                owner.OpenColorThemePickerOnUi,
+                new Text(owner.L("walkthrough.browseMoreThemes")));
+            moreThemesBtn.Style = "align-self:center;margin-top:4px;";
+            moreThemesBtn.Attributes["data-slot"] = "walkthrough-more-themes";
+
+            return new Div
+            {
+                Class = "wb-walkthrough-right",
+                Children =
+                [
+                    new Div { Class = "wb-walkthrough-theme-grid", Children = gridCards },
+                    moreThemesBtn,
+                ],
+            };
+        }
+
+        var iconDoc = ResolveWalkthroughIcon(wt.Id);
+        var (completed, total, percent) = owner.GetWalkthroughProgressOnUi(wt.Id);
+        var summaryCard = new Div
+        {
+            Class = "wb-walkthrough-visual-card",
+            Children =
+            [
+                new Svg(iconDoc) { Style = $"width:44px;height:44px;color:{wt.IconColor};pointer-events:none;" },
+                new Text(owner.L(wt.TitleKey)) { Class = "wb-walkthrough-visual-title" },
+                new Text(owner.L(wt.SubtitleKey)) { Class = "wb-walkthrough-visual-desc" },
+                new Text(string.Create(CultureInfo.InvariantCulture, $"{percent}% ({completed}/{total})"))
+                {
+                    Class = "wb-walkthrough-visual-stat",
+                },
+            ],
+        };
+
+        return new Div
+        {
+            Class = "wb-walkthrough-right",
+            Children = [summaryCard],
+        };
+    }
+
+    private static SvgDocument ResolveWalkthroughIcon(string walkthroughId) => walkthroughId switch
+    {
+        "welcome-card-settings" => ArcIcons.Settings,
+        "welcome-card-keybindings" => ArcIcons.Keyboard,
+        "welcome-card-openvsx" => ArcIcons.Package,
+        "welcome-card-debug" => ArcIcons.Bug,
+        _ => ArcIcons.BookOpen,
+    };
 
     private static Node BuildStartLink(
         string slot,
@@ -302,27 +588,35 @@ internal sealed class WelcomeView(Workbench owner) : Component
         return row;
     }
 
-    private static Node BuildWalkthroughCard(
-        string slot,
-        SvgDocument icon,
-        string iconColor,
-        string title,
-        string subtitle,
-        string? badge,
-        int progressPercent,
-        Action onClick)
+    private Node BuildWalkthroughCard(WalkthroughDefinition wt)
     {
+        var (completed, total, progressPercent) = owner.GetWalkthroughProgressOnUi(wt.Id);
+        bool allDone = total > 0 && completed >= total;
+        var title = owner.L(wt.TitleKey);
+        var subtitle = owner.L(wt.SubtitleKey);
+        var badge = wt.BadgeKey is not null ? owner.L(wt.BadgeKey) : null;
+        var icon = ResolveWalkthroughIcon(wt.Id);
+        var capturedId = wt.Id;
+
         var iconWrap = new Div
         {
             Class = "wb-welcome-card-icon",
-            Children = [new Svg(icon) { Style = $"width:16px;height:16px;flex-shrink:0;pointer-events:none;color:{iconColor};" }],
+            Children = [new Svg(icon) { Style = $"width:16px;height:16px;flex-shrink:0;pointer-events:none;color:{wt.IconColor};" }],
         };
 
-        var titleChildren = new NodeList
+        var titleChildren = new NodeList(3)
         {
             new Text(title) { Class = "wb-welcome-card-title wb-truncate" },
         };
-        if (!string.IsNullOrEmpty(badge))
+        if (allDone)
+        {
+            titleChildren.Add(new Div
+            {
+                Class = "wb-welcome-card-badge wb-welcome-card-badge-done",
+                Children = [new Text(owner.L("walkthrough.completedBadge"))],
+            });
+        }
+        else if (!string.IsNullOrEmpty(badge))
         {
             titleChildren.Add(new Div
             {
@@ -352,14 +646,49 @@ internal sealed class WelcomeView(Workbench owner) : Component
             Children = [progressFill],
         };
 
-        var btn = Workbench.ActionButton(
+        var mainBtn = Workbench.ActionButton(
             title,
             "wb-welcome-card",
-            onClick,
+            () => owner.HandleWalkthroughCardClickOnUi(capturedId),
             new Div { Class = "wb-welcome-card-content", Children = [iconWrap, body] },
             progressTrack);
-        btn.Attributes["data-slot"] = "welcome-walkthrough-card";
-        btn.Attributes["data-card-id"] = slot;
-        return btn;
+        mainBtn.Attributes["data-slot"] = "welcome-walkthrough-card";
+        mainBtn.Attributes["data-card-id"] = wt.Id;
+        mainBtn.Attributes["data-progress-percent"] = progressPercent.ToString(CultureInfo.InvariantCulture);
+        mainBtn.Attributes["data-completed-steps"] = completed.ToString(CultureInfo.InvariantCulture);
+        mainBtn.Attributes["data-total-steps"] = total.ToString(CultureInfo.InvariantCulture);
+
+        var configureBtn = Workbench.ActionButton(
+            owner.L("walkthrough.configureCard", title),
+            "wb-tool wb-welcome-card-action",
+            () => owner.OpenWalkthroughDetailOnUi(capturedId),
+            Workbench.Glyph(ArcIcons.SlidersHorizontal, 12));
+        configureBtn.Attributes["data-slot"] = "welcome-card-configure";
+        configureBtn.Attributes["data-card-id"] = wt.Id;
+        configureBtn.Attributes["title"] = owner.L("walkthrough.configureCard", title);
+
+        var markDoneBtn = Workbench.ActionButton(
+            allDone ? owner.L("walkthrough.resetProgress") : owner.L("walkthrough.markAllDone"),
+            allDone ? "wb-tool wb-welcome-card-action wb-welcome-card-action-done" : "wb-tool wb-welcome-card-action",
+            () => owner.MarkWalkthroughAllCompletedOnUi(capturedId, !allDone),
+            Workbench.Glyph(ArcIcons.CheckCheck, 12));
+        markDoneBtn.Attributes["data-slot"] = "welcome-card-mark-done";
+        markDoneBtn.Attributes["data-card-id"] = wt.Id;
+        markDoneBtn.Attributes["data-done"] = allDone ? "true" : "false";
+        markDoneBtn.Attributes["title"] = allDone ? owner.L("walkthrough.resetProgress") : owner.L("walkthrough.markAllDone");
+
+        var actionsOverlay = new Div
+        {
+            Class = "wb-welcome-card-actions",
+            Children = [configureBtn, markDoneBtn],
+        };
+
+        var wrap = new Div
+        {
+            Key = $"welcome-card-wrap:{wt.Id}",
+            Class = "wb-welcome-card-wrap",
+            Children = [mainBtn, actionsOverlay],
+        };
+        return wrap;
     }
 }

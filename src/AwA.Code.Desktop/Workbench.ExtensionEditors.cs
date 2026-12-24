@@ -160,19 +160,43 @@ public sealed partial class Workbench
             button.Attributes["data-command"] = command.CommandId;
             header.Add(button);
         }
+        var isLightTheme = BuiltInColorThemeCatalog.ResolveDescriptor(ResolvedActiveColorThemeIdOnUi).IsLight;
+        var overviewWidth = CurrentDiffOverviewRulerWidthPx;
+        var extHunks = AwA.Code.Core.Git.GitHunkPatchBuilder.ComputeHunks(diff.Original.Text, diff.Modified.Text);
+        var extHunkCount = extHunks.Count;
         var pane = new Div
         {
             Key = diff,
             Style = "height:100%;width:100%;min-height:0;display:flex;flex-direction:column;",
             Children = [
                 new Div { Class = "wb-section", Style = "height:34px;gap:6px;padding:0 8px;", Children = header },
-                new DiffEditor
+                new Div
                 {
-                    Key = diff, OriginalText = diff.Original.Text, ModifiedText = diff.Modified.Text,
-                    LanguageId = EditorTab.LanguageFor(diff.Modified.Uri), IsReadOnly = true,
-                    RenderSideBySide = EffectiveDiffRenderSideBySideOnUi,
-                    IgnoreTrimWhitespace = EffectiveDiffIgnoreTrimWhitespaceOnUi,
-                    InlineStyle = "flex:1;min-height:0;height:100%;width:100%;border-width:0;border-radius:0",
+                    Key = ("ext-diff-body", diff),
+                    Style = "display:flex;flex-direction:row;flex:1;min-height:0;min-width:0;width:100%;overflow:hidden;",
+                    Children =
+                    [
+                        new DiffEditor
+                        {
+                            Key = diff, OriginalText = diff.Original.Text, ModifiedText = diff.Modified.Text,
+                            LanguageId = EditorTab.LanguageFor(diff.Modified.Uri), IsReadOnly = true,
+                            RenderSideBySide = EffectiveDiffRenderSideBySideOnUi,
+                            IgnoreTrimWhitespace = EffectiveDiffIgnoreTrimWhitespaceOnUi,
+                            OnReady = RegisterActiveDiffEditorOnUi,
+                            InlineStyle = "flex:1;min-width:0;min-height:0;height:100%;border-width:0;border-radius:0",
+                        },
+                        new DiffOverviewRuler
+                        {
+                            Key = ("ext-diff-overview", diff),
+                            OriginalText = diff.Original.Text,
+                            ModifiedText = diff.Modified.Text,
+                            PrecomputedHunks = extHunks,
+                            ActiveHunkIndex = extHunkCount > 0 ? Math.Clamp(diffActiveHunkIndex.Peek(), 0, extHunkCount - 1) : -1,
+                            WidthPx = overviewWidth,
+                            IsLightTheme = isLightTheme,
+                            OnSelectHunk = idx => JumpToDiffOverviewHunkOnUi(idx, extHunkCount),
+                        },
+                    ],
                 },
             ],
         };

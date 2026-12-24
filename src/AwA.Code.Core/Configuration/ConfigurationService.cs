@@ -451,6 +451,63 @@ public sealed class ConfigurationService : IConfigurationService
                 await ReconcileMultiRootFolderChannelsLockedAsync(startWatching, ct).ConfigureAwait(false);
                 break;
             }
+
+            case MultiRootFoldersConfigurationTarget dynamicMulti:
+            {
+                List<WorkspaceFolderDescriptor> normalizedFolders = [with(capacity: dynamicMulti.Folders.Count)];
+                HashSet<string> seenKeys = [with(capacity: dynamicMulti.Folders.Count, StringComparer.Ordinal)];
+                for (int i = 0; i < dynamicMulti.Folders.Count; i++)
+                {
+                    var entry = dynamicMulti.Folders[i];
+                    if (string.IsNullOrWhiteSpace(entry.FullPath))
+                        continue;
+
+                    string fullPath;
+                    try
+                    {
+                        fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(entry.FullPath));
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    var key = ConfigurationSnapshot.CanonicalFolderKey(fullPath);
+                    if (!seenKeys.Add(key))
+                        continue;
+
+                    var name = !string.IsNullOrWhiteSpace(entry.Name)
+                        ? entry.Name.Trim()
+                        : (Path.GetFileName(fullPath) is { Length: > 0 } baseName ? baseName : fullPath);
+                    normalizedFolders.Add(new WorkspaceFolderDescriptor(new Uri(fullPath), fullPath, name));
+                }
+
+                lock (stateGate)
+                {
+                    workspaceFolders = normalizedFolders;
+                    stateRevision++;
+                }
+
+                if (!string.IsNullOrWhiteSpace(dynamicMulti.SourceWorkspaceFilePath))
+                {
+                    var wsFilePath = Path.GetFullPath(dynamicMulti.SourceWorkspaceFilePath);
+                    var wsDir = Path.GetDirectoryName(wsFilePath) ?? Environment.CurrentDirectory;
+                    var anonId = DiagnosticSanitizer.AnonymizePath(wsFilePath) ?? "layer:workspace";
+                    var channel = new FileHotReloadChannel<ParsedCodeWorkspace>(
+                        wsFilePath,
+                        ParsedCodeWorkspace.Empty(anonId),
+                        content => ParseCodeWorkspaceFile(content, wsDir),
+                        CreateWatcherOptions());
+
+                    channel.Reloaded += outcome => OnMultiRootWorkspaceChannelReloaded(channel, outcome);
+                    multiRootWorkspaceChannel = channel;
+                    var initial = await channel.LoadAsync(startWatching, ct).ConfigureAwait(false);
+                    ApplyMultiRootWorkspaceOutcome(channel, initial);
+                }
+
+                await ReconcileMultiRootFolderChannelsLockedAsync(startWatching, ct).ConfigureAwait(false);
+                break;
+            }
         }
     }
 
@@ -654,7 +711,8 @@ public sealed class ConfigurationService : IConfigurationService
             {
                 case FileReloadApplied<ParsedCodeWorkspace> applied:
                     workspaceLayer = applied.Snapshot.Settings;
-                    workspaceFolders = applied.Snapshot.Folders;
+                    if (currentTarget is not MultiRootFoldersConfigurationTarget)
+                        workspaceFolders = applied.Snapshot.Folders;
                     workspaceFileDiagnostics = [];
                     stateRevision++;
                     return true;

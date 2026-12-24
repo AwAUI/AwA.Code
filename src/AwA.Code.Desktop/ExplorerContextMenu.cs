@@ -323,17 +323,17 @@ public sealed partial class Workbench
                     "explorer.refresh",
                     L("explorer.refreshExplorer"),
                     IsDisabled: !hasWorkspace,
-                    Invoke: () =>
-                    {
-                        var ws = folder.Peek();
-                        if (!string.IsNullOrWhiteSpace(ws))
-                            LoadWorkspace(ws);
-                    }));
+                    Invoke: TriggerRefreshAllWorkspaceRootsOnUi));
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.collapseAll",
                     L("explorer.collapseAll"),
                     IsDisabled: !hasWorkspace,
                     Invoke: CollapseAllExplorerDirectoriesOnUi));
+                items.Add(ExplorerContextMenuItem.Separator("sep.empty.2"));
+                items.Add(new ExplorerContextMenuItem(
+                    "explorer.addFolderToWorkspace",
+                    L("topMenu.file.addFolderToWorkspace"),
+                    Invoke: PickAndAddFolderToWorkspaceOnUi));
                 break;
             }
 
@@ -341,7 +341,7 @@ public sealed partial class Workbench
             case ExplorerOrTabContextMenuKind.ExplorerFolder:
             {
                 bool isRoot = kind == ExplorerOrTabContextMenuKind.ExplorerWorkspaceRoot;
-                string? createTargetDir = isRoot ? null : targetPath;
+                string? createTargetDir = !string.IsNullOrWhiteSpace(targetPath) ? targetPath : null;
 
                 items.Add(new ExplorerContextMenuItem(
                     "explorer.newFile",
@@ -404,7 +404,15 @@ public sealed partial class Workbench
                     revealOsLabel,
                     Invoke: () => RevealInOsFileManagerOnUi(targetPath)));
 
-                if (!isRoot)
+                if (isRoot && IsMultiRootWorkspace)
+                {
+                    items.Add(ExplorerContextMenuItem.Separator("sep.folder.root"));
+                    items.Add(new ExplorerContextMenuItem(
+                        "explorer.removeFolderFromWorkspace",
+                        L("explorer.removeFolder"),
+                        Invoke: () => RemoveFolderFromWorkspaceOnUi(targetPath)));
+                }
+                else if (!isRoot)
                 {
                     items.Add(ExplorerContextMenuItem.Separator("sep.folder.3"));
                     items.Add(new ExplorerContextMenuItem(

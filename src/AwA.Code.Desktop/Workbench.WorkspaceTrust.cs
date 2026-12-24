@@ -1,6 +1,7 @@
 using AwA.Arc;
 using AwA.Code.Core.Configuration;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Workspace;
 using AwAUI;
 using AwAUI.Platform;
 using AwAUI.UI;
@@ -51,57 +52,118 @@ public sealed partial class Workbench
     internal bool InitializeWorkspaceTrust(WorkspaceConfigurationTarget initialTarget)
     {
         workspaceTrustStore = new WorkspaceTrustStore(ProfileDirectory);
-        var initialRoot = ResolveWorkspaceTrustRoot(initialTarget, snapshot: null);
-        return options.IsWorkspaceTrusted ||
-               (initialRoot is not null && workspaceTrustStore.IsFolderTrusted(initialRoot));
+        if (options.IsWorkspaceTrusted)
+            return true;
+
+        var initialRoots = ResolveAllWorkspaceTrustRoots(initialTarget, snapshot: null);
+        return AreAllWorkspaceRootsTrusted(initialRoots);
     }
 
     internal string? GetCurrentWorkspaceTrustRoot(ConfigurationSnapshot? snapshot = null) =>
         ResolveWorkspaceTrustRoot(Volatile.Read(ref activeWorkspaceTarget), snapshot ?? configuration?.Snapshot);
 
+    internal IReadOnlyList<string> GetCurrentWorkspaceTrustRoots(ConfigurationSnapshot? snapshot = null) =>
+        ResolveAllWorkspaceTrustRoots(Volatile.Read(ref activeWorkspaceTarget), snapshot ?? configuration?.Snapshot);
+
+    internal IReadOnlyList<string> ResolveAllWorkspaceTrustRoots(
+        WorkspaceConfigurationTarget target,
+        ConfigurationSnapshot? snapshot,
+        IReadOnlyList<WorkspaceRootFolder>? explicitRoots = null)
+    {
+        if (target is EmptyWorkspaceConfigurationTarget)
+            return [];
+
+        List<string> result = [with(capacity: Math.Max(2, explicitRoots?.Count ?? snapshot?.WorkspaceFolders.Count ?? 1))];
+        HashSet<string> seen = [with(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase)];
+
+        void TryAdd(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return;
+            try
+            {
+                var canonical = WorkspaceTrustStore.CanonicalizeFolderPath(raw);
+                if (!string.IsNullOrWhiteSpace(canonical) && seen.Add(canonical))
+                    result.Add(canonical);
+            }
+            catch
+            {
+            }
+        }
+
+        if (explicitRoots is { Count: > 0 })
+        {
+            for (int i = 0; i < explicitRoots.Count; i++)
+                TryAdd(explicitRoots[i].FullPath);
+        }
+
+        switch (target)
+        {
+            case SingleFolderWorkspaceConfigurationTarget single when !string.IsNullOrWhiteSpace(single.FolderPath):
+                TryAdd(single.FolderPath);
+                break;
+
+            case MultiRootFoldersConfigurationTarget dynamicMulti:
+                for (int i = 0; i < dynamicMulti.Folders.Count; i++)
+                    TryAdd(dynamicMulti.Folders[i].FullPath);
+                break;
+
+            case MultiRootWorkspaceFileConfigurationTarget multi:
+                if (snapshot is { WorkspaceFolders.Count: > 0 })
+                {
+                    for (int i = 0; i < snapshot.WorkspaceFolders.Count; i++)
+                        TryAdd(snapshot.WorkspaceFolders[i].FullPath);
+                }
+                else if (result.Count == 0)
+                {
+                    if (File.Exists(multi.WorkspaceFilePath))
+                    {
+                        var parsed = CodeWorkspaceFile.LoadFromFile(multi.WorkspaceFilePath);
+                        for (int i = 0; i < parsed.Folders.Count; i++)
+                            TryAdd(parsed.Folders[i].ResolvedPath);
+                    }
+
+                    if (result.Count == 0)
+                        TryAdd(Path.GetDirectoryName(multi.WorkspaceFilePath));
+                }
+                break;
+        }
+
+        if (result.Count == 0)
+        {
+            var currentFolder = folder.Peek();
+            if (!string.IsNullOrWhiteSpace(currentFolder) && Directory.Exists(currentFolder))
+                TryAdd(currentFolder);
+        }
+
+        return result;
+    }
+
     internal string? ResolveWorkspaceTrustRoot(
         WorkspaceConfigurationTarget target,
         ConfigurationSnapshot? snapshot)
     {
-        if (target is EmptyWorkspaceConfigurationTarget)
-            return null;
-
-        string? raw = null;
-        switch (target)
-        {
-            case SingleFolderWorkspaceConfigurationTarget single when !string.IsNullOrWhiteSpace(single.FolderPath):
-                raw = single.FolderPath;
-                break;
-
-            case MultiRootWorkspaceFileConfigurationTarget multi:
-                if (snapshot is { WorkspaceFolders.Count: > 0 } &&
-                    !string.IsNullOrWhiteSpace(snapshot.WorkspaceFolders[0].FullPath))
-                {
-                    raw = snapshot.WorkspaceFolders[0].FullPath;
-                }
-                else
-                {
-                    raw = Path.GetDirectoryName(multi.WorkspaceFilePath);
-                }
-                break;
-        }
-
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            var currentFolder = folder.Peek();
-            if (!string.IsNullOrWhiteSpace(currentFolder) && Directory.Exists(currentFolder))
-                raw = currentFolder;
-        }
-
-        if (string.IsNullOrWhiteSpace(raw))
-            return null;
-
-        try { return WorkspaceTrustStore.CanonicalizeFolderPath(raw); }
-        catch { return null; }
+        var roots = ResolveAllWorkspaceTrustRoots(target, snapshot);
+        return roots.Count > 0 ? roots[0] : null;
     }
 
-    internal bool ComputeWorkspaceTrustForSwitch(
+    private bool AreAllWorkspaceRootsTrusted(IReadOnlyList<string> roots)
+    {
+        if (roots.Count == 0)
+            return false;
+
+        for (int i = 0; i < roots.Count; i++)
+        {
+            if (!workspaceTrustStore.IsFolderTrusted(roots[i]))
+                return false;
+        }
+
+        return true;
+    }
+
+    internal bool ComputeWorkspaceTrustForTargetAndRoots(
         WorkspaceConfigurationTarget target,
+        IReadOnlyList<WorkspaceRootFolder>? explicitRoots,
         ConfigurationSnapshot? currentSnapshot)
     {
         if (target is EmptyWorkspaceConfigurationTarget)
@@ -114,9 +176,14 @@ public sealed partial class Workbench
         if (options.IsWorkspaceTrusted)
             return true;
 
-        var root = ResolveWorkspaceTrustRoot(target, snapshot: null);
-        return root is not null && workspaceTrustStore.IsFolderTrusted(root);
+        var roots = ResolveAllWorkspaceTrustRoots(target, snapshot: null, explicitRoots: explicitRoots);
+        return AreAllWorkspaceRootsTrusted(roots);
     }
+
+    internal bool ComputeWorkspaceTrustForSwitch(
+        WorkspaceConfigurationTarget target,
+        ConfigurationSnapshot? currentSnapshot) =>
+        ComputeWorkspaceTrustForTargetAndRoots(target, explicitRoots: null, currentSnapshot);
 
     /// <summary>
     /// Evaluates <c>security.workspace.trust.enabled</c> and <c>security.workspace.trust.startupPrompt</c>
@@ -132,8 +199,8 @@ public sealed partial class Workbench
         if (!WindowScope.IsActive || WorkspaceEpoch != expectedWorkspaceEpoch)
             return;
 
-        var workspaceRoot = ResolveWorkspaceTrustRoot(Volatile.Read(ref activeWorkspaceTarget), snapshot);
-        if (string.IsNullOrWhiteSpace(workspaceRoot))
+        var allRoots = ResolveAllWorkspaceTrustRoots(Volatile.Read(ref activeWorkspaceTarget), snapshot);
+        if (allRoots.Count == 0)
             return;
 
         bool trustEnabled = snapshot.Get<bool>("security.workspace.trust.enabled", fallback: true);
@@ -154,7 +221,7 @@ public sealed partial class Workbench
             return;
         }
 
-        bool trustedByStore = workspaceTrustStore.IsFolderTrusted(workspaceRoot);
+        bool trustedByStore = AreAllWorkspaceRootsTrusted(allRoots);
         if (trustedByStore || options.IsWorkspaceTrusted)
         {
             if (!configuration.IsWorkspaceTrusted)
@@ -182,11 +249,23 @@ public sealed partial class Workbench
         if (!allowPrompt)
             return;
 
+        // If any untrusted root has not been dismissed yet, allow the startup prompt under "once".
+        bool anyUntrustedNotDismissed = false;
+        for (int i = 0; i < allRoots.Count; i++)
+        {
+            if (!workspaceTrustStore.IsFolderTrusted(allRoots[i]) &&
+                !workspaceTrustStore.IsFolderDismissed(allRoots[i]))
+            {
+                anyUntrustedNotDismissed = true;
+                break;
+            }
+        }
+
         bool shouldPrompt = startupPrompt switch
         {
             "always" => true,
             "never" => false,
-            _ => !workspaceTrustStore.IsFolderDismissed(workspaceRoot),
+            _ => anyUntrustedNotDismissed,
         };
 
         if (!shouldPrompt)

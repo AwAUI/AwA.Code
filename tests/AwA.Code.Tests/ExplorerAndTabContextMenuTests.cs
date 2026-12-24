@@ -579,7 +579,7 @@ public sealed class ExplorerAndTabContextMenuTests : IDisposable
                 .Select(static e => e.GetAttribute("data-action-id") ?? string.Empty)
                 .ToArray();
             Assert.Equal(
-                ["explorer.newFile", "explorer.newFolder", "explorer.paste", "explorer.refresh", "explorer.collapseAll"],
+                ["explorer.newFile", "explorer.newFolder", "explorer.paste", "explorer.refresh", "explorer.collapseAll", "explorer.addFolderToWorkspace"],
                 emptyActionIds);
 
             host.Click(FindContextMenuItem(host, "explorer.collapseAll"));

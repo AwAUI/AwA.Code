@@ -423,6 +423,9 @@ public sealed class CodeApplication : Application
         // Match VS Code's sleek auto-fading overlay scrollbars on Windows instead of bright classic bars.
         host.Pipeline.ScrollbarStyle = ScrollbarStyle.Overlay;
 
+        if (OperatingSystem.IsLinux() && host.Root.Input.Clipboard is not LinuxSystemClipboard)
+            host.Root.Input.Clipboard = new LinuxSystemClipboard(host.Root.Input.Clipboard, host.Dispatcher);
+
         if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
         {
             bool loggedFirstFrame = false;

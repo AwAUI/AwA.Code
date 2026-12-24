@@ -85,6 +85,11 @@ public sealed record class SingleFolderWorkspaceConfigurationTarget(string Folde
 public sealed record class MultiRootWorkspaceFileConfigurationTarget(string WorkspaceFilePath)
     : WorkspaceConfigurationTarget;
 
+public sealed record class MultiRootFoldersConfigurationTarget(
+    IReadOnlyList<WorkspaceFolderDescriptor> Folders,
+    string? SourceWorkspaceFilePath = null)
+    : WorkspaceConfigurationTarget;
+
 /// <summary>
 /// Change notification carrying only keys whose effective values actually changed between snapshots.
 /// </summary>

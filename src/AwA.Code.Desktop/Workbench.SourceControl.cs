@@ -1892,6 +1892,48 @@ public sealed partial class Workbench
     internal bool CurrentDiffIgnoreTrimWhitespace =>
         ConfigurationSnapshot.Get<bool>("diffEditor.ignoreTrimWhitespace", fallback: true);
 
+    internal int CurrentDiffOverviewRulerWidthPx =>
+        Math.Clamp(
+            ConfigurationSnapshot.Get<int>("diffEditor.overviewRulerWidth", fallback: DiffOverviewRuler.DefaultWidthPx),
+            DiffOverviewRuler.MinWidthPx,
+            DiffOverviewRuler.MaxWidthPx);
+
+    internal void JumpToDiffOverviewHunkOnUi(int targetHunkIndex, int totalHunks)
+    {
+        if (totalHunks <= 0)
+            return;
+
+        int clamped = Math.Clamp(targetHunkIndex, 0, totalHunks - 1);
+        int prev = Math.Clamp(gitDiffCurrentHunkIndex.Peek(), 0, totalHunks - 1);
+        gitDiffCurrentHunkIndex.Value = clamped;
+        diffActiveHunkIndex.Value = clamped;
+        diffNavRevision.Value = diffNavRevision.Peek() + 1;
+
+        if (activeMountedDiffEditor is { } editor)
+        {
+            int delta = clamped - prev;
+            if (delta == 0)
+                return;
+
+            try
+            {
+                int steps = Math.Min(Math.Abs(delta), totalHunks);
+                for (int i = 0; i < steps; i++)
+                {
+                    bool moved = delta > 0 ? editor.GoToNextDiff() : editor.GoToPreviousDiff();
+                    if (!moved)
+                    {
+                        editor.ComputeDiffNow();
+                        _ = delta > 0 ? editor.GoToNextDiff() : editor.GoToPreviousDiff();
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
     internal void OnGitEnabledSettingChangedOnUi()
     {
         if (Volatile.Read(ref sourceControlDetached) != 0 || !WindowScope.IsActive)

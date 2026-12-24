@@ -5826,6 +5826,37 @@ class CodeOssHostSession {
 		await rpc.getProxy(ExtHostContext.ExtHostWorkspace).$onDidGrantWorkspaceTrust();
 	}
 
+	async updateWorkspaceFolders(params: { workspaceFolders?: WireWorkspaceFolderData[] }): Promise<{ count: number }> {
+		const rpc = this.ensureConnectedRpc();
+		const resolvedFolders: Array<{ uri: URI; name: string; index: number }> = [];
+		if (Array.isArray(params.workspaceFolders)) {
+			params.workspaceFolders.forEach((f, idx) => {
+				if (f && typeof f.uri === 'string' && f.uri.trim().length > 0) {
+					const parsedUri = URI.parse(f.uri);
+					resolvedFolders.push({
+						uri: parsedUri,
+						name: typeof f.name === 'string' && f.name.length > 0 ? f.name : `folder-${idx}`,
+						index: typeof f.index === 'number' ? f.index : idx,
+					});
+				}
+			});
+		}
+		this.workspaceFolderUris = resolvedFolders.map(f => f.uri);
+		const hasWorkspace = resolvedFolders.length > 0;
+		const workspaceData = hasWorkspace
+			? {
+					id: 'awacode-isolated-workspace',
+					name: resolvedFolders.length === 1 ? resolvedFolders[0].name : 'workspace',
+					transient: false,
+					configuration: null,
+					isUntitled: resolvedFolders.length > 1,
+					folders: resolvedFolders,
+				}
+			: null;
+		await rpc.getProxy(ExtHostContext.ExtHostWorkspace).$acceptWorkspaceData(workspaceData, WorkbenchMode.Editor);
+		return { count: resolvedFolders.length };
+	}
+
 	private getPublicRegisteredCommands(): string[] {
 		return [...this.registeredCommands].filter(id => !id.startsWith('_awacode.git.'));
 	}
@@ -6783,6 +6814,11 @@ async function handleRequest(req: InboundRequestMessage): Promise<boolean> {
 			case 'grantWorkspaceTrust':
 				await session.grantWorkspaceTrust();
 				result = {};
+				break;
+			case 'updateWorkspaceFolders':
+				result = await session.updateWorkspaceFolders(
+					(req.params ?? {}) as unknown as { workspaceFolders?: WireWorkspaceFolderData[] }
+				);
 				break;
 			case 'syncConfigurationChanged':
 				result = await session.syncConfigurationChanged(

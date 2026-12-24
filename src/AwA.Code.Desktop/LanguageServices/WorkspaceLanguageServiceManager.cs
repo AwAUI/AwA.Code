@@ -159,6 +159,25 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
         }
     }
 
+    public bool HasActiveCodeLensForDocument(Uri documentUri)
+    {
+        ArgumentNullException.ThrowIfNull(documentUri);
+        var key = NormalizeDocumentUriKey(documentUri);
+        lock (stateLock)
+        {
+            foreach (var session in activeSessions.Values)
+            {
+                if (session.State == LanguageServerSessionState.Ready &&
+                    session.Client is { IsRunning: true, SupportsCodeLens: true } &&
+                    session.HasBoundUriKey(key))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     public IReadOnlyList<LanguageClientDiagnostic> GetDiagnosticsForDocument(Uri documentUri)
     {
         ArgumentNullException.ThrowIfNull(documentUri);
@@ -1428,6 +1447,7 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
 
         LanguageServerTransportConnection? connection = null;
         LanguageClient? client = null;
+        LspNotificationInjectingStream? roslynOutputStream = null;
         try
         {
             ILanguageServerTransport activeTransport;
@@ -1447,19 +1467,21 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
                 ? new DispatcherSynchronizationContext(gate, () => IsSessionActive(session))
                 : null;
 
+            bool isRoslyn = LanguageServerPresets.IsRoslynServer(session.Definition);
             var effectiveInitOptions = string.IsNullOrWhiteSpace(session.Definition.InitializationOptionsJson) &&
-                                       LanguageServerPresets.IsRoslynServer(session.Definition)
+                                       isRoslyn
                 ? LanguageServerPresets.RoslynDefaultInitializationOptionsJson
                 : session.Definition.InitializationOptionsJson;
 
             var rootUri = new Uri(session.RootPath);
+            var workspaceFolderUris = BuildClientWorkspaceFolderUris(rootUri, getConfigSnapshot());
             var clientOptions = new LanguageClientOptions
             {
                 Name = $"lsp:{session.Definition.Id}:{session.Generation}",
                 ClientName = "AwA.Code",
                 ClientVersion = "1.0.0",
                 RootUri = rootUri,
-                WorkspaceFolders = [rootUri],
+                WorkspaceFolders = workspaceFolderUris,
                 SynchronizationContext = syncCtx,
                 InitializationOptions = effectiveInitOptions,
                 ShutdownTimeout = session.Definition.ShutdownTimeout,
@@ -1481,19 +1503,30 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
             client.ProjectInitializationCompleted += (_, _) => OnSessionProjectInitializationCompleted(session);
             client.Disconnected += (_, _) => OnSessionDisconnectedUnexpectedly(session);
 
-            await client.StartAsync(connection.Input, connection.Output, startCt).ConfigureAwait(false);
+            if (isRoslyn)
+                roslynOutputStream = new LspNotificationInjectingStream(connection.Output);
+
+            await client.StartAsync(connection.Input, roslynOutputStream ?? connection.Output, startCt).ConfigureAwait(false);
             if (startCt.IsCancellationRequested || !IsSessionActive(session))
             {
                 await client.DisposeAsync().ConfigureAwait(false);
+                try { roslynOutputStream?.Dispose(); } catch { }
                 await connection.DisposeAsync().ConfigureAwait(false);
                 return;
             }
 
-            session.BindStartedClient(client);
+            session.BindStartedClient(client, roslynOutputStream);
             if (session.Definition.Settings is { ValueKind: not JsonValueKind.Undefined and not JsonValueKind.Null } settings)
             {
                 try { client.NotifyDidChangeConfiguration(settings); }
                 catch { }
+            }
+
+            if (roslynOutputStream is not null)
+            {
+                await SendInitialRoslynWorkspaceOpenAsync(session, roslynOutputStream, startCt).ConfigureAwait(false);
+                if (startCt.IsCancellationRequested || !IsSessionActive(session))
+                    return;
             }
 
             // Attach queued open documents (on UI thread when mounted so Arc MarkerService/LanguageFeatures stay UI-affine)
@@ -1514,6 +1547,8 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
         {
             if (client is not null)
                 try { await client.DisposeAsync().ConfigureAwait(false); } catch { }
+            if (roslynOutputStream is not null)
+                try { roslynOutputStream.Dispose(); } catch { }
             if (connection is not null)
                 try { await connection.DisposeAsync().ConfigureAwait(false); } catch { }
         }
@@ -1530,6 +1565,8 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
 
             if (client is not null)
                 try { await client.DisposeAsync().ConfigureAwait(false); } catch { }
+            if (roslynOutputStream is not null)
+                try { roslynOutputStream.Dispose(); } catch { }
             if (connection is not null)
                 try { await connection.DisposeAsync().ConfigureAwait(false); } catch { }
 
@@ -1537,6 +1574,80 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
             NotifyStatusChanged(session);
             ScheduleReconnectIfEligible(session, errorKind);
         }
+    }
+
+    private async Task SendInitialRoslynWorkspaceOpenAsync(
+        ManagedServerSession session,
+        LspNotificationInjectingStream stream,
+        CancellationToken ct)
+    {
+        try
+        {
+            await stream.WaitForInitializedSentAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested || !IsSessionActive(session))
+                return;
+
+            var openDocPaths = session.SnapshotTrackedDocumentPaths();
+            var target = await Task.Run(
+                () => RoslynWorkspaceLoader.DiscoverWorkspaceTargets(session.RootPath, openDocPaths),
+                ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested || !IsSessionActive(session))
+                return;
+
+            if (target.HasSolution)
+            {
+                session.RecordRoslynWorkspaceOpened(target.SolutionPath, []);
+                await RoslynWorkspaceLoader.SendSolutionOpenAsync(stream, target.SolutionPath!, ct).ConfigureAwait(false);
+            }
+            else if (target.HasProjects)
+            {
+                session.RecordRoslynWorkspaceOpened(null, target.ProjectPaths);
+                await RoslynWorkspaceLoader.SendProjectOpenAsync(stream, target.ProjectPaths, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            diagnosticSink.RecordException(
+                DiagnosticCategory,
+                "roslyn_workspace_open_failed",
+                ex,
+                scopeId: scopeId,
+                epoch: session.WorkspaceEpoch,
+                anonymousTargetId: DiagnosticSanitizer.SanitizeToken(session.Definition.Id));
+        }
+    }
+
+    private void NotifyRoslynDocumentBoundForIncrementalProjectOpen(ManagedServerSession session, Uri documentUri)
+    {
+        if (!documentUri.IsFile || !IsSessionActive(session))
+            return;
+
+        if (!session.TryGetIncrementalRoslynProjectStream(out var stream))
+            return;
+
+        var docPath = WorkspaceEditTransactionCoordinator.GetNormalizedLocalPath(documentUri);
+        var ct = session.LifecycleToken;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var projectPath = RoslynWorkspaceLoader.FindNearestProjectForDocument(session.RootPath, docPath);
+                if (string.IsNullOrWhiteSpace(projectPath) || ct.IsCancellationRequested || !IsSessionActive(session))
+                    return;
+
+                if (!session.TryMarkRoslynProjectOpened(projectPath))
+                    return;
+
+                await RoslynWorkspaceLoader.SendProjectOpenAsync(stream, [projectPath], ct).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }, CancellationToken.None);
     }
 
     private void OnSessionDisconnectedUnexpectedly(ManagedServerSession session)
@@ -1880,7 +1991,7 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
                 : ResolvePresetRootMarkers(languageId, def.Languages);
 
             var candidateRoot = canonicalDocUri.IsFile && markers.Count > 0
-                ? LanguageServerPresets.ResolveEffectiveProjectRoot(workspaceRoot, canonicalDocUri.LocalPath, markers)
+                ? ResolveCandidateProjectRoot(def, workspaceRoot, canonicalDocUri.LocalPath, markers)
                 : normalizedWorkspaceRoot;
 
             if (!LanguageServerConfigParser.IsPathEqualOrUnderDirectory(candidateRoot, normalizedWorkspaceRoot))
@@ -1894,6 +2005,36 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
             }
         }
 
+        return false;
+    }
+
+    internal static string ResolveCandidateProjectRoot(
+        LanguageServerDefinition definition,
+        string workspaceRoot,
+        string documentPath,
+        IReadOnlyList<string> markers)
+    {
+        if ((LanguageServerPresets.IsRoslynServer(definition) || LanguageServerPresets.IsCSharpLsServer(definition)) &&
+            HasSolutionRootMarker(markers) &&
+            RoslynWorkspaceLoader.TryResolveNearestSolutionRoot(workspaceRoot, documentPath, out var solutionRoot))
+        {
+            return solutionRoot;
+        }
+
+        return LanguageServerPresets.ResolveEffectiveProjectRoot(workspaceRoot, documentPath, markers);
+    }
+
+    private static bool HasSolutionRootMarker(IReadOnlyList<string> markers)
+    {
+        for (int i = 0; i < markers.Count; i++)
+        {
+            var m = markers[i]?.Trim();
+            if (string.Equals(m, "*.slnx", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(m, "*.sln", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -1970,6 +2111,23 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
             return [Path.GetFullPath(fallback)];
 
         return [];
+    }
+
+    private static IReadOnlyList<Uri> BuildClientWorkspaceFolderUris(Uri primaryRootUri, ConfigurationSnapshot snapshot)
+    {
+        if (snapshot.WorkspaceFolders.Count <= 1)
+            return [primaryRootUri];
+
+        List<Uri> uris = [with(capacity: snapshot.WorkspaceFolders.Count + 1), primaryRootUri];
+        HashSet<string> seen = [with(StringComparer.OrdinalIgnoreCase), primaryRootUri.AbsoluteUri];
+        for (int i = 0; i < snapshot.WorkspaceFolders.Count; i++)
+        {
+            var candidate = snapshot.WorkspaceFolders[i].Uri;
+            if (seen.Add(candidate.AbsoluteUri))
+                uris.Add(candidate);
+        }
+
+        return uris;
     }
 
     private static string? ResolveDocumentRoot(
@@ -2146,6 +2304,9 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
 
         private LanguageServerTransportConnection? connection;
         private LanguageClient? client;
+        private LspNotificationInjectingStream? roslynOutputStream;
+        private string? openedRoslynSolutionPath;
+        private HashSet<string>? openedRoslynProjectKeys;
         private LanguageServerSessionState state = LanguageServerSessionState.Idle;
         private int restartAttempt;
         private string? lastFailureKind;
@@ -2214,11 +2375,84 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
             }
         }
 
-        public void BindStartedClient(LanguageClient startedClient)
+        public void BindStartedClient(LanguageClient startedClient, LspNotificationInjectingStream? roslynStream = null)
         {
             lock (sessionLock)
             {
                 client = startedClient;
+                roslynOutputStream = roslynStream;
+            }
+        }
+
+        public string[] SnapshotTrackedDocumentPaths()
+        {
+            lock (sessionLock)
+            {
+                if (pendingDocs.Count == 0 && boundDocs.Count == 0)
+                    return [];
+
+                List<string> paths = [with(capacity: pendingDocs.Count + boundDocs.Count)];
+                foreach (var doc in pendingDocs.Values)
+                {
+                    if (!doc.IsDisposed && doc.CanonicalUri.IsFile)
+                        paths.Add(WorkspaceEditTransactionCoordinator.GetNormalizedLocalPath(doc.CanonicalUri));
+                }
+                foreach (var entry in boundDocs.Values)
+                {
+                    if (!entry.Doc.IsDisposed && entry.Doc.CanonicalUri.IsFile)
+                        paths.Add(WorkspaceEditTransactionCoordinator.GetNormalizedLocalPath(entry.Doc.CanonicalUri));
+                }
+                return [.. paths];
+            }
+        }
+
+        public void RecordRoslynWorkspaceOpened(string? solutionPath, IReadOnlyList<string> projectPaths)
+        {
+            lock (sessionLock)
+            {
+                if (!string.IsNullOrWhiteSpace(solutionPath))
+                {
+                    openedRoslynSolutionPath = solutionPath;
+                    return;
+                }
+
+                if (projectPaths.Count > 0)
+                {
+                    openedRoslynProjectKeys ??= [with(capacity: projectPaths.Count, comparer: StringComparer.Ordinal)];
+                    for (int i = 0; i < projectPaths.Count; i++)
+                    {
+                        var full = Path.GetFullPath(projectPaths[i]);
+                        openedRoslynProjectKeys.Add(OperatingSystem.IsLinux() ? full : full.ToLowerInvariant());
+                    }
+                }
+            }
+        }
+
+        public bool TryGetIncrementalRoslynProjectStream(
+            [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out LspNotificationInjectingStream? stream)
+        {
+            lock (sessionLock)
+            {
+                if (roslynOutputStream is { } active && openedRoslynSolutionPath is null)
+                {
+                    stream = active;
+                    return true;
+                }
+            }
+            stream = null;
+            return false;
+        }
+
+        public bool TryMarkRoslynProjectOpened(string projectPath)
+        {
+            var full = Path.GetFullPath(projectPath);
+            var key = OperatingSystem.IsLinux() ? full : full.ToLowerInvariant();
+            lock (sessionLock)
+            {
+                if (openedRoslynSolutionPath is not null)
+                    return false;
+                openedRoslynProjectKeys ??= [with(StringComparer.Ordinal)];
+                return openedRoslynProjectKeys.Add(key);
             }
         }
 
@@ -2358,7 +2592,10 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
                     }
 
                     if (bound)
+                    {
+                        owner.NotifyRoslynDocumentBoundForIncrementalProjectOpen(this, doc.CanonicalUri);
                         owner.NotifyDocumentBound(doc.CanonicalUri);
+                    }
                 }
                 catch (InvalidOperationException)
                 {
@@ -2442,11 +2679,14 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
         public async Task DisposeResourcesAsync(CancellationToken ct)
         {
             LanguageClient? activeClient;
+            LspNotificationInjectingStream? activeRoslynStream;
             LanguageServerTransportConnection? activeConnection;
             lock (sessionLock)
             {
                 activeClient = client;
                 client = null;
+                activeRoslynStream = roslynOutputStream;
+                roslynOutputStream = null;
                 activeConnection = connection;
                 connection = null;
             }
@@ -2455,6 +2695,11 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
             {
                 try { await activeClient.StopAsync(ct).ConfigureAwait(false); } catch { }
                 try { activeClient.Dispose(); } catch { }
+            }
+
+            if (activeRoslynStream is not null)
+            {
+                try { activeRoslynStream.Dispose(); } catch { }
             }
 
             if (activeConnection is not null)

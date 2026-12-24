@@ -4300,6 +4300,17 @@ public sealed partial class Workbench
 
     private string? ResolveDebugWorkspaceFolder()
     {
+        var active = current.Peek();
+        if (active is not null &&
+            !active.Session.IsDisposed &&
+            !string.IsNullOrWhiteSpace(active.Document.Path) &&
+            TryFindOwningWorkspaceRoot(active.Document.Path, out var activeOwningRoot) &&
+            !string.IsNullOrWhiteSpace(activeOwningRoot) &&
+            Directory.Exists(activeOwningRoot))
+        {
+            return activeOwningRoot;
+        }
+
         if (WorkspaceFolderPath is { Length: > 0 } ws && Directory.Exists(ws))
             return ws;
 
@@ -4320,8 +4331,36 @@ public sealed partial class Workbench
 
     private IReadOnlyList<string>? ResolveDebugWorkspaceRoots()
     {
-        var root = ResolveDebugWorkspaceFolder();
-        return string.IsNullOrWhiteSpace(root) ? null : [root];
+        List<string> roots = [with(capacity: 4)];
+        HashSet<string> seen = [with(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase)];
+
+        void TryAdd(string? candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate) || !Directory.Exists(candidate))
+                return;
+            try
+            {
+                var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+                var real = LanguageServerConfigParser.NormalizePathWithRealTarget(full);
+                if (seen.Add(real))
+                    roots.Add(full);
+            }
+            catch
+            {
+            }
+        }
+
+        TryAdd(ResolveDebugWorkspaceFolder());
+
+        var mounted = workspaceRoots.Peek();
+        for (int i = 0; i < mounted.Count; i++)
+            TryAdd(mounted[i].FullPath);
+
+        var configFolders = ConfigurationSnapshot.WorkspaceFolders;
+        for (int i = 0; i < configFolders.Count; i++)
+            TryAdd(configFolders[i].FullPath);
+
+        return roots.Count == 0 ? null : roots;
     }
 
     private string? ResolveActiveDocumentPathForDebug()

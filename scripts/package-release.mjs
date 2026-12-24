@@ -327,6 +327,8 @@ function buildInfoPlist(version) {
   <string>AwA Code</string>
   <key>CFBundleIconFile</key>
   <string>app-icon.icns</string>
+  <key>CFBundleIconName</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>com.awa.code</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -891,6 +893,10 @@ function packagePlatform(args) {
       const icnsSrc = join(assetsDir, 'app-icon.icns');
       if (existsSync(icnsSrc)) {
         cpSync(icnsSrc, join(resourcesDir, 'app-icon.icns'));
+      }
+      const assetsCarSrc = join(assetsDir, 'Assets.car');
+      if (existsSync(assetsCarSrc)) {
+        cpSync(assetsCarSrc, join(resourcesDir, 'Assets.car'));
       }
 
       // Bundle CLI launcher at Contents/Resources/bin/awacode (outside Contents/MacOS so codesign stays strict)

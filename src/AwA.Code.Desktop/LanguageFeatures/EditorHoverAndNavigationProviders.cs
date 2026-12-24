@@ -1532,9 +1532,10 @@ internal sealed class WorkspaceReferenceProvider : IWorkspaceReferenceProvider
 /// </summary>
 internal static class WorkspaceSymbolNavigationAnalyzer
 {
-    private const int MaxWorkspaceFilesToScan = 200;
+    private const int MaxWorkspaceFilesToScan = 1200;
+    private const int MaxWorkspaceFileNamesToInspect = 12000;
     private const long MaxFileSizeBytes = 256 * 1024;
-    private const int MaxCachedFiles = 256;
+    private const int MaxCachedFiles = 512;
     internal const long MaxFileCacheBytes = 16L * 1024L * 1024L;
 
     private static readonly ConcurrentDictionary<string, CachedFileSnapshot> FileCache = new(StringComparer.Ordinal);
@@ -2058,6 +2059,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
     {
         ct.ThrowIfCancellationRequested();
         var lang = NormalizeLanguage(languageId);
+        var qualifierName = TryExtractQualifierBeforeWord(documentText, wordRange);
         var declarations = CollectDeclarationsForSymbol(
             symbolName,
             documentText,
@@ -2067,7 +2069,8 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             openDocs,
             typesOnly: false,
             preferHeadersFirst: false,
-            ct);
+            ct,
+            qualifierName: qualifierName);
 
         if (declarations.Count > 0)
         {
@@ -2114,6 +2117,8 @@ internal static class WorkspaceSymbolNavigationAnalyzer
     {
         ct.ThrowIfCancellationRequested();
         var lang = NormalizeLanguage(languageId);
+        var qualifierName = TryExtractQualifierBeforeWord(documentText, originRange);
+        bool preferTypeDeclaration = lang == "csharp" && IsPrecededByNewKeyword(documentText, originRange);
         var decls = CollectDeclarationsForSymbol(
             symbolName,
             documentText,
@@ -2121,9 +2126,25 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             lang,
             workspaceRoot,
             openDocs,
-            typesOnly: false,
+            typesOnly: preferTypeDeclaration,
             preferHeadersFirst,
-            ct);
+            ct,
+            qualifierName: qualifierName);
+
+        if (decls.Count == 0 && preferTypeDeclaration)
+        {
+            decls = CollectDeclarationsForSymbol(
+                symbolName,
+                documentText,
+                documentUri,
+                lang,
+                workspaceRoot,
+                openDocs,
+                typesOnly: false,
+                preferHeadersFirst,
+                ct,
+                qualifierName: qualifierName);
+        }
 
         if (decls.Count == 0)
             return [];
@@ -2323,14 +2344,22 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         IReadOnlyDictionary<string, (Uri CanonicalUri, string Text)>? openDocs,
         bool typesOnly,
         bool preferHeadersFirst,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? qualifierName = null)
     {
         List<DiscoveredDeclaration>? all = null;
         ExtractDeclarationsFromText(documentUri, documentText, symbolName, lang, typesOnly, isCurrentFile: true, ref all);
 
         if ((openDocs is { Count: > 0 }) || !string.IsNullOrWhiteSpace(workspaceRoot))
         {
-            foreach (var (peerUri, peerText) in EnumeratePeerDocuments(documentUri, lang, workspaceRoot, openDocs, ct))
+            foreach (var (peerUri, peerText) in EnumeratePeerDocuments(
+                documentUri,
+                lang,
+                workspaceRoot,
+                openDocs,
+                ct,
+                preferredSymbolName: symbolName,
+                preferredQualifierName: qualifierName))
             {
                 ct.ThrowIfCancellationRequested();
                 if (!peerText.AsSpan().Contains(symbolName.AsSpan(), StringComparison.Ordinal))
@@ -2353,6 +2382,13 @@ internal static class WorkspaceSymbolNavigationAnalyzer
                     if (ah != bh) return ah.CompareTo(bh);
                 }
 
+                if (!string.IsNullOrWhiteSpace(qualifierName))
+                {
+                    int aq = FileNameMatchesHint(a.FileDisplayName, qualifierName) ? 0 : 1;
+                    int bq = FileNameMatchesHint(b.FileDisplayName, qualifierName) ? 0 : 1;
+                    if (aq != bq) return aq.CompareTo(bq);
+                }
+
                 int catCmp = ((int)a.Category).CompareTo((int)b.Category);
                 if (catCmp != 0) return catCmp;
 
@@ -2371,6 +2407,110 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         }
 
         return all;
+    }
+
+    private static string? TryExtractQualifierBeforeWord(string documentText, TextRange wordRange)
+    {
+        if (string.IsNullOrEmpty(documentText) || wordRange.StartLineNumber < 1 || wordRange.StartColumn <= 2)
+            return null;
+
+        // Locate start of target 1-based line without allocating a full line array.
+        int line = 1;
+        int lineStart = 0;
+        var span = documentText.AsSpan();
+        while (line < wordRange.StartLineNumber && lineStart < span.Length)
+        {
+            int nl = span[lineStart..].IndexOfAny(NewLineChars);
+            if (nl < 0)
+                return null;
+            lineStart += nl + 1;
+            if (span[lineStart - 1] == '\r' && lineStart < span.Length && span[lineStart] == '\n')
+                lineStart++;
+            line++;
+        }
+
+        if (line != wordRange.StartLineNumber || lineStart >= span.Length)
+            return null;
+
+        int nextNl = span[lineStart..].IndexOfAny(NewLineChars);
+        var lineSpan = nextNl < 0 ? span[lineStart..] : span.Slice(lineStart, nextNl);
+
+        int idx = Math.Min(wordRange.StartColumn - 1, lineSpan.Length) - 1;
+        while (idx >= 0 && char.IsWhiteSpace(lineSpan[idx]))
+            idx--;
+
+        if (idx < 0)
+            return null;
+
+        if (lineSpan[idx] == '.')
+        {
+            idx--;
+        }
+        else if (idx >= 1 && lineSpan[idx] == ':' && lineSpan[idx - 1] == ':')
+        {
+            idx -= 2;
+        }
+        else
+        {
+            return null;
+        }
+
+        while (idx >= 0 && char.IsWhiteSpace(lineSpan[idx]))
+            idx--;
+
+        int end = idx + 1;
+        while (idx >= 0 && IsIdentifierPart(lineSpan[idx]))
+            idx--;
+
+        int start = idx + 1;
+        if (end <= start || !IsIdentifierStart(lineSpan[start]))
+            return null;
+
+        var qualifier = lineSpan[start..end];
+        if (qualifier.SequenceEqual("this") || qualifier.SequenceEqual("base") || qualifier.SequenceEqual("self"))
+            return null;
+
+        return qualifier.ToString();
+    }
+
+    private static bool IsPrecededByNewKeyword(string documentText, TextRange wordRange)
+    {
+        if (string.IsNullOrEmpty(documentText) || wordRange.StartLineNumber < 1 || wordRange.StartColumn <= 4)
+            return false;
+
+        int line = 1;
+        int lineStart = 0;
+        var span = documentText.AsSpan();
+        while (line < wordRange.StartLineNumber && lineStart < span.Length)
+        {
+            int nl = span[lineStart..].IndexOfAny(NewLineChars);
+            if (nl < 0)
+                return false;
+            lineStart += nl + 1;
+            if (span[lineStart - 1] == '\r' && lineStart < span.Length && span[lineStart] == '\n')
+                lineStart++;
+            line++;
+        }
+
+        if (line != wordRange.StartLineNumber || lineStart >= span.Length)
+            return false;
+
+        int nextNl = span[lineStart..].IndexOfAny(NewLineChars);
+        var lineSpan = nextNl < 0 ? span[lineStart..] : span.Slice(lineStart, nextNl);
+
+        int idx = Math.Min(wordRange.StartColumn - 1, lineSpan.Length) - 1;
+        while (idx >= 0 && char.IsWhiteSpace(lineSpan[idx]))
+            idx--;
+
+        int end = idx + 1;
+        while (idx >= 0 && IsIdentifierPart(lineSpan[idx]))
+            idx--;
+
+        int start = idx + 1;
+        if (end - start != 3 || !lineSpan[start..end].SequenceEqual("new"))
+            return false;
+
+        return start == 0 || !IsIdentifierPart(lineSpan[start - 1]);
     }
 
     internal static IReadOnlyList<DiscoveredDeclaration> ScanDocumentDeclarationsForSymbol(
@@ -2531,11 +2671,46 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         if (isUsingDirective ||
             trimmed.StartsWith("return ", StringComparison.Ordinal) ||
             trimmed.StartsWith("throw ", StringComparison.Ordinal) ||
-            trimmed.StartsWith("case ", StringComparison.Ordinal) ||
-            trimmed.StartsWith('['))
+            trimmed.StartsWith("case ", StringComparison.Ordinal))
         {
             return default;
         }
+
+        // Allow inline leading attributes such as "[Serializable] public partial class equipmentApplication".
+        while (trimmed.StartsWith('['))
+        {
+            int depth = 0;
+            int closeIdx = -1;
+            bool inStr = false;
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                char ch = trimmed[i];
+                if (ch == '"' && (i == 0 || trimmed[i - 1] != '\\'))
+                {
+                    inStr = !inStr;
+                    continue;
+                }
+                if (inStr) continue;
+                if (ch == '[') depth++;
+                else if (ch == ']')
+                {
+                    depth--;
+                    if (depth == 0)
+                    {
+                        closeIdx = i;
+                        break;
+                    }
+                }
+            }
+
+            if (closeIdx < 0 || closeIdx + 1 >= trimmed.Length)
+                return default;
+
+            trimmed = trimmed[(closeIdx + 1)..].TrimStart();
+        }
+
+        if (trimmed.IsEmpty)
+            return default;
 
         Span<Range> tokenBuffer = stackalloc Range[64];
         var tokens = TokenizeHeaderWordRanges(trimmed, tokenBuffer, out var rentedTokens);
@@ -4553,7 +4728,9 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         string normalizedLanguage,
         string? workspaceRoot,
         IReadOnlyDictionary<string, (Uri CanonicalUri, string Text)>? openDocs,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? preferredSymbolName = null,
+        string? preferredQualifierName = null)
     {
         var extensions = GetExtensionsForLanguage(normalizedLanguage);
         if (extensions.Length == 0)
@@ -4561,7 +4738,7 @@ internal static class WorkspaceSymbolNavigationAnalyzer
 
         HashSet<string> seen = [with(StringComparer.Ordinal)];
         if (currentDocumentUri.IsFile)
-            seen.Add(NormalizePathKey(currentDocumentUri.LocalPath));
+            seen.Add(NormalizePathKey(WorkspaceEditTransactionCoordinator.GetNormalizedLocalPath(currentDocumentUri)));
 
         if (openDocs is not null)
         {
@@ -4578,7 +4755,14 @@ internal static class WorkspaceSymbolNavigationAnalyzer
             yield break;
 
         int scanned = 0;
-        foreach (var filePath in EnumerateWorkspaceFiles(workspaceRoot!, extensions, ct))
+        foreach (var filePath in EnumerateWorkspaceFilesPrioritized(
+            currentDocumentUri,
+            normalizedLanguage,
+            workspaceRoot!,
+            extensions,
+            preferredSymbolName,
+            preferredQualifierName,
+            ct))
         {
             ct.ThrowIfCancellationRequested();
             if (scanned >= MaxWorkspaceFilesToScan)
@@ -4639,39 +4823,260 @@ internal static class WorkspaceSymbolNavigationAnalyzer
         }
     }
 
-    private static IEnumerable<string> EnumerateWorkspaceFiles(string workspaceRoot, string[] extensions, CancellationToken ct)
+    private static IEnumerable<string> EnumerateWorkspaceFilesPrioritized(
+        Uri currentDocumentUri,
+        string normalizedLanguage,
+        string workspaceRoot,
+        string[] extensions,
+        string? preferredSymbolName,
+        string? preferredQualifierName,
+        CancellationToken ct)
     {
-        var pending = new Stack<string>(16);
-        pending.Push(workspaceRoot);
+        var fullRoot = Path.GetFullPath(workspaceRoot);
+        var realRoot = NormalizeDirectoryPathSafe(fullRoot);
+        List<string> priorityDirs = [with(capacity: 3)];
+        HashSet<string> scheduledRoots = [with(StringComparer.Ordinal)];
 
-        while (pending.Count > 0)
+        if (currentDocumentUri.IsFile)
         {
-            ct.ThrowIfCancellationRequested();
-            var dir = pending.Pop();
-
-            IEnumerable<string> files;
-            try { files = Directory.EnumerateFiles(dir); }
-            catch { continue; }
-
-            foreach (var file in files)
+            var docPath = WorkspaceEditTransactionCoordinator.GetNormalizedLocalPath(currentDocumentUri);
+            var docDir = Path.GetDirectoryName(docPath);
+            if (!string.IsNullOrWhiteSpace(docDir) && Directory.Exists(docDir))
             {
-                ct.ThrowIfCancellationRequested();
-                if (HasAnyExtension(file, extensions))
-                    yield return file;
-            }
+                var fullDocDir = Path.GetFullPath(docDir);
+                var realDocDir = NormalizeDirectoryPathSafe(fullDocDir);
+                if (AwA.Code.Core.LanguageServices.LanguageServerConfigParser.IsPathEqualOrUnderDirectory(realDocDir, realRoot))
+                {
+                    if (scheduledRoots.Add(NormalizePathKey(fullDocDir)))
+                        priorityDirs.Add(fullDocDir);
 
-            IEnumerable<string> subDirs;
-            try { subDirs = Directory.EnumerateDirectories(dir); }
-            catch { continue; }
-
-            foreach (var subDir in subDirs)
-            {
-                var name = Path.GetFileName(subDir.AsSpan());
-                if (name.IsEmpty || IgnoredDirectoryNamesLookup.Contains(name))
-                    continue;
-                pending.Push(subDir);
+                    var projectDir = FindNearestLanguageProjectRoot(realRoot, fullDocDir, normalizedLanguage);
+                    if (!string.IsNullOrWhiteSpace(projectDir) && scheduledRoots.Add(NormalizePathKey(projectDir)))
+                        priorityDirs.Add(projectDir);
+                }
             }
         }
+
+        if (scheduledRoots.Add(NormalizePathKey(fullRoot)))
+            priorityDirs.Add(fullRoot);
+
+        bool hasFileNameHints = !string.IsNullOrWhiteSpace(preferredQualifierName) ||
+                                !string.IsNullOrWhiteSpace(preferredSymbolName);
+
+        // Collect candidate file paths in nearest-first BFS order (current dir -> enclosing project -> workspace root)
+        // without reading file contents yet, so exact filename matches (e.g. SettingHelper.cs) and shared-stem files
+        // (e.g. equipmentDto.cs for equipmentApplication) always surface first even in large multi-project solutions.
+        List<string>? hintMatchedFiles = hasFileNameHints ? [with(capacity: 8)] : null;
+        List<string>? relatedHintFiles = hasFileNameHints ? [with(capacity: 16)] : null;
+        List<string> nearestFiles = [with(capacity: MaxWorkspaceFilesToScan)];
+        HashSet<string> visitedDirs = [with(StringComparer.Ordinal)];
+        int inspectedFileCount = 0;
+
+        for (int p = 0; p < priorityDirs.Count; p++)
+        {
+            if (inspectedFileCount >= MaxWorkspaceFileNamesToInspect)
+                break;
+
+            var queue = new Queue<string>(16);
+            var startDir = priorityDirs[p];
+            if (visitedDirs.Add(NormalizePathKey(startDir)))
+                queue.Enqueue(startDir);
+
+            while (queue.Count > 0 && inspectedFileCount < MaxWorkspaceFileNamesToInspect)
+            {
+                ct.ThrowIfCancellationRequested();
+                var dir = queue.Dequeue();
+
+                IEnumerable<string> files;
+                try { files = Directory.EnumerateFiles(dir); }
+                catch { continue; }
+
+                foreach (var file in files)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!HasAnyExtension(file, extensions))
+                        continue;
+
+                    inspectedFileCount++;
+                    if (hintMatchedFiles is not null &&
+                        (FileNameMatchesHint(file, preferredQualifierName) || FileNameMatchesHint(file, preferredSymbolName)))
+                    {
+                        hintMatchedFiles.Add(file);
+                    }
+                    else if (relatedHintFiles is not null && relatedHintFiles.Count < 128 &&
+                        (FileNameMatchesRelatedStem(file, preferredQualifierName) || FileNameMatchesRelatedStem(file, preferredSymbolName)))
+                    {
+                        relatedHintFiles.Add(file);
+                    }
+                    else if (nearestFiles.Count < MaxWorkspaceFilesToScan)
+                    {
+                        nearestFiles.Add(file);
+                    }
+
+                    if (inspectedFileCount >= MaxWorkspaceFileNamesToInspect)
+                        break;
+                }
+
+                if (inspectedFileCount >= MaxWorkspaceFileNamesToInspect)
+                    break;
+
+                // Stop walking once we have enough non-hint files and no filename hints to hunt for.
+                if (hintMatchedFiles is null && nearestFiles.Count >= MaxWorkspaceFilesToScan)
+                    break;
+
+                IEnumerable<string> subDirs;
+                try { subDirs = Directory.EnumerateDirectories(dir); }
+                catch { continue; }
+
+                foreach (var subDir in subDirs)
+                {
+                    var name = Path.GetFileName(subDir.AsSpan());
+                    if (name.IsEmpty || IgnoredDirectoryNamesLookup.Contains(name))
+                        continue;
+
+                    if (visitedDirs.Add(NormalizePathKey(subDir)))
+                        queue.Enqueue(subDir);
+                }
+            }
+        }
+
+        if (hintMatchedFiles is not null)
+        {
+            for (int i = 0; i < hintMatchedFiles.Count; i++)
+                yield return hintMatchedFiles[i];
+        }
+
+        if (relatedHintFiles is not null)
+        {
+            for (int i = 0; i < relatedHintFiles.Count; i++)
+                yield return relatedHintFiles[i];
+        }
+
+        for (int i = 0; i < nearestFiles.Count; i++)
+            yield return nearestFiles[i];
+    }
+
+    private static string NormalizeDirectoryPathSafe(string path)
+    {
+        try { return AwA.Code.Core.LanguageServices.LanguageServerConfigParser.NormalizePathWithRealTarget(path); }
+        catch { return Path.GetFullPath(path); }
+    }
+
+    private static string? FindNearestLanguageProjectRoot(string realRoot, string startDir, string normalizedLanguage)
+    {
+        ReadOnlySpan<string> markers = normalizedLanguage switch
+        {
+            "csharp" => ["*.csproj"],
+            "typescript" or "javascript" => ["tsconfig.json", "jsconfig.json", "package.json"],
+            "python" => ["pyproject.toml", "pyrightconfig.json", "setup.py"],
+            "c" or "cpp" => ["CMakeLists.txt", "compile_commands.json"],
+            _ => [],
+        };
+
+        if (markers.IsEmpty)
+            return null;
+
+        var current = startDir;
+        var pathComp = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        while (!string.IsNullOrEmpty(current))
+        {
+            var realCurrent = NormalizeDirectoryPathSafe(current);
+            if (!AwA.Code.Core.LanguageServices.LanguageServerConfigParser.IsPathEqualOrUnderDirectory(realCurrent, realRoot))
+                break;
+
+            if (DirectoryHasAnyProjectMarker(current, markers, pathComp))
+                return current;
+
+            if (string.Equals(realCurrent, realRoot, pathComp))
+                break;
+
+            var parent = Path.GetDirectoryName(current);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, pathComp))
+                break;
+
+            current = parent;
+        }
+
+        return null;
+    }
+
+    private static bool DirectoryHasAnyProjectMarker(string directory, ReadOnlySpan<string> markers, StringComparison pathComp)
+    {
+        try
+        {
+            for (int i = 0; i < markers.Length; i++)
+            {
+                var marker = markers[i];
+                if (marker[0] == '*')
+                {
+                    var suffix = marker.AsSpan(1);
+                    foreach (var file in Directory.EnumerateFiles(directory))
+                    {
+                        var fileName = Path.GetFileName(file.AsSpan());
+                        if (fileName.Length > suffix.Length && fileName.EndsWith(suffix, pathComp))
+                            return true;
+                    }
+                }
+                else if (File.Exists(Path.Combine(directory, marker)))
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    private static bool FileNameMatchesHint(string filePathOrName, string? symbolHint)
+    {
+        if (string.IsNullOrWhiteSpace(symbolHint))
+            return false;
+
+        var fileName = Path.GetFileName(filePathOrName.AsSpan());
+        if (fileName.IsEmpty)
+            return false;
+
+        int dot = fileName.IndexOf('.');
+        var stem = dot > 0 ? fileName[..dot] : fileName;
+        var hintSpan = symbolHint.AsSpan();
+        return stem.Equals(hintSpan, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool FileNameMatchesRelatedStem(string filePathOrName, string? symbolHint)
+    {
+        if (string.IsNullOrWhiteSpace(symbolHint) || symbolHint.Length < 4)
+            return false;
+
+        var fileName = Path.GetFileName(filePathOrName.AsSpan());
+        if (fileName.IsEmpty)
+            return false;
+
+        int dot = fileName.IndexOf('.');
+        var stem = dot > 0 ? fileName[..dot] : fileName;
+        if (stem.Length < 4)
+            return false;
+
+        var hintSpan = symbolHint.AsSpan();
+        if (stem.Contains(hintSpan, StringComparison.OrdinalIgnoreCase) ||
+            hintSpan.Contains(stem, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // Match leading camelCase/snake_case word (e.g. "equipment" from "equipmentApplication" -> "equipmentDto.cs").
+        int prefixLen = 1;
+        while (prefixLen < hintSpan.Length)
+        {
+            char c = hintSpan[prefixLen];
+            if (c == '_' || (char.IsUpper(c) && prefixLen >= 4))
+                break;
+            prefixLen++;
+        }
+
+        return prefixLen >= 4 && stem.StartsWith(hintSpan[..prefixLen], StringComparison.OrdinalIgnoreCase);
     }
 
     // =========================================================================

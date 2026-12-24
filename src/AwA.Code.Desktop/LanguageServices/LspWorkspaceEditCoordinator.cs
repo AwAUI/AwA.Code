@@ -411,6 +411,10 @@ internal static class LspWorkspaceEditCoordinator
             }
         }
 
+        var mounted = owner.WorkspaceRoots;
+        for (int i = 0; i < mounted.Count; i++)
+            TryAdd(mounted[i].FullPath);
+
         var snapshot = owner.ConfigurationSnapshot;
         for (int i = 0; i < snapshot.WorkspaceFolders.Count; i++)
             TryAdd(snapshot.WorkspaceFolders[i].FullPath);

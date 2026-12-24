@@ -14,6 +14,9 @@ public sealed partial class Workbench
     private const int DefaultGitGraphCommitLimit = 120;
     private const int GitGraphLoadMoreStep = 120;
     private const int MaxGitGraphCommitLimit = 2000;
+    internal const double DefaultGitGraphInspectorHeightPx = 320.0;
+    internal const double MinGitGraphInspectorHeightPx = 160.0;
+    internal const double MaxGitGraphInspectorHeightPx = 720.0;
 
     private readonly State<bool> gitGraphOpen = new(false);
     private readonly State<GitGraphSnapshot> gitGraphSnapshot = new(GitGraphSnapshot.Empty());
@@ -25,6 +28,7 @@ public sealed partial class Workbench
     private readonly State<string> gitGraphSearchQuery = new(string.Empty);
     private readonly State<string?> gitGraphError = new((string?)null);
     private readonly State<int> gitGraphLimit = new(DefaultGitGraphCommitLimit);
+    private readonly State<double> gitGraphInspectorHeightPx = new(DefaultGitGraphInspectorHeightPx);
 
     private long gitGraphRequestSequence;
     private long gitGraphSelectRequestSequence;
@@ -42,6 +46,7 @@ public sealed partial class Workbench
     internal State<string> GitGraphSearchQueryState => gitGraphSearchQuery;
     internal State<string?> GitGraphErrorState => gitGraphError;
     internal State<int> GitGraphLimitState => gitGraphLimit;
+    internal State<double> GitGraphInspectorHeightPxState => gitGraphInspectorHeightPx;
 
     // ---- Public Reflection-Free Properties ----
 
@@ -54,6 +59,17 @@ public sealed partial class Workbench
     public string GitGraphSearchQuery => gitGraphSearchQuery.Peek();
     public string? GitGraphError => gitGraphError.Peek();
     public int GitGraphLimit => gitGraphLimit.Peek();
+    public double GitGraphInspectorHeightPx => gitGraphInspectorHeightPx.Peek();
+
+    public void SetGitGraphInspectorHeightPxOnUi(double heightPx)
+    {
+        double clamped = Math.Clamp(Math.Round(heightPx), MinGitGraphInspectorHeightPx, MaxGitGraphInspectorHeightPx);
+        if (Math.Abs(gitGraphInspectorHeightPx.Peek() - clamped) >= 0.5)
+            gitGraphInspectorHeightPx.Value = clamped;
+    }
+
+    public void ResetGitGraphInspectorHeightPxOnUi() =>
+        gitGraphInspectorHeightPx.Value = DefaultGitGraphInspectorHeightPx;
 
     /// <summary>
     /// Optional deterministic loader override for headless unit tests.

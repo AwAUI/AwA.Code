@@ -1,6 +1,7 @@
 using System.Globalization;
 using AwA.Code.Core;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.LanguageServices;
 using AwA.Code.Core.Testing;
 using AwAUI.UI;
 
@@ -26,6 +27,9 @@ public sealed partial class Workbench
     private readonly State<string> testingFilterText = new("");
     private readonly State<string> testingStatusFilter = new("all");
     private readonly State<string?> selectedTestNodeId = new((string?)null);
+    private readonly HashSet<string> selectedTestNodeIds = [with(StringComparer.Ordinal)];
+    private readonly State<int> testingSelectionRevision = new(0);
+    private string? testingSelectionAnchorId;
     private readonly State<string> testingStatusMessage = new("");
     private readonly State<int> testingExpandedRevision = new(0);
     private readonly HashSet<string> testingCollapsedNodeIds = [with(StringComparer.Ordinal)];
@@ -53,6 +57,7 @@ public sealed partial class Workbench
     internal State<string> TestingFilterTextState => testingFilterText;
     internal State<string> TestingStatusFilterState => testingStatusFilter;
     internal State<string?> SelectedTestNodeIdState => selectedTestNodeId;
+    internal State<int> TestingSelectionRevisionState => testingSelectionRevision;
     internal State<string> TestingStatusMessageState => testingStatusMessage;
     internal State<int> TestingExpandedRevisionState => testingExpandedRevision;
 
@@ -62,6 +67,8 @@ public sealed partial class Workbench
     public string TestingFilterText => testingFilterText.Peek();
     public string TestingStatusFilter => testingStatusFilter.Peek();
     public string? SelectedTestNodeId => selectedTestNodeId.Peek();
+    public IReadOnlyCollection<string> SelectedTestNodeIds => selectedTestNodeIds;
+    public int SelectedTestNodeCount => selectedTestNodeIds.Count;
     public string TestingStatusMessage => testingStatusMessage.Peek();
 
     public IReadOnlyList<string> RecentNativeTestOutput
@@ -285,9 +292,10 @@ public sealed partial class Workbench
         if (Volatile.Read(ref testingDisposed) != 0 || IsTeardownStarted)
             return GetUnifiedTestSnapshotOnUi();
 
-        var workspaceRoot = ResolveTestingWorkspaceRoot();
-        if (string.IsNullOrWhiteSpace(workspaceRoot) || !Directory.Exists(workspaceRoot))
+        var workspaceRootsToScan = ResolveTestingWorkspaceRoots();
+        if (workspaceRootsToScan.Count == 0)
         {
+            var workspaceRoot = ResolveTestingWorkspaceRoot();
             var empty = WorkspaceTestSnapshot.Empty(workspaceRoot ?? string.Empty);
             await CommitTestingUiMutationAsync(() =>
             {
@@ -310,7 +318,40 @@ public sealed partial class Workbench
         try
         {
             var discovery = new WorkspaceTestDiscoveryService(TestDiscoveryOptionsOverrideForTesting);
-            var discovered = await discovery.DiscoverAsync(workspaceRoot, ct).ConfigureAwait(false);
+            WorkspaceTestSnapshot discovered;
+            if (workspaceRootsToScan.Count == 1)
+            {
+                discovered = await discovery.DiscoverAsync(workspaceRootsToScan[0], ct).ConfigureAwait(false);
+            }
+            else
+            {
+                List<WorkspaceTestNode> combinedRoots = [];
+                Dictionary<string, int> rootIndexById = [with(StringComparer.Ordinal)];
+                for (int r = 0; r < workspaceRootsToScan.Count; r++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var rootSnap = await discovery.DiscoverAsync(workspaceRootsToScan[r], ct).ConfigureAwait(false);
+                    for (int n = 0; n < rootSnap.Roots.Count; n++)
+                    {
+                        var node = rootSnap.Roots[n];
+                        if (!rootIndexById.TryGetValue(node.Id, out int existingIdx))
+                        {
+                            rootIndexById[node.Id] = combinedRoots.Count;
+                            combinedRoots.Add(node);
+                        }
+                        else
+                        {
+                            combinedRoots[existingIdx] = MergeTestContainerChildren(combinedRoots[existingIdx], node);
+                        }
+                    }
+                }
+
+                discovered = new WorkspaceTestSnapshot(
+                    workspaceRootsToScan[0],
+                    combinedRoots,
+                    WorkspaceTestRunSummary.FromRoots(combinedRoots),
+                    DateTimeOffset.UtcNow);
+            }
 
             if (Volatile.Read(ref testingDisposed) != 0 || IsTeardownStarted || WorkspaceEpoch != capturedEpoch)
                 return GetUnifiedTestSnapshotOnUi();
@@ -515,13 +556,64 @@ public sealed partial class Workbench
     /// to <see cref="RunExtensionTestsAsync"/> and native nodes to <see cref="WorkspaceTestRunnerService"/>.
     /// Fail-closed in Restricted Mode.
     /// </summary>
-    public async Task<WorkspaceTestSnapshot> RunWorkspaceTestNodeAsync(string nodeId, CancellationToken ct = default)
+    public Task<WorkspaceTestSnapshot> RunWorkspaceTestNodeAsync(string nodeId, CancellationToken ct = default) =>
+        string.IsNullOrWhiteSpace(nodeId)
+            ? Task.FromResult(GetUnifiedTestSnapshotOnUi())
+            : RunWorkspaceTestNodesAsync([nodeId], ct);
+
+    /// <summary>
+    /// Runs one or more selected workspace test nodes (containers or leaves) in a single batch (#63),
+    /// dispatching extension nodes to <see cref="RunExtensionTestsAsync"/> and native nodes to
+    /// <see cref="WorkspaceTestRunnerService"/>. Fail-closed in Restricted Mode.
+    /// </summary>
+    public async Task<WorkspaceTestSnapshot> RunWorkspaceTestNodesAsync(
+        IReadOnlyList<string> nodeIds,
+        CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(nodeId) || Volatile.Read(ref testingDisposed) != 0 || IsTeardownStarted)
+        if (nodeIds is null || nodeIds.Count == 0 || Volatile.Read(ref testingDisposed) != 0 || IsTeardownStarted)
             return GetUnifiedTestSnapshotOnUi();
 
         if (!IsWorkspaceTrusted)
             return await RejectUntrustedTestingExecutionAsync().ConfigureAwait(false);
+
+        List<string> nativeIds = [];
+        HashSet<string> seenNative = [with(StringComparer.Ordinal)];
+        Dictionary<string, List<string>?> extByController = [with(StringComparer.Ordinal)];
+
+        for (int i = 0; i < nodeIds.Count; i++)
+        {
+            var id = nodeIds[i];
+            if (string.IsNullOrWhiteSpace(id))
+                continue;
+
+            if (TryParseExtensionTestNodeId(id, out var controllerId, out var extItemId))
+            {
+                if (string.IsNullOrEmpty(extItemId))
+                {
+                    // Whole controller root selected: null includeIds runs all tests for that controller.
+                    extByController[controllerId] = null;
+                }
+                else if (!extByController.TryGetValue(controllerId, out var existing))
+                {
+                    extByController[controllerId] = [extItemId];
+                }
+                else if (existing is not null && !existing.Contains(extItemId, StringComparer.Ordinal))
+                {
+                    existing.Add(extItemId);
+                }
+            }
+            else if (seenNative.Add(id))
+            {
+                nativeIds.Add(id);
+            }
+        }
+
+        int totalTargets = nativeIds.Count;
+        foreach (var kv in extByController)
+            totalTargets += kv.Value?.Count ?? 1;
+
+        if (totalTargets == 0)
+            return GetUnifiedTestSnapshotOnUi();
 
         using var runScope = BeginTestingRunScope(ct);
         var linkedCt = runScope.Token;
@@ -530,28 +622,35 @@ public sealed partial class Workbench
         await CommitTestingUiMutationAsync(() =>
         {
             testingRunning.Value = true;
-            testingStatusMessage.Value = L("testing.status.runningSelected");
+            testingStatusMessage.Value = totalTargets > 1
+                ? L("testing.status.runningSelectedCount", totalTargets)
+                : L("testing.status.runningSelected");
         }, CancellationToken.None).ConfigureAwait(false);
 
         WorkspaceTestSnapshot? updatedNative = null;
         try
         {
-            if (TryParseExtensionTestNodeId(nodeId, out var controllerId, out var extItemId))
-            {
-                var profileId = ResolveExtensionRunProfileId(controllerId);
-                IReadOnlyList<string>? includeIds = string.IsNullOrEmpty(extItemId) ? null : [extItemId];
-                await RunExtensionTestsAsync(controllerId, profileId, includeIds, linkedCt).ConfigureAwait(false);
-            }
-            else
+            if (nativeIds.Count > 0)
             {
                 var currentNative = nativeTestSnapshot.Peek();
                 var runner = CreateNativeTestRunner();
                 updatedNative = await runner.RunAsync(
                     currentNative,
-                    targetNodeIds: [nodeId],
+                    targetNodeIds: nativeIds,
                     onProgress: progress => PostTestingProgressSnapshot(progress, capturedEpoch, linkedCt),
                     onOutputLine: AppendNativeTestOutputLine,
                     ct: linkedCt).ConfigureAwait(false);
+            }
+
+            if (!linkedCt.IsCancellationRequested && extByController.Count > 0)
+            {
+                foreach (var (controllerId, itemIds) in extByController)
+                {
+                    if (linkedCt.IsCancellationRequested)
+                        break;
+                    var profileId = ResolveExtensionRunProfileId(controllerId);
+                    await RunExtensionTestsAsync(controllerId, profileId, itemIds, linkedCt).ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException)
@@ -655,10 +754,86 @@ public sealed partial class Workbench
         var normalized = string.IsNullOrWhiteSpace(nodeId) ? null : nodeId;
         RunTestingUiMutation(() =>
         {
+            selectedTestNodeIds.Clear();
+            if (normalized is not null)
+                selectedTestNodeIds.Add(normalized);
+            testingSelectionAnchorId = normalized;
             if (!string.Equals(selectedTestNodeId.Peek(), normalized, StringComparison.Ordinal))
                 selectedTestNodeId.Value = normalized;
+            testingSelectionRevision.Value = testingSelectionRevision.Peek() + 1;
         });
     }
+
+    public void ToggleTestingNodeSelectionOnUi(string nodeId)
+    {
+        if (string.IsNullOrWhiteSpace(nodeId))
+            return;
+
+        RunTestingUiMutation(() =>
+        {
+            if (!selectedTestNodeIds.Add(nodeId))
+                selectedTestNodeIds.Remove(nodeId);
+
+            testingSelectionAnchorId = nodeId;
+            if (selectedTestNodeIds.Contains(nodeId))
+            {
+                selectedTestNodeId.Value = nodeId;
+            }
+            else
+            {
+                string? fallback = null;
+                foreach (var remaining in selectedTestNodeIds)
+                {
+                    fallback = remaining;
+                    break;
+                }
+                selectedTestNodeId.Value = fallback;
+            }
+            testingSelectionRevision.Value = testingSelectionRevision.Peek() + 1;
+        });
+    }
+
+    public void SelectTestingNodeRangeOnUi(string targetNodeId, IReadOnlyList<string> visibleOrderedNodeIds)
+    {
+        if (string.IsNullOrWhiteSpace(targetNodeId))
+            return;
+
+        RunTestingUiMutation(() =>
+        {
+            var anchor = testingSelectionAnchorId ?? selectedTestNodeId.Peek();
+            int startIdx = -1;
+            int endIdx = -1;
+            if (visibleOrderedNodeIds is { Count: > 0 } && !string.IsNullOrWhiteSpace(anchor))
+            {
+                for (int i = 0; i < visibleOrderedNodeIds.Count; i++)
+                {
+                    if (string.Equals(visibleOrderedNodeIds[i], anchor, StringComparison.Ordinal))
+                        startIdx = i;
+                    if (string.Equals(visibleOrderedNodeIds[i], targetNodeId, StringComparison.Ordinal))
+                        endIdx = i;
+                }
+            }
+
+            if (startIdx >= 0 && endIdx >= 0)
+            {
+                int lo = Math.Min(startIdx, endIdx);
+                int hi = Math.Max(startIdx, endIdx);
+                for (int i = lo; i <= hi; i++)
+                    selectedTestNodeIds.Add(visibleOrderedNodeIds[i]);
+            }
+            else
+            {
+                selectedTestNodeIds.Add(targetNodeId);
+            }
+
+            testingSelectionAnchorId ??= targetNodeId;
+            selectedTestNodeId.Value = targetNodeId;
+            testingSelectionRevision.Value = testingSelectionRevision.Peek() + 1;
+        });
+    }
+
+    internal bool IsTestingNodeSelectedOnUi(string nodeId) =>
+        !string.IsNullOrEmpty(nodeId) && selectedTestNodeIds.Contains(nodeId);
 
     /// <summary>
     /// Computes the Activity Bar badge count for Testing: returns the failed count when &gt; 0,
@@ -710,6 +885,41 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(nodeId))
             return;
         TriggerRunWorkspaceTestsFromUi(nodeId: nodeId, failedOnly: false);
+    }
+
+    internal void TriggerRunSelectedWorkspaceTestsFromUi()
+    {
+        if (Volatile.Read(ref testingDisposed) != 0 || IsTeardownStarted || !WindowScope.IsActive)
+            return;
+
+        string[] targets = [.. selectedTestNodeIds];
+        if (targets.Length == 0 && selectedTestNodeId.Peek() is { Length: > 0 } single)
+            targets = [single];
+        if (targets.Length == 0)
+            return;
+
+        if (!IsWorkspaceTrusted)
+        {
+            OpenWorkspaceTrustPromptOnUi(
+                actionReason: L("testing.restricted.reason"),
+                onTrustedAction: TriggerRunSelectedWorkspaceTestsFromUi,
+                onDismissedAction: () =>
+                {
+                    RunTestingUiMutation(() =>
+                    {
+                        testingRunning.Value = false;
+                        testingStatusMessage.Value = L("testing.status.restricted");
+                    });
+                });
+            return;
+        }
+
+        var capturedEpoch = WorkspaceEpoch;
+        Tasks.Track(
+            DiagnosticCategories.TaskRunner,
+            "workbench.testing.run_selected_ui",
+            RunWorkspaceTestNodesAsync(targets),
+            capturedEpoch);
     }
 
     internal void TriggerRunWorkspaceTestsFromUi(string? nodeId = null, bool failedOnly = false)
@@ -777,6 +987,9 @@ public sealed partial class Workbench
             testingDiscovering.Value = false;
             testingRunning.Value = false;
             selectedTestNodeId.Value = null;
+            selectedTestNodeIds.Clear();
+            testingSelectionAnchorId = null;
+            testingSelectionRevision.Value = testingSelectionRevision.Peek() + 1;
             testingStatusMessage.Value = string.Empty;
             testingCollapsedNodeIds.Clear();
             testingExpandedRevision.Value = testingExpandedRevision.Peek() + 1;
@@ -809,6 +1022,63 @@ public sealed partial class Workbench
         return null;
     }
 
+    private static WorkspaceTestNode MergeTestContainerChildren(WorkspaceTestNode existing, WorkspaceTestNode incoming)
+    {
+        if (incoming.Children.Count == 0)
+            return existing;
+
+        List<WorkspaceTestNode> mergedChildren = [with(capacity: existing.Children.Count + incoming.Children.Count), .. existing.Children];
+        HashSet<string> seenChildIds = [with(capacity: existing.Children.Count + incoming.Children.Count, StringComparer.Ordinal)];
+        for (int i = 0; i < existing.Children.Count; i++)
+            seenChildIds.Add(existing.Children[i].Id);
+
+        for (int i = 0; i < incoming.Children.Count; i++)
+        {
+            var child = incoming.Children[i];
+            if (seenChildIds.Add(child.Id))
+                mergedChildren.Add(child);
+        }
+
+        return existing with
+        {
+            Children = mergedChildren,
+            Detail = $"{mergedChildren.Count} item(s)",
+        };
+    }
+
+    private IReadOnlyList<string> ResolveTestingWorkspaceRoots()
+    {
+        List<string> roots = [with(capacity: 4)];
+        HashSet<string> seen = [with(OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase)];
+
+        void TryAdd(string? candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate) || !Directory.Exists(candidate))
+                return;
+            try
+            {
+                var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
+                var real = LanguageServerConfigParser.NormalizePathWithRealTarget(full);
+                if (seen.Add(real))
+                    roots.Add(full);
+            }
+            catch
+            {
+            }
+        }
+
+        var mounted = workspaceRoots.Peek();
+        for (int i = 0; i < mounted.Count; i++)
+            TryAdd(mounted[i].FullPath);
+
+        var configFolders = ConfigurationSnapshot.WorkspaceFolders;
+        for (int i = 0; i < configFolders.Count; i++)
+            TryAdd(configFolders[i].FullPath);
+
+        TryAdd(ResolveTestingWorkspaceRoot());
+        return roots;
+    }
+
     private string? ResolveExistingTestSourcePath(string rawPath)
     {
         var trimmed = rawPath.Trim();
@@ -829,12 +1099,12 @@ public sealed partial class Workbench
             // Fall through to workspace-relative resolution.
         }
 
-        var workspaceRoot = ResolveTestingWorkspaceRoot();
-        if (!string.IsNullOrWhiteSpace(workspaceRoot))
+        var roots = ResolveTestingWorkspaceRoots();
+        for (int i = 0; i < roots.Count; i++)
         {
             try
             {
-                var combined = Path.GetFullPath(Path.Combine(workspaceRoot, trimmed));
+                var combined = Path.GetFullPath(Path.Combine(roots[i], trimmed));
                 if (File.Exists(combined))
                     return combined;
             }

@@ -156,6 +156,17 @@ public sealed partial class Workbench
         return languageServices?.HasActiveCompletionForDocument(documentUri, languageId) ?? false;
     }
 
+    /// <summary>
+    /// Returns true when <paramref name="documentUri"/> is bound to a ready LSP session supporting CodeLens,
+    /// allowing <c>WorkspaceReferenceCodeLensProvider</c> to yield to <c>AwA.Arc</c>'s native LSP CodeLens
+    /// provider so reference counts are never rendered twice.
+    /// </summary>
+    public bool HasActiveLspCodeLensForDocument(Uri documentUri)
+    {
+        ArgumentNullException.ThrowIfNull(documentUri);
+        return languageServices?.HasActiveCodeLensForDocument(documentUri) ?? false;
+    }
+
     public Task<bool> WaitForLanguageServerReadyAsync(string serverId, CancellationToken cancellation = default) =>
         languageServices is { } mgr
             ? mgr.WaitForServerReadyAsync(serverId, cancellation)

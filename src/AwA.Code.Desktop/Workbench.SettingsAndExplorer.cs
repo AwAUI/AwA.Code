@@ -690,18 +690,20 @@ public sealed partial class Workbench
         }
 
         string? resolvedSubfolder = null;
+        string expandRoot = wsRoot;
         if (!string.IsNullOrWhiteSpace(targetDirectory))
         {
-            if (!TryResolveWorkspaceDirectoryInsideRoot(targetDirectory, wsRoot, out var resolvedDir, out var failReason))
+            if (!TryResolveWorkspaceDirectoryInAnyRoot(targetDirectory, out var owningRoot, out var resolvedDir, out var failReason, out _))
             {
                 UpdateOnUiOrInline(() => error.Value = failReason);
                 return;
             }
 
-            var realRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(wsRoot);
+            expandRoot = owningRoot!;
+            var realRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(owningRoot!);
             var realTarget = LanguageServerConfigParser.NormalizePathWithRealTarget(resolvedDir!);
-            if (!string.Equals(realTarget, realRoot, SettingsPathComparison))
-                resolvedSubfolder = RebasePathOntoWorkspaceFolder(resolvedDir!, wsRoot);
+            if (IsMultiRootWorkspace || !string.Equals(realTarget, realRoot, SettingsPathComparison))
+                resolvedSubfolder = RebasePathOntoWorkspaceFolder(resolvedDir!, owningRoot!);
         }
 
         UpdateOnUiOrInline(() =>
@@ -711,7 +713,7 @@ public sealed partial class Workbench
             {
                 ClearCustomActivityContainerOnUi();
                 sidebar.Value = View.Files;
-                ExpandWorkspaceDirectoryChainOnUi(resolvedSubfolder, wsRoot);
+                ExpandWorkspaceDirectoryChainOnUi(resolvedSubfolder, expandRoot);
             }
             explorerInlineCreate.Value = new ExplorerInlineCreateSession(isFolder, resolvedSubfolder);
         });
@@ -981,7 +983,8 @@ public sealed partial class Workbench
         var snapshot = ConfigurationSnapshot;
         var wsRoot = TryResolveWorkspaceRootForSettings();
         var resourceUri = wsRoot is not null ? new Uri(wsRoot) : null;
-        bool isMultiRoot = Volatile.Read(ref activeWorkspaceTarget) is MultiRootWorkspaceFileConfigurationTarget;
+        bool isMultiRoot = Volatile.Read(ref activeWorkspaceTarget)
+            is MultiRootWorkspaceFileConfigurationTarget or MultiRootFoldersConfigurationTarget;
 
         var trimmed = rawQuery.Trim();
         bool modifiedOnly = false;
@@ -2199,7 +2202,11 @@ public sealed partial class Workbench
             return null;
 
         bool isSimpleName = !Path.IsPathRooted(trimmed) && trimmed.IndexOfAny(['/', '\\']) < 0;
-        var baseDir = isSimpleName ? Path.GetDirectoryName(session.TargetPath) : TryResolveActiveWorkspaceRoot();
+        var baseDir = isSimpleName
+            ? Path.GetDirectoryName(session.TargetPath)
+            : (TryFindOwningWorkspaceRoot(session.TargetPath, out var owningRoot) && owningRoot is not null
+                ? owningRoot
+                : TryResolveActiveWorkspaceRoot());
 
         if (!TryResolveWorkspaceTargetPath(
                 trimmed,
@@ -2330,7 +2337,7 @@ public sealed partial class Workbench
                 clip.FullPath,
                 baseDirectoryOverride: null,
                 allowTrailingDirectorySeparator: true,
-                out _,
+                out var sourceRoot,
                 out var sourceFull,
                 out var srcReason,
                 out var srcCode,
@@ -2351,7 +2358,7 @@ public sealed partial class Workbench
                 previousPath: sourceFull);
         }
 
-        if (!TryResolveWorkspaceDirectoryInsideRoot(targetDirectory, wsRoot, out var targetDirFull, out var targetReason, out var targetCode))
+        if (!TryResolveWorkspaceDirectoryInAnyRoot(targetDirectory, out var targetRoot, out var targetDirFull, out var targetReason, out var targetCode))
         {
             return WorkspaceFileOperationResult.Failed(
                 targetDirectory,
@@ -2360,6 +2367,9 @@ public sealed partial class Workbench
                 previousPath: sourceFull,
                 isDirectory: sourceIsDir);
         }
+
+        var effectiveSourceRoot = sourceRoot ?? wsRoot;
+        var effectiveTargetRoot = targetRoot ?? wsRoot;
 
         var sourceReal = LanguageServerConfigParser.NormalizePathWithRealTarget(sourceFull!);
         var targetDirReal = LanguageServerConfigParser.NormalizePathWithRealTarget(targetDirFull!);
@@ -2390,7 +2400,7 @@ public sealed partial class Workbench
             var sourceName = Path.GetFileName(sourceFull!);
             var destFull = ResolveUniquePasteDestinationPath(targetDirFull!, sourceName, sourceIsDir);
             var destReal = LanguageServerConfigParser.NormalizePathWithRealTarget(destFull);
-            var rootReal = LanguageServerConfigParser.NormalizePathWithRealTarget(wsRoot);
+            var rootReal = LanguageServerConfigParser.NormalizePathWithRealTarget(effectiveTargetRoot);
 
             if (string.Equals(destReal, rootReal, SettingsPathComparison) ||
                 !LanguageServerConfigParser.IsPathEqualOrUnderDirectory(destReal, rootReal))
@@ -2428,8 +2438,8 @@ public sealed partial class Workbench
                     await Task.Run(() =>
                     {
                         ct.ThrowIfCancellationRequested();
-                        EnsureDirectoryInsideWorkspace(targetDirFull!, wsRoot);
-                        EnsurePathStrictlyInsideWorkspace(destFull, wsRoot);
+                        EnsureDirectoryInsideWorkspace(targetDirFull!, effectiveTargetRoot);
+                        EnsurePathStrictlyInsideWorkspace(destFull, effectiveTargetRoot);
                         if (sourceIsDir)
                             Directory.Move(sourceFull!, destFull);
                         else
@@ -2461,7 +2471,7 @@ public sealed partial class Workbench
                 SyncExplorerSelectionAfterPathMutation(sourceFull!, destFull, sourceIsDir);
 
                 await RefreshExplorerTreeAfterMutationAsync(
-                    wsRoot,
+                    effectiveTargetRoot,
                     pathsToExpand: [targetDirFull!],
                     renamedDir: sourceIsDir ? (sourceFull!, destFull) : null,
                     ct: ct).ConfigureAwait(false);
@@ -2475,10 +2485,10 @@ public sealed partial class Workbench
                     await Task.Run(() =>
                     {
                         ct.ThrowIfCancellationRequested();
-                        EnsureDirectoryInsideWorkspace(targetDirFull!, wsRoot);
-                        EnsurePathStrictlyInsideWorkspace(destFull, wsRoot);
+                        EnsureDirectoryInsideWorkspace(targetDirFull!, effectiveTargetRoot);
+                        EnsurePathStrictlyInsideWorkspace(destFull, effectiveTargetRoot);
                         if (sourceIsDir)
-                            CopyDirectorySafelyInsideWorkspace(sourceFull!, destFull, wsRoot, ct);
+                            CopyDirectorySafelyInsideWorkspace(sourceFull!, destFull, effectiveSourceRoot, effectiveTargetRoot, ct);
                         else
                             File.Copy(sourceFull!, destFull, overwrite: false);
                     }, ct).ConfigureAwait(false);
@@ -2498,7 +2508,7 @@ public sealed partial class Workbench
                 }
 
                 await RefreshExplorerTreeAfterMutationAsync(
-                    wsRoot,
+                    effectiveTargetRoot,
                     pathsToExpand: [targetDirFull!],
                     ct: ct).ConfigureAwait(false);
 
@@ -2554,12 +2564,13 @@ public sealed partial class Workbench
     private void CopyDirectorySafelyInsideWorkspace(
         string sourceDir,
         string destDir,
-        string workspaceRoot,
+        string sourceWorkspaceRoot,
+        string destWorkspaceRoot,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        EnsurePathStrictlyInsideWorkspace(sourceDir, workspaceRoot);
-        EnsurePathStrictlyInsideWorkspace(destDir, workspaceRoot);
+        EnsurePathStrictlyInsideWorkspace(sourceDir, sourceWorkspaceRoot);
+        EnsurePathStrictlyInsideWorkspace(destDir, destWorkspaceRoot);
         Directory.CreateDirectory(destDir);
 
         foreach (var file in Directory.EnumerateFiles(sourceDir))
@@ -2569,9 +2580,9 @@ public sealed partial class Workbench
             if ((attrs & FileAttributes.ReparsePoint) != 0)
                 continue;
 
-            EnsurePathStrictlyInsideWorkspace(file, workspaceRoot);
+            EnsurePathStrictlyInsideWorkspace(file, sourceWorkspaceRoot);
             var destFile = Path.Combine(destDir, Path.GetFileName(file));
-            EnsurePathStrictlyInsideWorkspace(destFile, workspaceRoot);
+            EnsurePathStrictlyInsideWorkspace(destFile, destWorkspaceRoot);
             File.Copy(file, destFile, overwrite: false);
         }
 
@@ -2583,7 +2594,7 @@ public sealed partial class Workbench
                 continue;
 
             var destSub = Path.Combine(destDir, Path.GetFileName(subDir));
-            CopyDirectorySafelyInsideWorkspace(subDir, destSub, workspaceRoot, ct);
+            CopyDirectorySafelyInsideWorkspace(subDir, destSub, sourceWorkspaceRoot, destWorkspaceRoot, ct);
         }
     }
 
@@ -2761,7 +2772,9 @@ public sealed partial class Workbench
         string textToCopy = fullPath;
         if (relative)
         {
-            var wsRoot = TryResolveActiveWorkspaceRoot();
+            var wsRoot = TryFindOwningWorkspaceRoot(fullPath, out var owningRoot) && owningRoot is not null
+                ? owningRoot
+                : TryResolveActiveWorkspaceRoot();
             if (!string.IsNullOrWhiteSpace(wsRoot))
             {
                 try
@@ -2787,6 +2800,113 @@ public sealed partial class Workbench
         {
             // Headless test hosts may not expose a native OS clipboard.
         }
+    }
+
+    /// <summary>
+    /// Copies the active (or specified) editor's workspace-relative path (or full path when outside workspace)
+    /// together with the current cursor line (<c>path/to/file.ext:10</c>) or multi-line selection range
+    /// (<c>path/to/file.ext:10-25</c>) to the clipboard.
+    /// </summary>
+    internal EditorTab? ActiveEditorTabOnUi => current.Peek();
+
+    internal string? CopyActiveEditorPathWithLineRangeOnUi(EditorTab? explicitTab = null)
+    {
+        var tab = explicitTab ?? current.Peek();
+        if (tab is null || tab.Session.IsDisposed)
+            return null;
+
+        var rawPath = tab.Document.Path;
+        if (string.IsNullOrWhiteSpace(rawPath))
+            return null;
+
+        string displayPath = rawPath;
+        if (!tab.Document.IsUntitled)
+        {
+            string fullPath;
+            try { fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rawPath)); }
+            catch { fullPath = rawPath; }
+
+            displayPath = fullPath;
+            var wsRoot = TryFindOwningWorkspaceRoot(fullPath, out var owningRoot) && owningRoot is not null
+                ? owningRoot
+                : TryResolveActiveWorkspaceRoot();
+            if (!string.IsNullOrWhiteSpace(wsRoot))
+            {
+                try
+                {
+                    var rel = Path.GetRelativePath(wsRoot, fullPath);
+                    if (!string.IsNullOrWhiteSpace(rel) && !rel.StartsWith("..", StringComparison.Ordinal))
+                        displayPath = rel.Replace('\\', '/');
+                }
+                catch
+                {
+                    displayPath = fullPath;
+                }
+            }
+        }
+
+        int startLine = 1;
+        int endLine = 1;
+        int endCol = 1;
+
+        if (tab.View is { } liveEditor && liveEditor.GetSelection() is { } sel)
+        {
+            int sl = Math.Max(1, sel.StartLineNumber);
+            int sc = Math.Max(1, sel.StartColumn);
+            int el = Math.Max(1, sel.EndLineNumber);
+            int ec = Math.Max(1, sel.EndColumn);
+            if (el < sl || (el == sl && ec < sc))
+            {
+                (sl, el) = (el, sl);
+                (sc, ec) = (ec, sc);
+            }
+            startLine = sl;
+            endLine = el;
+            endCol = ec;
+        }
+        else if (tab.View is { } livePosEditor && livePosEditor.GetPosition() is { } pos)
+        {
+            startLine = Math.Max(1, pos.LineNumber);
+            endLine = startLine;
+            endCol = Math.Max(1, pos.Column);
+        }
+        else if (tab.Selections is { Count: > 0 } cachedSels)
+        {
+            var s = cachedSels[0];
+            int sl = Math.Max(1, s.SelectionStartLineNumber);
+            int sc = Math.Max(1, s.SelectionStartColumn);
+            int el = Math.Max(1, s.PositionLineNumber);
+            int ec = Math.Max(1, s.PositionColumn);
+            if (el < sl || (el == sl && ec < sc))
+            {
+                (sl, el) = (el, sl);
+                (sc, ec) = (ec, sc);
+            }
+            startLine = sl;
+            endLine = el;
+            endCol = ec;
+        }
+
+        // Trailing newline selection ending at column 1 of the next line maps to the last included line.
+        if (endLine > startLine && endCol <= 1)
+            endLine--;
+
+        var formatted = endLine > startLine
+            ? string.Create(CultureInfo.InvariantCulture, $"{displayPath}:{startLine}-{endLine}")
+            : string.Create(CultureInfo.InvariantCulture, $"{displayPath}:{startLine}");
+
+        LastCopiedClipboardText = formatted;
+        try
+        {
+            if (Root?.Input.Clipboard is { } clipboard)
+                _ = clipboard.SetTextAsync(formatted);
+        }
+        catch
+        {
+            // Headless test hosts may not expose a native OS clipboard.
+        }
+
+        return formatted;
     }
 
     public void RevealInOsFileManagerOnUi(string path)
@@ -2852,7 +2972,7 @@ public sealed partial class Workbench
             return;
         }
 
-        if (!TryResolveWorkspaceDirectoryInsideRoot(directoryPath, wsRoot, out var resolvedDir, out var failReason))
+        if (!TryResolveWorkspaceDirectoryInAnyRoot(directoryPath, out _, out var resolvedDir, out var failReason, out _))
         {
             UpdateOnUiOrInline(() => error.Value = failReason);
             return;
@@ -2904,13 +3024,13 @@ public sealed partial class Workbench
             return;
         }
 
-        if (!TryResolveWorkspaceDirectoryInsideRoot(directoryPath, wsRoot, out var resolvedDir, out var failReason))
+        if (!TryResolveWorkspaceDirectoryInAnyRoot(directoryPath, out var owningRoot, out var resolvedDir, out var failReason, out _))
         {
             UpdateOnUiOrInline(() => error.Value = failReason);
             return;
         }
 
-        var realRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(wsRoot);
+        var realRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(owningRoot!);
         var realDir = LanguageServerConfigParser.NormalizePathWithRealTarget(resolvedDir!);
         string includeGlob = string.Equals(realDir, realRoot, SettingsPathComparison)
             ? string.Empty
@@ -2928,13 +3048,18 @@ public sealed partial class Workbench
 
     public void RevealFileInExplorerOnUi(string filePath)
     {
-        var wsRoot = TryResolveActiveWorkspaceRoot();
-        if (wsRoot is null || string.IsNullOrWhiteSpace(filePath))
+        if (string.IsNullOrWhiteSpace(filePath))
             return;
 
         string fullPath;
         try { fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(filePath)); }
         catch { return; }
+
+        var wsRoot = TryFindOwningWorkspaceRoot(fullPath, out var owningRoot) && owningRoot is not null
+            ? owningRoot
+            : TryResolveActiveWorkspaceRoot();
+        if (wsRoot is null)
+            return;
 
         var realRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(wsRoot);
         var realTarget = LanguageServerConfigParser.NormalizePathWithRealTarget(fullPath);
@@ -2942,9 +3067,7 @@ public sealed partial class Workbench
             return;
 
         var rebased = RebasePathOntoWorkspaceFolder(fullPath, wsRoot);
-        var dirToExpand = Directory.Exists(rebased)
-            ? (Path.GetDirectoryName(rebased) ?? wsRoot)
-            : (Path.GetDirectoryName(rebased) ?? wsRoot);
+        var dirToExpand = Path.GetDirectoryName(rebased) ?? wsRoot;
 
         UpdateOnUiOrInline(() =>
         {
@@ -3116,20 +3239,75 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(path))
             return false;
 
-        var wsRoot = TryResolveActiveWorkspaceRoot();
-        if (wsRoot is null)
-            return false;
-
         try
         {
+            var fullPath = Path.GetFullPath(path);
+            if (TryFindOwningWorkspaceRoot(fullPath, out _))
+                return true;
+
+            var wsRoot = TryResolveActiveWorkspaceRoot();
+            if (wsRoot is null)
+                return false;
+
             var realRoot = LanguageServerConfigParser.NormalizePathWithRealTarget(wsRoot);
-            var realTarget = LanguageServerConfigParser.NormalizePathWithRealTarget(Path.GetFullPath(path));
+            var realTarget = LanguageServerConfigParser.NormalizePathWithRealTarget(fullPath);
             return LanguageServerConfigParser.IsPathEqualOrUnderDirectory(realTarget, realRoot);
         }
         catch
         {
             return false;
         }
+    }
+
+    private bool TryResolveWorkspaceDirectoryInAnyRoot(
+        string? rawPath,
+        out string? owningRoot,
+        out string? resolvedDir,
+        out string? failureReason,
+        out string? failureCode)
+    {
+        owningRoot = TryResolveActiveWorkspaceRoot();
+        resolvedDir = null;
+        failureReason = null;
+        failureCode = null;
+
+        if (owningRoot is null)
+        {
+            failureReason = L("explorer.noWorkspace");
+            failureCode = "no_workspace";
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawPath))
+        {
+            var trimmed = rawPath.Trim();
+            if (trimmed.IndexOfAny(['\0', '\r', '\n']) < 0)
+            {
+                var normalized = trimmed.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+                if (Path.IsPathRooted(normalized))
+                {
+                    try
+                    {
+                        var candidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(normalized));
+                        if (File.Exists(candidate))
+                        {
+                            var parent = Path.GetDirectoryName(candidate);
+                            if (!string.IsNullOrWhiteSpace(parent))
+                                candidate = Path.TrimEndingDirectorySeparator(parent);
+                        }
+
+                        if (TryFindOwningWorkspaceRoot(candidate, out var matched) && matched is not null)
+                            owningRoot = matched;
+                    }
+                    catch
+                    {
+                        // Let TryResolveWorkspaceDirectoryInsideRoot report exact error.
+                    }
+                }
+            }
+        }
+
+        return TryResolveWorkspaceDirectoryInsideRoot(rawPath, owningRoot, out resolvedDir, out failureReason, out failureCode);
     }
 
     private bool TryResolveWorkspaceDirectoryInsideRoot(
@@ -3728,6 +3906,14 @@ public sealed partial class Workbench
                 SettingsPathComparison))
         {
             return true;
+        }
+
+        var mountedRoots = workspaceRoots.Peek();
+        for (int i = 0; i < mountedRoots.Count; i++)
+        {
+            var mReal = LanguageServerConfigParser.NormalizePathWithRealTarget(mountedRoots[i].FullPath);
+            if (string.Equals(normalizedRealCandidate, mReal, SettingsPathComparison))
+                return true;
         }
 
         var folders = ConfigurationSnapshot.WorkspaceFolders;
@@ -4751,6 +4937,17 @@ public sealed partial class Workbench
             ControlKind: SettingControlKind.Boolean,
             FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor.diffEditor", EnglishTitle: "Ignore Trim Whitespace", CategoryPrefix: "Diff Editor"),
+
+        new(
+            Key: "diffEditor.overviewRulerWidth",
+            Title: "差异概览标尺宽度",
+            Description: "差异编辑器右侧滚动条变更概览标尺的宽度（像素，10–36），用于展示新增、修改和删除色块。",
+            Category: "文本编辑器 › 差异编辑器",
+            ControlKind: SettingControlKind.Number,
+            FallbackDefaultValue: AotJson.Element(DiffOverviewRuler.DefaultWidthPx),
+            Minimum: DiffOverviewRuler.MinWidthPx,
+            Maximum: DiffOverviewRuler.MaxWidthPx,
+            CategoryId: "editor.diffEditor", EnglishTitle: "Overview Ruler Width", CategoryPrefix: "Diff Editor"),
 
         // ---- 文本编辑器 / 缩略图 (editor.minimap) ----
         new(

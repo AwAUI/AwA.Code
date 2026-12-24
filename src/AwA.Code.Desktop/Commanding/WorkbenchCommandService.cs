@@ -2036,6 +2036,11 @@ internal sealed class WorkbenchCommandService :
             keybinding: "primary+n",
             keyWhen: noOverlay);
 
+        RegisterUi(
+            "workbench.action.showWelcomePage",
+            "帮助: 欢迎",
+            _ => owner.OpenWelcomeTabOnUi());
+
         Commands.Register(
             new CoreCommandDescriptor
             {
@@ -3034,6 +3039,12 @@ internal sealed class WorkbenchCommandService :
             "扩展: 显示过时的扩展 (@outdated)",
             _ => owner.ShowOutdatedExtensionsOnUi());
 
+        RegisterUi(
+            "editor.action.copyPathWithLineRange",
+            owner.L("editor.context.copyPathWithLineRange"),
+            _ => owner.CopyActiveEditorPathWithLineRangeOnUi(),
+            enablement: "editorTextFocus");
+
         // Built-in editor/context menu items (grouped cleanly alongside any extension-contributed menus).
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "undo",
@@ -3080,6 +3091,9 @@ internal sealed class WorkbenchCommandService :
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "editor.showTypeHierarchy",
             group: "2_navigation@10", when: "editorTextFocus", labelOverride: owner.L("editor.context.showTypeHierarchy")));
+        Menus.RegisterItem(MenuContribution.ForCommand(
+            builtinOwner, MenuIds.EditorContext, "editor.action.copyPathWithLineRange",
+            group: "8_file@0", when: "editorTextFocus", labelOverride: owner.L("editor.context.copyPathWithLineRange")));
         Menus.RegisterItem(MenuContribution.ForCommand(
             builtinOwner, MenuIds.EditorContext, "workbench.action.files.save",
             group: "8_file@1", when: "editorTextFocus && !editorReadonly", labelOverride: owner.L("editor.context.save")));
