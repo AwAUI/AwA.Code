@@ -11,6 +11,7 @@ public static class MenuIds
     public const string EditorContext = "editor/context";
     public const string CommandPalette = "commandPalette";
     public const string EditorTitle = "editor/title";
+    public const string EditorTitleRun = "editor/title/run";
     public const string EditorTitleContext = "editor/title/context";
     public const string ExplorerContext = "explorer/context";
     public const string ViewTitle = "view/title";

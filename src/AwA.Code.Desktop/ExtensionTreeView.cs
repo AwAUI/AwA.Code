@@ -8,6 +8,7 @@ using AwAUI;
 using AwAUI.Svg;
 using AwAUI.UI;
 using Button = AwAUI.UI.Button;
+using Image = AwAUI.UI.Image;
 using Side = AwAUI.Controls.Primitives.Side;
 using Svg = AwAUI.UI.Svg;
 using Text = AwAUI.UI.Text;
@@ -56,8 +57,15 @@ internal static class ExtensionIconResolver
             "open-preview" or "preview" or "eye" => (ArcIcons.BookOpen, "#75beff"),
             "split-horizontal" => (ArcIcons.Columns2, "#cccccc"),
             "extensions" or "layers" or "symbol-misc" => (ArcIcons.Layers, "#75beff"),
-            "debug-alt" or "debug" or "bug" => (ArcIcons.Bug, "#f18c65"),
-            "play" or "run" or "run-all" or "rocket" => (ArcIcons.Play, "#73c991"),
+            "debug-alt" or "debug" or "bug" or "debug-start" => (ArcIcons.Bug, "#f18c65"),
+            "play" or "run" or "run-all" or "run-above" or "rocket" => (ArcIcons.Play, "#73c991"),
+            "add" or "plus" => (ArcIcons.Plus, "#cccccc"),
+            "new-folder" => (ArcIcons.Folder, "#cccccc"),
+            "discard" => (ArcIcons.Undo2, "#cccccc"),
+            "git-merge" => (ArcIcons.GitBranch, "#cccccc"),
+            "sparkle" or "sparkles" => (ArcIcons.Sparkles, "#ee9d28"),
+            "comment-discussion" or "comment" => (ArcIcons.MessageSquare, "#75beff"),
+            "chevron-down" => (ArcIcons.ChevronDown, "#cccccc"),
             "flame" or "zap" => (ArcIcons.Zap, "#ee9d28"),
             "trash" => (ArcIcons.Trash2, "#cccccc"),
             "device-camera" => (ArcIcons.Image, "#75beff"),
@@ -91,6 +99,72 @@ internal static class ExtensionIconResolver
             }
         }
         return Workbench.Glyph(ResolveActivityContainerIcon(container), size);
+    }
+
+    internal static Node BuildCommandIcon(
+        string? icon,
+        string? iconLight,
+        string? iconDark,
+        string? entryDirectory,
+        bool isLight,
+        int size = 14,
+        bool inheritColor = true,
+        SvgDocument? fallbackIcon = null)
+    {
+        var effectiveIcon = (isLight ? iconLight : iconDark) ?? icon ?? (isLight ? iconDark : iconLight);
+        if (!string.IsNullOrWhiteSpace(effectiveIcon))
+        {
+            var trimmed = effectiveIcon.Trim();
+            if (trimmed.StartsWith("$(", StringComparison.Ordinal) && trimmed.EndsWith(')'))
+                return BuildThemeIconGlyph(trimmed, size, inheritColor);
+
+            if (!string.IsNullOrWhiteSpace(entryDirectory) &&
+                ExtensionVisualAssets.GetPackageIcon(entryDirectory, trimmed) is { } asset)
+            {
+                if (asset.SvgDoc is { } svgDoc)
+                {
+                    var svgNode = Workbench.Glyph(svgDoc, size);
+                    svgNode.Attributes["data-ext-icon-kind"] = "svg";
+                    svgNode.Attributes["data-ext-icon-path"] = trimmed;
+                    return svgNode;
+                }
+
+                if (asset.RasterSource is { } raster)
+                {
+                    var imgNode = new Image
+                    {
+                        Source = raster,
+                        Class = "wb-ext-icon-img",
+                        Style = $"width:{size}px;height:{size}px;flex-shrink:0;pointer-events:none;",
+                    };
+                    imgNode.Attributes["data-ext-icon-kind"] = "raster";
+                    imgNode.Attributes["data-ext-icon-path"] = trimmed;
+                    return imgNode;
+                }
+            }
+
+            if (!LooksLikeIconFilePath(trimmed))
+                return BuildThemeIconGlyph(trimmed, size, inheritColor);
+        }
+
+        if (fallbackIcon is not null)
+            return Workbench.Glyph(fallbackIcon, size);
+
+        return BuildThemeIconGlyph(null, size, inheritColor);
+    }
+
+    private static bool LooksLikeIconFilePath(string value)
+    {
+        if (value.Contains('/', StringComparison.Ordinal) || value.Contains('\\', StringComparison.Ordinal))
+            return true;
+
+        return value.EndsWith(".svg", StringComparison.OrdinalIgnoreCase) ||
+               value.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+               value.EndsWith(".webp", StringComparison.OrdinalIgnoreCase) ||
+               value.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+               value.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+               value.EndsWith(".gif", StringComparison.OrdinalIgnoreCase) ||
+               value.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase);
     }
 
     private static SvgDocument ResolveActivityContainerIcon(ExtensionViewContainerContribution container)
@@ -1166,6 +1240,52 @@ internal sealed class ExplorerExtensionViewAccordion(
         if (enableDrag)
             toggleBtn.Attributes["data-explorer-view-drag-handle"] = "true";
 
+        var headerRowChildren = new NodeList { toggleBtn };
+        var viewTitleActions = owner.GetViewTitleExtensionActionsOnUi(descriptor.ViewId);
+        if (viewTitleActions.Count > 0)
+        {
+            bool isLight = owner.IsLightColorThemeOnUi;
+            for (int i = 0; i < viewTitleActions.Count; i++)
+            {
+                var action = viewTitleActions[i];
+                var capturedAction = action;
+                var iconNode = ExtensionIconResolver.BuildCommandIcon(
+                    action.Icon,
+                    action.IconLight,
+                    action.IconDark,
+                    action.EntryDirectory,
+                    isLight,
+                    size: 13,
+                    inheritColor: true);
+                var actionBtn = Workbench.ActionButton(
+                    action.Title,
+                    action.IsEnabled ? "wb-tool" : "wb-tool wb-tool-disabled",
+                    () =>
+                    {
+                        if (!capturedAction.IsEnabled) return;
+                        owner.InvokeViewTitleExtensionActionOnUi(capturedAction.CommandId);
+                    },
+                    iconNode);
+                actionBtn.Disabled = !action.IsEnabled;
+                actionBtn.Style = "width:20px;height:20px;";
+                actionBtn.Attributes["data-slot"] = "ext-view-title-action";
+                actionBtn.Attributes["data-command"] = action.CommandId;
+                actionBtn.Attributes["data-view-id"] = descriptor.ViewId;
+                if (!action.IsEnabled)
+                {
+                    actionBtn.Attributes["data-disabled"] = "true";
+                    actionBtn.Attributes["aria-disabled"] = "true";
+                }
+                headerRowChildren.Add(new Tooltip
+                {
+                    Key = $"view-title:{descriptor.ViewId}:{action.CommandId}",
+                    Content = action.Title,
+                    Side = Side.Bottom,
+                    Children = [actionBtn],
+                });
+            }
+        }
+
         var refreshBtn = Workbench.ActionButton(
             owner.L("extensionView.refresh", descriptor.Title),
             "wb-tool",
@@ -1175,20 +1295,18 @@ internal sealed class ExplorerExtensionViewAccordion(
         refreshBtn.Attributes["data-slot"] = "explorer-ext-view-refresh";
         refreshBtn.Attributes["data-view-id"] = descriptor.ViewId;
 
+        headerRowChildren.Add(new Tooltip
+        {
+            Key = "refresh:" + descriptor.ViewId,
+            Content = owner.L("extensionView.refresh", descriptor.Title),
+            Side = Side.Bottom,
+            Children = [refreshBtn],
+        });
+
         var header = new Div
         {
             Class = "wb-outline-header wb-ext-view-header",
-            Children =
-            [
-                toggleBtn,
-                new Tooltip
-                {
-                    Key = "refresh:" + descriptor.ViewId,
-                    Content = owner.L("extensionView.refresh", descriptor.Title),
-                    Side = Side.Bottom,
-                    Children = [refreshBtn],
-                },
-            ],
+            Children = headerRowChildren,
         };
 
         bool fillContainerTree = isExpanded &&

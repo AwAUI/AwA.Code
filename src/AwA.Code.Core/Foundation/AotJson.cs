@@ -20,6 +20,7 @@ public static class AotJson
     private const int MaxRetainedBufferCapacity = 65_536;
 
     public static readonly JsonElement NullElement = ParseStatic("null");
+    public static readonly JsonElement EmptyObjectElement = ParseStatic("{}");
     private static readonly JsonElement TrueElement = ParseStatic("true");
     private static readonly JsonElement FalseElement = ParseStatic("false");
     private static readonly JsonElement EmptyStringElement = ParseStatic("\"\"");
@@ -330,6 +331,9 @@ public static class AotJson
 [JsonSerializable(typeof(PersistedExtensionRecord))]
 [JsonSerializable(typeof(PersistedRollbackRecord))]
 [JsonSerializable(typeof(ExtensionManifestInfo))]
+[JsonSerializable(typeof(ExtensionLanguageContribution))]
+[JsonSerializable(typeof(ExtensionGrammarContribution))]
+[JsonSerializable(typeof(ExtensionSemanticTokenTypeContribution))]
 [JsonSerializable(typeof(WorkspaceRecoveryManifest))]
 [JsonSerializable(typeof(DraftBackupRecord))]
 [JsonSerializable(typeof(WorkspaceChromeSnapshot))]

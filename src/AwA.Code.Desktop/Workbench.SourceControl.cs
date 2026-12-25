@@ -4337,11 +4337,20 @@ public sealed partial class Workbench
 
     // ---- Built-in vscode.git Extension Host Bridge & scm/title Menus ----
 
-    internal readonly record struct ScmTitleExtensionAction(string CommandId, string Title, string? Icon);
+    internal readonly record struct ScmTitleExtensionAction(
+        string CommandId,
+        string Title,
+        string? Icon,
+        string? IconLight = null,
+        string? IconDark = null,
+        string? EntryDirectory = null,
+        bool IsEnabled = true);
 
     internal IReadOnlyList<ScmTitleExtensionAction> GetScmTitleExtensionActionsOnUi()
     {
         _ = extensionContextRevision.Value;
+        _ = keybindingsRevision.Value;
+        _ = appearanceRevision.Value;
         var catalog = extensionCatalog.Value;
         var menus = GetTrustedAvailableMenus(catalog);
         if (menus.Count == 0)
@@ -4365,7 +4374,7 @@ public sealed partial class Workbench
             }
 
             if (!string.IsNullOrWhiteSpace(menu.GroupName) &&
-                !string.Equals(menu.GroupName, MenuGroupOrder.NavigationGroup, StringComparison.Ordinal))
+                !string.Equals(menu.GroupName, MenuGroupOrder.NavigationGroup, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -4373,18 +4382,7 @@ public sealed partial class Workbench
             if (!GetCachedWhenOnUi(menu.When).Evaluate(context).IsMatch)
                 continue;
 
-            ExtensionCommandContribution? command = null;
-            for (int i = 0; i < commands.Count; i++)
-            {
-                var candidate = commands[i];
-                if (string.Equals(candidate.CommandId, menu.CommandId, StringComparison.Ordinal) &&
-                    string.Equals(candidate.ExtensionId, menu.ExtensionId, StringComparison.OrdinalIgnoreCase))
-                {
-                    command = candidate;
-                    break;
-                }
-            }
-
+            var command = FindTrustedCommand(commands, menu.CommandId, menu.ExtensionId);
             if (command is null)
                 continue;
 
@@ -4392,11 +4390,19 @@ public sealed partial class Workbench
             if (!seen.Add(command.CommandId))
                 continue;
 
+            bool isEnabled = string.IsNullOrWhiteSpace(command.Enablement) ||
+                GetCachedWhenOnUi(command.Enablement).Evaluate(context).IsMatch;
+            var entryDir = catalog.FindExtension(command.ExtensionId)?.EntryDirectory;
+
             actions ??= [];
             actions.Add(new ScmTitleExtensionAction(
                 command.CommandId,
                 command.ShortTitle ?? command.Title,
-                command.Icon));
+                command.Icon,
+                command.IconLight,
+                command.IconDark,
+                entryDir,
+                isEnabled));
         }
 
         return actions is null ? Array.Empty<ScmTitleExtensionAction>() : actions;

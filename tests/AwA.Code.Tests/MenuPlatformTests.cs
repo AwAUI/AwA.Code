@@ -207,7 +207,7 @@ public sealed class MenuPlatformTests
         menus.RegisterItem(MenuContribution.ForSubmenu(owner1, MenuIds.EditorContext, "ext.missing.sub", group: "g@4"));
 
         // Invalid when expression -> hidden with diagnostic.
-        menus.RegisterItem(MenuContribution.ForCommand(owner1, MenuIds.EditorContext, "ext.one.action", group: "g@5", when: "bad =~ /x/"));
+        menus.RegisterItem(MenuContribution.ForCommand(owner1, MenuIds.EditorContext, "ext.one.action", group: "g@5", when: "bad === true"));
 
         var resolved = menus.ResolveMenu(MenuIds.EditorContext, context, commands);
         Assert.Single(Assert.Single(resolved.Groups).Items);

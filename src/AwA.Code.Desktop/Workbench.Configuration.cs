@@ -3,6 +3,7 @@ using AwA.Code.Core.Configuration;
 using AwA.Code.Core.Extensions;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Desktop.Configuration;
+using AwA.Code.Desktop.LanguageFeatures;
 
 namespace AwA.Code.Desktop;
 
@@ -11,6 +12,7 @@ public sealed partial class Workbench
     private IConfigurationService configuration = null!;
     private bool ownsConfigurationService;
     private ExtensionConfigurationSchemaSynchronizer? extensionConfigSchemaSync;
+    private ExtensionLanguageAndGrammarSynchronizer? extensionLanguageGrammarSync;
     private ProfileKeybindingsWatcher? keybindingsWatcher;
     private readonly Lock hostConfigSyncLock = new();
     private Task hostConfigSyncTail = Task.CompletedTask;
@@ -223,6 +225,10 @@ public sealed partial class Workbench
             WindowId.Value,
             extensions.GetManifestLocalization);
 
+        extensionLanguageGrammarSync = new ExtensionLanguageAndGrammarSynchronizer(
+            Diagnostics,
+            WindowId.Value);
+
         keybindingsWatcher = new ProfileKeybindingsWatcher(
             ProfileDirectory,
             WindowScope,
@@ -237,6 +243,7 @@ public sealed partial class Workbench
         if (ownsConfigurationService)
             WindowScope.RegisterAsyncDisposable(configuration, "configuration_service");
         WindowScope.RegisterDisposable(extensionConfigSchemaSync, "extension_config_schema_sync");
+        WindowScope.RegisterDisposable(extensionLanguageGrammarSync, "extension_language_grammar_sync");
         WindowScope.RegisterAsyncDisposable(keybindingsWatcher, "profile_keybindings_watcher");
 
         // Seed initial extension schema definitions from any already-loaded catalog snapshot.
@@ -317,9 +324,33 @@ public sealed partial class Workbench
         }
     }
 
+    internal IReadOnlyList<ActiveExtensionGrammar> GetActiveExtensionGrammars() =>
+        extensionLanguageGrammarSync?.GetActiveGrammarsSnapshot() ?? [];
+
+    internal string ResolveExtensionSemanticTokenType(string tokenType) =>
+        extensionLanguageGrammarSync?.ResolveSemanticTokenType(tokenType) ?? tokenType;
+
     private void SyncExtensionConfigurationSchemas(ExtensionCatalogSnapshot snapshot)
     {
         extensionConfigSchemaSync?.Sync(snapshot, extensions.IsTrusted);
+        if (extensionLanguageGrammarSync?.Sync(snapshot, extensions.IsTrusted) == true &&
+            WindowScope.IsActive &&
+            !IsTeardownStarted)
+        {
+            var capturedEpoch = uiDispatcher.CurrentEpoch;
+            if (uiDispatcher.IsAlive)
+            {
+                PostForEpoch(
+                    capturedEpoch,
+                    () => ReconcileOpenSessionsLanguageAssociationsOnUi(force: true),
+                    DiagnosticCategories.Workspace,
+                    "extensions.languages.reconcile_open_sessions");
+            }
+            else
+            {
+                ReconcileOpenSessionsLanguageAssociationsOnUi(force: true);
+            }
+        }
     }
 
     private EditorResolvedSettings ResolveEditorSettingsForTab(Uri canonicalUri, string languageId) =>

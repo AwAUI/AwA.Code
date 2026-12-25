@@ -415,6 +415,33 @@
 .wb-actions { gap: 2px; padding: 0 2px 3px 6px; flex-shrink: 0; align-items: center; }
 .wb-actions .wb-tool { width: 22px; height: 22px; border-radius: 6px; color: #9d9d9d; }
 .wb-actions .wb-tool:hover { background: rgba(255, 255, 255, 0.08); color: #ffffff; }
+.wb-tool-disabled { opacity: 0.42; cursor: default; }
+.wb-actions .wb-tool.wb-tool-disabled:hover,
+.wb-tool.wb-tool-disabled:hover { background: transparent; color: inherit; }
+.wb-ext-split-tool { display: flex; flex-direction: row; align-items: center; gap: 0; border-radius: 6px; }
+.wb-actions .wb-ext-split-primary { width: 22px; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.wb-actions .wb-ext-split-chevron { width: 14px; padding: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.wb-ext-title-menu {
+  min-width: 196px;
+  max-width: 320px;
+  max-height: 320px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px;
+  border-radius: 7px;
+  background: #252526;
+  border: 1px solid #454545;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.50);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  z-index: 98;
+  pointer-events: auto;
+}
+.wb-ext-title-menu .wb-menu-item {
+  justify-content: flex-start;
+  gap: 8px;
+}
 .wb-crumbs {
   height: 22px; flex-shrink: 0; padding: 0 14px; gap: 3px;
   background: var(--wb-editor); border-bottom: none;
@@ -3116,6 +3143,7 @@ div[data-slot="arc-select-content"] {
   color: #1f1f1f;
 }
 .wb-theme-light-modern .wb-menu-dropdown,
+.wb-theme-light-modern .wb-ext-title-menu,
 .wb-theme-light-modern .wb-terminal-ctx-menu {
   background: #ffffff;
   border-color: #d4d4d4;
@@ -3147,6 +3175,7 @@ div[data-slot="arc-select-content"] {
   background: #000000;
 }
 .wb-theme-hc-dark .wb-menu-dropdown,
+.wb-theme-hc-dark .wb-ext-title-menu,
 .wb-theme-hc-dark .wb-terminal-ctx-menu {
   background: #000000;
   border-color: #6fc3df;

@@ -821,7 +821,18 @@ public enum ExtensionLanguageFeatureKind
     CodeLens = 6,
     InlayHints = 7,
     Other = 8,
+    DocumentSemanticTokens = 9,
+    DocumentRangeSemanticTokens = 10,
 }
+
+public sealed record ExtensionSemanticTokensLegend(
+    IReadOnlyList<string> TokenTypes,
+    IReadOnlyList<string> TokenModifiers);
+
+public sealed record ExtensionSemanticTokensResult(
+    ExtensionSemanticTokensLegend Legend,
+    uint[] Data,
+    string? ResultId = null);
 
 public sealed record ExtensionDocumentSelectorFilter(
     string? Language = null,
@@ -834,7 +845,8 @@ public sealed record ExtensionLanguageFeatureRegistration(
     IReadOnlyList<ExtensionDocumentSelectorFilter> Selectors,
     IReadOnlyList<string> TriggerCharacters,
     string? DisplayName = null,
-    bool SupportsResolve = false);
+    bool SupportsResolve = false,
+    ExtensionSemanticTokensLegend? SemanticTokensLegend = null);
 
 public sealed record ExtensionHoverResult(
     IReadOnlyList<string> Contents,

@@ -14,6 +14,8 @@ using AwAUI.Platform;
 using AwAUI.Svg;
 using AwAUI.UI;
 using Button = AwAUI.UI.Button;
+using PopoverPrimitive = AwAUI.Controls.Primitives.Popover;
+using PopperAlign = AwAUI.Controls.Primitives.PopperAlign;
 using Side = AwAUI.Controls.Primitives.Side;
 using Svg = AwAUI.UI.Svg;
 using Text = AwAUI.UI.Text;
@@ -29,6 +31,8 @@ public sealed partial class Workbench
     private readonly State<string?> liveLayoutDensityOverride = new((string?)null);
     private readonly State<double?> liveZoomLevelOverride = new((double?)null);
     private readonly State<long> appearanceRevision = new(0);
+    private readonly State<string?> openEditorTitleDropdownKey = new((string?)null);
+    private readonly Dictionary<string, string> preferredRunCommandByLanguage = new(StringComparer.OrdinalIgnoreCase);
     private EditorTab? pendingMiddleClickCloseTab;
     private bool wrappedByExternalSettingsHarness;
     private bool startupReadmeAttempted;
@@ -1280,31 +1284,24 @@ public sealed partial class Workbench
                             : MarkdownPreviewTool(L("layout.openPreview"), "tabstrip-markdown-preview-in-place", ArcIcons.FileText,
                                 () => DispatchUiCommand("markdown.showPreview", CommandOrigin.Toolbar, CaptureTabTarget(tab))));
                     }
-                    foreach (var extAction in GetEditorTitleExtensionActionsOnUi(tab))
-                    {
-                        var capturedAction = extAction;
-                        var capturedTab = tab;
-                        actions.Add(EditorTitleExtensionTool(
-                            capturedAction,
-                            () =>
-                            {
-                                if (capturedTab.Session.IsDisposed) return;
-                                Activate(capturedTab);
-                                DispatchUiCommand(
-                                    capturedAction.CommandId,
-                                    CommandOrigin.Toolbar,
-                                    CaptureTabTarget(capturedTab),
-                                    contextOverride: CommandService.CaptureContextSnapshotOnUi(capturedTab));
-                            }));
-                    }
                 }
+                if (GetExtensionDiff(tab) is null)
+                    AppendEditorTitleExtensionActionsOnUi(actions, group, tab);
                 if (groups.Value.Length < 8)
                 {
                     actions.Add(Tool(L("layout.splitRight"), ArcIcons.Columns2, () => DispatchUiCommand("workbench.action.splitEditorRight", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
                     actions.Add(Tool(L("layout.splitDown"), ArcIcons.Rows2, () => DispatchUiCommand("workbench.action.splitEditorDown", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
                 }
             }
-            else actions.Add(Tool(L("layout.returnToEditor"), ArcIcons.FileCode, () => DispatchUiCommand("workbench.action.returnToEditor", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+            else
+            {
+                AppendEditorTitleExtensionActionsOnUi(actions, group, tab);
+                actions.Add(Tool(L("layout.returnToEditor"), ArcIcons.FileCode, () => DispatchUiCommand("workbench.action.returnToEditor", CommandOrigin.Toolbar, CaptureTabTarget(tab)), iconSize: 14));
+            }
+        }
+        else if (welcomeShown)
+        {
+            AppendEditorTitleExtensionActionsOnUi(actions, group, tab: null);
         }
 
         var allTabs = tabs.Value;
@@ -1395,14 +1392,64 @@ public sealed partial class Workbench
         return new Tooltip { Key = slot, Content = label, Side = Side.Bottom, Children = [button] };
     }
 
-    internal readonly record struct EditorTitleExtensionAction(string CommandId, string Title, string? Icon);
+    internal readonly record struct EditorTitleExtensionAction(
+        string CommandId,
+        string Title,
+        string? Icon,
+        string? IconLight = null,
+        string? IconDark = null,
+        string? EntryDirectory = null,
+        bool IsEnabled = true,
+        string MenuId = MenuIds.EditorTitle,
+        IReadOnlyList<EditorTitleExtensionAction>? SubmenuItems = null,
+        string? SubmenuId = null,
+        string? GroupName = null);
 
-    internal IReadOnlyList<EditorTitleExtensionAction> GetEditorTitleExtensionActionsOnUi(EditorTab tab)
+    private void AppendEditorTitleExtensionActionsOnUi(NodeList actions, EditorGroup group, EditorTab? tab)
     {
-        if (tab.Session.IsDisposed)
+        var extActions = GetEditorTitleExtensionActionsOnUi(tab);
+        for (int i = 0; i < extActions.Count; i++)
+        {
+            actions.Add(EditorTitleExtensionTool(group, tab, extActions[i]));
+        }
+    }
+
+    private void InvokeEditorTitleExtensionCommandOnUi(EditorTab? tab, string commandId, bool isRunMenu)
+    {
+        if (string.IsNullOrWhiteSpace(commandId))
+            return;
+
+        if (tab is not null)
+        {
+            if (tab.Session.IsDisposed)
+                return;
+            if (isRunMenu && !string.IsNullOrWhiteSpace(tab.Language))
+                preferredRunCommandByLanguage[tab.Language] = commandId;
+            Activate(tab);
+            DispatchUiCommand(
+                commandId,
+                CommandOrigin.Toolbar,
+                CaptureTabTarget(tab),
+                contextOverride: CommandService.CaptureContextSnapshotOnUi(tab));
+        }
+        else
+        {
+            DispatchUiCommand(
+                commandId,
+                CommandOrigin.Toolbar,
+                target: null,
+                contextOverride: CommandService.CaptureContextSnapshotOnUi(explicitTarget: null));
+        }
+    }
+
+    internal IReadOnlyList<EditorTitleExtensionAction> GetEditorTitleExtensionActionsOnUi(EditorTab? tab)
+    {
+        if (tab is not null && tab.Session.IsDisposed)
             return [];
 
         _ = extensionContextRevision.Value;
+        _ = keybindingsRevision.Value;
+        _ = appearanceRevision.Value;
         var catalog = extensionCatalog.Value;
         var menus = GetTrustedAvailableMenus(catalog);
         if (menus.Count == 0)
@@ -1412,85 +1459,503 @@ public sealed partial class Workbench
         if (commands.Count == 0)
             return [];
 
+        var submenus = GetTrustedAvailableSubmenus(catalog);
+
         ContextKeySnapshot? context = null;
-        List<(int Order, int DeclOrder, EditorTitleExtensionAction Action)>? matched = null;
+        List<(string GroupName, int Order, int DeclOrder, EditorTitleExtensionAction Action)>? runMatched = null;
+        List<(int Order, int DeclOrder, EditorTitleExtensionAction Action)>? titleMatched = null;
+        HashSet<string>? seenRunCommands = null;
+        HashSet<string>? seenTitleCommands = null;
+        HashSet<string>? seenSubmenus = null;
+
+        for (int i = 0; i < menus.Count; i++)
+        {
+            var menu = menus[i];
+            if (string.Equals(menu.MenuId, MenuIds.EditorTitleRun, StringComparison.Ordinal))
+            {
+                if (menu.Kind != ExtensionMenuItemKind.Command || string.IsNullOrWhiteSpace(menu.CommandId))
+                    continue;
+
+                context ??= CommandService.CaptureContextSnapshotOnUi(tab);
+                if (!GetCachedWhenOnUi(menu.When).Evaluate(context).IsMatch)
+                    continue;
+
+                var command = FindTrustedCommand(commands, menu.CommandId, menu.ExtensionId);
+                if (command is null)
+                    continue;
+
+                seenRunCommands ??= new HashSet<string>(StringComparer.Ordinal);
+                if (!seenRunCommands.Add(command.CommandId))
+                    continue;
+
+                bool isEnabled = string.IsNullOrWhiteSpace(command.Enablement) ||
+                    GetCachedWhenOnUi(command.Enablement).Evaluate(context).IsMatch;
+                var entryDir = catalog.FindExtension(command.ExtensionId)?.EntryDirectory;
+
+                runMatched ??= [];
+                runMatched.Add((
+                    menu.GroupName ?? string.Empty,
+                    menu.GroupOrder ?? int.MaxValue,
+                    menu.DeclarationOrder,
+                    new EditorTitleExtensionAction(
+                        command.CommandId,
+                        command.ShortTitle ?? command.QualifiedTitle,
+                        command.Icon,
+                        command.IconLight,
+                        command.IconDark,
+                        entryDir,
+                        IsEnabled: isEnabled,
+                        MenuId: MenuIds.EditorTitleRun,
+                        GroupName: menu.GroupName)));
+                continue;
+            }
+
+            if (!string.Equals(menu.MenuId, MenuIds.EditorTitle, StringComparison.Ordinal))
+                continue;
+
+            if (!string.Equals(menu.GroupName, MenuGroupOrder.NavigationGroup, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (menu.Kind == ExtensionMenuItemKind.Command)
+            {
+                if (string.IsNullOrWhiteSpace(menu.CommandId))
+                    continue;
+
+                context ??= CommandService.CaptureContextSnapshotOnUi(tab);
+                if (!GetCachedWhenOnUi(menu.When).Evaluate(context).IsMatch)
+                    continue;
+
+                var command = FindTrustedCommand(commands, menu.CommandId, menu.ExtensionId);
+                if (command is null)
+                    continue;
+
+                seenTitleCommands ??= new HashSet<string>(StringComparer.Ordinal);
+                if (!seenTitleCommands.Add(command.CommandId))
+                    continue;
+
+                bool isEnabled = string.IsNullOrWhiteSpace(command.Enablement) ||
+                    GetCachedWhenOnUi(command.Enablement).Evaluate(context).IsMatch;
+                var entryDir = catalog.FindExtension(command.ExtensionId)?.EntryDirectory;
+
+                titleMatched ??= [];
+                titleMatched.Add((
+                    menu.GroupOrder ?? int.MaxValue,
+                    menu.DeclarationOrder,
+                    new EditorTitleExtensionAction(
+                        command.CommandId,
+                        command.ShortTitle ?? command.QualifiedTitle,
+                        command.Icon,
+                        command.IconLight,
+                        command.IconDark,
+                        entryDir,
+                        IsEnabled: isEnabled,
+                        MenuId: MenuIds.EditorTitle,
+                        GroupName: menu.GroupName)));
+            }
+            else if (menu.Kind == ExtensionMenuItemKind.Submenu && !string.IsNullOrWhiteSpace(menu.SubmenuId))
+            {
+                context ??= CommandService.CaptureContextSnapshotOnUi(tab);
+                if (!GetCachedWhenOnUi(menu.When).Evaluate(context).IsMatch)
+                    continue;
+
+                seenSubmenus ??= new HashSet<string>(StringComparer.Ordinal);
+                if (!seenSubmenus.Add(menu.SubmenuId))
+                    continue;
+
+                var submenuDef = FindTrustedSubmenu(submenus, menu.SubmenuId, menu.ExtensionId);
+                if (submenuDef is null)
+                    continue;
+
+                var children = ResolveSubmenuExtensionActionsOnUi(catalog, menus, commands, submenuDef.SubmenuId, context);
+                if (children.Count == 0)
+                    continue;
+
+                var subEntryDir = catalog.FindExtension(submenuDef.ExtensionId)?.EntryDirectory;
+                titleMatched ??= [];
+                titleMatched.Add((
+                    menu.GroupOrder ?? int.MaxValue,
+                    menu.DeclarationOrder,
+                    new EditorTitleExtensionAction(
+                        CommandId: string.Empty,
+                        Title: submenuDef.Label,
+                        Icon: submenuDef.Icon,
+                        IconLight: submenuDef.IconLight,
+                        IconDark: submenuDef.IconDark,
+                        EntryDirectory: subEntryDir,
+                        IsEnabled: true,
+                        MenuId: MenuIds.EditorTitle,
+                        SubmenuItems: children,
+                        SubmenuId: submenuDef.SubmenuId,
+                        GroupName: menu.GroupName)));
+            }
+        }
+
+        if (runMatched is { Count: > 0 })
+        {
+            runMatched.Sort(static (a, b) =>
+            {
+                int byGroup = MenuGroupOrder.CompareGroupNames(a.GroupName, b.GroupName);
+                if (byGroup != 0) return byGroup;
+                int byOrder = a.Order.CompareTo(b.Order);
+                return byOrder != 0 ? byOrder : a.DeclOrder.CompareTo(b.DeclOrder);
+            });
+
+            // Remove any duplicate command that was already collected into editor/title/run.
+            if (titleMatched is { Count: > 0 } && seenRunCommands is not null)
+            {
+                titleMatched.RemoveAll(item =>
+                    !string.IsNullOrEmpty(item.Action.CommandId) &&
+                    seenRunCommands.Contains(item.Action.CommandId));
+            }
+
+            EditorTitleExtensionAction runAction;
+            if (runMatched.Count == 1)
+            {
+                runAction = runMatched[0].Action;
+            }
+            else
+            {
+                var runActions = new EditorTitleExtensionAction[runMatched.Count];
+                int primaryIndex = 0;
+                string? preferredCmd = tab is not null && !string.IsNullOrWhiteSpace(tab.Language) &&
+                    preferredRunCommandByLanguage.TryGetValue(tab.Language, out var saved)
+                    ? saved
+                    : null;
+                for (int r = 0; r < runMatched.Count; r++)
+                {
+                    runActions[r] = runMatched[r].Action;
+                    if (preferredCmd is not null &&
+                        string.Equals(runActions[r].CommandId, preferredCmd, StringComparison.Ordinal))
+                    {
+                        primaryIndex = r;
+                    }
+                }
+
+                runAction = runActions[primaryIndex] with { SubmenuItems = runActions };
+            }
+
+            titleMatched ??= [];
+            // VS Code mounts editor/title/run in editor/title navigation at order -1.
+            titleMatched.Add((-1, runMatched[0].DeclOrder, runAction));
+        }
+
+        if (titleMatched is null || titleMatched.Count == 0)
+            return [];
+
+        titleMatched.Sort(static (a, b) =>
+        {
+            int byOrder = a.Order.CompareTo(b.Order);
+            return byOrder != 0 ? byOrder : a.DeclOrder.CompareTo(b.DeclOrder);
+        });
+
+        var result = new EditorTitleExtensionAction[titleMatched.Count];
+        for (int i = 0; i < titleMatched.Count; i++)
+            result[i] = titleMatched[i].Action;
+        return result;
+    }
+
+    private IReadOnlyList<EditorTitleExtensionAction> ResolveSubmenuExtensionActionsOnUi(
+        ExtensionCatalogSnapshot catalog,
+        IReadOnlyList<ExtensionMenuContribution> menus,
+        IReadOnlyList<ExtensionCommandContribution> commands,
+        string submenuId,
+        ContextKeySnapshot context)
+    {
+        List<(string GroupName, int Order, int DeclOrder, EditorTitleExtensionAction Action)>? items = null;
         HashSet<string>? seen = null;
 
         for (int i = 0; i < menus.Count; i++)
         {
             var menu = menus[i];
-            if (!string.Equals(menu.MenuId, MenuIds.EditorTitle, StringComparison.Ordinal) ||
+            if (!string.Equals(menu.MenuId, submenuId, StringComparison.Ordinal) ||
                 menu.Kind != ExtensionMenuItemKind.Command ||
                 string.IsNullOrWhiteSpace(menu.CommandId))
             {
                 continue;
             }
 
-            if (!string.Equals(menu.GroupName, MenuGroupOrder.NavigationGroup, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            context ??= CommandService.CaptureContextSnapshotOnUi(tab);
             if (!GetCachedWhenOnUi(menu.When).Evaluate(context).IsMatch)
                 continue;
 
-            ExtensionCommandContribution? command = null;
-            for (int c = 0; c < commands.Count; c++)
-            {
-                var candidate = commands[c];
-                if (string.Equals(candidate.CommandId, menu.CommandId, StringComparison.Ordinal) &&
-                    string.Equals(candidate.ExtensionId, menu.ExtensionId, StringComparison.OrdinalIgnoreCase))
-                {
-                    command = candidate;
-                    break;
-                }
-            }
-
+            var command = FindTrustedCommand(commands, menu.CommandId, menu.ExtensionId);
             if (command is null)
                 continue;
-
-            if (!string.IsNullOrWhiteSpace(command.Enablement) &&
-                !GetCachedWhenOnUi(command.Enablement).Evaluate(context).IsMatch)
-            {
-                continue;
-            }
 
             seen ??= new HashSet<string>(StringComparer.Ordinal);
             if (!seen.Add(command.CommandId))
                 continue;
 
-            matched ??= [];
-            matched.Add((
+            bool isEnabled = string.IsNullOrWhiteSpace(command.Enablement) ||
+                GetCachedWhenOnUi(command.Enablement).Evaluate(context).IsMatch;
+            var entryDir = catalog.FindExtension(command.ExtensionId)?.EntryDirectory;
+
+            items ??= [];
+            items.Add((
+                menu.GroupName ?? string.Empty,
                 menu.GroupOrder ?? int.MaxValue,
                 menu.DeclarationOrder,
                 new EditorTitleExtensionAction(
                     command.CommandId,
                     command.ShortTitle ?? command.QualifiedTitle,
-                    command.Icon)));
+                    command.Icon,
+                    command.IconLight,
+                    command.IconDark,
+                    entryDir,
+                    IsEnabled: isEnabled,
+                    MenuId: submenuId,
+                    GroupName: menu.GroupName)));
         }
 
-        if (matched is null || matched.Count == 0)
+        if (items is null || items.Count == 0)
             return [];
 
-        matched.Sort(static (a, b) =>
+        items.Sort(static (a, b) =>
         {
+            int byGroup = MenuGroupOrder.CompareGroupNames(a.GroupName, b.GroupName);
+            if (byGroup != 0) return byGroup;
             int byOrder = a.Order.CompareTo(b.Order);
             return byOrder != 0 ? byOrder : a.DeclOrder.CompareTo(b.DeclOrder);
         });
 
-        var result = new EditorTitleExtensionAction[matched.Count];
-        for (int i = 0; i < matched.Count; i++)
-            result[i] = matched[i].Action;
+        var result = new EditorTitleExtensionAction[items.Count];
+        for (int i = 0; i < items.Count; i++)
+            result[i] = items[i].Action;
         return result;
     }
 
-    private Node EditorTitleExtensionTool(EditorTitleExtensionAction action, Action onClick)
+    internal static ExtensionCommandContribution? FindTrustedCommand(
+        IReadOnlyList<ExtensionCommandContribution> commands,
+        string commandId,
+        string preferredExtensionId)
     {
-        var glyph = ExtensionIconResolver.BuildThemeIconGlyph(action.Icon, size: 14, inheritColor: true);
-        var button = ActionButton(action.Title, "wb-tool", onClick, glyph);
+        ExtensionCommandContribution? fallback = null;
+        for (int c = 0; c < commands.Count; c++)
+        {
+            var candidate = commands[c];
+            if (!string.Equals(candidate.CommandId, commandId, StringComparison.Ordinal))
+                continue;
+            if (string.Equals(candidate.ExtensionId, preferredExtensionId, StringComparison.OrdinalIgnoreCase))
+                return candidate;
+            fallback ??= candidate;
+        }
+        return fallback;
+    }
+
+    private static ExtensionSubmenuContribution? FindTrustedSubmenu(
+        IReadOnlyList<ExtensionSubmenuContribution> submenus,
+        string submenuId,
+        string preferredExtensionId)
+    {
+        ExtensionSubmenuContribution? fallback = null;
+        for (int s = 0; s < submenus.Count; s++)
+        {
+            var candidate = submenus[s];
+            if (!string.Equals(candidate.SubmenuId, submenuId, StringComparison.Ordinal))
+                continue;
+            if (string.Equals(candidate.ExtensionId, preferredExtensionId, StringComparison.OrdinalIgnoreCase))
+                return candidate;
+            fallback ??= candidate;
+        }
+        return fallback;
+    }
+
+    private Node EditorTitleExtensionTool(EditorGroup group, EditorTab? tab, EditorTitleExtensionAction action)
+    {
+        bool isLight = IsLightColorThemeOnUi;
+        bool isRunMenu = string.Equals(action.MenuId, MenuIds.EditorTitleRun, StringComparison.Ordinal);
+        var fallbackIcon = isRunMenu ? ArcIcons.Play : null;
+        var glyph = ExtensionIconResolver.BuildCommandIcon(
+            action.Icon,
+            action.IconLight,
+            action.IconDark,
+            action.EntryDirectory,
+            isLight,
+            size: 15,
+            inheritColor: true,
+            fallbackIcon: fallbackIcon);
+
+        if (action.SubmenuItems is { Count: > 0 } items && (action.SubmenuId is not null || items.Count > 1))
+        {
+            string dropdownKey = action.SubmenuId is not null
+                ? $"{group.Id}:sub:{action.SubmenuId}"
+                : $"{group.Id}:run";
+            bool isOpen = string.Equals(openEditorTitleDropdownKey.Value, dropdownKey, StringComparison.Ordinal);
+            var capturedKey = dropdownKey;
+            var capturedTab = tab;
+
+            Node anchorNode;
+            if (action.SubmenuId is not null)
+            {
+                var subBtn = ActionButton(
+                    action.Title,
+                    isOpen ? "wb-tool wb-tool-active" : "wb-tool",
+                    () => openEditorTitleDropdownKey.Value = isOpen ? null : capturedKey,
+                    glyph,
+                    Glyph(ArcIcons.ChevronDown, 10));
+                subBtn.Style = "width:auto;padding:0 4px;gap:2px;";
+                subBtn.Attributes["data-slot"] = "tabstrip-ext-submenu";
+                subBtn.Attributes["data-submenu-id"] = action.SubmenuId;
+                subBtn.Attributes["aria-expanded"] = isOpen ? "true" : "false";
+                anchorNode = new Tooltip
+                {
+                    Key = "ext-editor-sub:" + action.SubmenuId,
+                    Content = action.Title,
+                    Side = Side.Bottom,
+                    Children = [subBtn],
+                };
+            }
+            else
+            {
+                var capturedPrimary = action;
+                var primaryBtn = ActionButton(
+                    action.Title,
+                    action.IsEnabled ? "wb-tool wb-ext-split-primary" : "wb-tool wb-ext-split-primary wb-tool-disabled",
+                    () =>
+                    {
+                        if (!capturedPrimary.IsEnabled) return;
+                        openEditorTitleDropdownKey.Value = null;
+                        InvokeEditorTitleExtensionCommandOnUi(capturedTab, capturedPrimary.CommandId, isRunMenu: true);
+                    },
+                    glyph);
+                primaryBtn.Disabled = !action.IsEnabled;
+                primaryBtn.Attributes["data-slot"] = "tabstrip-ext-action";
+                primaryBtn.Attributes["data-command"] = action.CommandId;
+                primaryBtn.Attributes["data-menu-id"] = action.MenuId;
+                if (!action.IsEnabled)
+                {
+                    primaryBtn.Attributes["data-disabled"] = "true";
+                    primaryBtn.Attributes["aria-disabled"] = "true";
+                }
+
+                var chevronBtn = ActionButton(
+                    action.Title,
+                    isOpen ? "wb-tool wb-ext-split-chevron wb-tool-active" : "wb-tool wb-ext-split-chevron",
+                    () => openEditorTitleDropdownKey.Value = isOpen ? null : capturedKey,
+                    Glyph(ArcIcons.ChevronDown, 10));
+                chevronBtn.Attributes["data-slot"] = "tabstrip-ext-run-dropdown";
+                chevronBtn.Attributes["aria-expanded"] = isOpen ? "true" : "false";
+
+                anchorNode = new Div
+                {
+                    Class = "wb-ext-split-tool",
+                    Children =
+                    [
+                        new Tooltip
+                        {
+                            Key = "ext-editor-title:" + action.CommandId,
+                            Content = action.Title,
+                            Side = Side.Bottom,
+                            Children = [primaryBtn],
+                        },
+                        chevronBtn,
+                    ],
+                };
+            }
+
+            NodeList popupChildren = [];
+            if (isOpen)
+            {
+                string? prevGroup = null;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var item = items[i];
+                    var itemGroup = item.GroupName ?? string.Empty;
+                    if (i > 0 && !string.Equals(prevGroup, itemGroup, StringComparison.OrdinalIgnoreCase))
+                        popupChildren.Add(new Div { Class = "wb-menu-sep" });
+                    prevGroup = itemGroup;
+
+                    var itemIcon = ExtensionIconResolver.BuildCommandIcon(
+                        item.Icon,
+                        item.IconLight,
+                        item.IconDark,
+                        item.EntryDirectory,
+                        isLight,
+                        size: 14,
+                        inheritColor: true,
+                        fallbackIcon: isRunMenu ? ArcIcons.Play : null);
+
+                    var capturedItem = item;
+                    var itemBtn = new Button
+                    {
+                        Key = "ext-title-menu-item:" + item.CommandId,
+                        Class = item.IsEnabled ? "wb-button wb-menu-item" : "wb-button wb-menu-item wb-menu-item-disabled",
+                        Disabled = !item.IsEnabled,
+                        OnClick = _ =>
+                        {
+                            if (!capturedItem.IsEnabled) return;
+                            openEditorTitleDropdownKey.Value = null;
+                            InvokeEditorTitleExtensionCommandOnUi(capturedTab, capturedItem.CommandId, isRunMenu);
+                        },
+                        Children =
+                        [
+                            itemIcon,
+                            new Text(item.Title) { Class = "wb-menu-label" },
+                        ],
+                    };
+                    itemBtn.Attributes["type"] = "button";
+                    itemBtn.Attributes["data-slot"] = "tabstrip-ext-menu-item";
+                    itemBtn.Attributes["data-command"] = item.CommandId;
+                    if (!item.IsEnabled)
+                    {
+                        itemBtn.Attributes["data-disabled"] = "true";
+                        itemBtn.Attributes["aria-disabled"] = "true";
+                    }
+                    popupChildren.Add(itemBtn);
+                }
+            }
+
+            return new PopoverPrimitive.Root
+            {
+                Key = "ext-title-popover:" + dropdownKey,
+                Open = isOpen,
+                OnOpenChange = next => openEditorTitleDropdownKey.Value = next ? capturedKey : null,
+                Children =
+                [
+                    new PopoverPrimitive.Anchor { AsChild = false, Children = [anchorNode] },
+                    new PopoverPrimitive.Portal
+                    {
+                        Children =
+                        [
+                            new PopoverPrimitive.Content
+                            {
+                                Side = Side.Bottom,
+                                SideOffset = 4,
+                                Align = PopperAlign.End,
+                                CollisionPadding = 8,
+                                Class = "wb-ext-title-menu",
+                                Attributes = new AttributeDictionary
+                                {
+                                    ["data-slot"] = "tabstrip-ext-dropdown-menu",
+                                    ["data-menu-key"] = dropdownKey,
+                                },
+                                Children = popupChildren,
+                            },
+                        ],
+                    },
+                ],
+            };
+        }
+
+        var capturedAction = action;
+        var capturedSingleTab = tab;
+        var button = ActionButton(
+            action.Title,
+            action.IsEnabled ? "wb-tool" : "wb-tool wb-tool-disabled",
+            () =>
+            {
+                if (!capturedAction.IsEnabled) return;
+                InvokeEditorTitleExtensionCommandOnUi(capturedSingleTab, capturedAction.CommandId, isRunMenu);
+            },
+            glyph);
+        button.Disabled = !action.IsEnabled;
         button.Attributes["data-slot"] = "tabstrip-ext-action";
         button.Attributes["data-command"] = action.CommandId;
+        button.Attributes["data-menu-id"] = action.MenuId;
+        if (!action.IsEnabled)
+        {
+            button.Attributes["data-disabled"] = "true";
+            button.Attributes["aria-disabled"] = "true";
+        }
         return new Tooltip
         {
             Key = "ext-editor-title:" + action.CommandId,

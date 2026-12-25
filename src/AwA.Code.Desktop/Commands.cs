@@ -851,6 +851,8 @@ public sealed partial class Workbench
             [ContextKeyNames.IsWindows] = OperatingSystem.IsWindows(),
             [ContextKeyNames.IsLinux] = OperatingSystem.IsLinux(),
             [ContextKeyNames.IsWorkspaceTrusted] = configuration?.IsWorkspaceTrusted ?? false,
+            [ContextKeyNames.ShellExecutionSupported] = true,
+            [ContextKeyNames.InDebugMode] = IsDebugSessionActive,
             [ContextKeyNames.InQuickInput] = IsAnyQuickInputOpenOnUi,
             [ContextKeyNames.InCommandPalette] = palette.Peek(),
             [ContextKeyNames.ModalDialogOpen] = prompt.Peek() is not null || trustPrompt.Peek() is not null || IsWorkspaceTrustPromptOpenOnUi || SettingsModalOpenState.Peek() || IsVsCodeImportDialogOpenOnUi,
@@ -903,7 +905,9 @@ public sealed partial class Workbench
                   HasRealEditorTextFocusOnUi(target);
 
             values[ContextKeyNames.ActiveEditor] = target.EditorId;
+            values[ContextKeyNames.EditorIsOpen] = true;
             values[ContextKeyNames.ActiveEditorIsDiff] = isDiff;
+            values[ContextKeyNames.IsInDiffEditor] = isDiff;
             values[ContextKeyNames.ActiveEditorCanSplit] = !isDiff && GroupCount < 8;
             values[ContextKeyNames.ActiveEditorIsDirty] = target.Document.Dirty;
             values[ContextKeyNames.EditorReadonly] = isReadOnly;
@@ -913,15 +917,30 @@ public sealed partial class Workbench
             values[ContextKeyNames.EditorHasSelection] = target.HasNonEmptySelection;
             values[ContextKeyNames.EditorHasMultipleSelections] = target.Selections.Count > 1;
             values[ContextKeyNames.EditorLangId] = target.Language;
+            values[ContextKeyNames.ResourceLangId] = target.Language;
+            values[ContextKeyNames.Resource] = target.Session.CanonicalUri.AbsoluteUri;
             values[ContextKeyNames.ResourceScheme] = target.Session.CanonicalUri.Scheme;
 
-            var ext = Path.GetExtension(target.Document.Path);
-            if (!string.IsNullOrEmpty(ext))
-                values[ContextKeyNames.ResourceExtname] = ext;
+            var docPath = target.Document.Path;
+            if (!string.IsNullOrEmpty(docPath))
+            {
+                values[ContextKeyNames.ResourcePath] = docPath;
+                var fileName = Path.GetFileName(docPath);
+                if (!string.IsNullOrEmpty(fileName))
+                    values[ContextKeyNames.ResourceFilename] = fileName;
+                var dirName = Path.GetDirectoryName(docPath);
+                if (!string.IsNullOrEmpty(dirName))
+                    values[ContextKeyNames.ResourceDirname] = dirName;
+                var ext = Path.GetExtension(docPath);
+                if (!string.IsNullOrEmpty(ext))
+                    values[ContextKeyNames.ResourceExtname] = ext;
+            }
         }
         else
         {
+            values[ContextKeyNames.EditorIsOpen] = false;
             values[ContextKeyNames.ActiveEditorIsDiff] = false;
+            values[ContextKeyNames.IsInDiffEditor] = false;
             values[ContextKeyNames.ActiveEditorCanSplit] = false;
             values[ContextKeyNames.ActiveEditorIsDirty] = false;
             values[ContextKeyNames.EditorReadonly] = false;

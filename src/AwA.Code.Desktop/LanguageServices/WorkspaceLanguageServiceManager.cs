@@ -322,6 +322,52 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
         _ = ReconcileAllAsync(epoch, forceRestartChangedWorkspace: false);
     }
 
+    /// <summary>
+    /// Notifies running language servers via <c>workspace/didChangeConfiguration</c> when language-relevant
+    /// settings (such as <c>awacode.csharp.*</c> or <c>editor.inlayHints.*</c>) change without restarting servers.
+    /// </summary>
+    public void NotifyRunningServersConfigurationChanged(ConfigurationChangeEvent change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+
+        bool affectsCSharp = change.AffectedKeys.Count == 0
+            || change.AffectsConfiguration("awacode.csharp")
+            || change.AffectsConfiguration("csharp")
+            || change.AffectsConfiguration("editor.inlayHints");
+        if (!affectsCSharp)
+            return;
+
+        LanguageClient[] targets;
+        lock (stateLock)
+        {
+            if (disposed || detaching || !started || activeSessions.Count == 0)
+                return;
+
+            List<LanguageClient>? list = null;
+            foreach (var session in activeSessions.Values)
+            {
+                if (session.State == LanguageServerSessionState.Ready &&
+                    session.Client is { IsRunning: true } client &&
+                    LanguageServerPresets.IsRoslynServer(session.Definition))
+                {
+                    list ??= [with(capacity: 2)];
+                    list.Add(client);
+                }
+            }
+
+            if (list is null || list.Count == 0)
+                return;
+
+            targets = [.. list];
+        }
+
+        for (int i = 0; i < targets.Length; i++)
+        {
+            try { targets[i].NotifyDidChangeConfiguration(AotJson.EmptyObjectElement); }
+            catch { }
+        }
+    }
+
     public void OnDocumentSessionOpened(EditorSession docSession)
     {
         ArgumentNullException.ThrowIfNull(docSession);
@@ -1887,7 +1933,7 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
         return null;
     }
 
-    private static bool TryResolveHarmonizedRoslynSetting(
+    internal static bool TryResolveHarmonizedRoslynSetting(
         ConfigurationSnapshot snap,
         string section,
         Uri? scopeUri,
@@ -1902,14 +1948,34 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
 
         if (section.StartsWith("csharp|inlay_hints.dotnet_enable_inlay_hints_for_", StringComparison.Ordinal))
         {
-            return snap.TryGetRaw("awacode.csharp.enableInlayHintsForParameters", out resolved, scopeUri) &&
-                   resolved.ValueKind is JsonValueKind.True or JsonValueKind.False;
+            return TryResolveHarmonizedInlayHintFlag(
+                snap,
+                scopeUri,
+                masterKey: "awacode.csharp.inlayHints.enableInlayHintsForParameters",
+                legacyMasterKey: "awacode.csharp.enableInlayHintsForParameters",
+                specificKey: section switch
+                {
+                    "csharp|inlay_hints.dotnet_enable_inlay_hints_for_literal_parameters" => "awacode.csharp.inlayHints.enableInlayHintsForLiteralParameters",
+                    "csharp|inlay_hints.dotnet_enable_inlay_hints_for_object_creation_parameters" => "awacode.csharp.inlayHints.enableInlayHintsForObjectCreationParameters",
+                    _ => null,
+                },
+                out resolved);
         }
 
         if (section.StartsWith("csharp|inlay_hints.csharp_enable_inlay_hints_for_", StringComparison.Ordinal))
         {
-            return snap.TryGetRaw("awacode.csharp.enableInlayHintsForTypes", out resolved, scopeUri) &&
-                   resolved.ValueKind is JsonValueKind.True or JsonValueKind.False;
+            return TryResolveHarmonizedInlayHintFlag(
+                snap,
+                scopeUri,
+                masterKey: "awacode.csharp.inlayHints.enableInlayHintsForTypes",
+                legacyMasterKey: "awacode.csharp.enableInlayHintsForTypes",
+                specificKey: section switch
+                {
+                    "csharp|inlay_hints.csharp_enable_inlay_hints_for_implicit_variable_types" => "awacode.csharp.inlayHints.enableInlayHintsForImplicitVariableTypes",
+                    "csharp|inlay_hints.csharp_enable_inlay_hints_for_lambda_parameter_types" => "awacode.csharp.inlayHints.enableInlayHintsForLambdaParameterTypes",
+                    _ => null,
+                },
+                out resolved);
         }
 
         if (string.Equals(section, "csharp|background_analysis.dotnet_analyzer_diagnostics_scope", StringComparison.Ordinal) &&
@@ -1921,6 +1987,48 @@ internal sealed class WorkspaceLanguageServiceManager : IAsyncDisposable, IDispo
             return true;
         }
 
+        return false;
+    }
+
+    private static bool TryResolveHarmonizedInlayHintFlag(
+        ConfigurationSnapshot snap,
+        Uri? scopeUri,
+        string masterKey,
+        string legacyMasterKey,
+        string? specificKey,
+        out JsonElement resolved)
+    {
+        resolved = default;
+        bool hasMaster = TryReadBooleanSetting(snap, masterKey, scopeUri, out bool masterValue);
+        bool hasLegacy = TryReadBooleanSetting(snap, legacyMasterKey, scopeUri, out bool legacyValue);
+        bool specificValue = true;
+        bool hasSpecific = specificKey is not null && TryReadBooleanSetting(snap, specificKey, scopeUri, out specificValue);
+        if (!hasSpecific)
+            specificValue = true;
+
+        if (!hasMaster && !hasLegacy && !hasSpecific)
+            return false;
+
+        bool effectiveMaster = (!hasMaster || masterValue) && (!hasLegacy || legacyValue);
+        bool effective = effectiveMaster && specificValue;
+        resolved = AotJson.Element(effective);
+        return true;
+    }
+
+    private static bool TryReadBooleanSetting(
+        ConfigurationSnapshot snap,
+        string key,
+        Uri? scopeUri,
+        out bool value)
+    {
+        if (snap.TryGetRaw(key, out var raw, scopeUri) &&
+            raw.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            value = raw.ValueKind == JsonValueKind.True;
+            return true;
+        }
+
+        value = false;
         return false;
     }
 

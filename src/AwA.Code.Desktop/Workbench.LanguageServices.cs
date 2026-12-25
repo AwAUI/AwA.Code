@@ -789,6 +789,8 @@ public sealed partial class Workbench
 
         if (change.AffectsConfiguration(LanguageServerConfigKeys.LanguageServers))
             languageServices?.OnConfigurationOrTrustChanged();
+
+        languageServices?.NotifyRunningServersConfigurationChanged(change);
     }
 
     // Language changes after open (files.associations, "Change Language Mode") rebind the document's server.

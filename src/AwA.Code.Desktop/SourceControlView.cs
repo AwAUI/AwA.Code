@@ -404,18 +404,37 @@ internal static class SourceControlView
                 disabled: unstageAllDisabled));
 
             var scmTitleActions = owner.GetScmTitleExtensionActionsOnUi();
+            bool isLightTheme = owner.IsLightColorThemeOnUi;
             for (int i = 0; i < scmTitleActions.Count; i++)
             {
                 var extAction = scmTitleActions[i];
                 var capturedCmdId = extAction.CommandId;
-                var icon = ResolveScmExtensionActionIcon(extAction.Icon);
-                var tool = ScmTool(
+                var iconNode = ExtensionIconResolver.BuildCommandIcon(
+                    extAction.Icon,
+                    extAction.IconLight,
+                    extAction.IconDark,
+                    extAction.EntryDirectory,
+                    isLightTheme,
+                    size: 15,
+                    inheritColor: true,
+                    fallbackIcon: ResolveScmExtensionActionIcon(extAction.Icon));
+                var slot = $"scm-ext-action:{capturedCmdId}";
+                var btn = CreateActionButton(
                     extAction.Title,
-                    icon,
+                    "wb-tool",
                     () => owner.InvokeScmTitleExtensionActionOnUi(capturedCmdId),
-                    $"scm-ext-action:{capturedCmdId}",
-                    disabled: false);
-                heading.Add(tool);
+                    disabled: !extAction.IsEnabled,
+                    iconNode);
+                if (!extAction.IsEnabled)
+                    btn.Style = "opacity:0.45;cursor:default;";
+                btn.Attributes["data-slot"] = slot;
+                heading.Add(new Tooltip
+                {
+                    Key = slot,
+                    Content = extAction.Title,
+                    Side = Side.Bottom,
+                    Children = [btn],
+                });
             }
         }
 

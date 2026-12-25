@@ -1550,6 +1550,28 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         return ParseInlayHints(result);
     }
 
+    public async Task<(uint[] Data, string? ResultId)> ProvideDocumentSemanticTokensAsync(
+        int handle,
+        Uri uri,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            "provideDocumentSemanticTokens",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParseDocumentSemanticTokens(result);
+    }
+
     public async Task<JsonElement> GetDiagnosticsAsync(CancellationToken cancellation = default)
     {
         EnsureRunning();
@@ -4410,6 +4432,8 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             "definition" => ExtensionLanguageFeatureKind.Definition,
             "codeLens" => ExtensionLanguageFeatureKind.CodeLens,
             "inlayHints" => ExtensionLanguageFeatureKind.InlayHints,
+            "documentSemanticTokens" => ExtensionLanguageFeatureKind.DocumentSemanticTokens,
+            "documentRangeSemanticTokens" => ExtensionLanguageFeatureKind.DocumentRangeSemanticTokens,
             _ => ExtensionLanguageFeatureKind.Other,
         };
 
@@ -4437,7 +4461,51 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         var displayName = ReadOptionalString(payload, "displayName");
         bool supportsResolve = payload.TryGetProperty("supportsResolve", out var sr) && sr.ValueKind == JsonValueKind.True;
 
-        return new ExtensionLanguageFeatureRegistration(handle.Value, kind, selectors, triggerCharacters, displayName, supportsResolve);
+        ExtensionSemanticTokensLegend? semanticTokensLegend = null;
+        if (payload.TryGetProperty("semanticTokensLegend", out var legEl) && legEl.ValueKind == JsonValueKind.Object)
+        {
+            var tokenTypes = ReadStringArray(legEl, "tokenTypes");
+            var tokenModifiers = ReadStringArray(legEl, "tokenModifiers");
+            if (tokenTypes.Count > 0 || tokenModifiers.Count > 0)
+            {
+                semanticTokensLegend = new ExtensionSemanticTokensLegend(tokenTypes, tokenModifiers);
+            }
+        }
+
+        return new ExtensionLanguageFeatureRegistration(
+            handle.Value,
+            kind,
+            selectors,
+            triggerCharacters,
+            displayName,
+            supportsResolve,
+            semanticTokensLegend);
+    }
+
+    internal static (uint[] Data, string? ResultId) ParseDocumentSemanticTokens(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return ([], null);
+
+        var resultId = ReadOptionalString(payload, "resultId");
+        if (!payload.TryGetProperty("data", out var dataEl) || dataEl.ValueKind != JsonValueKind.Array)
+            return ([], resultId);
+
+        int len = dataEl.GetArrayLength();
+        if (len == 0)
+            return ([], resultId);
+
+        var data = new uint[len];
+        int i = 0;
+        foreach (var el in dataEl.EnumerateArray())
+        {
+            if (el.ValueKind == JsonValueKind.Number && el.TryGetUInt32(out var val))
+                data[i++] = val;
+            else
+                return ([], resultId);
+        }
+
+        return (data, resultId);
     }
 
     internal static ExtensionHoverResult? ParseHoverResult(JsonElement payload)

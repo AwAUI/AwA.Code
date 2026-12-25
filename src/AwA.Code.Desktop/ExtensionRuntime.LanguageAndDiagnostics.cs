@@ -561,6 +561,79 @@ internal sealed partial class ExtensionRuntime
             ct).ConfigureAwait(false);
     }
 
+    public async Task<ExtensionSemanticTokensResult?> QueryExtensionDocumentSemanticTokensAsync(
+        Uri uri,
+        string languageId,
+        Func<string, string>? resolveSemanticTokenType = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        if (!TryGetLanguageFeatureContext(
+                ExtensionLanguageFeatureKind.DocumentSemanticTokens,
+                uri,
+                languageId,
+                triggerCharacter: null,
+                out var canonicalUri,
+                out var targets))
+        {
+            return null;
+        }
+
+        for (int i = 0; i < targets.Count; i++)
+        {
+            var target = targets[i];
+            ExtensionSemanticTokensLegend? legend = null;
+            lock (langDiagLock)
+            {
+                if (languageFeaturesByHandle.TryGetValue(target.Handle, out var reg))
+                {
+                    legend = reg.SemanticTokensLegend;
+                }
+                else if (nativeLangDiag.TryGetValue(target.Host, out var nativeState) &&
+                         nativeState.Features.TryGetValue(target.Handle, out var nativeReg))
+                {
+                    legend = nativeReg.SemanticTokensLegend;
+                }
+            }
+
+            if (legend is null || legend.TokenTypes.Count == 0)
+                continue;
+
+            try
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(LanguageFeatureQueryTimeout);
+                var (data, resultId) = await target.Host.Client
+                    .ProvideDocumentSemanticTokensAsync(target.Handle, canonicalUri, timeoutCts.Token)
+                    .ConfigureAwait(false);
+
+                if (data.Length == 0)
+                    continue;
+
+                var effectiveLegend = legend;
+                if (resolveSemanticTokenType is not null && legend.TokenTypes.Count > 0)
+                {
+                    var mappedTypes = new string[legend.TokenTypes.Count];
+                    for (int t = 0; t < legend.TokenTypes.Count; t++)
+                        mappedTypes[t] = resolveSemanticTokenType(legend.TokenTypes[t]);
+                    effectiveLegend = new ExtensionSemanticTokensLegend(mappedTypes, legend.TokenModifiers);
+                }
+
+                return new ExtensionSemanticTokensResult(effectiveLegend, data, resultId);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // Ignore transient provider failure and try remaining matching providers.
+            }
+        }
+
+        return null;
+    }
+
     private bool TryGetLanguageFeatureContext(
         ExtensionLanguageFeatureKind kind,
         Uri uri,

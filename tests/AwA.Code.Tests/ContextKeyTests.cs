@@ -175,8 +175,12 @@ public sealed class ContextKeyTests
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
-    [InlineData("editorTextFocus =~ /foo/")]
-    [InlineData("editorLangId in supportedLangs")]
+    [InlineData("editorLangId =~ /unterminated")]
+    [InlineData("editorLangId =~ /[invalid/")]
+    [InlineData("editorLangId =~ /foo/z")]
+    [InlineData("editorLangId =~ foo")]
+    [InlineData("editorLangId in")]
+    [InlineData("editorLangId not supportedLangs")]
     [InlineData("editorTextFocus === true")]
     [InlineData("editorTextFocus !== false")]
     [InlineData("count > 1")]
@@ -233,5 +237,57 @@ public sealed class ContextKeyTests
         });
         Assert.True(allowed.IsMatch);
         Assert.False(allowed.HasErrors);
+    }
+
+    [Fact]
+    public void WhenExpression_SupportsRegexMatchAndInMembershipOperatorsSafely()
+    {
+        using var scope = new ContextKeyScope("win", ContextScopeLayer.Window);
+        scope.Set(ContextKeyNames.EditorLangId, "sas");
+        scope.Set(ContextKeyNames.ResourceScheme, "file");
+        scope.Set(ContextKeyNames.ResourceExtname, ".CSPROJ");
+        scope.Set(ContextKeyNames.Resource, "file:///work/F1.sas");
+        scope.Set("claude-vscode.changesTabs", ContextValue.FromCollection(["file:///work/F1.sas", "file:///work/Other.cs"]));
+        scope.Set(ContextKeyNames.EditorTextFocus, true);
+
+        // Exact SAS.sas-lsp editor/title/run when clause
+        var sasExpr = WhenExpression.Parse("(editorLangId == sas || (editorLangId =~ /^(python|r|sql)$/ && resourceScheme =~ /^sas(Content|Server).*/)) && !SAS.hideRunMenuItem");
+        Assert.True(sasExpr.IsValid);
+        Assert.True(sasExpr.Evaluate(scope).IsMatch);
+
+        scope.Set(ContextKeyNames.EditorLangId, "python");
+        Assert.False(sasExpr.Evaluate(scope).IsMatch);
+
+        scope.Set(ContextKeyNames.ResourceScheme, "sasServer");
+        Assert.True(sasExpr.Evaluate(scope).IsMatch);
+
+        scope.Set("SAS.hideRunMenuItem", true);
+        Assert.False(sasExpr.Evaluate(scope).IsMatch);
+
+        // Case-insensitive regex flag (/i)
+        var csprojExpr = WhenExpression.Parse(@"resourceExtname =~ /^\.csproj$/i");
+        Assert.True(csprojExpr.IsValid);
+        Assert.True(csprojExpr.Evaluate(scope).IsMatch);
+
+        // Non-string key with =~ fails closed with type error
+        var badTypeRegex = WhenExpression.Parse("editorTextFocus =~ /true/");
+        Assert.True(badTypeRegex.IsValid);
+        var badTypeRes = badTypeRegex.Evaluate(scope);
+        Assert.False(badTypeRes.IsMatch);
+        Assert.True(badTypeRes.HasErrors);
+        Assert.Contains(badTypeRes.Diagnostics, d => d.Code == CommandDiagnosticCode.WhenTypeError);
+
+        // Membership 'in' and 'not in'
+        var inExpr = WhenExpression.Parse("resource in claude-vscode.changesTabs");
+        Assert.True(inExpr.IsValid);
+        Assert.True(inExpr.Evaluate(scope).IsMatch);
+
+        var notInExpr = WhenExpression.Parse("resource not in claude-vscode.changesTabs");
+        Assert.True(notInExpr.IsValid);
+        Assert.False(notInExpr.Evaluate(scope).IsMatch);
+
+        scope.Set(ContextKeyNames.Resource, "file:///work/Missing.sas");
+        Assert.False(inExpr.Evaluate(scope).IsMatch);
+        Assert.True(notInExpr.Evaluate(scope).IsMatch);
     }
 }

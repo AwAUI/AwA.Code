@@ -67,12 +67,58 @@ public sealed partial class Workbench
             JsonValueKind.String => new ContextValue(value.GetString()),
             JsonValueKind.True or JsonValueKind.False => new ContextValue(value.GetBoolean()),
             JsonValueKind.Number when value.TryGetDouble(out double number) && double.IsFinite(number) => new ContextValue(number),
+            JsonValueKind.Array => ContextValue.FromCollection(ExtractContextCollection(value)),
+            JsonValueKind.Object => ContextValue.FromCollection(ExtractContextObjectKeys(value)),
             _ => ContextValue.Unset,
         };
         if (context.IsSet) extensionContext[key] = (generation, context);
         else extensionContext.Remove(key);
         extensionContextRevision.Value = extensionContextRevision.Peek() + 1;
         return true;
+
+        static IEnumerable<string> ExtractContextCollection(JsonElement array)
+        {
+            var items = new List<string>(array.GetArrayLength());
+            foreach (var elem in array.EnumerateArray())
+            {
+                switch (elem.ValueKind)
+                {
+                    case JsonValueKind.String when elem.GetString() is { } s:
+                        items.Add(s);
+                        break;
+                    case JsonValueKind.True:
+                        items.Add("true");
+                        break;
+                    case JsonValueKind.False:
+                        items.Add("false");
+                        break;
+                    case JsonValueKind.Number:
+                        items.Add(elem.GetRawText());
+                        break;
+                }
+            }
+            return items;
+        }
+
+        static IEnumerable<string> ExtractContextObjectKeys(JsonElement obj)
+        {
+            var keys = new List<string>();
+            foreach (var prop in obj.EnumerateObject())
+            {
+                bool truthy = prop.Value.ValueKind switch
+                {
+                    JsonValueKind.True => true,
+                    JsonValueKind.String => !string.IsNullOrEmpty(prop.Value.GetString()),
+                    JsonValueKind.Number => prop.Value.TryGetDouble(out var n) && n != 0 && double.IsFinite(n),
+                    JsonValueKind.Array => prop.Value.GetArrayLength() > 0,
+                    JsonValueKind.Object => true,
+                    _ => false,
+                };
+                if (truthy)
+                    keys.Add(prop.Name);
+            }
+            return keys;
+        }
     }
 
     private bool FocusExtensionViewOnUi(string id)

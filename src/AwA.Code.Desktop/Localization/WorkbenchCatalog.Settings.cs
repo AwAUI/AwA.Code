@@ -45,6 +45,7 @@ internal sealed partial class WorkbenchCatalog
         map.Add("settings.description.editor.bracketPairColorization.enabled", ("Enables bracket pair colorization.", "控制是否启用括号对着色。"));
         map.Add("settings.description.editor.smoothScrolling", ("Enables animated scrolling in the editor.", "控制编辑器是否使用动画滚动。"));
         map.Add("settings.description.editor.codeLens", ("Displays CodeLens references and actions inline.", "控制编辑器是否显示 CodeLens 内联引用与操作提示。"));
+        map.Add("settings.description.editor.inlayHints.enabled", ("Enables the inlay hints in the editor.", "控制在编辑器中是否启用内嵌提示（参数名、推断类型等）。"));
         map.Add("settings.description.editor.hover.enabled", ("Shows information when you hover over a symbol.", "控制是否在鼠标悬停在符号上时显示悬停提示卡片。"));
         map.Add("settings.description.editor.hover.delay", ("Delay in milliseconds before hover information appears.", "控制显示悬停提示前的延迟时间（毫秒）。"));
         map.Add("settings.description.editor.cursorStyle", ("Controls the shape of the editor cursor.", "控制编辑器的光标外观样式。"));

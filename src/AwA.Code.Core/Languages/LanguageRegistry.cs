@@ -10,7 +10,8 @@ public sealed record LanguageDescriptor(
     IReadOnlyList<string> Extensions,
     IReadOnlyList<string> Filenames,
     IReadOnlyList<string> Aliases,
-    bool AllowHyphenInIdentifiers = false);
+    bool AllowHyphenInIdentifiers = false,
+    IReadOnlyList<string>? FilenamePatterns = null);
 
 /// <summary>
 /// Native code font preferences for compact editor presentation when user settings do not specify an explicit font family.
@@ -41,7 +42,37 @@ public static class LanguageRegistry
 {
     public const string PlaintextId = "plaintext";
 
-    public static IReadOnlyList<LanguageDescriptor> All { get; } =
+    private sealed class LanguageIndexSnapshot(
+        IReadOnlyList<LanguageDescriptor> all,
+        FrozenDictionary<string, LanguageDescriptor> byId,
+        FrozenDictionary<string, string> byAlias,
+        FrozenDictionary<string, string> byFilename,
+        FrozenDictionary<string, string> byExtension,
+        IReadOnlyList<(string Pattern, string LanguageId)> filenamePatterns)
+    {
+        public IReadOnlyList<LanguageDescriptor> All { get; } = all;
+        public FrozenDictionary<string, LanguageDescriptor> ById { get; } = byId;
+        public FrozenDictionary<string, string> ByAlias { get; } = byAlias;
+        public FrozenDictionary<string, string> ByFilename { get; } = byFilename;
+        public FrozenDictionary<string, string> ByExtension { get; } = byExtension;
+        public IReadOnlyList<(string Pattern, string LanguageId)> FilenamePatterns { get; } = filenamePatterns;
+    }
+
+    private sealed class DynamicRegistration(object token, string ownerId, IReadOnlyList<LanguageDescriptor> languages)
+    {
+        public object Token { get; } = token;
+        public string OwnerId { get; } = ownerId;
+        public IReadOnlyList<LanguageDescriptor> Languages { get; } = languages;
+    }
+
+    private sealed class DynamicHandle(Action onDispose) : IDisposable
+    {
+        private Action? disposeAction = onDispose;
+
+        public void Dispose() => Interlocked.Exchange(ref disposeAction, null)?.Invoke();
+    }
+
+    public static IReadOnlyList<LanguageDescriptor> BuiltIn { get; } =
     [
         new("csharp", "C#", [".cs", ".csx", ".cake"], [], ["c#", "cs", "csharp"]),
         new("typescript", "TypeScript", [".ts", ".mts", ".cts"], [], ["ts", "typescript"]),
@@ -77,52 +108,171 @@ public static class LanguageRegistry
         new(PlaintextId, "Plain Text", [".txt", ".log"], [], ["text", "txt", "plain", "plaintext"]),
     ];
 
-    private static readonly FrozenDictionary<string, LanguageDescriptor> s_byId =
-        All.ToFrozenDictionary(static d => d.Id, StringComparer.OrdinalIgnoreCase);
+    private static readonly Lock s_dynamicGate = new();
+    private static readonly List<DynamicRegistration> s_dynamicRegistrations = [];
+    private static readonly LanguageIndexSnapshot s_builtInSnapshot = BuildSnapshot(BuiltIn);
+    private static LanguageIndexSnapshot s_activeSnapshot = s_builtInSnapshot;
 
-    private static readonly FrozenDictionary<string, string> s_byAlias = BuildAliasMap();
-    private static readonly FrozenDictionary<string, string> s_byFilename = BuildFilenameMap();
-    private static readonly FrozenDictionary<string, string> s_byExtension = BuildExtensionMap();
+    public static IReadOnlyList<LanguageDescriptor> All => Volatile.Read(ref s_activeSnapshot).All;
 
-    private static FrozenDictionary<string, string> BuildAliasMap()
+    /// <summary>
+    /// Dynamically registers extension-contributed languages (e.g., <c>contributes.languages</c>) into
+    /// <see cref="LanguageRegistry"/> so file detection, status pickers, and language ID normalization
+    /// recognize newly installed languages immediately. Dispose the returned handle to unregister.
+    /// </summary>
+    public static IDisposable RegisterDynamicLanguages(string ownerId, IReadOnlyList<LanguageDescriptor> languages)
     {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var d in All)
+        ArgumentException.ThrowIfNullOrWhiteSpace(ownerId);
+        ArgumentNullException.ThrowIfNull(languages);
+        if (languages.Count == 0)
+            return new DynamicHandle(static () => { });
+
+        var token = new object();
+        var registration = new DynamicRegistration(token, ownerId.Trim(), [.. languages]);
+        lock (s_dynamicGate)
         {
-            map[d.Id] = d.Id;
-            map[d.DisplayName] = d.Id;
-            foreach (var alias in d.Aliases)
-            {
-                map.TryAdd(alias, d.Id);
-            }
+            s_dynamicRegistrations.Add(registration);
+            RebuildSnapshotLocked();
         }
-        return map.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
+        return new DynamicHandle(() =>
+        {
+            lock (s_dynamicGate)
+            {
+                if (s_dynamicRegistrations.RemoveAll(r => ReferenceEquals(r.Token, token)) > 0)
+                    RebuildSnapshotLocked();
+            }
+        });
     }
 
-    private static FrozenDictionary<string, string> BuildFilenameMap()
+    private static void RebuildSnapshotLocked()
     {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var d in All)
+        if (s_dynamicRegistrations.Count == 0)
         {
-            foreach (var filename in d.Filenames)
+            Volatile.Write(ref s_activeSnapshot, s_builtInSnapshot);
+            return;
+        }
+
+        var mergedById = new Dictionary<string, LanguageDescriptor>(BuiltIn.Count + 16, StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>(BuiltIn.Count + 16);
+
+        for (int i = 0; i < BuiltIn.Count; i++)
+        {
+            var b = BuiltIn[i];
+            mergedById[b.Id] = b;
+            order.Add(b.Id);
+        }
+
+        for (int r = 0; r < s_dynamicRegistrations.Count; r++)
+        {
+            var langs = s_dynamicRegistrations[r].Languages;
+            for (int i = 0; i < langs.Count; i++)
             {
-                map.TryAdd(filename, d.Id);
+                var incoming = langs[i];
+                if (string.IsNullOrWhiteSpace(incoming.Id))
+                    continue;
+
+                var id = incoming.Id.Trim();
+                if (mergedById.TryGetValue(id, out var existing))
+                {
+                    mergedById[id] = MergeDescriptors(existing, incoming);
+                }
+                else
+                {
+                    var display = string.IsNullOrWhiteSpace(incoming.DisplayName) ? id : incoming.DisplayName.Trim();
+                    mergedById[id] = incoming with { Id = id, DisplayName = display };
+                    order.Add(id);
+                }
             }
         }
-        return map.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
+        var combined = new LanguageDescriptor[order.Count];
+        for (int i = 0; i < order.Count; i++)
+            combined[i] = mergedById[order[i]];
+
+        Volatile.Write(ref s_activeSnapshot, BuildSnapshot(combined));
     }
 
-    private static FrozenDictionary<string, string> BuildExtensionMap()
+    private static LanguageDescriptor MergeDescriptors(LanguageDescriptor existing, LanguageDescriptor incoming)
     {
-        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var d in All)
+        static IReadOnlyList<string> UnionLists(IReadOnlyList<string>? a, IReadOnlyList<string>? b)
         {
-            foreach (var ext in d.Extensions)
+            if (b is null || b.Count == 0) return a ?? [];
+            if (a is null || a.Count == 0) return b;
+            var set = new HashSet<string>(a, StringComparer.OrdinalIgnoreCase);
+            var list = new List<string>(a.Count + b.Count);
+            list.AddRange(a);
+            for (int i = 0; i < b.Count; i++)
             {
-                map.TryAdd(ext, d.Id);
+                if (!string.IsNullOrWhiteSpace(b[i]) && set.Add(b[i]))
+                    list.Add(b[i]);
+            }
+            return list;
+        }
+
+        return existing with
+        {
+            Extensions = UnionLists(existing.Extensions, incoming.Extensions),
+            Filenames = UnionLists(existing.Filenames, incoming.Filenames),
+            Aliases = UnionLists(existing.Aliases, incoming.Aliases),
+            FilenamePatterns = UnionLists(existing.FilenamePatterns, incoming.FilenamePatterns),
+        };
+    }
+
+    private static LanguageIndexSnapshot BuildSnapshot(IReadOnlyList<LanguageDescriptor> all)
+    {
+        var byId = new Dictionary<string, LanguageDescriptor>(all.Count, StringComparer.OrdinalIgnoreCase);
+        var byAlias = new Dictionary<string, string>(all.Count * 3, StringComparer.OrdinalIgnoreCase);
+        var byFilename = new Dictionary<string, string>(32, StringComparer.OrdinalIgnoreCase);
+        var byExtension = new Dictionary<string, string>(all.Count * 3, StringComparer.OrdinalIgnoreCase);
+        var filenamePatterns = new List<(string Pattern, string LanguageId)>();
+
+        for (int i = 0; i < all.Count; i++)
+        {
+            var d = all[i];
+            byId[d.Id] = d;
+            byAlias[d.Id] = d.Id;
+            if (!string.IsNullOrWhiteSpace(d.DisplayName))
+                byAlias.TryAdd(d.DisplayName, d.Id);
+
+            for (int a = 0; a < d.Aliases.Count; a++)
+            {
+                if (!string.IsNullOrWhiteSpace(d.Aliases[a]))
+                    byAlias.TryAdd(d.Aliases[a], d.Id);
+            }
+
+            for (int f = 0; f < d.Filenames.Count; f++)
+            {
+                if (!string.IsNullOrWhiteSpace(d.Filenames[f]))
+                    byFilename.TryAdd(d.Filenames[f], d.Id);
+            }
+
+            for (int e = 0; e < d.Extensions.Count; e++)
+            {
+                var rawExt = d.Extensions[e]?.Trim();
+                if (string.IsNullOrEmpty(rawExt)) continue;
+                var normalizedExt = rawExt[0] == '.' ? rawExt : "." + rawExt;
+                byExtension.TryAdd(normalizedExt, d.Id);
+            }
+
+            if (d.FilenamePatterns is { Count: > 0 } patterns)
+            {
+                for (int p = 0; p < patterns.Count; p++)
+                {
+                    var pat = patterns[p]?.Trim();
+                    if (!string.IsNullOrEmpty(pat))
+                        filenamePatterns.Add((pat, d.Id));
+                }
             }
         }
-        return map.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
+        return new LanguageIndexSnapshot(
+            all,
+            byId.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
+            byAlias.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
+            byFilename.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
+            byExtension.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase),
+            filenamePatterns);
     }
 
     public static bool TryGetDescriptor(string? languageId, out LanguageDescriptor descriptor)
@@ -132,11 +282,15 @@ public static class LanguageRegistry
             descriptor = null!;
             return false;
         }
-        var normalized = NormalizeLanguageId(languageId);
-        return s_byId.TryGetValue(normalized, out descriptor!);
+        var snapshot = Volatile.Read(ref s_activeSnapshot);
+        var normalized = NormalizeLanguageId(languageId, snapshot);
+        return snapshot.ById.TryGetValue(normalized, out descriptor!);
     }
 
-    public static string NormalizeLanguageId(string? languageIdOrAlias)
+    public static string NormalizeLanguageId(string? languageIdOrAlias) =>
+        NormalizeLanguageId(languageIdOrAlias, Volatile.Read(ref s_activeSnapshot));
+
+    private static string NormalizeLanguageId(string? languageIdOrAlias, LanguageIndexSnapshot snapshot)
     {
         if (string.IsNullOrWhiteSpace(languageIdOrAlias))
         {
@@ -144,7 +298,7 @@ public static class LanguageRegistry
         }
 
         var trimmed = languageIdOrAlias.Trim();
-        return s_byAlias.TryGetValue(trimmed, out var canonical)
+        return snapshot.ByAlias.TryGetValue(trimmed, out var canonical)
             ? canonical
             : trimmed.ToLowerInvariant();
     }
@@ -157,15 +311,16 @@ public static class LanguageRegistry
         if (string.IsNullOrWhiteSpace(languageId))
             return string.Empty;
 
-        var normalized = NormalizeLanguageId(languageId);
-        return s_byId.TryGetValue(normalized, out var desc)
+        var snapshot = Volatile.Read(ref s_activeSnapshot);
+        var normalized = NormalizeLanguageId(languageId, snapshot);
+        return snapshot.ById.TryGetValue(normalized, out var desc)
             ? desc.DisplayName
             : normalized.ToUpperInvariant();
     }
 
     /// <summary>
     /// Resolves a canonical language ID from a file path or filename, honoring <c>files.associations</c>
-    /// overrides before built-in filename and extension rules, and falling back to <c>plaintext</c>.
+    /// overrides before built-in and extension-contributed filename/extension rules, and falling back to <c>plaintext</c>.
     /// </summary>
     public static string ResolveLanguageId(
         string? filePathOrName,
@@ -183,13 +338,15 @@ public static class LanguageRegistry
             return PlaintextId;
         }
 
+        var snapshot = Volatile.Read(ref s_activeSnapshot);
+
         if (fileAssociations is { Count: > 0 } &&
             TryMatchAssociation(normalizedPath, fileName, fileAssociations, out var associatedLanguage))
         {
-            return NormalizeLanguageId(associatedLanguage);
+            return NormalizeLanguageId(associatedLanguage, snapshot);
         }
 
-        if (s_byFilename.TryGetValue(fileName, out var byName))
+        if (snapshot.ByFilename.TryGetValue(fileName, out var byName))
         {
             return byName;
         }
@@ -201,9 +358,22 @@ public static class LanguageRegistry
         }
 
         var ext = Path.GetExtension(fileName);
-        if (!string.IsNullOrEmpty(ext) && s_byExtension.TryGetValue(ext, out var byExt))
+        if (!string.IsNullOrEmpty(ext) && snapshot.ByExtension.TryGetValue(ext, out var byExt))
         {
             return byExt;
+        }
+
+        if (snapshot.FilenamePatterns.Count > 0)
+        {
+            for (int i = 0; i < snapshot.FilenamePatterns.Count; i++)
+            {
+                var (pattern, langId) = snapshot.FilenamePatterns[i];
+                var normalizedPat = pattern.Replace('\\', '/');
+                bool isPathPattern = normalizedPat.Contains('/');
+                var target = isPathPattern ? normalizedPath : fileName;
+                if (MatchesGlob(normalizedPat, target, isPathPattern))
+                    return langId;
+            }
         }
 
         return PlaintextId;

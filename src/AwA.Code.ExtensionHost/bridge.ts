@@ -539,6 +539,11 @@ interface WireDocumentSelectorFilter {
 	pattern: string | null;
 }
 
+interface WireSemanticTokensLegend {
+	tokenTypes: string[];
+	tokenModifiers: string[];
+}
+
 interface WireLanguageFeatureRegistration {
 	handle: number;
 	kind: string;
@@ -546,6 +551,7 @@ interface WireLanguageFeatureRegistration {
 	triggerCharacters: string[];
 	displayName: string | null;
 	supportsResolve: boolean;
+	semanticTokensLegend?: WireSemanticTokensLegend | null;
 }
 
 interface WireDecorationAttachment {
@@ -4298,7 +4304,8 @@ class CodeOssHostSession {
 			selector?: readonly IDocumentFilterDto[],
 			triggerCharacters?: readonly string[],
 			displayName?: string | null,
-			supportsResolve = false
+			supportsResolve = false,
+			semanticTokensLegend?: WireSemanticTokensLegend | null
 		): void => {
 			this.recordCall('MainThreadLanguageFeatures', method);
 			const reg: WireLanguageFeatureRegistration = {
@@ -4310,6 +4317,7 @@ class CodeOssHostSession {
 					: [],
 				displayName: typeof displayName === 'string' && displayName.length > 0 ? displayName : null,
 				supportsResolve: Boolean(supportsResolve),
+				semanticTokensLegend: semanticTokensLegend ?? null,
 			};
 			this.languageFeatureRegistrations.set(handle, reg);
 			this.emitEvent('languageFeatureRegistered', { ...reg });
@@ -4424,17 +4432,45 @@ class CodeOssHostSession {
 			$registerSignatureHelpProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
 				registerFeature('$registerSignatureHelpProvider', handle, 'other', selector);
 			},
-			$registerDocumentSemanticTokensProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
-				registerFeature('$registerDocumentSemanticTokensProvider', handle, 'other', selector);
+			$registerDocumentSemanticTokensProvider: (
+				handle: number,
+				selector: IDocumentFilterDto[],
+				legend?: { tokenTypes?: readonly string[]; tokenModifiers?: readonly string[] },
+				_eventHandle?: number
+			): void => {
+				const normalizedLegend: WireSemanticTokensLegend = {
+					tokenTypes: Array.isArray(legend?.tokenTypes)
+						? legend.tokenTypes.filter((t): t is string => typeof t === 'string')
+						: [],
+					tokenModifiers: Array.isArray(legend?.tokenModifiers)
+						? legend.tokenModifiers.filter((m): m is string => typeof m === 'string')
+						: [],
+				};
+				registerFeature('$registerDocumentSemanticTokensProvider', handle, 'documentSemanticTokens', selector, undefined, null, false, normalizedLegend);
 			},
-			$emitDocumentSemanticTokensEvent: (_eventHandle: number): void => {
+			$emitDocumentSemanticTokensEvent: (eventHandle: number): void => {
 				this.recordCall('MainThreadLanguageFeatures', '$emitDocumentSemanticTokensEvent');
+				this.emitEvent('languageFeatureEvent', { kind: 'documentSemanticTokens', eventHandle });
 			},
-			$registerDocumentRangeSemanticTokensProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
-				registerFeature('$registerDocumentRangeSemanticTokensProvider', handle, 'other', selector);
+			$registerDocumentRangeSemanticTokensProvider: (
+				handle: number,
+				selector: IDocumentFilterDto[],
+				legend?: { tokenTypes?: readonly string[]; tokenModifiers?: readonly string[] },
+				_eventHandle?: number
+			): void => {
+				const normalizedLegend: WireSemanticTokensLegend = {
+					tokenTypes: Array.isArray(legend?.tokenTypes)
+						? legend.tokenTypes.filter((t): t is string => typeof t === 'string')
+						: [],
+					tokenModifiers: Array.isArray(legend?.tokenModifiers)
+						? legend.tokenModifiers.filter((m): m is string => typeof m === 'string')
+						: [],
+				};
+				registerFeature('$registerDocumentRangeSemanticTokensProvider', handle, 'documentRangeSemanticTokens', selector, undefined, null, false, normalizedLegend);
 			},
-			$emitDocumentRangeSemanticTokensEvent: (_eventHandle: number): void => {
+			$emitDocumentRangeSemanticTokensEvent: (eventHandle: number): void => {
 				this.recordCall('MainThreadLanguageFeatures', '$emitDocumentRangeSemanticTokensEvent');
+				this.emitEvent('languageFeatureEvent', { kind: 'documentRangeSemanticTokens', eventHandle });
 			},
 			$registerFoldingRangeProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
 				registerFeature('$registerFoldingRangeProvider', handle, 'other', selector);
@@ -6559,6 +6595,47 @@ class CodeOssHostSession {
 		}
 	}
 
+	async provideDocumentSemanticTokens(params: {
+		handle: number;
+		uri: string;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const raw = await extHostLang.$provideDocumentSemanticTokens(
+			params.handle,
+			uri,
+			null,
+			CancellationToken.None
+		);
+		if (!raw || !raw.buffer || raw.buffer.byteLength < 12) {
+			return { data: [], resultId: null };
+		}
+
+		const view = new DataView(raw.buffer.buffer, raw.buffer.byteOffset, raw.buffer.byteLength);
+		const resultId = view.getUint32(0, true);
+		const encodedType = view.getUint32(4, true);
+		try {
+			if (encodedType !== 1 /* Full */) {
+				return { data: [], resultId: String(resultId) };
+			}
+			const count = view.getUint32(8, true);
+			const maxCount = Math.floor((raw.buffer.byteLength - 12) / 4);
+			const safeCount = Math.min(count, maxCount);
+			const data: number[] = new Array(safeCount);
+			for (let i = 0; i < safeCount; i++) {
+				data[i] = view.getUint32(12 + i * 4, true);
+			}
+			return { data, resultId: String(resultId) };
+		} finally {
+			try {
+				extHostLang.$releaseDocumentSemanticTokens(params.handle, resultId);
+			} catch {
+				// Best-effort cache cleanup on extension host.
+			}
+		}
+	}
+
 	async runExtensionTests(params: {
 		controllerId: string;
 		profileId: number;
@@ -6929,6 +7006,14 @@ async function handleRequest(req: InboundRequestMessage): Promise<boolean> {
 						startColumn: number;
 						endLineNumber: number;
 						endColumn: number;
+					}
+				);
+				break;
+			case 'provideDocumentSemanticTokens':
+				result = await session.provideDocumentSemanticTokens(
+					(req.params ?? {}) as unknown as {
+						handle: number;
+						uri: string;
 					}
 				);
 				break;

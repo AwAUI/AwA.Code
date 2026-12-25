@@ -243,7 +243,9 @@ public sealed record ExtensionCommandContribution(
     string? ShortTitle = null,
     string? Enablement = null,
     long OwnerGeneration = 0,
-    string? Icon = null)
+    string? Icon = null,
+    string? IconLight = null,
+    string? IconDark = null)
 {
     public string QualifiedTitle => string.IsNullOrWhiteSpace(Category)
         ? Title
@@ -347,6 +349,72 @@ public sealed record ExtensionLanguageServerContribution(
     public IReadOnlyList<string> Args { get; init; } = Args ?? [];
 }
 
+public sealed record ExtensionLanguageContribution(
+    string Id,
+    IReadOnlyList<string>? Aliases = null,
+    IReadOnlyList<string>? Extensions = null,
+    IReadOnlyList<string>? Filenames = null,
+    IReadOnlyList<string>? FilenamePatterns = null,
+    string? FirstLine = null,
+    string? ConfigurationPath = null,
+    string? ExtensionId = null)
+{
+    public IReadOnlyList<string> Aliases { get; init; } = Aliases ?? [];
+    public IReadOnlyList<string> Extensions { get; init; } = Extensions ?? [];
+    public IReadOnlyList<string> Filenames { get; init; } = Filenames ?? [];
+    public IReadOnlyList<string> FilenamePatterns { get; init; } = FilenamePatterns ?? [];
+}
+
+public sealed record ExtensionGrammarContribution(
+    string ScopeName,
+    string Path,
+    string? LanguageId = null,
+    IReadOnlyList<string>? InjectTo = null,
+    IReadOnlyDictionary<string, string>? EmbeddedLanguages = null,
+    string? ExtensionId = null)
+{
+    public IReadOnlyList<string> InjectTo { get; init; } = InjectTo ?? [];
+}
+
+public sealed record ExtensionSemanticTokenTypeContribution(
+    string Id,
+    string? SuperType = null,
+    string? Description = null,
+    string? ExtensionId = null);
+
+public sealed record ExtensionLanguageManifestContributions(
+    IReadOnlyList<ExtensionLanguageContribution> Languages,
+    IReadOnlyList<ExtensionGrammarContribution> Grammars,
+    IReadOnlyList<ExtensionSemanticTokenTypeContribution> SemanticTokenTypes);
+
+/// <summary>Public AOT-safe helper for extracting language, grammar, and semantic-token contributions from an extension <c>package.json</c>.</summary>
+public static class ExtensionLanguageManifestParser
+{
+    public static bool TryParseFromPackageJsonBytes(
+        byte[] packageJsonBytes,
+        string extensionId,
+        out ExtensionLanguageManifestContributions? contributions,
+        out string? error)
+    {
+        if (VsixPackageInspector.TryParseContributionsFromPackageJsonBytes(
+                packageJsonBytes,
+                extensionId,
+                out var parsed,
+                out error) &&
+            parsed is not null)
+        {
+            contributions = new ExtensionLanguageManifestContributions(
+                parsed.Languages,
+                parsed.Grammars,
+                parsed.SemanticTokenTypes);
+            return true;
+        }
+
+        contributions = null;
+        return false;
+    }
+}
+
 public sealed record ExtensionManifestInfo(
     string ExtensionId,
     string Publisher,
@@ -373,7 +441,10 @@ public sealed record ExtensionManifestInfo(
     IReadOnlyList<ExtensionViewContainerContribution>? ViewContainers = null,
     IReadOnlyList<ExtensionViewContribution>? Views = null,
     IReadOnlyList<ExtensionLanguageServerContribution>? LanguageServers = null,
-    WorkbenchLanguagePack? LanguagePack = null)
+    WorkbenchLanguagePack? LanguagePack = null,
+    IReadOnlyList<ExtensionLanguageContribution>? Languages = null,
+    IReadOnlyList<ExtensionGrammarContribution>? Grammars = null,
+    IReadOnlyList<ExtensionSemanticTokenTypeContribution>? SemanticTokenTypes = null)
 {
     public IReadOnlyList<ExtensionKeybindingContribution> Keybindings { get; init; } = Keybindings ?? [];
     public IReadOnlyList<ExtensionMenuContribution> Menus { get; init; } = Menus ?? [];
@@ -381,6 +452,9 @@ public sealed record ExtensionManifestInfo(
     public IReadOnlyList<ExtensionViewContainerContribution> ViewContainers { get; init; } = ViewContainers ?? [];
     public IReadOnlyList<ExtensionViewContribution> Views { get; init; } = Views ?? [];
     public IReadOnlyList<ExtensionLanguageServerContribution> LanguageServers { get; init; } = LanguageServers ?? [];
+    public IReadOnlyList<ExtensionLanguageContribution> Languages { get; init; } = Languages ?? [];
+    public IReadOnlyList<ExtensionGrammarContribution> Grammars { get; init; } = Grammars ?? [];
+    public IReadOnlyList<ExtensionSemanticTokenTypeContribution> SemanticTokenTypes { get; init; } = SemanticTokenTypes ?? [];
 
     /// <summary>Optional <c>awa.nativeMain</c> entry (native C# extension host). Independent of <see cref="EntryPointKind"/>.</summary>
     public ExtensionNativeEntryPoint? NativeMain { get; init; }

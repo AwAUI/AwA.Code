@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 
@@ -27,8 +28,18 @@ public static class ContextKeyNames
     public const string TerminalFocus = "terminalFocus";
     public const string SideBarVisible = "sideBarVisible";
     public const string ActiveViewlet = "activeViewlet";
+    public const string Resource = "resource";
     public const string ResourceScheme = "resourceScheme";
     public const string ResourceExtname = "resourceExtname";
+    public const string ResourceFilename = "resourceFilename";
+    public const string ResourcePath = "resourcePath";
+    public const string ResourceDirname = "resourceDirname";
+    public const string ResourceLangId = "resourceLangId";
+    public const string IsInDiffEditor = "isInDiffEditor";
+    public const string EditorIsOpen = "editorIsOpen";
+    public const string InDebugMode = "inDebugMode";
+    public const string ShellExecutionSupported = "shellExecutionSupported";
+    public const string View = "view";
     public const string IsMac = "isMac";
     public const string IsWindows = "isWindows";
     public const string IsLinux = "isLinux";
@@ -41,6 +52,7 @@ public enum ContextValueKind
     Boolean = 1,
     String = 2,
     Number = 3,
+    Collection = 4,
 }
 
 /// <summary>
@@ -56,6 +68,7 @@ public readonly record struct ContextValue : IUnion
     public bool BoolValue { get; }
     public string? StringValue { get; }
     public double NumberValue { get; }
+    public IReadOnlySet<string>? CollectionValue { get; }
 
     public bool IsSet => Kind != ContextValueKind.Unset;
 
@@ -65,6 +78,7 @@ public readonly record struct ContextValue : IUnion
         ContextValueKind.Boolean => BoolValue,
         ContextValueKind.String => StringValue,
         ContextValueKind.Number => NumberValue,
+        ContextValueKind.Collection => CollectionValue,
         _ => null,
     };
 
@@ -100,6 +114,18 @@ public readonly record struct ContextValue : IUnion
         NumberValue = value;
     }
 
+    public ContextValue(IReadOnlySet<string>? values)
+    {
+        if (values is null)
+        {
+            Kind = ContextValueKind.Unset;
+            return;
+        }
+
+        Kind = ContextValueKind.Collection;
+        CollectionValue = values;
+    }
+
     public bool TryGetValue(out bool value)
     {
         value = BoolValue;
@@ -124,11 +150,32 @@ public readonly record struct ContextValue : IUnion
         return Kind == ContextValueKind.Number;
     }
 
+    public bool TryGetValue(out IReadOnlySet<string> value)
+    {
+        if (Kind == ContextValueKind.Collection && CollectionValue is not null)
+        {
+            value = CollectionValue;
+            return true;
+        }
+
+        value = FrozenSet<string>.Empty;
+        return false;
+    }
+
     public static ContextValue FromBoolean(bool value) => new(value);
 
     public static ContextValue FromString(string? value) => new(value);
 
     public static ContextValue FromNumber(double value) => new(value);
+
+    public static ContextValue FromCollection(IEnumerable<string>? values)
+    {
+        if (values is null)
+            return Unset;
+        if (values is FrozenSet<string> frozen)
+            return new(frozen);
+        return new(values.ToFrozenSet(StringComparer.Ordinal));
+    }
 
     public static implicit operator ContextValue(bool value) => FromBoolean(value);
     public static implicit operator ContextValue(string? value) => FromString(value);
@@ -141,8 +188,24 @@ public readonly record struct ContextValue : IUnion
         bool b => b,
         string s => !string.IsNullOrEmpty(s),
         double d => d != 0d && !double.IsNaN(d),
+        IReadOnlySet<string> set => set.Count > 0,
         null => false,
     };
+
+    public bool ContainsItem(ContextValue item)
+    {
+        if (Kind != ContextValueKind.Collection || CollectionValue is null || CollectionValue.Count == 0)
+            return false;
+
+        return item switch
+        {
+            string s => CollectionValue.Contains(s),
+            bool b => CollectionValue.Contains(b ? "true" : "false"),
+            double d => CollectionValue.Contains(d.ToString(CultureInfo.InvariantCulture)),
+            IReadOnlySet<string> => false,
+            null => false,
+        };
+    }
 
     /// <summary>
     /// Strict equality comparison. Missing/Unset values never cause a type error;
@@ -169,6 +232,7 @@ public readonly record struct ContextValue : IUnion
             bool b => b == other.BoolValue,
             string s => string.Equals(s, other.StringValue, StringComparison.Ordinal),
             double d => d.Equals(other.NumberValue),
+            IReadOnlySet<string> set => other.CollectionValue is not null && set.SetEquals(other.CollectionValue),
             null => true,
         };
         typeError = null;
@@ -180,6 +244,7 @@ public readonly record struct ContextValue : IUnion
         bool b => b ? "true" : "false",
         string s => $"'{s}'",
         double d => d.ToString(CultureInfo.InvariantCulture),
+        IReadOnlySet<string> set => $"[{set.Count} items]",
         null => "<unset>",
     };
 }

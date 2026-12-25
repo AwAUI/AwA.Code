@@ -115,6 +115,7 @@ public sealed class CSharp15PerformanceTests(ITestOutputHelper output)
         bool b => b ? 2 : 1,
         string s => s.Length,
         double d => (int)d,
+        IReadOnlySet<string> set => set.Count,
         null => 0,
     };
 
@@ -123,6 +124,7 @@ public sealed class CSharp15PerformanceTests(ITestOutputHelper output)
         bool b => $"bool:{b}",
         string s => $"string:{s}",
         double d => $"double:{d.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
+        IReadOnlySet<string> set => $"collection:{set.Count}",
         null => "unset",
     };
 

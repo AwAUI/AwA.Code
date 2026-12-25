@@ -1028,6 +1028,100 @@ public sealed partial class Workbench
         return result;
     }
 
+    internal IReadOnlyList<EditorTitleExtensionAction> GetViewTitleExtensionActionsOnUi(string viewId)
+    {
+        if (string.IsNullOrWhiteSpace(viewId))
+            return [];
+
+        _ = extensionContextRevision.Value;
+        _ = keybindingsRevision.Value;
+        _ = appearanceRevision.Value;
+        var catalog = extensionCatalog.Value;
+        var menus = GetTrustedAvailableMenus(catalog);
+        if (menus.Count == 0)
+            return [];
+
+        var commands = GetTrustedAvailableCommands(catalog);
+        if (commands.Count == 0)
+            return [];
+
+        ContextKeySnapshot? context = null;
+        List<(int Order, int DeclOrder, EditorTitleExtensionAction Action)>? matched = null;
+        HashSet<string>? seen = null;
+
+        for (int i = 0; i < menus.Count; i++)
+        {
+            var menu = menus[i];
+            if (!string.Equals(menu.MenuId, MenuIds.ViewTitle, StringComparison.Ordinal) ||
+                menu.Kind != ExtensionMenuItemKind.Command ||
+                string.IsNullOrWhiteSpace(menu.CommandId))
+            {
+                continue;
+            }
+
+            if (!string.Equals(menu.GroupName, MenuGroupOrder.NavigationGroup, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (context is null)
+            {
+                var values = CollectContextValuesOnUi(explicitTarget: null, forEditorContextMenu: false);
+                values[ContextKeyNames.View] = viewId;
+                context = new ContextKeySnapshot(values, CommandService.ContextScope.Version);
+            }
+
+            if (!GetCachedWhenOnUi(menu.When).Evaluate(context).IsMatch)
+                continue;
+
+            var command = FindTrustedCommand(commands, menu.CommandId, menu.ExtensionId);
+            if (command is null)
+                continue;
+
+            seen ??= new HashSet<string>(StringComparer.Ordinal);
+            if (!seen.Add(command.CommandId))
+                continue;
+
+            bool isEnabled = string.IsNullOrWhiteSpace(command.Enablement) ||
+                GetCachedWhenOnUi(command.Enablement).Evaluate(context).IsMatch;
+            var entryDir = catalog.FindExtension(command.ExtensionId)?.EntryDirectory;
+
+            matched ??= [];
+            matched.Add((
+                menu.GroupOrder ?? int.MaxValue,
+                menu.DeclarationOrder,
+                new EditorTitleExtensionAction(
+                    command.CommandId,
+                    command.ShortTitle ?? command.Title,
+                    command.Icon,
+                    command.IconLight,
+                    command.IconDark,
+                    entryDir,
+                    IsEnabled: isEnabled,
+                    MenuId: MenuIds.ViewTitle,
+                    GroupName: menu.GroupName)));
+        }
+
+        if (matched is null || matched.Count == 0)
+            return [];
+
+        matched.Sort(static (a, b) =>
+        {
+            int byOrder = a.Order.CompareTo(b.Order);
+            return byOrder != 0 ? byOrder : a.DeclOrder.CompareTo(b.DeclOrder);
+        });
+
+        var result = new EditorTitleExtensionAction[matched.Count];
+        for (int i = 0; i < matched.Count; i++)
+            result[i] = matched[i].Action;
+        return result;
+    }
+
+    internal void InvokeViewTitleExtensionActionOnUi(string commandId)
+    {
+        if (string.IsNullOrWhiteSpace(commandId))
+            return;
+        DispatchUiCommand(commandId, CommandOrigin.Toolbar);
+    }
+
     internal void AppendExplorerExtensionViewSectionsOnUi(NodeList explorerChildren)
     {
         var views = GetContributedExplorerViewsOnUi();

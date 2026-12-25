@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace AwA.Code.Core.Commands;
 
@@ -41,7 +42,8 @@ public sealed record WhenEvaluationResult(
 
 /// <summary>
 /// Safe, script-free compiled AST for VS Code-style <c>when</c> and <c>enablement</c> expressions.
-/// Supports existence, <c>!</c>, <c>&amp;&amp;</c>, <c>||</c>, parentheses <c>()</c>, <c>==</c>, and <c>!=</c>.
+/// Supports existence, <c>!</c>, <c>&amp;&amp;</c>, <c>||</c>, parentheses <c>()</c>, <c>==</c>, <c>!=</c>,
+/// timeout-bounded regex matching <c>=~ /pattern/flags</c>, and membership <c>in</c> / <c>not in</c>.
 /// Unknown syntax, unsupported operators, type mismatches, or undeclared capabilities invalidate the whole rule (fail-closed)
 /// with source-span diagnostics.
 /// </summary>
@@ -49,6 +51,7 @@ public sealed class WhenExpression
 {
     private const int MaxTokens = 512;
     private const int MaxDepth = 64;
+    private static readonly TimeSpan RegexMatchTimeout = TimeSpan.FromMilliseconds(50);
 
     private static readonly FrozenSet<string> EmptyKeys = FrozenSet<string>.Empty;
     private static readonly IReadOnlyList<CommandDiagnostic> EmptyDiagnostics = [];
@@ -292,6 +295,9 @@ public sealed class WhenExpression
             BoolLiteralNode => 0,
             KeyExistsNode exists => AddKeySpan(exists.Key, exists.Position, exists.Length, keys, spans),
             ComparisonNode cmp => AddKeySpan(cmp.Key, cmp.KeyPosition, cmp.KeyLength, keys, spans),
+            RegexMatchNode rx => AddKeySpan(rx.Key, rx.KeyPosition, rx.KeyLength, keys, spans),
+            InNode membership => AddKeySpan(membership.Key, membership.KeyPosition, membership.KeyLength, keys, spans) +
+                                 AddKeySpan(membership.CollectionKey, membership.CollectionKeyPosition, membership.CollectionKeyLength, keys, spans),
             NotNode not => CollectKeys(not.Operand, keys, spans),
             BinaryNode bin => CollectKeys(bin.Left, keys, spans) + CollectKeys(bin.Right, keys, spans),
         };
@@ -311,6 +317,8 @@ public sealed class WhenExpression
             NotNode not => EvaluateNot(not, context, ref diagnostics),
             BinaryNode bin => EvaluateBinary(bin, context, ref diagnostics),
             ComparisonNode cmp => EvaluateComparison(cmp, context, ref diagnostics),
+            RegexMatchNode rx => EvaluateRegexMatch(rx, context, ref diagnostics),
+            InNode membership => EvaluateIn(membership, context),
         };
 
     private static bool EvaluateNot(NotNode not, IContextKeyLookup context, ref List<CommandDiagnostic>? diagnostics)
@@ -348,6 +356,45 @@ public sealed class WhenExpression
         }
 
         return cmp.IsEquals ? isEqual : !isEqual;
+    }
+
+    private static bool EvaluateRegexMatch(RegexMatchNode rx, IContextKeyLookup context, ref List<CommandDiagnostic>? diagnostics)
+    {
+        if (!context.TryGetValue(rx.Key, out var actual) || !actual.HasValue)
+            return false;
+
+        if (!actual.TryGetValue(out string text))
+        {
+            diagnostics ??= [];
+            diagnostics.Add(new CommandDiagnostic(
+                CommandDiagnosticCode.WhenTypeError,
+                CommandDiagnosticSeverity.Error,
+                $"Type error evaluating '{rx.Key} =~ /{rx.Pattern}/': expected String, got {actual.Kind}.",
+                rx.Position,
+                rx.Length));
+            return false;
+        }
+
+        try
+        {
+            return rx.Regex.IsMatch(text);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return false;
+        }
+    }
+
+    private static bool EvaluateIn(InNode membership, IContextKeyLookup context)
+    {
+        bool contained = false;
+        if (context.TryGetValue(membership.Key, out var item) && item.HasValue &&
+            context.TryGetValue(membership.CollectionKey, out var collection) && collection.HasValue)
+        {
+            contained = collection.ContainsItem(item);
+        }
+
+        return membership.IsNegated ? !contained : contained;
     }
 
     private enum NormalizedLiteralKind
@@ -389,6 +436,8 @@ public sealed class WhenExpression
                 (negated ? !cmp.IsEquals : cmp.IsEquals) ? NormalizedLiteralKind.Equals : NormalizedLiteralKind.NotEquals,
                 cmp.Key,
                 cmp.Expected)]],
+            RegexMatchNode => null,
+            InNode => null,
             NotNode not => TryBuildDnfCore(not.Operand, !negated),
             BinaryNode bin => TryBuildBinaryDnf(bin, negated),
         };
@@ -513,6 +562,24 @@ public sealed class WhenExpression
         ContextValue Expected,
         int Position,
         int Length) : AstNode(Position, Length);
+    private sealed record class RegexMatchNode(
+        string Key,
+        int KeyPosition,
+        int KeyLength,
+        Regex Regex,
+        string Pattern,
+        int Position,
+        int Length) : AstNode(Position, Length);
+    private sealed record class InNode(
+        string Key,
+        int KeyPosition,
+        int KeyLength,
+        string CollectionKey,
+        int CollectionKeyPosition,
+        int CollectionKeyLength,
+        bool IsNegated,
+        int Position,
+        int Length) : AstNode(Position, Length);
 
     private enum TokenKind
     {
@@ -520,16 +587,26 @@ public sealed class WhenExpression
         Identifier,
         StringLiteral,
         NumberLiteral,
+        RegexLiteral,
         Not,
         And,
         Or,
         Equals,
         NotEquals,
+        RegexMatch,
+        In,
+        NotIn,
         LeftParen,
         RightParen,
     }
 
-    private readonly record struct Token(TokenKind Kind, string Text, int Position, int Length, double NumberValue = 0);
+    private readonly record struct Token(
+        TokenKind Kind,
+        string Text,
+        int Position,
+        int Length,
+        double NumberValue = 0,
+        RegexOptions RegexOptions = RegexOptions.None);
 
     private sealed class Lexer(string text)
     {
@@ -610,8 +687,19 @@ public sealed class WhenExpression
 
                     if (index + 1 < text.Length && text[index + 1] == '~')
                     {
-                        error = Error("Unsupported regex operator '=~'.", index, 2);
-                        return false;
+                        tokens.Add(new Token(TokenKind.RegexMatch, "=~", index, 2));
+                        index += 2;
+                        while (index < text.Length && char.IsWhiteSpace(text[index]))
+                            index++;
+                        if (index >= text.Length || text[index] != '/')
+                        {
+                            error = Error("Expected '/pattern/flags' regex literal after '=~'.", index, index < text.Length ? 1 : 0);
+                            return false;
+                        }
+                        if (!ReadRegexLiteral(out var regexToken, out error))
+                            return false;
+                        tokens.Add(regexToken);
+                        continue;
                     }
 
                     error = Error("Unexpected token '='. Use '==' for equality.", index, 1);
@@ -661,16 +749,42 @@ public sealed class WhenExpression
                         index++;
 
                     var ident = text[start..index];
-                    // Reject unsupported word operators such as 'in' or 'not' used between operands
+                    // Recognize VS Code 'in' / 'not in' membership operators; reject unsupported word operators.
                     if (tokens.Count > 0 &&
-                        tokens[^1].Kind is TokenKind.Identifier or TokenKind.RightParen &&
-                        (string.Equals(ident, "in", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(ident, "not", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(ident, "and", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(ident, "or", StringComparison.OrdinalIgnoreCase)))
+                        tokens[^1].Kind is TokenKind.Identifier or TokenKind.RightParen)
                     {
-                        error = Error($"Unsupported operator '{ident}'.", start, ident.Length);
-                        return false;
+                        if (string.Equals(ident, "in", StringComparison.OrdinalIgnoreCase))
+                        {
+                            tokens.Add(new Token(TokenKind.In, ident, start, ident.Length));
+                            continue;
+                        }
+
+                        if (string.Equals(ident, "not", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int lookahead = index;
+                            while (lookahead < text.Length && char.IsWhiteSpace(text[lookahead]))
+                                lookahead++;
+                            int wordStart = lookahead;
+                            while (lookahead < text.Length && IsIdentifierPart(text[lookahead]))
+                                lookahead++;
+                            if (lookahead - wordStart == 2 &&
+                                text.AsSpan(wordStart, 2).Equals("in", StringComparison.OrdinalIgnoreCase))
+                            {
+                                index = lookahead;
+                                tokens.Add(new Token(TokenKind.NotIn, text[start..index], start, index - start));
+                                continue;
+                            }
+
+                            error = Error($"Unsupported operator '{ident}'.", start, ident.Length);
+                            return false;
+                        }
+
+                        if (string.Equals(ident, "and", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(ident, "or", StringComparison.OrdinalIgnoreCase))
+                        {
+                            error = Error($"Unsupported operator '{ident}'.", start, ident.Length);
+                            return false;
+                        }
                     }
 
                     tokens.Add(new Token(TokenKind.Identifier, ident, start, ident.Length));
@@ -683,6 +797,92 @@ public sealed class WhenExpression
 
             tokens.Add(new Token(TokenKind.EndOfInput, string.Empty, text.Length, 0));
             return true;
+        }
+
+        private bool ReadRegexLiteral(out Token token, out CommandDiagnostic? error)
+        {
+            var start = index;
+            index++; // opening '/'
+            var sb = new StringBuilder();
+            bool inCharClass = false;
+            while (index < text.Length)
+            {
+                var ch = text[index++];
+                if (ch == '\\')
+                {
+                    if (index >= text.Length)
+                    {
+                        token = default;
+                        error = Error("Unterminated escape sequence in regex literal.", start, text.Length - start);
+                        return false;
+                    }
+                    var escaped = text[index++];
+                    if (escaped == '/')
+                    {
+                        sb.Append('/');
+                    }
+                    else
+                    {
+                        sb.Append('\\');
+                        sb.Append(escaped);
+                    }
+                    continue;
+                }
+
+                if (ch == '[')
+                {
+                    inCharClass = true;
+                    sb.Append(ch);
+                    continue;
+                }
+
+                if (ch == ']')
+                {
+                    inCharClass = false;
+                    sb.Append(ch);
+                    continue;
+                }
+
+                if (ch == '/' && !inCharClass)
+                {
+                    var options = RegexOptions.CultureInvariant;
+                    while (index < text.Length && char.IsLetter(text[index]))
+                    {
+                        var flagPos = index;
+                        var flag = text[index++];
+                        switch (flag)
+                        {
+                            case 'i':
+                                options |= RegexOptions.IgnoreCase;
+                                break;
+                            case 'm':
+                                options |= RegexOptions.Multiline;
+                                break;
+                            case 's':
+                                options |= RegexOptions.Singleline;
+                                break;
+                            case 'g':
+                            case 'u':
+                                // Accepted for VS Code JS regex literal compatibility.
+                                break;
+                            default:
+                                token = default;
+                                error = Error($"Unsupported regex flag '{flag}' in when expression.", flagPos, 1);
+                                return false;
+                        }
+                    }
+
+                    token = new Token(TokenKind.RegexLiteral, sb.ToString(), start, index - start, RegexOptions: options);
+                    error = null;
+                    return true;
+                }
+
+                sb.Append(ch);
+            }
+
+            token = default;
+            error = Error("Unterminated regex literal in when expression.", start, text.Length - start);
+            return false;
         }
 
         private bool ReadString(char quote, out Token token, out CommandDiagnostic? error)
@@ -946,9 +1146,9 @@ public sealed class WhenExpression
                     if (!TryParseLiteralValue(out var expected, out var rhsEnd, out error))
                         return null;
 
-                    if (Current.Kind is TokenKind.Equals or TokenKind.NotEquals)
+                    if (Current.Kind is TokenKind.Equals or TokenKind.NotEquals or TokenKind.RegexMatch or TokenKind.In or TokenKind.NotIn)
                     {
-                        error = Error("Chained equality comparisons are not allowed.", Current.Position, Current.Length);
+                        error = Error("Chained comparisons are not allowed.", Current.Position, Current.Length);
                         return null;
                     }
 
@@ -960,6 +1160,88 @@ public sealed class WhenExpression
                         Expected: expected,
                         Position: ident.Position,
                         Length: rhsEnd - ident.Position);
+                }
+
+                if (Current.Kind == TokenKind.RegexMatch)
+                {
+                    if (IsBooleanLiteral(ident.Text, out _))
+                    {
+                        error = Error($"Left side of regex match cannot be literal '{ident.Text}'.", ident.Position, ident.Length);
+                        return null;
+                    }
+
+                    Advance();
+                    if (Current.Kind != TokenKind.RegexLiteral)
+                    {
+                        error = Error("Expected '/pattern/flags' regex literal after '=~'.", Current.Position, Math.Max(1, Current.Length));
+                        return null;
+                    }
+
+                    var regexTok = Advance();
+                    Regex compiled;
+                    try
+                    {
+                        compiled = new Regex(regexTok.Text, regexTok.RegexOptions, RegexMatchTimeout);
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        error = Error($"Invalid regex pattern '/{regexTok.Text}/': {ex.Message}", regexTok.Position, Math.Max(1, regexTok.Length));
+                        return null;
+                    }
+
+                    if (Current.Kind is TokenKind.Equals or TokenKind.NotEquals or TokenKind.RegexMatch or TokenKind.In or TokenKind.NotIn)
+                    {
+                        error = Error("Chained comparisons are not allowed.", Current.Position, Current.Length);
+                        return null;
+                    }
+
+                    return new RegexMatchNode(
+                        Key: ident.Text,
+                        KeyPosition: ident.Position,
+                        KeyLength: ident.Length,
+                        Regex: compiled,
+                        Pattern: regexTok.Text,
+                        Position: ident.Position,
+                        Length: (regexTok.Position + regexTok.Length) - ident.Position);
+                }
+
+                if (Current.Kind is TokenKind.In or TokenKind.NotIn)
+                {
+                    if (IsBooleanLiteral(ident.Text, out _))
+                    {
+                        error = Error($"Left side of membership check cannot be literal '{ident.Text}'.", ident.Position, ident.Length);
+                        return null;
+                    }
+
+                    var isNegated = Advance().Kind == TokenKind.NotIn;
+                    if (Current.Kind != TokenKind.Identifier || IsBooleanLiteral(Current.Text, out _))
+                    {
+                        error = Error(
+                            Current.Kind == TokenKind.EndOfInput
+                                ? "Expected collection context key after 'in'."
+                                : $"Expected collection context key, found '{Current.Text}'.",
+                            Current.Position,
+                            Math.Max(1, Current.Length));
+                        return null;
+                    }
+
+                    var collectionIdent = Advance();
+                    if (Current.Kind is TokenKind.Equals or TokenKind.NotEquals or TokenKind.RegexMatch or TokenKind.In or TokenKind.NotIn)
+                    {
+                        error = Error("Chained comparisons are not allowed.", Current.Position, Current.Length);
+                        return null;
+                    }
+
+                    return new InNode(
+                        Key: ident.Text,
+                        KeyPosition: ident.Position,
+                        KeyLength: ident.Length,
+                        CollectionKey: collectionIdent.Text,
+                        CollectionKeyPosition: collectionIdent.Position,
+                        CollectionKeyLength: collectionIdent.Length,
+                        IsNegated: isNegated,
+                        Position: ident.Position,
+                        Length: (collectionIdent.Position + collectionIdent.Length) - ident.Position);
                 }
 
                 if (IsBooleanLiteral(ident.Text, out var boolVal))

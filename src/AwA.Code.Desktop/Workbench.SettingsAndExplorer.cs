@@ -4257,7 +4257,7 @@ public sealed partial class Workbench
     private SettingItemDescriptor ProjectExtensionSettingDefinition(SettingDefinition def)
     {
         var controlKind = InferControlKind(def, out var options, out bool isInteger);
-        var title = FormatDynamicSettingTitle(def.Key);
+        var title = FormatDynamicSettingTitle(def.Key, def.OwnerId);
         var description = !string.IsNullOrWhiteSpace(def.Description)
             ? def.Description!
             : L("settings.contributed", def.OwnerId);
@@ -4359,17 +4359,59 @@ public sealed partial class Workbench
         return SettingControlKind.Json;
     }
 
-    private static string FormatDynamicSettingTitle(string key)
+    internal static string FormatDynamicSettingTitle(string key, string? ownerId = null)
     {
-        var lastDot = key.LastIndexOf('.');
-        var leaf = lastDot >= 0 && lastDot + 1 < key.Length ? key[(lastDot + 1)..] : key;
-        if (leaf.Length == 0)
+        if (string.IsNullOrWhiteSpace(key))
+            return key ?? string.Empty;
+
+        var relative = key;
+        if (!string.IsNullOrWhiteSpace(ownerId))
+        {
+            var trimmedOwner = ownerId.Trim();
+            if (relative.Length > trimmedOwner.Length + 1 &&
+                relative.StartsWith(trimmedOwner, StringComparison.OrdinalIgnoreCase) &&
+                relative[trimmedOwner.Length] == '.')
+            {
+                relative = relative[(trimmedOwner.Length + 1)..];
+            }
+            else
+            {
+                var ownerDot = trimmedOwner.LastIndexOf('.');
+                var ownerShortName = ownerDot >= 0 && ownerDot + 1 < trimmedOwner.Length
+                    ? trimmedOwner[(ownerDot + 1)..]
+                    : trimmedOwner;
+                if (relative.Length > ownerShortName.Length + 1 &&
+                    relative.StartsWith(ownerShortName, StringComparison.OrdinalIgnoreCase) &&
+                    relative[ownerShortName.Length] == '.')
+                {
+                    relative = relative[(ownerShortName.Length + 1)..];
+                }
+            }
+        }
+
+        var parts = relative.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
             return key;
 
-        var sb = new StringBuilder(leaf.Length + 8);
-        for (int i = 0; i < leaf.Length; i++)
+        if (parts.Length == 1)
+            return FormatDynamicSettingSegment(parts[0]);
+
+        var result = new StringBuilder(relative.Length + parts.Length * 4);
+        for (int p = 0; p < parts.Length; p++)
         {
-            char c = leaf[i];
+            if (p > 0)
+                result.Append(": ");
+            result.Append(FormatDynamicSettingSegment(parts[p]));
+        }
+        return result.ToString();
+    }
+
+    private static string FormatDynamicSettingSegment(string segment)
+    {
+        var sb = new StringBuilder(segment.Length + 8);
+        for (int i = 0; i < segment.Length; i++)
+        {
+            char c = segment[i];
             if (c is '_' or '-')
             {
                 if (sb.Length > 0 && sb[^1] != ' ')
@@ -4381,7 +4423,7 @@ public sealed partial class Workbench
             {
                 sb.Append(char.ToUpperInvariant(c));
             }
-            else if (char.IsUpper(c) && i > 0 && char.IsLower(leaf[i - 1]))
+            else if (char.IsUpper(c) && i > 0 && char.IsLower(segment[i - 1]))
             {
                 sb.Append(' ');
                 sb.Append(c);
@@ -4742,6 +4784,22 @@ public sealed partial class Workbench
             ControlKind: SettingControlKind.Boolean,
             FallbackDefaultValue: AotJson.Element(true),
             CategoryId: "editor", EnglishTitle: "Code Lens", CategoryPrefix: "Editor"),
+
+        new(
+            Key: "editor.inlayHints.enabled",
+            Title: "内嵌提示",
+            Description: "控制在编辑器中是否启用内嵌提示（参数名、推断类型等）。",
+            Category: "文本编辑器",
+            ControlKind: SettingControlKind.Enum,
+            Options:
+            [
+                new("on", "on"),
+                new("off", "off"),
+                new("offUnlessPressed", "offUnlessPressed"),
+                new("onUnlessPressed", "onUnlessPressed"),
+            ],
+            FallbackDefaultValue: AotJson.Element("on"),
+            CategoryId: "editor", EnglishTitle: "Inlay Hints: Enabled", CategoryPrefix: "Editor"),
 
         new(
             Key: "editor.hover.enabled",

@@ -919,11 +919,17 @@ internal static partial class VsixPackageInspector
         IReadOnlyList<string> ContributedSections,
         IReadOnlyList<ExtensionViewContainerContribution>? ViewContainers = null,
         IReadOnlyList<ExtensionViewContribution>? Views = null,
-        IReadOnlyList<ExtensionLanguageServerContribution>? LanguageServers = null)
+        IReadOnlyList<ExtensionLanguageServerContribution>? LanguageServers = null,
+        IReadOnlyList<ExtensionLanguageContribution>? Languages = null,
+        IReadOnlyList<ExtensionGrammarContribution>? Grammars = null,
+        IReadOnlyList<ExtensionSemanticTokenTypeContribution>? SemanticTokenTypes = null)
     {
         public IReadOnlyList<ExtensionViewContainerContribution> ViewContainers { get; init; } = ViewContainers ?? [];
         public IReadOnlyList<ExtensionViewContribution> Views { get; init; } = Views ?? [];
         public IReadOnlyList<ExtensionLanguageServerContribution> LanguageServers { get; init; } = LanguageServers ?? [];
+        public IReadOnlyList<ExtensionLanguageContribution> Languages { get; init; } = Languages ?? [];
+        public IReadOnlyList<ExtensionGrammarContribution> Grammars { get; init; } = Grammars ?? [];
+        public IReadOnlyList<ExtensionSemanticTokenTypeContribution> SemanticTokenTypes { get; init; } = SemanticTokenTypes ?? [];
     }
 
     public static bool TryParseContributionsFromPackageJsonBytes(
@@ -1018,6 +1024,9 @@ internal static partial class VsixPackageInspector
         var viewContainers = new List<ExtensionViewContainerContribution>();
         var views = new List<ExtensionViewContribution>();
         var languageServers = new List<ExtensionLanguageServerContribution>();
+        var languages = new List<ExtensionLanguageContribution>();
+        var grammars = new List<ExtensionGrammarContribution>();
+        var semanticTokenTypes = new List<ExtensionSemanticTokenTypeContribution>();
         var contributedSections = new List<string>();
 
         if (!root.TryGetProperty("contributes", out var contributesProp) || contributesProp.ValueKind == JsonValueKind.Null)
@@ -1034,7 +1043,10 @@ internal static partial class VsixPackageInspector
                     contributedSections,
                     viewContainers,
                     views,
-                    languageServers));
+                    languageServers,
+                    languages,
+                    grammars,
+                    semanticTokenTypes));
         }
 
         if (contributesProp.ValueKind != JsonValueKind.Object)
@@ -1081,6 +1093,8 @@ internal static partial class VsixPackageInspector
                     return new ContributesParseResult(false, VsixFailureCode.InvalidPackageManifest, enableErr, null);
 
                 string? icon = null;
+                string? iconLight = null;
+                string? iconDark = null;
                 if (cmdElement.TryGetProperty("icon", out var iconProp))
                 {
                     if (iconProp.ValueKind == JsonValueKind.String)
@@ -1091,14 +1105,24 @@ internal static partial class VsixPackageInspector
                     }
                     else if (iconProp.ValueKind == JsonValueKind.Object)
                     {
+                        if (iconProp.TryGetProperty("light", out var lightProp) && lightProp.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(lightProp.GetString()))
+                            iconLight = lightProp.GetString()!.Trim();
                         if (iconProp.TryGetProperty("dark", out var darkProp) && darkProp.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(darkProp.GetString()))
-                            icon = darkProp.GetString()!.Trim();
-                        else if (iconProp.TryGetProperty("light", out var lightProp) && lightProp.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(lightProp.GetString()))
-                            icon = lightProp.GetString()!.Trim();
+                            iconDark = darkProp.GetString()!.Trim();
+                        icon = iconDark ?? iconLight;
                     }
                 }
 
-                commands.Add(new ExtensionCommandContribution(extensionId, commandId, title, category, shortTitle, enablement, Icon: icon));
+                commands.Add(new ExtensionCommandContribution(
+                    extensionId,
+                    commandId,
+                    title,
+                    category,
+                    shortTitle,
+                    enablement,
+                    Icon: icon,
+                    IconLight: iconLight,
+                    IconDark: iconDark));
             }
         }
 
@@ -1447,6 +1471,91 @@ internal static partial class VsixPackageInspector
             }
         }
 
+        // 8. contributes.languages (tolerant of third-party VS Code language manifests)
+        if (contributesProp.TryGetProperty("languages", out var languagesProp) && languagesProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var langEl in languagesProp.EnumerateArray())
+            {
+                if (langEl.ValueKind != JsonValueKind.Object)
+                    continue;
+                if (!TryReadRequiredString(langEl, "id", out var langId))
+                    continue;
+
+                var aliases = ReadLenientStringArray(langEl, "aliases");
+                var extensions = ReadLenientStringArray(langEl, "extensions");
+                var filenames = ReadLenientStringArray(langEl, "filenames");
+                var filenamePatterns = ReadLenientStringArray(langEl, "filenamePatterns");
+                var firstLine = ReadLenientString(langEl, "firstLine");
+                var configPath = ReadLenientString(langEl, "configuration");
+
+                languages.Add(new ExtensionLanguageContribution(
+                    Id: langId,
+                    Aliases: aliases,
+                    Extensions: extensions,
+                    Filenames: filenames,
+                    FilenamePatterns: filenamePatterns,
+                    FirstLine: firstLine,
+                    ConfigurationPath: configPath,
+                    ExtensionId: extensionId));
+            }
+        }
+
+        // 9. contributes.grammars (TextMate grammars & injectTo injection grammars)
+        if (contributesProp.TryGetProperty("grammars", out var grammarsProp) && grammarsProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var gramEl in grammarsProp.EnumerateArray())
+            {
+                if (gramEl.ValueKind != JsonValueKind.Object)
+                    continue;
+                var scopeName = ReadLenientString(gramEl, "scopeName");
+                var gramPath = ReadLenientString(gramEl, "path");
+                if (string.IsNullOrWhiteSpace(scopeName) || string.IsNullOrWhiteSpace(gramPath))
+                    continue;
+
+                var gramLang = ReadLenientString(gramEl, "language");
+                var injectTo = ReadLenientStringArray(gramEl, "injectTo");
+                Dictionary<string, string>? embeddedLanguages = null;
+                if (gramEl.TryGetProperty("embeddedLanguages", out var embEl) && embEl.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var embProp in embEl.EnumerateObject())
+                    {
+                        if (embProp.Value.ValueKind != JsonValueKind.String) continue;
+                        var val = embProp.Value.GetString()?.Trim();
+                        if (string.IsNullOrWhiteSpace(embProp.Name) || string.IsNullOrWhiteSpace(val)) continue;
+                        embeddedLanguages ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                        embeddedLanguages[embProp.Name.Trim()] = val;
+                    }
+                }
+
+                grammars.Add(new ExtensionGrammarContribution(
+                    ScopeName: scopeName,
+                    Path: gramPath,
+                    LanguageId: gramLang,
+                    InjectTo: injectTo,
+                    EmbeddedLanguages: embeddedLanguages,
+                    ExtensionId: extensionId));
+            }
+        }
+
+        // 10. contributes.semanticTokenTypes (custom LSP semantic token superType inheritance)
+        if (contributesProp.TryGetProperty("semanticTokenTypes", out var semTypesProp) && semTypesProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var stEl in semTypesProp.EnumerateArray())
+            {
+                if (stEl.ValueKind != JsonValueKind.Object)
+                    continue;
+                var stId = ReadLenientString(stEl, "id");
+                if (string.IsNullOrWhiteSpace(stId))
+                    continue;
+
+                semanticTokenTypes.Add(new ExtensionSemanticTokenTypeContribution(
+                    Id: stId,
+                    SuperType: ReadLenientString(stEl, "superType"),
+                    Description: ReadLenientString(stEl, "description"),
+                    ExtensionId: extensionId));
+            }
+        }
+
         return new ContributesParseResult(
             true,
             VsixFailureCode.None,
@@ -1459,7 +1568,34 @@ internal static partial class VsixPackageInspector
                 contributedSections,
                 viewContainers,
                 views,
-                languageServers));
+                languageServers,
+                languages,
+                grammars,
+                semanticTokenTypes));
+    }
+
+    private static string? ReadLenientString(JsonElement obj, string propertyName)
+    {
+        if (!obj.TryGetProperty(propertyName, out var prop) || prop.ValueKind != JsonValueKind.String)
+            return null;
+        var s = prop.GetString()?.Trim();
+        return string.IsNullOrEmpty(s) ? null : s;
+    }
+
+    private static IReadOnlyList<string> ReadLenientStringArray(JsonElement obj, string propertyName)
+    {
+        if (!obj.TryGetProperty(propertyName, out var prop) || prop.ValueKind != JsonValueKind.Array)
+            return [];
+        List<string>? list = null;
+        foreach (var item in prop.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String) continue;
+            var s = item.GetString()?.Trim();
+            if (string.IsNullOrEmpty(s)) continue;
+            list ??= [];
+            list.Add(s);
+        }
+        return list is not null ? list : [];
     }
 
     private static bool TryParseLanguageServerObject(
@@ -1891,7 +2027,10 @@ internal static partial class VsixPackageInspector
                 ViewContainers: parsedContributes.ViewContainers,
                 Views: parsedContributes.Views,
                 LanguageServers: parsedContributes.LanguageServers,
-                LanguagePack: languagePack)
+                LanguagePack: languagePack,
+                Languages: parsedContributes.Languages,
+                Grammars: parsedContributes.Grammars,
+                SemanticTokenTypes: parsedContributes.SemanticTokenTypes)
             {
                 NativeMain = nativeMain,
             };

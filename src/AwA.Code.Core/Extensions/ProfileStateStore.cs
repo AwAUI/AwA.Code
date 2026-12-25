@@ -287,12 +287,20 @@ internal static class ProfileStateStore
                     return (null, $"Extension '{ext.ExtensionId}' rollback directory escapes profile root.");
                 }
 
-                var normalizedManifest = NormalizeManifestCollections(ext.Manifest);
+                var normalizedManifest = HydrateMissingCommandThemeIcons(
+                    profileDirectory,
+                    ext.RelativeInstallDirectory,
+                    ext.ExtensionId,
+                    NormalizeManifestCollections(ext.Manifest));
                 var normalizedRollback = ext.RollbackTarget is null
                     ? null
                     : ext.RollbackTarget with
                     {
-                        Manifest = NormalizeManifestCollections(ext.RollbackTarget.Manifest),
+                        Manifest = HydrateMissingCommandThemeIcons(
+                            profileDirectory,
+                            ext.RollbackTarget.RelativeInstallDirectory,
+                            ext.ExtensionId,
+                            NormalizeManifestCollections(ext.RollbackTarget.Manifest)),
                     };
 
                 normalizedExtensions.Add(ext with
@@ -517,12 +525,102 @@ internal static class ProfileStateStore
                 Menus = parsed.Menus,
                 Submenus = parsed.Submenus,
                 ContributedSections = parsed.ContributedSections,
+                LanguageServers = parsed.LanguageServers,
+                Languages = parsed.Languages,
+                Grammars = parsed.Grammars,
+                SemanticTokenTypes = parsed.SemanticTokenTypes,
             };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             notices.Add($"Skipped contribution hydration for '{extensionId}': {ex.Message}");
             return NormalizeManifestCollections(currentManifest);
+        }
+    }
+
+    private static ExtensionManifestInfo HydrateMissingCommandThemeIcons(
+        string profileDirectory,
+        string relativeInstallDirectory,
+        string extensionId,
+        ExtensionManifestInfo manifest)
+    {
+        if (manifest.Commands.Count == 0)
+            return manifest;
+
+        bool needsHydration = false;
+        for (int i = 0; i < manifest.Commands.Count; i++)
+        {
+            var cmd = manifest.Commands[i];
+            if (!string.IsNullOrWhiteSpace(cmd.Icon) &&
+                !cmd.Icon.StartsWith("$(", StringComparison.Ordinal) &&
+                cmd.IconLight is null &&
+                cmd.IconDark is null)
+            {
+                needsHydration = true;
+                break;
+            }
+        }
+
+        if (!needsHydration)
+            return manifest;
+
+        const int maxManifestBytes = 8 * 1024 * 1024;
+        var installFull = ResolveContainedDirectory(profileDirectory, relativeInstallDirectory);
+        if (installFull is null)
+            return manifest;
+
+        var packageJsonPath = Path.Combine(installFull, "extension", "package.json");
+        if (!File.Exists(packageJsonPath))
+            return manifest;
+
+        try
+        {
+            var fileInfo = new FileInfo(packageJsonPath);
+            if (fileInfo.Length <= 0 || fileInfo.Length > maxManifestBytes)
+                return manifest;
+
+            var bytes = File.ReadAllBytes(packageJsonPath);
+            if (!VsixPackageInspector.TryParseContributionsFromPackageJsonBytes(bytes, extensionId, out var parsed, out _) ||
+                parsed is null || parsed.Commands.Count == 0)
+            {
+                return manifest;
+            }
+
+            Dictionary<string, (string? Light, string? Dark)>? iconMap = null;
+            for (int i = 0; i < parsed.Commands.Count; i++)
+            {
+                var p = parsed.Commands[i];
+                if (p.IconLight is not null || p.IconDark is not null)
+                {
+                    iconMap ??= new Dictionary<string, (string? Light, string? Dark)>(StringComparer.Ordinal);
+                    iconMap[p.CommandId] = (p.IconLight, p.IconDark);
+                }
+            }
+
+            if (iconMap is null)
+                return manifest;
+
+            var updated = new ExtensionCommandContribution[manifest.Commands.Count];
+            bool changed = false;
+            for (int i = 0; i < manifest.Commands.Count; i++)
+            {
+                var cmd = manifest.Commands[i];
+                if (cmd.IconLight is null && cmd.IconDark is null && iconMap.TryGetValue(cmd.CommandId, out var pair))
+                {
+                    updated[i] = cmd with { IconLight = pair.Light, IconDark = pair.Dark };
+                    changed = true;
+                }
+                else
+                {
+                    updated[i] = cmd;
+                }
+            }
+
+            return changed ? manifest with { Commands = updated } : manifest;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return manifest;
         }
     }
 
@@ -542,6 +640,10 @@ internal static class ProfileStateStore
             Submenus = manifest.Submenus ?? [],
             ViewContainers = manifest.ViewContainers ?? [],
             Views = manifest.Views ?? [],
+            LanguageServers = manifest.LanguageServers ?? [],
+            Languages = manifest.Languages ?? [],
+            Grammars = manifest.Grammars ?? [],
+            SemanticTokenTypes = manifest.SemanticTokenTypes ?? [],
         };
     }
 }

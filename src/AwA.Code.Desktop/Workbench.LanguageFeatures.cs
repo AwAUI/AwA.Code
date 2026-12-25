@@ -342,6 +342,8 @@ public sealed partial class Workbench
         if (anyLanguageChanged)
         {
             SyncConfigurationContextKeysForActiveTabOnUi(snapshot);
+            BumpStatusPickerRevisionOnUi();
+            extensions.NotifyWorkbenchLayoutChanged();
         }
     }
 
@@ -360,6 +362,7 @@ public sealed partial class Workbench
             return false;
 
         session.Buffer.SetLanguage(resolved);
+        extensions.NotifyLanguageEncountered(resolved);
 
         // Keep P1-A's [language] overrides in sync for every open tab sharing this session.
         var currentTabs = tabs.Peek();

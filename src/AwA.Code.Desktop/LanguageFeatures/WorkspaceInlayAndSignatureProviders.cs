@@ -253,6 +253,8 @@ internal sealed class WorkspaceInlayHintsProvider : ICodeEditorInlayHintsProvide
         if (change.AffectedKeys.Count == 0 ||
             change.AffectsConfiguration(InlayHintsEnabledSettingKey) ||
             change.AffectsConfiguration("editor.inlayHints") ||
+            change.AffectsConfiguration("awacode.csharp") ||
+            change.AffectsConfiguration("csharp") ||
             change.AffectsConfiguration(DebugInlineValuesSettingKey))
         {
             Changed?.Invoke();
