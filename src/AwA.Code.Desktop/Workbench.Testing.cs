@@ -28,6 +28,7 @@ public sealed partial class Workbench
     private readonly State<string> testingStatusFilter = new("all");
     private readonly State<string?> selectedTestNodeId = new((string?)null);
     private readonly HashSet<string> selectedTestNodeIds = [with(StringComparer.Ordinal)];
+    private readonly State<bool> testingMultiSelectMode = new(false);
     private readonly State<int> testingSelectionRevision = new(0);
     private string? testingSelectionAnchorId;
     private readonly State<string> testingStatusMessage = new("");
@@ -57,6 +58,7 @@ public sealed partial class Workbench
     internal State<string> TestingFilterTextState => testingFilterText;
     internal State<string> TestingStatusFilterState => testingStatusFilter;
     internal State<string?> SelectedTestNodeIdState => selectedTestNodeId;
+    internal State<bool> TestingMultiSelectModeState => testingMultiSelectMode;
     internal State<int> TestingSelectionRevisionState => testingSelectionRevision;
     internal State<string> TestingStatusMessageState => testingStatusMessage;
     internal State<int> TestingExpandedRevisionState => testingExpandedRevision;
@@ -69,6 +71,8 @@ public sealed partial class Workbench
     public string? SelectedTestNodeId => selectedTestNodeId.Peek();
     public IReadOnlyCollection<string> SelectedTestNodeIds => selectedTestNodeIds;
     public int SelectedTestNodeCount => selectedTestNodeIds.Count;
+    public bool IsTestingMultiSelectMode => testingMultiSelectMode.Peek();
+    public bool IsTestingMultiSelectActive => testingMultiSelectMode.Peek() || selectedTestNodeIds.Count > 0;
     public string TestingStatusMessage => testingStatusMessage.Peek();
 
     public IReadOnlyList<string> RecentNativeTestOutput
@@ -749,28 +753,82 @@ public sealed partial class Workbench
         });
     }
 
+    public void SetTestingMultiSelectModeOnUi(bool enabled)
+    {
+        RunTestingUiMutation(() =>
+        {
+            if (testingMultiSelectMode.Peek() != enabled)
+                testingMultiSelectMode.Value = enabled;
+
+            if (!enabled && selectedTestNodeIds.Count > 0)
+            {
+                selectedTestNodeIds.Clear();
+                testingSelectionRevision.Value = testingSelectionRevision.Peek() + 1;
+            }
+        });
+    }
+
+    public void ToggleTestingMultiSelectModeOnUi()
+    {
+        RunTestingUiMutation(() =>
+        {
+            if (testingMultiSelectMode.Peek() || selectedTestNodeIds.Count > 0)
+            {
+                testingMultiSelectMode.Value = false;
+                if (selectedTestNodeIds.Count > 0)
+                {
+                    selectedTestNodeIds.Clear();
+                    testingSelectionRevision.Value = testingSelectionRevision.Peek() + 1;
+                }
+            }
+            else
+            {
+                testingMultiSelectMode.Value = true;
+            }
+        });
+    }
+
     public void SelectTestingNodeOnUi(string? nodeId)
     {
         var normalized = string.IsNullOrWhiteSpace(nodeId) ? null : nodeId;
         RunTestingUiMutation(() =>
         {
-            selectedTestNodeIds.Clear();
-            if (normalized is not null)
-                selectedTestNodeIds.Add(normalized);
+            bool clearedMultiSelection = false;
+            if (!testingMultiSelectMode.Peek() && selectedTestNodeIds.Count > 0)
+            {
+                selectedTestNodeIds.Clear();
+                clearedMultiSelection = true;
+            }
+
             testingSelectionAnchorId = normalized;
             if (!string.Equals(selectedTestNodeId.Peek(), normalized, StringComparison.Ordinal))
                 selectedTestNodeId.Value = normalized;
-            testingSelectionRevision.Value = testingSelectionRevision.Peek() + 1;
+            if (clearedMultiSelection)
+                testingSelectionRevision.Value = testingSelectionRevision.Peek() + 1;
         });
     }
 
-    public void ToggleTestingNodeSelectionOnUi(string nodeId)
+    public void ToggleTestingNodeSelectionOnUi(string nodeId) =>
+        ToggleTestingNodeSelectionCoreOnUi(nodeId, promoteFocusedSelection: false);
+
+    internal void ToggleTestingNodeSelectionFromRowClickOnUi(string nodeId) =>
+        ToggleTestingNodeSelectionCoreOnUi(nodeId, promoteFocusedSelection: true);
+
+    private void ToggleTestingNodeSelectionCoreOnUi(string nodeId, bool promoteFocusedSelection)
     {
         if (string.IsNullOrWhiteSpace(nodeId))
             return;
 
         RunTestingUiMutation(() =>
         {
+            if (promoteFocusedSelection
+                && selectedTestNodeIds.Count == 0
+                && selectedTestNodeId.Peek() is { Length: > 0 } currentFocused
+                && !string.Equals(currentFocused, nodeId, StringComparison.Ordinal))
+            {
+                selectedTestNodeIds.Add(currentFocused);
+            }
+
             if (!selectedTestNodeIds.Add(nodeId))
                 selectedTestNodeIds.Remove(nodeId);
 
@@ -988,6 +1046,7 @@ public sealed partial class Workbench
             testingRunning.Value = false;
             selectedTestNodeId.Value = null;
             selectedTestNodeIds.Clear();
+            testingMultiSelectMode.Value = false;
             testingSelectionAnchorId = null;
             testingSelectionRevision.Value = testingSelectionRevision.Peek() + 1;
             testingStatusMessage.Value = string.Empty;

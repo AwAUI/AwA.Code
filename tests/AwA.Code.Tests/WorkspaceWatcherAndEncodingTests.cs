@@ -460,14 +460,15 @@ public sealed class WorkspaceWatcherAndEncodingTests : IDisposable
             largePayload.Notice);
         Assert.Equal(largeSize, largePayload.File.Text.Length);
 
-        // 6. Oversize file (> 32 MiB) returns BinaryPayload without reading file contents
-        var oversizePath = PathIn("huge.log");
-        using (var fs = new FileStream(oversizePath, FileMode.Create, FileAccess.Write, FileShare.None))
+        // 6. Huge binary file (> 32 MiB, sparse all-NUL) is detected as BinaryPayload via the fast 8 KiB probe
+        var oversizeBinaryPath = PathIn("huge-binary.dat");
+        using (var fs = new FileStream(oversizeBinaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
             fs.SetLength(LocalTextFiles.MaxLargeReadOnlyBytes + 1);
 
-        var oversizePayload = Assert.IsType<BinaryPayload>(await files.InspectAndReadAsync(oversizePath));
-        Assert.Equal(LocalTextFiles.MaxLargeReadOnlyBytes + 1, oversizePayload.ByteLength);
-        Assert.Equal("The file exceeds 32 MiB and cannot be previewed directly.", oversizePayload.Reason);
+        var oversizeBinaryPayload = Assert.IsType<BinaryPayload>(await files.InspectAndReadAsync(oversizeBinaryPath));
+        Assert.Equal(LocalTextFiles.MaxLargeReadOnlyBytes + 1, oversizeBinaryPayload.ByteLength);
+        Assert.Equal(BinaryPayloadKind.Binary, oversizeBinaryPayload.Kind);
+        Assert.Equal("This file is binary and cannot be displayed in the text editor.", oversizeBinaryPayload.Reason);
     }
 
     [Fact]

@@ -370,6 +370,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
     private readonly Dictionary<string, (int Cols, int Rows)> lastSyncedGrids = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Ref<Element>> splitPaneViewportRefs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TerminalSurfaceImeBridge> imeBridges = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TerminalInputGuard> inputGuards = new(StringComparer.Ordinal);
     private string? activeRenderedTerminalId;
     private bool activeRenderedIsSplit;
     private bool isSplitDividerPointerActive;
@@ -621,7 +622,8 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                     if (isViewportFocused.Peek())
                         isViewportFocused.Value = false;
                 },
-                OnKeyDownCapture = HandlePanelShortcutKeyDownCapture,
+                OnKeyDownCapture = e => HandleViewportKeyDownCapture(e, capturedActive),
+                OnKeyUpCapture = e => HandleViewportKeyUpCapture(e, capturedActive),
                 OnKeyDown = e => HandleViewportKeyDown(e, capturedActive),
                 OnWheel = e => HandleViewportWheel(e, capturedActive),
                 Children = [terminalView],
@@ -944,7 +946,8 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                     if (isViewportFocused.Peek())
                         isViewportFocused.Value = false;
                 },
-                OnKeyDownCapture = HandlePanelShortcutKeyDownCapture,
+                OnKeyDownCapture = e => HandleViewportKeyDownCapture(e, capturedPane),
+                OnKeyUpCapture = e => HandleViewportKeyUpCapture(e, capturedPane),
                 OnKeyDown = e => HandleViewportKeyDown(e, capturedPane),
                 OnWheel = e => HandleViewportWheel(e, capturedPane),
                 Children = [terminalView],
@@ -1063,7 +1066,8 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         if (realMetricsReportedIds.Count == 0 &&
             lastSyncedGrids.Count == 0 &&
             splitPaneViewportRefs.Count == 0 &&
-            imeBridges.Count == 0)
+            imeBridges.Count == 0 &&
+            inputGuards.Count == 0)
         {
             return;
         }
@@ -1119,6 +1123,21 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                     if (imeBridges.Remove(staleBridges[i], out var bridge))
                         bridge.Detach();
                 }
+            }
+        }
+
+        if (inputGuards.Count > 0)
+        {
+            List<string>? staleGuards = null;
+            foreach (var key in inputGuards.Keys)
+            {
+                if (!liveIds.Contains(key))
+                    (staleGuards ??= []).Add(key);
+            }
+            if (staleGuards is not null)
+            {
+                for (int i = 0; i < staleGuards.Count; i++)
+                    inputGuards.Remove(staleGuards[i]);
             }
         }
     }
@@ -1752,34 +1771,191 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             e.StopPropagation();
             owner.OpenTerminalFindOnUi();
             findInputRef.Current?.Focus();
+        }
+    }
+
+    private void HandleViewportKeyDownCapture(KeyEvent e, ManagedTerminalInstance pane)
+    {
+        HandlePanelShortcutKeyDownCapture(e);
+        if (e.DefaultPrevented || !IsTerminalInputTarget(e.Target))
+            return;
+
+        // Bare modifier / lock / dead / IME-process keys must never be encoded into Win32 Input Mode
+        // CSI sequences (e.g. VK_LSHIFT=160 -> "\x1b[160;42;0;1;16;1_"), which Windows PowerShell /
+        // PSReadLine misinterprets as stray '@' characters.
+        if (IsBareModifierKey(e))
+        {
+            e.PreventDefault();
+            e.StopPropagation();
             return;
         }
 
-        // When our fallback ITextInputClient bridge is active on the terminal surface (AwAUI.Arc.Terminal 0.1.16),
-        // suppress raw KeyDown delivery during IME composition and for plain printable characters that the
-        // platform TextInputMethod will immediately commit via ITextInputClient.Commit.
-        if (e.Target is { } target && target.CustomTextInputClient is TerminalSurfaceImeBridge bridge)
+        if (e.Target is { } target)
         {
-            if (bridge.IsComposing)
+            // Suppress raw KeyDown delivery during active IME composition for both AwAUI.Arc.Terminal's
+            // built-in TerminalTextInputClient and our fallback TerminalSurfaceImeBridge.
+            if (IsTerminalImeComposing(target))
             {
                 e.PreventDefault();
                 e.StopPropagation();
                 return;
             }
 
-            if ((e.Modifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) == 0 &&
-                string.IsNullOrEmpty(e.Text) &&
-                !string.IsNullOrEmpty(e.Key) &&
-                e.Key.Length == 1 &&
-                !char.IsControl(e.Key[0]) &&
-                target.Root?.Input.TextInputMethod is not null &&
-                ReferenceEquals(target.Root.Input.ActiveTextInputElement, target))
+            // When the OS platform TextInputMethod is bound to the terminal surface, plain printable
+            // keys (including shifted symbols and digits) are committed via WM_CHAR / insertText /
+            // GtkIMContext. Deferring KeyDown here prevents double-echo when Windows ConPTY enables
+            // Win32 Input Mode (?9001h) or when KeyDown carries e.Text / code-style key names.
+            if (ShouldDeferPrintableKeyToTextInput(e, target, pane.Backend.InputModes))
             {
                 e.PreventDefault();
                 e.StopPropagation();
             }
         }
     }
+
+    private void HandleViewportKeyUpCapture(KeyEvent e, ManagedTerminalInstance pane)
+    {
+        if (e.DefaultPrevented || !IsTerminalInputTarget(e.Target))
+            return;
+
+        if (IsBareModifierKey(e))
+        {
+            e.PreventDefault();
+            e.StopPropagation();
+            return;
+        }
+
+        if (e.Target is { } target)
+        {
+            if (IsTerminalImeComposing(target))
+            {
+                e.PreventDefault();
+                e.StopPropagation();
+                return;
+            }
+
+            if (pane.Backend.InputModes.Win32InputMode &&
+                ShouldDeferPrintableKeyToTextInput(e, target, pane.Backend.InputModes))
+            {
+                e.PreventDefault();
+                e.StopPropagation();
+            }
+        }
+    }
+
+    internal static bool IsTerminalInputTarget(Element? target)
+    {
+        if (target is null)
+            return false;
+
+        var slot = target.GetAttribute("data-slot");
+        return string.Equals(slot, "arc-terminal-surface", StringComparison.Ordinal) ||
+               string.Equals(slot, "terminal-viewport", StringComparison.Ordinal);
+    }
+
+    internal static bool IsTerminalImeComposing(Element target)
+    {
+        if (target.CustomTextInputClient is TerminalSurfaceImeBridge bridge && bridge.IsComposing)
+            return true;
+
+        return target.CustomTextInputClient?.Composition is not null;
+    }
+
+    internal static bool IsPlatformTextInputActive(Element target) =>
+        target.Root?.Input.TextInputMethod is not null &&
+        ReferenceEquals(target.Root.Input.ActiveTextInputElement, target);
+
+    internal static bool IsBareModifierKey(KeyEvent e)
+    {
+        if (!string.IsNullOrEmpty(e.Text))
+            return false;
+
+        if (PhysicalKeys.IsModifier(e.PhysicalKey) ||
+            e.PhysicalKey is PhysicalKey.CapsLock or PhysicalKey.NumLock or PhysicalKey.ScrollLock)
+        {
+            return true;
+        }
+
+        return IsModifierOrNonTextKeyName(e.Key);
+    }
+
+    internal static bool IsModifierOrNonTextKeyName(string? key) => key switch
+    {
+        "Shift" or "ShiftLeft" or "ShiftRight" => true,
+        "Control" or "ControlLeft" or "ControlRight" => true,
+        "Alt" or "AltLeft" or "AltRight" or "AltGraph" => true,
+        "Meta" or "MetaLeft" or "MetaRight" or "Super" or "SuperLeft" or "SuperRight" => true,
+        "CapsLock" or "NumLock" or "ScrollLock" => true,
+        "Process" or "Dead" => true,
+        _ => false,
+    };
+
+    internal static bool IsPlainPrintableKeyEvent(KeyEvent e)
+    {
+        if ((e.Modifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) != 0)
+            return false;
+
+        if (IsBareModifierKey(e))
+            return false;
+
+        if (IsPrintableText(e.Text))
+            return true;
+
+        if (!string.IsNullOrEmpty(e.Key))
+        {
+            if (e.Key.Length == 1 && !char.IsControl(e.Key[0]))
+                return true;
+
+            if (string.Equals(e.Key, "Space", StringComparison.Ordinal))
+                return true;
+        }
+
+        return IsAlwaysPrintablePhysicalKey(e.PhysicalKey);
+    }
+
+    internal static bool ShouldDeferPrintableKeyToTextInput(
+        KeyEvent e,
+        Element target,
+        TerminalInputModeState inputModes)
+    {
+        if (!IsPlatformTextInputActive(target) || !IsPlainPrintableKeyEvent(e))
+            return false;
+
+        // Under Windows ConPTY Win32 Input Mode (?9001h), Windows still delivers WM_CHAR to the active
+        // ITextInputClient, so deferring plain printable keys eliminates double-echo while preserving
+        // full Win32 CSI encoding for control combos, navigation, function keys, Enter, Tab, and Backspace.
+        if (inputModes.Win32InputMode)
+            return true;
+
+        // Outside Win32 Input Mode, preserve Kitty ReportEventTypes/ReportAllKeysAsEscapeCodes when requested.
+        const KittyKeyboardFlags RawKittyKeyFlags =
+            KittyKeyboardFlags.ReportEventTypes | KittyKeyboardFlags.ReportAllKeysAsEscapeCodes;
+        return (inputModes.KittyKeyboard & RawKittyKeyFlags) == 0;
+    }
+
+    private static bool IsPrintableText(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return false;
+
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (char.IsControl(text[i]))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsAlwaysPrintablePhysicalKey(PhysicalKey key) => key switch
+    {
+        >= PhysicalKey.KeyA and <= PhysicalKey.KeyZ => true,
+        >= PhysicalKey.Digit0 and <= PhysicalKey.Digit9 => true,
+        PhysicalKey.Space => true,
+        >= PhysicalKey.Minus and <= PhysicalKey.Slash => true,
+        PhysicalKey.IntlBackslash or PhysicalKey.IntlRo or PhysicalKey.IntlYen => true,
+        _ => false,
+    };
 
     private Element? ResolveViewportElement(string? terminalId = null)
     {
@@ -1828,13 +2004,30 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             isViewportFocused.Value = true;
     }
 
+    private TerminalInputGuard GetOrCreateInputGuard(string terminalId)
+    {
+        if (!inputGuards.TryGetValue(terminalId, out var guard))
+        {
+            guard = new TerminalInputGuard();
+            inputGuards[terminalId] = guard;
+        }
+        return guard;
+    }
+
     private void HandleTerminalViewData(ManagedTerminalInstance pane, byte[] bytes)
     {
         if (bytes is null || bytes.Length == 0)
             return;
 
         if (imeBridges.TryGetValue(pane.TerminalId, out var bridge))
-            bridge.RecordDirectTerminalData(bytes);
+        {
+            if (!bridge.AcceptDirectTerminalData(bytes))
+                return;
+        }
+        else if (!GetOrCreateInputGuard(pane.TerminalId).FilterTerminalViewData(bytes))
+        {
+            return;
+        }
 
         pane.EnqueueRawInput(bytes);
     }
@@ -1896,9 +2089,344 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         foreach (var bridge in imeBridges.Values)
             bridge.Detach();
         imeBridges.Clear();
+        inputGuards.Clear();
         imePreeditTerminalId = null;
         if (imePreeditText.Peek() is not null)
             imePreeditText.Value = null;
+    }
+
+    /// <summary>
+    /// Stateful per-terminal input guard that drops Win32 Input Mode bare-modifier CSI sequences
+    /// (preventing <c>VK_LSHIFT</c>/<c>160</c> from leaking as <c>@</c> in Windows PowerShell) and
+    /// performs single-use cross-channel deduplication between direct keydown payloads and platform
+    /// text commits in both event orderings.
+    /// </summary>
+    internal sealed class TerminalInputGuard
+    {
+        internal const long DedupWindowMs = 150;
+        private const uint Win32CtrlAltMask = 0x0001 | 0x0002 | 0x0004 | 0x0008; // RIGHT_ALT | LEFT_ALT | RIGHT_CTRL | LEFT_CTRL
+
+        private string? pendingDirectKeyText;
+        private long pendingDirectKeyTickMs;
+        private string? pendingCommitText;
+        private long pendingCommitTickMs;
+
+        public void ResetPendingDedup()
+        {
+            pendingDirectKeyText = null;
+            pendingCommitText = null;
+        }
+
+        /// <summary>
+        /// Filters bytes emitted via <see cref="TerminalView.OnData"/> when <see cref="TerminalView"/>'s
+        /// built-in <see cref="ITextInputClient"/> is active (both Win32 CSI keydowns and UTF-8 commits
+        /// flow through <c>OnData</c>).
+        /// </summary>
+        public bool FilterTerminalViewData(ReadOnlySpan<byte> bytes, long? nowTicksMs = null)
+        {
+            if (bytes.IsEmpty)
+                return false;
+
+            long now = nowTicksMs ?? Environment.TickCount64;
+
+            if (TryParseWin32InputSequence(bytes, out ushort vk, out _, out int uc, out bool isKeyDown, out uint cs))
+            {
+                if (uc == 0 && IsWin32ModifierVirtualKey(vk))
+                    return false;
+
+                if (!isKeyDown)
+                    return true;
+
+                if (TryExtractWin32PrintableChar(uc, cs, out char ch))
+                {
+                    if (TryConsumePendingCommitChar(ch, now))
+                        return false;
+
+                    pendingCommitText = null;
+                    pendingDirectKeyText = ch.ToString();
+                    pendingDirectKeyTickMs = now;
+                    return true;
+                }
+
+                ResetPendingDedup();
+                return true;
+            }
+
+            // Control bytes and non-Win32 escape sequences (arrows, Enter, Ctrl+C, bracketed paste, etc.).
+            byte first = bytes[0];
+            if (first < 0x20 || first == 0x7F)
+            {
+                ResetPendingDedup();
+                return true;
+            }
+
+            // Plain UTF-8 text committed by TerminalView.CommitImeText (or legacy VT direct key).
+            if (bytes.Length <= 16)
+            {
+                string text = Encoding.UTF8.GetString(bytes);
+                if (TryConsumePendingDirectKey(text, now))
+                    return false;
+
+                if (IsSingleHalfWidthPrintableAscii(text))
+                {
+                    pendingCommitText = text;
+                    pendingCommitTickMs = now;
+                }
+                else
+                {
+                    pendingCommitText = null;
+                }
+            }
+            else
+            {
+                pendingCommitText = null;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Filters and tracks direct keydown bytes emitted by <see cref="TerminalView.OnData"/> when the
+        /// fallback <see cref="TerminalSurfaceImeBridge"/> is active. Returns <c>false</c> when the bytes
+        /// must be dropped (bare modifier Win32 CSI or duplicate of a preceding reversed-order commit).
+        /// </summary>
+        public bool AcceptDirectKeyData(ReadOnlySpan<byte> bytes, bool isComposing, long? nowTicksMs = null)
+        {
+            if (bytes.IsEmpty)
+                return false;
+
+            long now = nowTicksMs ?? Environment.TickCount64;
+
+            if (TryParseWin32InputSequence(bytes, out ushort vk, out _, out int uc, out bool isKeyDown, out uint cs))
+            {
+                if (uc == 0 && IsWin32ModifierVirtualKey(vk))
+                    return false;
+
+                if (isComposing || !isKeyDown)
+                    return true;
+
+                if (TryExtractWin32PrintableChar(uc, cs, out char ch))
+                {
+                    if (TryConsumePendingCommitChar(ch, now))
+                        return false;
+
+                    pendingCommitText = null;
+                    pendingDirectKeyText = ch.ToString();
+                    pendingDirectKeyTickMs = now;
+                    return true;
+                }
+
+                ResetPendingDedup();
+                return true;
+            }
+
+            if (isComposing)
+                return true;
+
+            byte first = bytes[0];
+            if (first < 0x20 || first == 0x7F)
+            {
+                ResetPendingDedup();
+                return true;
+            }
+
+            if (bytes.Length <= 16)
+            {
+                string text = Encoding.UTF8.GetString(bytes);
+                if (TryConsumePendingCommit(text, now))
+                    return false;
+
+                pendingCommitText = null;
+                pendingDirectKeyText = text;
+                pendingDirectKeyTickMs = now;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Returns <c>true</c> if a platform text commit duplicates a recently accepted direct keydown.
+        /// Otherwise records single half-width printable ASCII commits to deduplicate reversed-order keydowns.
+        /// </summary>
+        public bool ShouldSuppressCommit(string text, bool hadPreedit, long? nowTicksMs = null)
+        {
+            if (string.IsNullOrEmpty(text))
+                return false;
+
+            if (hadPreedit)
+            {
+                ResetPendingDedup();
+                return false;
+            }
+
+            long now = nowTicksMs ?? Environment.TickCount64;
+            if (TryConsumePendingDirectKey(text, now))
+                return true;
+
+            if (IsSingleHalfWidthPrintableAscii(text))
+            {
+                pendingCommitText = text;
+                pendingCommitTickMs = now;
+            }
+            else
+            {
+                pendingCommitText = null;
+            }
+
+            return false;
+        }
+
+        private bool TryConsumePendingDirectKey(string text, long now)
+        {
+            if (pendingDirectKeyText is null)
+                return false;
+
+            long elapsed = now - pendingDirectKeyTickMs;
+            if (elapsed is >= 0 and <= DedupWindowMs &&
+                string.Equals(pendingDirectKeyText, text, StringComparison.Ordinal))
+            {
+                // Single-use token: consume so rapid intentional repeats ("aa") emit normally.
+                pendingDirectKeyText = null;
+                return true;
+            }
+
+            if (elapsed < 0 || elapsed > DedupWindowMs)
+                pendingDirectKeyText = null;
+
+            return false;
+        }
+
+        private bool TryConsumePendingCommit(string text, long now)
+        {
+            if (pendingCommitText is null)
+                return false;
+
+            long elapsed = now - pendingCommitTickMs;
+            if (elapsed is >= 0 and <= DedupWindowMs &&
+                string.Equals(pendingCommitText, text, StringComparison.Ordinal))
+            {
+                pendingCommitText = null;
+                return true;
+            }
+
+            if (elapsed < 0 || elapsed > DedupWindowMs)
+                pendingCommitText = null;
+
+            return false;
+        }
+
+        private bool TryConsumePendingCommitChar(char ch, long now)
+        {
+            if (pendingCommitText is null)
+                return false;
+
+            long elapsed = now - pendingCommitTickMs;
+            if (elapsed is >= 0 and <= DedupWindowMs &&
+                pendingCommitText.Length == 1 &&
+                pendingCommitText[0] == ch)
+            {
+                pendingCommitText = null;
+                return true;
+            }
+
+            if (elapsed < 0 || elapsed > DedupWindowMs)
+                pendingCommitText = null;
+
+            return false;
+        }
+
+        private static bool TryExtractWin32PrintableChar(int uc, uint controlKeyState, out char ch)
+        {
+            if ((controlKeyState & Win32CtrlAltMask) == 0 &&
+                uc is >= 0x20 and <= 0xFFFF &&
+                uc != 0x7F &&
+                !char.IsControl((char)uc))
+            {
+                ch = (char)uc;
+                return true;
+            }
+
+            ch = default;
+            return false;
+        }
+
+        private static bool IsSingleHalfWidthPrintableAscii(string text) =>
+            text.Length == 1 && text[0] is >= ' ' and <= '~';
+
+        internal static bool IsWin32ModifierVirtualKey(ushort vk) => vk switch
+        {
+            16 or 17 or 18 => true,     // VK_SHIFT, VK_CONTROL, VK_MENU
+            20 => true,                 // VK_CAPITAL (CapsLock)
+            91 or 92 => true,           // VK_LWIN, VK_RWIN
+            144 or 145 => true,         // VK_NUMLOCK, VK_SCROLL
+            >= 160 and <= 165 => true,  // VK_LSHIFT..VK_RMENU
+            _ => false,
+        };
+
+        /// <summary>
+        /// Zero-allocation parser for Win32 Input Mode CSI sequences:
+        /// <c>\x1b[Vk;Sc;Uc;Kd;Cs;Rc_</c>.
+        /// </summary>
+        internal static bool TryParseWin32InputSequence(
+            ReadOnlySpan<byte> bytes,
+            out ushort vk,
+            out ushort scanCode,
+            out int unicodeChar,
+            out bool isKeyDown,
+            out uint controlKeyState)
+        {
+            vk = 0;
+            scanCode = 0;
+            unicodeChar = 0;
+            isKeyDown = false;
+            controlKeyState = 0;
+
+            if (bytes.Length < 4 || bytes[0] != 0x1B || bytes[1] != (byte)'[' || bytes[^1] != (byte)'_')
+                return false;
+
+            var body = bytes.Slice(2, bytes.Length - 3);
+            Span<uint> parts = stackalloc uint[6];
+            int partIdx = 0;
+            uint current = 0;
+            bool hasDigit = false;
+
+            for (int i = 0; i < body.Length; i++)
+            {
+                byte b = body[i];
+                if (b == (byte)';')
+                {
+                    if (partIdx >= 5)
+                        return false;
+                    parts[partIdx++] = hasDigit ? current : 0;
+                    current = 0;
+                    hasDigit = false;
+                    continue;
+                }
+
+                if (b is < (byte)'0' or > (byte)'9')
+                    return false;
+
+                uint next = current * 10u + (uint)(b - (byte)'0');
+                if (next < current)
+                    return false;
+                current = next;
+                hasDigit = true;
+            }
+
+            if (partIdx > 5)
+                return false;
+            parts[partIdx++] = hasDigit ? current : 0;
+
+            if (partIdx < 4 || parts[0] > ushort.MaxValue || parts[1] > ushort.MaxValue || parts[2] > 0x10FFFF)
+                return false;
+
+            vk = (ushort)parts[0];
+            scanCode = (ushort)parts[1];
+            unicodeChar = (int)parts[2];
+            isKeyDown = parts[3] != 0;
+            controlKeyState = partIdx > 4 ? parts[4] : 0;
+            return true;
+        }
     }
 
     /// <summary>
@@ -1908,11 +2436,11 @@ internal sealed class TerminalPanel(Workbench owner) : Component
     /// </summary>
     internal sealed class TerminalSurfaceImeBridge : ITextInputClient
     {
-        private const long DirectKeyDedupWindowMs = 60;
         private ManagedTerminalInstance? instance;
         private readonly string fallbackTerminalId;
         private readonly Action<byte[]>? enqueueOverrideForTesting;
         private readonly Action<string, string?> onPreeditChanged;
+        private readonly TerminalInputGuard inputGuard = new();
         private Element? surfaceElement;
         private float fontSize = TerminalFontSize;
         private string preedit = string.Empty;
@@ -1920,8 +2448,6 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         private int lastCursorRow = -1;
         private int lastCursorCol = -1;
         private bool subscribedFrameChanged;
-        private string? pendingDirectKeyText;
-        private long pendingDirectKeyTickMs;
 
         public TerminalSurfaceImeBridge(
             ManagedTerminalInstance instance,
@@ -2029,7 +2555,7 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
         public void SetComposition(string text, TextInputRange selection)
         {
-            pendingDirectKeyText = null;
+            inputGuard.ResetPendingDedup();
             text ??= string.Empty;
             preedit = text;
             preeditSelection = ClampRange(selection, text.Length);
@@ -2037,39 +2563,11 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             surfaceElement?.NotifyTextInputStateChanged();
         }
 
-        public void RecordDirectTerminalData(ReadOnlySpan<byte> bytes, long? nowTicksMs = null)
-        {
-            if (preedit.Length > 0 || bytes.IsEmpty || bytes.Length > 16)
-                return;
+        public void RecordDirectTerminalData(ReadOnlySpan<byte> bytes, long? nowTicksMs = null) =>
+            _ = AcceptDirectTerminalData(bytes, nowTicksMs);
 
-            // Only track plain printable text emitted by TerminalView.OnKeyDown (skip control/ESC sequences).
-            byte first = bytes[0];
-            if (first < 0x20 || first == 0x7F)
-                return;
-
-            pendingDirectKeyText = Encoding.UTF8.GetString(bytes);
-            pendingDirectKeyTickMs = nowTicksMs ?? Environment.TickCount64;
-        }
-
-        private bool ShouldSuppressDuplicateDirectCommit(string text, bool hadPreedit, long? nowTicksMs = null)
-        {
-            if (hadPreedit || string.IsNullOrEmpty(text) || pendingDirectKeyText is null)
-                return false;
-
-            long elapsed = (nowTicksMs ?? Environment.TickCount64) - pendingDirectKeyTickMs;
-            if (elapsed is >= 0 and <= DirectKeyDedupWindowMs &&
-                string.Equals(pendingDirectKeyText, text, StringComparison.Ordinal))
-            {
-                // Consume the single matching WM_CHAR / insertText commit so repeated presses of the same key still emit.
-                pendingDirectKeyText = null;
-                return true;
-            }
-
-            if (elapsed > DirectKeyDedupWindowMs)
-                pendingDirectKeyText = null;
-
-            return false;
-        }
+        internal bool AcceptDirectTerminalData(ReadOnlySpan<byte> bytes, long? nowTicksMs = null) =>
+            inputGuard.AcceptDirectKeyData(bytes, isComposing: preedit.Length > 0, nowTicksMs);
 
         public void Commit(string text) => CommitAtTick(text, nowTicksMs: null);
 
@@ -2077,17 +2575,20 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         {
             bool hadPreedit = preedit.Length > 0;
             ClearPreedit(resetPlatformComposition: false);
-            if (!string.IsNullOrEmpty(text) && !ShouldSuppressDuplicateDirectCommit(text, hadPreedit, nowTicksMs))
+            if (!string.IsNullOrEmpty(text) && !inputGuard.ShouldSuppressCommit(text, hadPreedit, nowTicksMs))
                 EnqueueInput(Encoding.UTF8.GetBytes(text));
             surfaceElement?.NotifyTextInputStateChanged();
         }
 
-        public void ReplaceRange(TextInputRange range, string text)
+        public void ReplaceRange(TextInputRange range, string text) =>
+            ReplaceRangeAtTick(range, text, nowTicksMs: null);
+
+        internal void ReplaceRangeAtTick(TextInputRange range, string text, long? nowTicksMs)
         {
             text ??= string.Empty;
             if (preedit.Length == 0)
             {
-                if (text.Length > 0 && !ShouldSuppressDuplicateDirectCommit(text, hadPreedit: false))
+                if (text.Length > 0 && !inputGuard.ShouldSuppressCommit(text, hadPreedit: false, nowTicksMs))
                     EnqueueInput(Encoding.UTF8.GetBytes(text));
                 surfaceElement?.NotifyTextInputStateChanged();
                 return;

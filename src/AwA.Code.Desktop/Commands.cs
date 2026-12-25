@@ -1137,6 +1137,11 @@ public sealed partial class Workbench
 
     internal void OpenFilePickerFromCommandOnUi() => Pick(false);
     internal void OpenFolderPickerFromCommandOnUi() => Pick(true);
+    internal void ShowExplorerSidebarFromCommandOnUi()
+    {
+        ClearCustomActivityContainerOnUi();
+        sidebar.Value = View.Files;
+    }
     internal void ShowSearchSidebarFromCommandOnUi() => sidebar.Value = View.Search;
     internal void ShowExtensionsSidebarFromCommandOnUi()
     {

@@ -57,6 +57,8 @@ internal sealed partial class WorkbenchCatalog
         map.Add("testing.toolbar.refresh", ("Refresh Tests", "刷新测试"));
         map.Add("testing.toolbar.runAll", ("Run All Tests", "运行全部测试"));
         map.Add("testing.toolbar.runFailed", ("Run Failed Tests", "运行失败的测试"));
+        map.Add("testing.toolbar.multiSelect", ("Select Multiple Tests", "多选测试"));
+        map.Add("testing.toolbar.exitMultiSelect", ("Exit Multi-Select", "退出多选"));
         map.Add("testing.toolbar.runSelected", ("Run Selected Test", "运行选中的测试"));
         map.Add("testing.toolbar.runSelectedCount", ("Run {0} Selected Tests", "运行已选中的 {0} 个测试"));
         map.Add("testing.toolbar.stop", ("Stop Test Run", "停止测试运行"));
@@ -1031,6 +1033,18 @@ internal sealed partial class WorkbenchCatalog
         map.Add("file.oversizePreview", ("The file exceeds 32 MiB and cannot be previewed directly.", "文件超过 32 MiB，暂不支持直接预览。"));
         map.Add("file.binaryPreview", ("This file is binary and cannot be displayed in the text editor.", "此文件为二进制文件，无法在文本编辑器中显示。"));
         map.Add("file.largeReadOnly", ("Large-file read-only mode (over 4 MiB); syntax highlighting, minimap, and auto save are disabled for responsiveness.", "大文件只读模式（超过 4 MiB），已禁用语法高亮、缩略图与自动保存以保持流畅。"));
+        map.Add("file.largeChunkedReadOnly", ("Large-file windowed read-only mode (over 32 MiB); viewing bounded chunks with syntax highlighting, LSP, minimap, word wrap, and auto save disabled.", "大文件分块只读模式（超过 32 MiB），按块加载并已禁用语法高亮、LSP、缩略图、自动换行与自动保存以保持流畅。"));
+        map.Add("file.largeChunk.summary", ("Large-file windowed mode (read-only) · {0} – {1} / {2} ({3}%)", "大文件分块只读模式 · {0} – {1} / {2} ({3}%)"));
+        map.Add("file.largeChunk.loading", ("Loading chunk…", "正在加载分块…"));
+        map.Add("file.largeChunk.start", ("Start", "开头"));
+        map.Add("file.largeChunk.prev", ("Prev", "上一块"));
+        map.Add("file.largeChunk.next", ("Next", "下一块"));
+        map.Add("file.largeChunk.end", ("End", "末尾"));
+        map.Add("file.largeChunk.jump", ("Jump", "跳转"));
+        map.Add("file.largeChunk.jumpPlaceholder", ("50% / 100MB", "50% / 100MB"));
+        map.Add("file.largeChunk.jumpTitle", ("Jump to percentage (e.g. 50%), byte offset (e.g. 1048576), or size (e.g. 100MB)", "跳转到百分比（如 50%）、字节偏移（如 1048576）或大小位置（如 100MB）"));
+        map.Add("file.largeChunk.invalidJump", ("Invalid jump target \"{0}\". Try a percentage (50%), size (100MB), byte offset, start, or end.", "无效的跳转目标“{0}”。请输入百分比（如 50%）、大小（如 100MB）、字节偏移、start 或 end。"));
+        map.Add("file.largeChunk.loadFailed", ("Failed to load file chunk: {0}", "加载文件分块失败：{0}"));
         // LocalTextFiles (AwA.Code.Core) exception messages.
         map.Add("file.changedDuringRead", ("The file changed while it was being read. Try again.", "读取时文件发生变化，请重试。"));
         map.Add("file.binaryNotEditable", ("Binary files cannot be edited as text.", "不能以文本方式编辑二进制文件。"));

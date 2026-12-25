@@ -804,7 +804,7 @@ public sealed partial class Workbench
             }
             else if (options.InitialDiffFiles is null && !hasUnconsumedAdditionalPaths)
             {
-                TryOpenStartupReadmeIfConfiguredOnUi(data.root);
+                ScheduleAutoRestoreForLoadedWorkspaceOnUi(data.root);
             }
 
             if (hasUnconsumedAdditionalPaths)
@@ -827,7 +827,7 @@ public sealed partial class Workbench
 
     internal void TryOpenStartupReadmeIfConfiguredOnUi(string? workspaceRoot = null)
     {
-        if (startupReadmeAttempted || tabs.Peek().Length > 0)
+        if (startupReadmeAttempted || tabs.Peek().Length > 0 || IsWorkspaceAutoRestoreInFlight)
             return;
 
         if (!string.Equals(CurrentStartupEditor, "readme", StringComparison.OrdinalIgnoreCase))

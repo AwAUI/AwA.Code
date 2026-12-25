@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text;
+using AwA.Arc;
+using AwA.Arc.Editor;
 using AwA.Code.Core;
 using AwA.Code.Core.Commands;
 using AwA.Code.Core.Editing;
@@ -1904,33 +1906,175 @@ public sealed partial class Workbench
             return;
 
         int clamped = Math.Clamp(targetHunkIndex, 0, totalHunks - 1);
-        int prev = Math.Clamp(gitDiffCurrentHunkIndex.Peek(), 0, totalHunks - 1);
         gitDiffCurrentHunkIndex.Value = clamped;
         diffActiveHunkIndex.Value = clamped;
         diffNavRevision.Value = diffNavRevision.Peek() + 1;
 
         if (activeMountedDiffEditor is { } editor)
         {
-            int delta = clamped - prev;
-            if (delta == 0)
-                return;
+            var hunks = GitHunkPatchBuilder.ComputeHunks(editor.OriginalText ?? string.Empty, editor.ModifiedText ?? string.Empty);
+            if (clamped < hunks.Count)
+            {
+                var h = hunks[clamped];
+                int origLines = DiffOverviewRuler.CountLines(editor.OriginalText ?? string.Empty);
+                int modLines = DiffOverviewRuler.CountLines(editor.ModifiedText ?? string.Empty);
+                int targetOrigLine = h.OriginalLineCount > 0
+                    ? Math.Clamp(h.OriginalStartLine, 1, origLines)
+                    : Math.Clamp(h.OriginalStartLine + 1, 1, origLines);
+                int targetModLine = h.ModifiedLineCount > 0
+                    ? Math.Clamp(h.ModifiedStartLine, 1, modLines)
+                    : Math.Clamp(h.ModifiedStartLine + 1, 1, modLines);
+                bool isPureDeletion = h.OriginalLineCount > 0 && h.ModifiedLineCount == 0;
+
+                if (TryScrollActiveDiffEditorToLinesOnUi(targetOrigLine, targetModLine, isPureDeletion, diffBodyHint: null))
+                    return;
+            }
 
             try
             {
-                int steps = Math.Min(Math.Abs(delta), totalHunks);
-                for (int i = 0; i < steps; i++)
-                {
-                    bool moved = delta > 0 ? editor.GoToNextDiff() : editor.GoToPreviousDiff();
-                    if (!moved)
-                    {
-                        editor.ComputeDiffNow();
-                        _ = delta > 0 ? editor.GoToNextDiff() : editor.GoToPreviousDiff();
-                    }
-                }
+                editor.ComputeDiffNow();
+                _ = editor.GoToNextDiff();
             }
             catch
             {
             }
+        }
+    }
+
+    internal void JumpToDiffOverviewTargetOnUi(
+        DiffOverviewClickTarget target,
+        int totalHunks,
+        Element? diffBodyHint = null,
+        string? diffSignature = null)
+    {
+        if (target.HitMarkerDirectly && target.HunkIndex >= 0 && totalHunks > 0)
+        {
+            int clamped = Math.Clamp(target.HunkIndex, 0, totalHunks - 1);
+            gitDiffCurrentHunkIndex.Value = clamped;
+            diffActiveHunkIndex.Value = clamped;
+            if (!string.IsNullOrEmpty(diffSignature))
+                lastDiffHunkSignature = diffSignature;
+            diffNavRevision.Value = diffNavRevision.Peek() + 1;
+        }
+
+        if (TryScrollActiveDiffEditorToLinesOnUi(
+                target.TargetOriginalLine,
+                target.TargetModifiedLine,
+                target.IsPureDeletion,
+                diffBodyHint))
+        {
+            return;
+        }
+
+        if (target.HitMarkerDirectly && target.HunkIndex >= 0 && totalHunks > 0)
+            JumpToDiffOverviewHunkOnUi(target.HunkIndex, totalHunks);
+    }
+
+    internal (CodeEditor? Original, CodeEditor? Modified) FindActiveDiffCodeEditorsOnUi(Element? diffBodyHint = null)
+    {
+        var diffEditor = activeMountedDiffEditor;
+        Element? diffRoot = null;
+
+        if (diffBodyHint is not null)
+            diffRoot = FindElementOwnedByComponent(diffBodyHint, diffEditor);
+
+        if (diffRoot is null && diffEditor is not null && Root?.RootElement is { } rootEl)
+            diffRoot = FindElementOwnedByComponent(rootEl, diffEditor);
+
+        if (diffRoot is null && diffBodyHint is not null)
+            diffRoot = diffBodyHint;
+
+        if (diffRoot is null)
+            return (null, null);
+
+        CodeEditor? first = null;
+        CodeEditor? second = null;
+        CollectMountedCodeEditors(diffRoot, ref first, ref second);
+        return second is not null ? (first, second) : (null, first);
+    }
+
+    private bool TryScrollActiveDiffEditorToLinesOnUi(
+        int targetOriginalLine,
+        int targetModifiedLine,
+        bool isPureDeletion,
+        Element? diffBodyHint)
+    {
+        var (origEditor, modEditor) = FindActiveDiffCodeEditorsOnUi(diffBodyHint);
+        if (modEditor is null && origEditor is null)
+            return false;
+
+        try
+        {
+            if (modEditor is not null)
+            {
+                int modMax = Math.Max(1, modEditor.Document?.LineCount ?? DiffOverviewRuler.CountLines(modEditor.GetText() ?? string.Empty));
+                int clampedMod = Math.Clamp(targetModifiedLine, 1, modMax);
+                modEditor.SetPosition(new TextPosition(clampedMod, 1), "diffOverviewRuler");
+
+                if (isPureDeletion && EffectiveDiffRenderSideBySideOnUi && origEditor is not null)
+                {
+                    int origMax = Math.Max(1, origEditor.Document?.LineCount ?? DiffOverviewRuler.CountLines(origEditor.GetText() ?? string.Empty));
+                    int clampedOrig = Math.Clamp(targetOriginalLine, 1, origMax);
+                    origEditor.RevealLineInCenter(clampedOrig);
+                }
+                else
+                {
+                    modEditor.RevealLineInCenter(clampedMod);
+                }
+                return true;
+            }
+
+            if (origEditor is not null)
+            {
+                int origMax = Math.Max(1, origEditor.Document?.LineCount ?? DiffOverviewRuler.CountLines(origEditor.GetText() ?? string.Empty));
+                int clampedOrig = Math.Clamp(targetOriginalLine, 1, origMax);
+                origEditor.RevealLineInCenter(clampedOrig);
+                return true;
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
+    private static Element? FindElementOwnedByComponent(Element root, Component? target)
+    {
+        if (target is null)
+            return null;
+        if (ReferenceEquals(root.Owner, target))
+            return root;
+
+        var children = root.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            var found = FindElementOwnedByComponent(children[i], target);
+            if (found is not null)
+                return found;
+        }
+        return null;
+    }
+
+    private static void CollectMountedCodeEditors(Element root, ref CodeEditor? first, ref CodeEditor? second)
+    {
+        if (root.Owner is CodeEditor ce)
+        {
+            if (first is null)
+                first = ce;
+            else if (!ReferenceEquals(first, ce) && second is null)
+                second = ce;
+
+            if (second is not null)
+                return;
+        }
+
+        var children = root.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            CollectMountedCodeEditors(children[i], ref first, ref second);
+            if (second is not null)
+                return;
         }
     }
 

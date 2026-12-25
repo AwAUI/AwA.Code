@@ -168,8 +168,13 @@ public sealed partial class Workbench
 
     private void EnsureCodeLensProviderAttachedOnUi(EditorSession session, EditorPane? pane)
     {
-        if (Volatile.Read(ref languageFeaturesDisposed) != 0 || session.IsDisposed || session.Buffer.IsDisposed)
+        if (Volatile.Read(ref languageFeaturesDisposed) != 0 ||
+            session.IsDisposed ||
+            session.Buffer.IsDisposed ||
+            session.Document.IsLargeFileReadOnly)
+        {
             return;
+        }
 
         if (!codeLensAttachments.TryGetValue(session.SessionId, out var attachment))
         {
@@ -342,7 +347,7 @@ public sealed partial class Workbench
 
     private bool ReconcileSessionLanguageAssociationOnUi(EditorSession session, ConfigurationSnapshot? snapshot = null)
     {
-        if (session.IsDisposed || session.Buffer.IsDisposed)
+        if (session.IsDisposed || session.Buffer.IsDisposed || session.Document.IsLargeFileReadOnly)
             return false;
 
         var effectiveSnapshot = snapshot ?? configuration?.Snapshot;

@@ -700,12 +700,20 @@ public sealed partial class Workbench
         var info = await InvokeOnUiAsync(() =>
         {
             if (tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed)
-                return (Valid: false, Path: string.Empty, ReadOnly: true, IsDirty: false);
-            return (Valid: true, Path: tab.Document.Path, ReadOnly: tab.IsReadOnly, IsDirty: tab.Document.Dirty);
+                return (Valid: false, Path: string.Empty, ReadOnly: true, IsDirty: false, IsChunkedLarge: false);
+            return (
+                Valid: true,
+                Path: tab.Document.Path,
+                ReadOnly: tab.IsReadOnly,
+                IsDirty: tab.Document.Dirty,
+                IsChunkedLarge: TryGetLargeFileWindowStateForSessionOnUi(tab.Session.SessionId, out _));
         }, ct).ConfigureAwait(false);
 
         if (!info.Valid || string.IsNullOrWhiteSpace(info.Path) || !File.Exists(info.Path))
             return false;
+
+        if (info.IsChunkedLarge)
+            return await ReloadLargeFileTabWithEncodingAsync(tab, choice.Encoding, ct).ConfigureAwait(false);
 
         TextFile decodedFile;
         try

@@ -146,6 +146,7 @@ public sealed partial class Workbench
 
     private ActiveSplitResizeState? activeSplitResize;
     private SashClickRecord? lastSashClick;
+    private EditorGridState? lastObservedUnsyncedGridState;
     private string? lastLayoutRejectionReason;
     private int layoutGroupCounter;
     private int layoutSplitCounter;
@@ -221,7 +222,27 @@ public sealed partial class Workbench
         var nextState = ComputeSynchronizedGridState(liveGroups, liveTabs, activeTab, mutateMappings: true, out _);
 
         if (!AreGridStatesEquivalent(currentState, nextState))
+        {
             layoutGridState.Value = nextState;
+            lastObservedUnsyncedGridState = nextState;
+            ScheduleLayoutRecoverySave();
+        }
+    }
+
+    internal void ResetLayoutTreeToSingleGroupOnUi(EditorGroup primaryGroup)
+    {
+        ArgumentNullException.ThrowIfNull(primaryGroup);
+        layoutGroupsById.Clear();
+        layoutGroupIdsByInstance.Clear();
+        layoutSplitRefs.Clear();
+        layoutGroupCounter = 0;
+        layoutSplitCounter = 0;
+        RegisterGroupMapping("g1", primaryGroup);
+        var initial = EditorGridState.CreateInitial("g1");
+        layoutGridState.Value = initial;
+        lastObservedUnsyncedGridState = initial;
+        stacked.Value = false;
+        fraction.Value = 0.5;
     }
 
     private void SplitTabNestedOnUi(EditorTab tab, Edge edge, bool move = false)
@@ -303,8 +324,10 @@ public sealed partial class Workbench
             overrideMaximizedGroupId: null);
 
         layoutGridState.Value = syncedState;
+        lastObservedUnsyncedGridState = syncedState;
         Activate(destinationTab);
         extensions.NotifyWorkbenchLayoutChanged();
+        ScheduleLayoutRecoverySave();
     }
 
     internal DocumentReleaseStatus CloseTabNestedOnUi(EditorTab tab, bool discard = false)
@@ -414,6 +437,7 @@ public sealed partial class Workbench
             }
             SyncLayoutTreeWithLegacyGroupsOnUi();
             extensions.NotifyWorkbenchLayoutChanged();
+            ScheduleLayoutRecoverySave();
         }
 
         return releaseStatus;
@@ -516,14 +540,17 @@ public sealed partial class Workbench
             Groups = RemoveGroupRecord(state.Groups, groupId),
         };
 
-        layoutGridState.Value = RebuildMetadataPreservingTree(
+        var nextCollapsed = RebuildMetadataPreservingTree(
             collapsedState,
             tabs.Peek(),
             current.Peek(),
             overrideActiveGroupId: nextActiveGroupId,
             overrideMaximizedGroupId: nextMaximizedId);
+        layoutGridState.Value = nextCollapsed;
+        lastObservedUnsyncedGridState = nextCollapsed;
 
         extensions.NotifyWorkbenchLayoutChanged();
+        ScheduleLayoutRecoverySave();
     }
 
     internal void ToggleMaximizeActiveGroupOnUi()
@@ -545,7 +572,9 @@ public sealed partial class Workbench
             return;
 
         layoutGridState.Value = plan.NextState!;
+        lastObservedUnsyncedGridState = plan.NextState!;
         extensions.NotifyWorkbenchLayoutChanged();
+        ScheduleLayoutRecoverySave();
     }
 
     internal void EqualizeAllSplitsOnUi()
@@ -566,8 +595,10 @@ public sealed partial class Workbench
         }
 
         layoutGridState.Value = next;
+        lastObservedUnsyncedGridState = next;
         fraction.Value = 0.5;
         extensions.NotifyWorkbenchLayoutChanged();
+        ScheduleLayoutRecoverySave();
     }
 
     internal void EqualizeSplitOnUi(string splitId)
@@ -580,12 +611,14 @@ public sealed partial class Workbench
             return;
 
         layoutGridState.Value = plan.NextState!;
+        lastObservedUnsyncedGridState = plan.NextState!;
         if (plan.NextState!.Root is SplitLayoutNode rootSplit &&
             string.Equals(rootSplit.SplitId, splitId, StringComparison.Ordinal))
         {
             fraction.Value = rootSplit.FirstShare;
         }
         extensions.NotifyWorkbenchLayoutChanged();
+        ScheduleLayoutRecoverySave();
     }
 
     internal void ResizeSplitNestedOnUi(string splitId, double newShare)
@@ -599,22 +632,52 @@ public sealed partial class Workbench
             return;
 
         layoutGridState.Value = plan.NextState!;
+        lastObservedUnsyncedGridState = plan.NextState!;
         if (plan.NextState!.Root is SplitLayoutNode rootSplit &&
             string.Equals(rootSplit.SplitId, splitId, StringComparison.Ordinal))
         {
             fraction.Value = rootSplit.FirstShare;
         }
+        ScheduleLayoutRecoverySave();
     }
 
     internal string ExportLayoutSnapshotJson()
     {
-        SyncLayoutTreeWithLegacyGroupsOnUi();
-        return LayoutTreeSerializer.Serialize(layoutGridState.Peek());
+        if (uiDispatcher.CheckAccess())
+        {
+            SyncLayoutTreeWithLegacyGroupsOnUi();
+            return LayoutTreeSerializer.Serialize(layoutGridState.Peek());
+        }
+
+        try
+        {
+            var computed = ComputeSynchronizedGridState(
+                groups.Peek(),
+                tabs.Peek(),
+                current.Peek(),
+                mutateMappings: false,
+                out _);
+            return LayoutTreeSerializer.Serialize(computed);
+        }
+        catch
+        {
+            return LayoutTreeSerializer.Serialize(layoutGridState.Peek());
+        }
     }
 
-    internal async Task<bool> TryApplyLayoutSnapshotAsync(string? layoutJson, CancellationToken cancellationToken = default)
+    internal Task<bool> TryApplyLayoutSnapshotAsync(string? layoutJson, CancellationToken cancellationToken = default) =>
+        TryApplyLayoutSnapshotAsync(layoutJson, skipIfTabsAlreadyOpen: false, canApplyOnUi: null, cancellationToken);
+
+    internal async Task<bool> TryApplyLayoutSnapshotAsync(
+        string? layoutJson,
+        bool skipIfTabsAlreadyOpen,
+        Func<bool>? canApplyOnUi,
+        CancellationToken cancellationToken = default)
     {
         if (!LayoutTreeSerializer.TryDeserialize(layoutJson, out var parsedState, out _))
+            return false;
+
+        if (canApplyOnUi is not null && !canApplyOnUi())
             return false;
 
         var registry = EnsureDocumentSessionsInitialized();
@@ -646,6 +709,11 @@ public sealed partial class Workbench
             foreach (var item in viewOpenTasks)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (canApplyOnUi is not null && !canApplyOnUi())
+                {
+                    ReleaseAcquiredViews(acquiredPerView);
+                    return false;
+                }
                 try
                 {
                     var lease = await registry.OpenLeaseAsync(item.Uri, DocumentLeaseKind.View, cancellationToken)
@@ -658,22 +726,34 @@ public sealed partial class Workbench
                 }
             }
 
-            await RunOnUiOrDirectAsync(() =>
+            return await RunOnUiOrDirectAsync(() =>
             {
+                if ((canApplyOnUi is not null && !canApplyOnUi()) ||
+                    (skipIfTabsAlreadyOpen && tabs.Peek().Length > 0))
+                {
+                    ReleaseAcquiredViews(acquiredPerView);
+                    return false;
+                }
+
                 ApplyDeserializedLayoutOnUi(parsedState, acquiredPerView);
                 return true;
             }, cancellationToken).ConfigureAwait(false);
-
-            return true;
         }
         catch
         {
-            foreach (var entry in acquiredPerView)
-            {
-                if (!entry.Lease.IsReleased)
-                    entry.Lease.Release(discard: false);
-            }
+            ReleaseAcquiredViews(acquiredPerView);
             throw;
+        }
+    }
+
+    private static void ReleaseAcquiredViews(
+        List<(string GroupId, EditorViewRecord View, DocumentSessionLease Lease)> acquiredPerView)
+    {
+        for (int i = 0; i < acquiredPerView.Count; i++)
+        {
+            var lease = acquiredPerView[i].Lease;
+            if (!lease.IsReleased)
+                lease.Release(discard: false);
         }
     }
 
@@ -792,7 +872,14 @@ public sealed partial class Workbench
             : null;
 
         var activeGroup = layoutGroupsById[activeGroupId];
-        current.Value = activeGroup.Selected.Peek() ?? (newTabs.Count > 0 ? newTabs[0] : null);
+        var restoredActiveTab = activeGroup.Selected.Peek() ?? (newTabs.Count > 0 ? newTabs[0] : null);
+        current.Value = restoredActiveTab;
+        if (restoredActiveTab is not null)
+        {
+            if (welcomeTabActive.Peek())
+                DeactivateWelcomeTabOnUi();
+            TouchTabMruOnUi(restoredActiveTab);
+        }
 
         var seededState = parsedState with
         {
@@ -801,12 +888,14 @@ public sealed partial class Workbench
             MaximizedGroupId = maximizedGroupId,
         };
 
-        layoutGridState.Value = RebuildMetadataPreservingTree(
+        var rebuiltRestored = RebuildMetadataPreservingTree(
             seededState,
             tabs.Peek(),
             current.Peek(),
             overrideActiveGroupId: activeGroupId,
             overrideMaximizedGroupId: maximizedGroupId);
+        layoutGridState.Value = rebuiltRestored;
+        lastObservedUnsyncedGridState = rebuiltRestored;
 
         extensions.NotifyWorkbenchLayoutChanged();
     }
@@ -831,6 +920,12 @@ public sealed partial class Workbench
                 mutateMappings: false,
                 out renderGroupMap,
                 baseStateOverride: baseState);
+            if (!AreGridStatesEquivalent(baseState, effectiveState) &&
+                (lastObservedUnsyncedGridState is null || !AreGridStatesEquivalent(lastObservedUnsyncedGridState, effectiveState)))
+            {
+                lastObservedUnsyncedGridState = effectiveState;
+                ScheduleLayoutRecoverySave();
+            }
         }
 
         LayoutSolveResult? solved = null;
@@ -1949,16 +2044,23 @@ public sealed partial class Workbench
         if (string.IsNullOrWhiteSpace(resourceUri))
             return false;
 
-        if (Uri.TryCreate(resourceUri, UriKind.Absolute, out var uri) && uri.IsFile)
+        try
         {
-            fullPath = Path.GetFullPath(uri.LocalPath);
-            return true;
-        }
+            if (Uri.TryCreate(resourceUri, UriKind.Absolute, out var uri) && uri.IsFile)
+            {
+                fullPath = Path.GetFullPath(uri.LocalPath);
+                return true;
+            }
 
-        if (Path.IsPathRooted(resourceUri))
+            if (Path.IsPathRooted(resourceUri))
+            {
+                fullPath = Path.GetFullPath(resourceUri);
+                return true;
+            }
+        }
+        catch
         {
-            fullPath = Path.GetFullPath(resourceUri);
-            return true;
+            fullPath = string.Empty;
         }
 
         return false;

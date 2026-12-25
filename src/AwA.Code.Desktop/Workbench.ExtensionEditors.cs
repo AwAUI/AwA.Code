@@ -160,6 +160,8 @@ public sealed partial class Workbench
             button.Attributes["data-command"] = command.CommandId;
             header.Add(button);
         }
+        _ = DiffNavRevisionState.Value;
+        bool extSideBySide = EffectiveDiffRenderSideBySideOnUi;
         var isLightTheme = BuiltInColorThemeCatalog.ResolveDescriptor(ResolvedActiveColorThemeIdOnUi).IsLight;
         var overviewWidth = CurrentDiffOverviewRulerWidthPx;
         var extHunks = AwA.Code.Core.Git.GitHunkPatchBuilder.ComputeHunks(diff.Original.Text, diff.Modified.Text);
@@ -180,7 +182,7 @@ public sealed partial class Workbench
                         {
                             Key = diff, OriginalText = diff.Original.Text, ModifiedText = diff.Modified.Text,
                             LanguageId = EditorTab.LanguageFor(diff.Modified.Uri), IsReadOnly = true,
-                            RenderSideBySide = EffectiveDiffRenderSideBySideOnUi,
+                            RenderSideBySide = extSideBySide,
                             IgnoreTrimWhitespace = EffectiveDiffIgnoreTrimWhitespaceOnUi,
                             OnReady = RegisterActiveDiffEditorOnUi,
                             InlineStyle = "flex:1;min-width:0;min-height:0;height:100%;border-width:0;border-radius:0",
@@ -194,7 +196,9 @@ public sealed partial class Workbench
                             ActiveHunkIndex = extHunkCount > 0 ? Math.Clamp(diffActiveHunkIndex.Peek(), 0, extHunkCount - 1) : -1,
                             WidthPx = overviewWidth,
                             IsLightTheme = isLightTheme,
+                            RenderSideBySide = extSideBySide,
                             OnSelectHunk = idx => JumpToDiffOverviewHunkOnUi(idx, extHunkCount),
+                            OnNavigate = (target, diffBody) => JumpToDiffOverviewTargetOnUi(target, extHunkCount, diffBody),
                         },
                     ],
                 },

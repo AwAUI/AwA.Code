@@ -183,6 +183,7 @@ public sealed partial class Workbench : Component
 
     protected override void OnMount()
     {
+        MarkRecoveryMountedOnUi();
         if (Root is { } root)
         {
             ArcTheme.Attach(root);

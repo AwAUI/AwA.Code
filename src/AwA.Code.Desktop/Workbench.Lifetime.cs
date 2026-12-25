@@ -1,6 +1,8 @@
 using AwA.Code.Core;
 using AwA.Code.Core.Configuration;
+using AwA.Code.Core.Editing;
 using AwA.Code.Core.Foundation;
+using AwA.Code.Core.Recovery;
 using AwA.Code.Core.Workspace;
 using AwA.Code.Desktop.Foundation;
 using AwAUI.Platform;
@@ -277,6 +279,49 @@ public sealed partial class Workbench : IAsyncDisposable
             ? codeWorkspacePrimaryFolder
             : WorkbenchCompositionRoot.ResolveWorkspaceRoot(fullPath);
 
+        WorkspaceRecoverySnapshotInput? outgoingSnapshot = null;
+        bool isDifferentWorkspace = false;
+        if (!string.IsNullOrWhiteSpace(resolvedRoot))
+        {
+            if (uiDispatcher.CheckAccess())
+            {
+                outgoingSnapshot = TryCaptureOutgoingWorkspaceRecoverySnapshotForSwitch(
+                    resolvedRoot,
+                    onUiThread: true,
+                    out isDifferentWorkspace);
+            }
+            else if (uiDispatcher.IsAlive)
+            {
+                try
+                {
+                    var captured = await InvokeOnUiAsync(
+                        () =>
+                        {
+                            var snap = TryCaptureOutgoingWorkspaceRecoverySnapshotForSwitch(
+                                resolvedRoot,
+                                onUiThread: true,
+                                out bool different);
+                            return (Snapshot: snap, Different: different);
+                        },
+                        cancellation).ConfigureAwait(false);
+                    outgoingSnapshot = captured.Snapshot;
+                    isDifferentWorkspace = captured.Different;
+                }
+                catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
+                {
+                    // Window unmounted concurrently while capturing outgoing workspace snapshot.
+                    return;
+                }
+            }
+            else
+            {
+                outgoingSnapshot = TryCaptureOutgoingWorkspaceRecoverySnapshotForSwitch(
+                    resolvedRoot,
+                    onUiThread: false,
+                    out isDifferentWorkspace);
+            }
+        }
+
         WorkspaceLease? previousLease;
         WorkspaceId? targetWorkspaceId;
         long targetWorkspaceEpoch;
@@ -356,6 +401,25 @@ public sealed partial class Workbench : IAsyncDisposable
         NotifyLanguageServicesWorkspaceChanged(targetWorkspaceEpoch);
         OnDebugWorkspaceChanged();
         OnTasksWorkspaceChanged();
+        if (outgoingSnapshot is not null)
+        {
+            await PersistCapturedWorkspaceRecoverySnapshotAsync(outgoingSnapshot, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
+        if (cancellation.IsCancellationRequested ||
+            !IsCurrentWorkspaceTransition(targetWorkspaceId.Value, targetWorkspaceEpoch, targetUiEpoch))
+        {
+            Diagnostics.RecordEvent(
+                DiagnosticCategories.Workspace,
+                "workspace.switch_dropped_stale",
+                AwA.Code.Core.Foundation.DiagnosticSeverity.Info,
+                WindowId.Value,
+                targetWorkspaceEpoch,
+                anonymousTargetId: DiagnosticSanitizer.AnonymizePath(fullPath));
+            return;
+        }
+
         if (!string.IsNullOrWhiteSpace(resolvedRoot))
             OnLayoutRecoveryWorkspaceChanged(resolvedRoot);
         PostForEpoch(
@@ -375,6 +439,8 @@ public sealed partial class Workbench : IAsyncDisposable
                     return;
                 }
 
+                if (isDifferentWorkspace)
+                    CloseTabsForWorkspaceSwitchOnUi();
                 ResetTransientWorkspaceUiStateOnUi();
                 Volatile.Write(ref activeCodeWorkspace, parsedCodeWorkspace);
                 currentCodeWorkspace.Value = parsedCodeWorkspace;
@@ -410,20 +476,27 @@ public sealed partial class Workbench : IAsyncDisposable
         var preCheck = await RunOnUiOrInlineAsync(() =>
         {
             if (IsTeardownStarted || !WindowScope.IsActive)
-                return (CanProceed: false, NeedsConfirmation: false);
+                return (CanProceed: false, NeedsConfirmation: false, OutgoingSnapshot: (WorkspaceRecoverySnapshotInput?)null);
 
             if (!HasOpenWorkspaceForTopMenuOnUi())
-                return (CanProceed: false, NeedsConfirmation: false);
+                return (CanProceed: false, NeedsConfirmation: false, OutgoingSnapshot: (WorkspaceRecoverySnapshotInput?)null);
 
             if (busy.Peek() || HasPendingSavesCore())
-                return (CanProceed: false, NeedsConfirmation: false);
+                return (CanProceed: false, NeedsConfirmation: false, OutgoingSnapshot: (WorkspaceRecoverySnapshotInput?)null);
 
             var dirty = GetDirtyOpenTabsCore();
             if (!discardDirty && dirty.Length > 0)
             {
                 prompt.Value = new CloseRequest(dirty, Window: false, Kind: CloseRequestKind.Folder);
-                return (CanProceed: false, NeedsConfirmation: true);
+                return (CanProceed: false, NeedsConfirmation: true, OutgoingSnapshot: (WorkspaceRecoverySnapshotInput?)null);
             }
+
+            // Capture outgoing workspace tabs, split layout, cursor state, and chrome BEFORE closing tabs
+            // and clearing folder state. When the user explicitly chose "Don't Save" (discardDirty=true),
+            // preserve open tab layout without resurrecting discarded dirty drafts on reopen.
+            var capturedOutgoing = TryCaptureCurrentWorkspaceRecoverySnapshot(
+                onUiThread: true,
+                includeDirtyDrafts: !discardDirty);
 
             CloseTopMenuOnUi();
             CloseManageMenuOnUi();
@@ -439,7 +512,7 @@ public sealed partial class Workbench : IAsyncDisposable
                 CloseGitDiff();
 
             if (!CloseAllTabsForCloseFolderOnUi(discardDirty))
-                return (CanProceed: false, NeedsConfirmation: prompt.Peek() is not null);
+                return (CanProceed: false, NeedsConfirmation: prompt.Peek() is not null, OutgoingSnapshot: (WorkspaceRecoverySnapshotInput?)null);
 
             StopWorkspaceFileWatcherOnUi();
             StopAllAdditionalRootWatchers();
@@ -463,11 +536,17 @@ public sealed partial class Workbench : IAsyncDisposable
             InvalidateQuickOpenFileIndex();
             Volatile.Write(ref workspaceClosedToEmpty, 1);
 
-            return (CanProceed: true, NeedsConfirmation: false);
+            return (CanProceed: true, NeedsConfirmation: false, OutgoingSnapshot: capturedOutgoing);
         }, cancellation).ConfigureAwait(false);
 
         if (!preCheck.CanProceed)
             return false;
+
+        if (preCheck.OutgoingSnapshot is not null)
+        {
+            await PersistCapturedWorkspaceRecoverySnapshotAsync(preCheck.OutgoingSnapshot, cancellation)
+                .ConfigureAwait(false);
+        }
 
         lock (recentRecordGate)
             lastRecordedRecentWorkspaceKey = null;
@@ -645,6 +724,86 @@ public sealed partial class Workbench : IAsyncDisposable
     }
 
     /// <summary>
+    /// Closes outgoing workspace tabs cleanly on workspace switch after the outgoing workspace's recovery
+    /// snapshot (including any dirty Hot Exit drafts) has already been captured, without recording closed-tab
+    /// history or discarding the outgoing workspace's saved Hot Exit drafts.
+    /// </summary>
+    private void CloseTabsForWorkspaceSwitchOnUi()
+    {
+        var openTabs = tabs.Peek();
+        if (openTabs.Length > 0)
+        {
+            suppressClosedTabHistoryRecording = true;
+            try
+            {
+                List<EditorSession>? unleasedSessions = null;
+                for (int i = 0; i < openTabs.Length; i++)
+                {
+                    var tab = openTabs[i];
+                    tab.SelectionsChanged -= OnTabSelectionsChanged;
+                    OnTabClosingForFileLifecycleOnUi(tab);
+                    if (tab.Lease is { } lease)
+                    {
+                        lease.Release(discard: true);
+                        tab.Lease = null;
+                    }
+                    else
+                    {
+                        unleasedSessions ??= [with(capacity: 4)];
+                        unleasedSessions.Add(tab.Session);
+                    }
+                }
+
+                if (unleasedSessions is not null)
+                {
+                    for (int i = 0; i < unleasedSessions.Count; i++)
+                    {
+                        var session = unleasedSessions[i];
+                        if (session.IsDisposed)
+                            continue;
+                        if (IsUntitledRecoverySession(session))
+                        {
+                            DisposeUntitledRecoverySessionOnUi(session);
+                        }
+                        else if (IsStandaloneLifecycleSession(session))
+                        {
+                            DisposeStandaloneLifecycleSessionOnUi(session);
+                        }
+                        else
+                        {
+                            documents.TryClose(session.Document, discard: true);
+                            var key = WorkspaceEditTransactionCoordinator.CanonicalUriKey(session.CanonicalUri);
+                            if (backgroundSessions.TryGetValue(key, out var bg) && ReferenceEquals(bg, session))
+                                backgroundSessions.Remove(key);
+                            DisposeSession(session);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                suppressClosedTabHistoryRecording = false;
+            }
+        }
+
+        tabs.Value = [];
+        comparison.Value = null;
+        current.Value = null;
+        if (gitDiff.Peek() is not null)
+            CloseGitDiff();
+        if (welcomeTabActive.Peek())
+            DeactivateWelcomeTabOnUi();
+        if (welcomeDismissedWhenEmpty.Peek())
+            welcomeDismissedWhenEmpty.Value = false;
+
+        var remainingGroups = groups.Peek();
+        var primaryGroup = remainingGroups.Length > 0 ? remainingGroups[0] : new EditorGroup();
+        primaryGroup.Selected.Value = null;
+        groups.Value = [primaryGroup];
+        ResetLayoutTreeToSingleGroupOnUi(primaryGroup);
+    }
+
+    /// <summary>
     /// Starts idempotent, non-blocking off-UI teardown for this window (and its owned ApplicationScope if standalone).
     /// Safe to invoke synchronously from <see cref="OnUnmount"/> or from any non-UI thread without deadlocking or leaking subscriptions/documents.
     /// </summary>
@@ -680,6 +839,11 @@ public sealed partial class Workbench : IAsyncDisposable
     private void DetachAllForTeardown()
     {
         bool onUiThread = uiDispatcher.CheckAccess();
+
+        // 0. Capture workspace recovery snapshot BEFORE visual resets, UI dispatcher invalidation,
+        //    recovery scheduler teardown, or session disposal so open tabs, split layout, cursor/scroll,
+        //    chrome, and Hot Exit dirty drafts are flushed cleanly in RunTeardownAsync().
+        CaptureRecoverySnapshotForTeardown(onUiThread);
 
         // 1. UI-thread-only visual state resets (only touch AwAUI State<T> setters when on UI thread).
         if (onUiThread && Interlocked.Exchange(ref uiVisualsDetached, 1) == 0)
@@ -820,6 +984,8 @@ public sealed partial class Workbench : IAsyncDisposable
         var timed = Diagnostics.BeginTimed(DiagnosticCategories.Window, "window.teardown", WindowId.Value, WindowEpoch);
         try
         {
+            await FlushCapturedTeardownRecoverySnapshotAsync().ConfigureAwait(false);
+
             if (composition.OwnsApplicationScope)
             {
                 await ApplicationScope.BeginDisposeAsync().ConfigureAwait(false);
@@ -858,6 +1024,24 @@ public sealed partial class Workbench : IAsyncDisposable
             Documents.PathComparer.Equals("a", "A") ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
         {
             return;
+        }
+
+        WorkspaceRecoverySnapshotInput? outgoingSnapshot = null;
+        bool isDifferentWorkspace = false;
+        if (!string.IsNullOrWhiteSpace(resolvedRoot))
+        {
+            outgoingSnapshot = TryCaptureOutgoingWorkspaceRecoverySnapshotForSwitch(
+                resolvedRoot,
+                onUiThread: uiDispatcher.CheckAccess(),
+                out isDifferentWorkspace);
+            if (isDifferentWorkspace)
+            {
+                OnLayoutRecoveryWorkspaceChanged(resolvedRoot);
+                if (uiDispatcher.CheckAccess())
+                    CloseTabsForWorkspaceSwitchOnUi();
+                if (outgoingSnapshot is not null)
+                    StartBackgroundOutgoingWorkspaceSave(outgoingSnapshot);
+            }
         }
 
         WorkspaceLease? previousLease;

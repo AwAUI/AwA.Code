@@ -727,7 +727,16 @@ internal static class SourceControlView
                         ActiveHunkIndex = activeHunkIdx,
                         WidthPx = overviewWidth,
                         IsLightTheme = isLightTheme,
+                        RenderSideBySide = renderSideBySide,
+                        HideUnchangedRegions = hideUnchangedRegions,
                         OnSelectHunk = idx => owner.JumpToDiffOverviewHunkOnUi(idx, capturedHunkCount),
+                        OnNavigate = (target, diffBody) => owner.JumpToDiffOverviewTargetOnUi(
+                            target,
+                            capturedHunkCount,
+                            diffBody,
+                            string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"git:{diff.Kind}:{diff.RelativePath}:{diff.LeftLabel}:{diff.RightLabel}:{(ignoreTrimWhitespace ? 1 : 0)}:{diff.LeftText.Length}:{diff.RightText.Length}")),
                     },
                 ],
             });
@@ -2406,7 +2415,7 @@ internal static class SourceControlView
                     Class = "p-3",
                     Rest = new AttributeDictionary
                     {
-                        ["style"] = "width:320px;max-width:360px;max-height:min(460px, var(--aw-popper-available-height, calc(100vh - 16px)));overflow-y:auto;padding:12px;",
+                        ["style"] = "width:320px;max-width:360px;max-height:min(460px, var(--aw-popper-available-height, calc(100vh - 16px)));overflow-y:auto;overflow-x:hidden;padding:12px;box-sizing:border-box;",
                     },
                     Children = [BuildCommitHoverDetails(owner, capturedCommit, timeText)],
                 },
@@ -2458,22 +2467,176 @@ internal static class SourceControlView
         };
     }
 
+    internal static string ResolveCommitDiffAddedColor(BuiltInColorThemeDescriptor theme) =>
+        theme.IsLight ? "#1a7f37" : theme.IsHighContrast ? "#89d185" : "#73c991";
+
+    internal static string ResolveCommitDiffDeletedColor(BuiltInColorThemeDescriptor theme) =>
+        theme.IsLight ? "#cf222e" : theme.IsHighContrast ? "#ff7b72" : "#f14c4c";
+
+    private sealed class RecentCommitHoverStatsView(Workbench owner, string commitOid) : Component
+    {
+        private Workbench owner = owner;
+        private string commitOid = commitOid;
+
+        protected override bool CanAdoptProps(Component other) =>
+            other is RecentCommitHoverStatsView v &&
+            ReferenceEquals(owner, v.owner) &&
+            string.Equals(commitOid, v.commitOid, StringComparison.Ordinal);
+
+        protected override void AdoptProps(Component other)
+        {
+            var next = (RecentCommitHoverStatsView)other;
+            owner = next.owner;
+            commitOid = next.commitOid;
+        }
+
+        protected override Node Build()
+        {
+            _ = owner.RecentCommitStatsRevisionState.Value;
+            _ = owner.AppearanceRevisionState.Value;
+            _ = owner.SettingsUiRevisionState.Value;
+            _ = owner.TransientPreviewColorThemeIdState.Value;
+
+            var theme = BuiltInColorThemeCatalog.ResolveDescriptor(owner.ResolvedActiveColorThemeIdOnUi);
+            var addedColor = ResolveCommitDiffAddedColor(theme);
+            var deletedColor = ResolveCommitDiffDeletedColor(theme);
+            var mutedColor = theme.IsLight ? "#59636e" : theme.IsHighContrast ? "#e5e5e5" : "#9d9d9d";
+
+            var statsNodes = new NodeList(3);
+            string stateTag;
+            int insertions = 0;
+            int deletions = 0;
+            int filesChanged = 0;
+
+            if (owner.TryGetRecentCommitStatsOnUi(commitOid, out var stats))
+            {
+                stateTag = "loaded";
+                insertions = stats.Insertions;
+                deletions = stats.Deletions;
+                filesChanged = stats.FilesChanged;
+
+                var insWrap = new Div
+                {
+                    Style = "display:inline-flex;align-items:center;height:18px;flex-shrink:0;",
+                    Children =
+                    [
+                        new Text(string.Create(CultureInfo.InvariantCulture, $"+{stats.Insertions}"))
+                        {
+                            Style = $"font-family:monospace;font-size:11px;font-weight:600;line-height:1;color:{addedColor};",
+                        },
+                    ],
+                };
+                insWrap.Attributes["data-slot"] = "scm-commit-hover-insertions";
+
+                var delWrap = new Div
+                {
+                    Style = "display:inline-flex;align-items:center;height:18px;flex-shrink:0;",
+                    Children =
+                    [
+                        new Text(string.Create(CultureInfo.InvariantCulture, $"-{stats.Deletions}"))
+                        {
+                            Style = $"font-family:monospace;font-size:11px;font-weight:600;line-height:1;color:{deletedColor};",
+                        },
+                    ],
+                };
+                delWrap.Attributes["data-slot"] = "scm-commit-hover-deletions";
+
+                var filesWrap = new Div
+                {
+                    Style = "display:inline-flex;align-items:center;height:18px;min-width:0;",
+                    Children =
+                    [
+                        new Text(owner.L("scm.commitHover.filesChanged", stats.FilesChanged))
+                        {
+                            Style = $"font-size:11px;line-height:1;color:{mutedColor};",
+                        },
+                    ],
+                };
+                filesWrap.Attributes["data-slot"] = "scm-commit-hover-files-changed";
+
+                statsNodes.Add(insWrap);
+                statsNodes.Add(delWrap);
+                statsNodes.Add(filesWrap);
+            }
+            else if (!owner.HasRecentCommitStatsLoadFailedOnUi(commitOid))
+            {
+                stateTag = "loading";
+                var loadingWrap = new Div
+                {
+                    Style = "display:inline-flex;align-items:center;height:18px;",
+                    Children =
+                    [
+                        new Text(owner.L("scm.commitHover.loadingStats"))
+                        {
+                            Style = $"font-size:11px;line-height:1;color:{mutedColor};",
+                        },
+                    ],
+                };
+                loadingWrap.Attributes["data-slot"] = "scm-commit-hover-stats-loading";
+                statsNodes.Add(loadingWrap);
+            }
+            else
+            {
+                stateTag = "unavailable";
+                statsNodes.Add(new Div { Style = "display:inline-flex;align-items:center;height:18px;" });
+            }
+
+            var statsRow = new Div
+            {
+                Style = "display:flex;flex-direction:row;align-items:center;gap:8px;height:20px;min-height:20px;flex-shrink:0;",
+                Children = statsNodes,
+            };
+            statsRow.Attributes["data-slot"] = "scm-commit-hover-stats";
+            statsRow.Attributes["data-state"] = stateTag;
+            if (stateTag == "loaded")
+            {
+                statsRow.Attributes["data-insertions"] = insertions.ToString(CultureInfo.InvariantCulture);
+                statsRow.Attributes["data-deletions"] = deletions.ToString(CultureInfo.InvariantCulture);
+                statsRow.Attributes["data-files-changed"] = filesChanged.ToString(CultureInfo.InvariantCulture);
+            }
+            return statsRow;
+        }
+    }
+
     private static Node BuildCommitHoverDetails(Workbench owner, GitCommitSummary commit, string timeText)
     {
+        // HoverCardContent is portaled outside .wb-root, so resolve explicit theme colors directly
+        // instead of relying on .wb-root-scoped CSS custom properties.
+        var theme = BuiltInColorThemeCatalog.ResolveDescriptor(owner.ResolvedActiveColorThemeIdOnUi);
+        var subjectColor = theme.IsLight ? "#1f2328" : "#ffffff";
+        var bodyColor = theme.IsLight ? "#3b3b3b" : theme.IsHighContrast ? "#ffffff" : "#cccccc";
+        var mutedColor = theme.IsLight ? "#59636e" : theme.IsHighContrast ? "#e5e5e5" : "#9d9d9d";
+        var linkColor = theme.IsLight ? "#005fb8" : "#75beff";
+        var borderColor = theme.IsLight ? "#d0d7de" : theme.IsHighContrast ? "#6fc3df" : "#3c3c3c";
+        var buttonThemeStyle = theme.IsLight
+            ? "height:22px;padding:0 7px;gap:4px;font-size:11px;flex-shrink:0;background:#ececec;border-color:#d0d0d0;color:#2b2b2b;"
+            : "height:22px;padding:0 7px;gap:4px;font-size:11px;flex-shrink:0;";
+
         var details = new NodeList(6)
         {
             new Text(commit.Subject)
             {
-                Style = "font-size:12px;font-weight:600;color:var(--wb-text-bright);white-space:pre-wrap;word-break:break-word;line-height:1.4;",
+                Style = $"font-size:12px;font-weight:600;color:{subjectColor};white-space:pre-wrap;word-break:break-word;line-height:1.4;flex-shrink:0;",
             },
         };
 
         if (!string.IsNullOrWhiteSpace(commit.Body))
         {
-            details.Add(new Text(commit.Body.Trim())
+            // Keep scrolling on the single outer HoverCardContent container (avoid nested overflow-y:auto on Text)
+            // and prevent flex-shrink from clipping the bottom lines mid-glyph.
+            var bodyWrap = new Div
             {
-                Style = "font-size:11px;color:var(--wb-text);white-space:pre-wrap;word-break:break-word;line-height:1.45;max-height:220px;overflow-y:auto;",
-            });
+                Style = "display:block;min-width:0;flex-shrink:0;",
+                Children =
+                [
+                    new Text(commit.Body.Trim())
+                    {
+                        Style = $"font-size:11px;color:{bodyColor};white-space:pre-wrap;word-break:break-word;line-height:1.45;",
+                    },
+                ],
+            };
+            bodyWrap.Attributes["data-slot"] = "scm-commit-hover-body";
+            details.Add(bodyWrap);
         }
 
         var authorLine = string.IsNullOrWhiteSpace(commit.AuthorEmail)
@@ -2484,48 +2647,19 @@ internal static class SourceControlView
 
         details.Add(new Text(authorLine)
         {
-            Style = "font-size:11px;color:var(--wb-muted);white-space:pre-wrap;word-break:break-word;",
+            Style = $"font-size:11px;color:{mutedColor};white-space:pre-wrap;word-break:break-word;line-height:1.35;flex-shrink:0;",
         });
 
-        // Diff line stats (+X / -Y)
-        var statsNodes = new NodeList(3);
-        if (owner.TryGetRecentCommitStatsOnUi(commit.Oid, out var stats))
+        // Diff line stats (+X / -Y) isolated in a fixed-height reactive child so loading stats
+        // never triggers a full SourceControlView rebuild or changes popover height.
+        details.Add(new RecentCommitHoverStatsView(owner, commit.Oid)
         {
-            statsNodes.Add(new Text(string.Create(CultureInfo.InvariantCulture, $"+{stats.Insertions}"))
-            {
-                Style = "font-family:monospace;font-size:11px;font-weight:600;color:var(--wb-git-added);",
-            });
-            statsNodes.Add(new Text(string.Create(CultureInfo.InvariantCulture, $"-{stats.Deletions}"))
-            {
-                Style = "font-family:monospace;font-size:11px;font-weight:600;color:var(--wb-git-unmerged);",
-            });
-            statsNodes.Add(new Text(owner.L("scm.commitHover.filesChanged", stats.FilesChanged))
-            {
-                Style = "font-size:11px;color:var(--wb-muted);",
-            });
-        }
-        else if (owner.IsRecentCommitStatsLoadingOnUi(commit.Oid))
-        {
-            statsNodes.Add(new Text(owner.L("scm.commitHover.loadingStats"))
-            {
-                Style = "font-size:11px;color:var(--wb-muted);",
-            });
-        }
-
-        if (statsNodes.Count > 0)
-        {
-            var statsRow = new Div
-            {
-                Style = "display:flex;flex-direction:row;align-items:center;gap:8px;padding-top:2px;",
-                Children = statsNodes,
-            };
-            statsRow.Attributes["data-slot"] = "scm-commit-hover-stats";
-            details.Add(statsRow);
-        }
+            Key = "commit-hover-stats:" + commit.Oid,
+        });
 
         var hashNode = new Text(commit.Oid)
         {
-            Style = "font-family:monospace;font-size:10.5px;color:var(--wb-link);word-break:break-all;padding-top:2px;",
+            Style = $"font-family:monospace;font-size:10.5px;color:{linkColor};word-break:break-all;line-height:1.35;flex-shrink:0;",
         };
         hashNode.Attributes["data-slot"] = "scm-commit-hover-hash";
         details.Add(hashNode);
@@ -2538,7 +2672,7 @@ internal static class SourceControlView
             disabled: false,
             Workbench.Glyph(ArcIcons.Copy, 12),
             new Text(owner.L("scm.commitHover.copyHash")));
-        copyHashBtn.Style = "height:22px;padding:0 7px;gap:4px;font-size:11px;";
+        copyHashBtn.Style = buttonThemeStyle;
         copyHashBtn.Attributes["data-slot"] = "scm-commit-hover-copy-hash";
 
         var copyMsgBtn = CreateActionButton(
@@ -2548,19 +2682,19 @@ internal static class SourceControlView
             disabled: false,
             Workbench.Glyph(ArcIcons.Copy, 12),
             new Text(owner.L("scm.commitHover.copyMessage")));
-        copyMsgBtn.Style = "height:22px;padding:0 7px;gap:4px;font-size:11px;";
+        copyMsgBtn.Style = buttonThemeStyle;
         copyMsgBtn.Attributes["data-slot"] = "scm-commit-hover-copy-message";
 
         var actionsRow = new Div
         {
-            Style = "display:flex;flex-direction:row;align-items:center;gap:6px;padding-top:4px;border-top:1px solid var(--wb-border);",
+            Style = $"display:flex;flex-direction:row;align-items:center;gap:6px;padding-top:6px;border-top:1px solid {borderColor};flex-shrink:0;",
             Children = [copyHashBtn, copyMsgBtn],
         };
         details.Add(actionsRow);
 
         var card = new Div
         {
-            Style = "display:flex;flex-direction:column;gap:5px;min-width:0;max-width:100%;",
+            Style = "display:flex;flex-direction:column;gap:6px;min-width:0;max-width:100%;flex-shrink:0;padding-bottom:4px;",
             Children = details,
         };
         card.Attributes["data-slot"] = "scm-commit-hover-card";

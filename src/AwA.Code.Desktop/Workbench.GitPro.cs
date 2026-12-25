@@ -1912,8 +1912,16 @@ public sealed partial class Workbench
         return false;
     }
 
+    private readonly State<int> recentCommitStatsRevision = new(0);
+    private readonly HashSet<string> failedRecentCommitStatsOids = new(StringComparer.Ordinal);
+
+    internal State<int> RecentCommitStatsRevisionState => recentCommitStatsRevision;
+
     internal bool IsRecentCommitStatsLoadingOnUi(string oid) =>
         !string.IsNullOrWhiteSpace(oid) && loadingRecentCommitStatsOids.Contains(oid);
+
+    internal bool HasRecentCommitStatsLoadFailedOnUi(string oid) =>
+        !string.IsNullOrWhiteSpace(oid) && failedRecentCommitStatsOids.Contains(oid);
 
     internal bool TryGetRecentCommitStatsOnUi(string oid, out GitCommitStats stats)
     {
@@ -1934,8 +1942,8 @@ public sealed partial class Workbench
         if (recentCommitStatsByOid.ContainsKey(commitOid) || loadingRecentCommitStatsOids.Contains(commitOid))
             return;
 
+        failedRecentCommitStatsOids.Remove(commitOid);
         loadingRecentCommitStatsOids.Add(commitOid);
-        recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
         TrackSourceControlUiOperation("scm.recent_commit_stats", ct => LoadRecentCommitStatsCoreAsync(commitOid, ct));
     }
 
@@ -1952,8 +1960,8 @@ public sealed partial class Workbench
 
         await InvokeOnUiSoftAsync(() =>
         {
-            if (loadingRecentCommitStatsOids.Add(commitOid))
-                recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+            failedRecentCommitStatsOids.Remove(commitOid);
+            loadingRecentCommitStatsOids.Add(commitOid);
         }, ct).ConfigureAwait(false);
 
         return await LoadRecentCommitStatsCoreAsync(commitOid, ct).ConfigureAwait(false);
@@ -1989,9 +1997,19 @@ public sealed partial class Workbench
         await InvokeOnUiSoftAsync(() =>
         {
             loadingRecentCommitStatsOids.Remove(oid);
-            if (IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch) && stats is not null)
-                recentCommitStatsByOid[oid] = stats;
-            recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+            if (IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
+            {
+                if (stats is not null)
+                {
+                    failedRecentCommitStatsOids.Remove(oid);
+                    recentCommitStatsByOid[oid] = stats;
+                }
+                else
+                {
+                    failedRecentCommitStatsOids.Add(oid);
+                }
+            }
+            recentCommitStatsRevision.Value = recentCommitStatsRevision.Peek() + 1;
         }, CancellationToken.None).ConfigureAwait(false);
 
         return stats;
@@ -2210,21 +2228,27 @@ public sealed partial class Workbench
 
     private void ResetRecentCommitExpansionStateOnUi()
     {
-        if (expandedRecentCommitOids.Count == 0 &&
-            recentCommitFilesByOid.Count == 0 &&
-            loadingRecentCommitOids.Count == 0 &&
-            recentCommitStatsByOid.Count == 0 &&
-            loadingRecentCommitStatsOids.Count == 0)
-        {
+        bool expansionChanged = expandedRecentCommitOids.Count > 0 ||
+                                recentCommitFilesByOid.Count > 0 ||
+                                loadingRecentCommitOids.Count > 0;
+        bool statsChanged = recentCommitStatsByOid.Count > 0 ||
+                            loadingRecentCommitStatsOids.Count > 0 ||
+                            failedRecentCommitStatsOids.Count > 0;
+
+        if (!expansionChanged && !statsChanged)
             return;
-        }
 
         expandedRecentCommitOids.Clear();
         recentCommitFilesByOid.Clear();
         loadingRecentCommitOids.Clear();
         recentCommitStatsByOid.Clear();
         loadingRecentCommitStatsOids.Clear();
-        recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+        failedRecentCommitStatsOids.Clear();
+
+        if (expansionChanged)
+            recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+        if (statsChanged)
+            recentCommitStatsRevision.Value = recentCommitStatsRevision.Peek() + 1;
     }
 
     private void PruneRecentCommitExpansionStateOnUi(IReadOnlyList<GitCommitSummary> commits)
@@ -2233,7 +2257,8 @@ public sealed partial class Workbench
             recentCommitFilesByOid.Count == 0 &&
             loadingRecentCommitOids.Count == 0 &&
             recentCommitStatsByOid.Count == 0 &&
-            loadingRecentCommitStatsOids.Count == 0)
+            loadingRecentCommitStatsOids.Count == 0 &&
+            failedRecentCommitStatsOids.Count == 0)
         {
             return;
         }
@@ -2242,10 +2267,12 @@ public sealed partial class Workbench
         for (int i = 0; i < commits.Count; i++)
             valid.Add(commits[i].Oid);
 
-        bool changed = false;
-        changed |= expandedRecentCommitOids.RemoveWhere(oid => !valid.Contains(oid)) > 0;
-        changed |= loadingRecentCommitOids.RemoveWhere(oid => !valid.Contains(oid)) > 0;
-        changed |= loadingRecentCommitStatsOids.RemoveWhere(oid => !valid.Contains(oid)) > 0;
+        bool expansionChanged = false;
+        bool statsChanged = false;
+        expansionChanged |= expandedRecentCommitOids.RemoveWhere(oid => !valid.Contains(oid)) > 0;
+        expansionChanged |= loadingRecentCommitOids.RemoveWhere(oid => !valid.Contains(oid)) > 0;
+        statsChanged |= loadingRecentCommitStatsOids.RemoveWhere(oid => !valid.Contains(oid)) > 0;
+        statsChanged |= failedRecentCommitStatsOids.RemoveWhere(oid => !valid.Contains(oid)) > 0;
         if (recentCommitFilesByOid.Count > 0)
         {
             List<string>? stale = null;
@@ -2258,7 +2285,7 @@ public sealed partial class Workbench
             {
                 for (int i = 0; i < stale.Count; i++)
                     recentCommitFilesByOid.Remove(stale[i]);
-                changed = true;
+                expansionChanged = true;
             }
         }
         if (recentCommitStatsByOid.Count > 0)
@@ -2273,12 +2300,14 @@ public sealed partial class Workbench
             {
                 for (int i = 0; i < staleStats.Count; i++)
                     recentCommitStatsByOid.Remove(staleStats[i]);
-                changed = true;
+                statsChanged = true;
             }
         }
 
-        if (changed)
+        if (expansionChanged)
             recentCommitExpansionRevision.Value = recentCommitExpansionRevision.Peek() + 1;
+        if (statsChanged)
+            recentCommitStatsRevision.Value = recentCommitStatsRevision.Peek() + 1;
     }
 
     internal void TriggerToggleRecentCommitExpandedFromUi(GitCommitSummary commit)

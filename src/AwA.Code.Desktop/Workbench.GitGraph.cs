@@ -23,6 +23,7 @@ public sealed partial class Workbench
     private readonly State<bool> gitGraphLoading = new(false);
     private readonly State<string?> gitGraphSelectedHash = new((string?)null);
     private readonly State<IReadOnlyList<GitCommitFileChange>> gitGraphSelectedFiles = new(Array.Empty<GitCommitFileChange>());
+    private readonly State<GitCommitStats?> gitGraphSelectedStats = new((GitCommitStats?)null);
     private readonly State<bool> gitGraphSelectedFilesLoading = new(false);
     private readonly State<string?> gitGraphBranchFilter = new((string?)null);
     private readonly State<string> gitGraphSearchQuery = new(string.Empty);
@@ -41,6 +42,7 @@ public sealed partial class Workbench
     internal State<bool> GitGraphLoadingState => gitGraphLoading;
     internal State<string?> GitGraphSelectedHashState => gitGraphSelectedHash;
     internal State<IReadOnlyList<GitCommitFileChange>> GitGraphSelectedFilesState => gitGraphSelectedFiles;
+    internal State<GitCommitStats?> GitGraphSelectedStatsState => gitGraphSelectedStats;
     internal State<bool> GitGraphSelectedFilesLoadingState => gitGraphSelectedFilesLoading;
     internal State<string?> GitGraphBranchFilterState => gitGraphBranchFilter;
     internal State<string> GitGraphSearchQueryState => gitGraphSearchQuery;
@@ -55,6 +57,7 @@ public sealed partial class Workbench
     public bool IsGitGraphLoading => gitGraphLoading.Peek();
     public string? GitGraphSelectedHash => gitGraphSelectedHash.Peek();
     public IReadOnlyList<GitCommitFileChange> GitGraphSelectedFiles => gitGraphSelectedFiles.Peek();
+    public GitCommitStats? GitGraphSelectedStats => gitGraphSelectedStats.Peek();
     public string? GitGraphBranchFilter => gitGraphBranchFilter.Peek();
     public string GitGraphSearchQuery => gitGraphSearchQuery.Peek();
     public string? GitGraphError => gitGraphError.Peek();
@@ -159,6 +162,8 @@ public sealed partial class Workbench
                 gitGraphSelectedHash.Value = null;
             if (gitGraphSelectedFiles.Peek().Count > 0)
                 gitGraphSelectedFiles.Value = Array.Empty<GitCommitFileChange>();
+            if (gitGraphSelectedStats.Peek() is not null)
+                gitGraphSelectedStats.Value = null;
             if (gitGraphSelectedFilesLoading.Peek())
                 gitGraphSelectedFilesLoading.Value = false;
         });
@@ -307,6 +312,7 @@ public sealed partial class Workbench
             {
                 gitGraphSelectedHash.Value = null;
                 gitGraphSelectedFiles.Value = Array.Empty<GitCommitFileChange>();
+                gitGraphSelectedStats.Value = null;
                 gitGraphSelectedFilesLoading.Value = false;
             }
         }, ct).ConfigureAwait(false);
@@ -356,13 +362,16 @@ public sealed partial class Workbench
         var capturedWorkspaceId = WorkspaceScope?.Id;
         var selectSeq = Interlocked.Increment(ref gitGraphSelectRequestSequence);
 
+        GitCommitStats? cachedStats = null;
         await RunGitGraphUiAsync(() =>
         {
             if (!IsGitGraphSelectCurrent(selectSeq, capturedWorkspaceId, capturedEpoch))
                 return;
 
+            recentCommitStatsByOid.TryGetValue(trimmedHash, out cachedStats);
             gitGraphSelectedHash.Value = trimmedHash;
             gitGraphSelectedFiles.Value = Array.Empty<GitCommitFileChange>();
+            gitGraphSelectedStats.Value = cachedStats;
             gitGraphSelectedFilesLoading.Value = true;
         }, ct).ConfigureAwait(false);
 
@@ -370,13 +379,25 @@ public sealed partial class Workbench
         var token = linked.Token;
 
         IReadOnlyList<GitCommitFileChange> files = Array.Empty<GitCommitFileChange>();
+        GitCommitStats? stats = cachedStats;
         try
         {
             var service = GetGitService();
             var repoRoot = await ResolveGitGraphRepositoryRootAsync(service, token).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(repoRoot))
             {
-                files = await service.GetCommitFilesAsync(repoRoot, trimmedHash, token).ConfigureAwait(false);
+                var filesTask = service.GetCommitFilesAsync(repoRoot, trimmedHash, token);
+                if (stats is null)
+                {
+                    var statsTask = LoadCommitStatsSafeAsync(service, repoRoot, trimmedHash, capturedEpoch, token, ct);
+                    await Task.WhenAll(filesTask, statsTask).ConfigureAwait(false);
+                    files = await filesTask.ConfigureAwait(false);
+                    stats = await statsTask.ConfigureAwait(false);
+                }
+                else
+                {
+                    files = await filesTask.ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -414,12 +435,50 @@ public sealed partial class Workbench
                 return;
 
             gitGraphSelectedFiles.Value = files;
+            gitGraphSelectedStats.Value = stats;
+            if (stats is not null)
+            {
+                failedRecentCommitStatsOids.Remove(trimmedHash);
+                recentCommitStatsByOid[trimmedHash] = stats;
+            }
             gitGraphSelectedFilesLoading.Value = false;
         }, ct).ConfigureAwait(false);
 
         return IsGitGraphSelectCurrent(selectSeq, capturedWorkspaceId, capturedEpoch)
             ? files
             : gitGraphSelectedFiles.Peek();
+    }
+
+    private async Task<GitCommitStats?> LoadCommitStatsSafeAsync(
+        IGitRepositoryService service,
+        string repoRoot,
+        string commitHash,
+        long capturedEpoch,
+        CancellationToken linkedToken,
+        CancellationToken callerToken)
+    {
+        try
+        {
+            return await service.GetCommitStatsAsync(repoRoot, commitHash, linkedToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (callerToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.RecordException(
+                GitRepositoryService.DiagnosticCategory,
+                "scm.graph.commit_stats_failed",
+                ex,
+                WindowId.Value,
+                capturedEpoch);
+            return null;
+        }
     }
 
     public void TriggerSelectGitGraphCommitFromUi(string commitHash)

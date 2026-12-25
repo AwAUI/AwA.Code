@@ -2680,6 +2680,34 @@ div[data-slot="arc-select-content"] {
   color: #b7d7f5;
   font-size: 11px;
 }
+.wb-large-file-chunked-banner {
+  gap: 8px;
+  min-height: 28px;
+}
+.wb-large-file-range {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+.wb-large-file-nav-controls {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.wb-large-file-nav-btn {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+.wb-large-file-nav-btn-disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.wb-large-file-jump-wrap {
+  width: 96px;
+  flex-shrink: 0;
+}
 
 .wb-external-drop-overlay {
   position: fixed;
@@ -3457,6 +3485,35 @@ div[data-slot="arc-select-content"] {
 .wb-testing-node-row:hover,
 .wb-testing-stack-frame:hover {
   background: var(--wb-hover);
+}
+.wb-testing-indicator-slot {
+  position: relative;
+}
+.wb-testing-status-wrap {
+  transition: opacity 110ms var(--wb-ease-standard);
+}
+.wb-testing-node-checkbox {
+  box-sizing: border-box;
+  transition: opacity 110ms var(--wb-ease-standard), border-color 110ms var(--wb-ease-standard), background-color 110ms var(--wb-ease-standard);
+}
+.wb-testing-node-checkbox-hover-only {
+  opacity: 0;
+}
+.wb-testing-node-row:hover .wb-testing-node-checkbox-hover-only,
+.wb-testing-node-checkbox-hover-only:focus-visible {
+  opacity: 1;
+}
+.wb-testing-node-row:hover .wb-testing-status-wrap {
+  opacity: 0;
+}
+.wb-testing-node-checkbox-unchecked:hover,
+.wb-testing-node-checkbox-hover-only:hover {
+  border-color: var(--wb-testing-checkbox-hover-border, var(--wb-accent)) !important;
+  background: var(--wb-hover) !important;
+}
+.wb-testing-node-checkbox-checked:hover {
+  border-color: var(--wb-testing-checkbox-checked-bg, var(--wb-accent)) !important;
+  background: var(--wb-testing-checkbox-checked-bg, var(--wb-accent)) !important;
 }
 
 /* Wave 30: Hierarchy Panel, Git Graph & Extension Updates Polish */

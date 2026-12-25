@@ -152,6 +152,9 @@ public sealed class ExtensionHostUiBridgeTests : IDisposable
             Assert.False(restarted.IsExtensionHostRunning);
             Assert.Equal("ja", restarted.DisplayLocale.EffectiveLanguage);
             Assert.Same(localizer, restarted.Localizer);
+            // Session 1 ended on Extensions; switch back to Explorer to verify localized Explorer & Timeline labels.
+            restarted.ShowExplorerSidebarFromCommandOnUi();
+            restartedHost.Frame();
             Assert.NotEmpty(restartedHost.FindAll(e => e is TextElement { Content: "エクスプローラー" }));
             Assert.NotEmpty(restartedHost.FindAll(e => e is TextElement { Content: "Timeline" }));
             restarted.OpenSettingsModalOnUi();

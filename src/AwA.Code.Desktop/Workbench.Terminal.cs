@@ -304,6 +304,9 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
 
     public byte[] EncodeKeyForViewport(KeyEvent e)
     {
+        if (TerminalPanel.IsBareModifierKey(e))
+            return [];
+
         var mods = TerminalKeyModifiers.None;
         if ((e.Modifiers & KeyModifiers.Shift) != 0) mods |= TerminalKeyModifiers.Shift;
         if ((e.Modifiers & KeyModifiers.Alt) != 0) mods |= TerminalKeyModifiers.Alt;

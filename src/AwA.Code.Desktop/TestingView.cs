@@ -42,6 +42,11 @@ internal sealed class TestingView(Workbench owner) : Component
         string BannerBorder,
         string FailurePanelBg,
         string FailureBorder,
+        string CheckboxBg,
+        string CheckboxBorder,
+        string CheckboxHoverBorder,
+        string CheckboxCheckedBg,
+        string CheckboxCheckedFg,
         bool IsLight,
         bool IsHighContrast);
 
@@ -64,8 +69,10 @@ internal sealed class TestingView(Workbench owner) : Component
         var filterText = owner.TestingFilterTextState.Value;
         var statusFilter = owner.TestingStatusFilterState.Value;
         var selectedNodeId = owner.SelectedTestNodeIdState.Value;
+        var isExplicitMultiSelect = owner.TestingMultiSelectModeState.Value;
         _ = owner.TestingSelectionRevisionState.Value;
         var selectedCount = owner.SelectedTestNodeCount;
+        var isMultiSelectActive = isExplicitMultiSelect || selectedCount > 0;
         _ = owner.TestingExpandedRevisionState.Value;
         var statusMessage = owner.TestingStatusMessageState.Value;
         _ = owner.AppearanceRevisionState.Value;
@@ -84,7 +91,7 @@ internal sealed class TestingView(Workbench owner) : Component
 
         var rootChildren = new NodeList(8)
         {
-            BuildToolbar(summary, isDiscovering, isRunning, selectedCount, palette),
+            BuildToolbar(summary, isDiscovering, isRunning, selectedCount, isMultiSelectActive, palette),
         };
 
         if (isDiscovering || isRunning)
@@ -98,7 +105,7 @@ internal sealed class TestingView(Workbench owner) : Component
         if (!string.IsNullOrWhiteSpace(statusMessage))
             rootChildren.Add(BuildStatusMessageBar(statusMessage, palette));
 
-        rootChildren.Add(BuildTreeSection(snapshot, filteredRoots, selectedNodeId, hasActiveFilter, palette));
+        rootChildren.Add(BuildTreeSection(snapshot, filteredRoots, selectedNodeId, hasActiveFilter, isMultiSelectActive, palette));
 
         if (ResolveFailureDetailNode(snapshot.Roots, filteredRoots, selectedNodeId) is { } detailNode)
             rootChildren.Add(BuildFailureDetailPanel(detailNode, palette));
@@ -107,13 +114,15 @@ internal sealed class TestingView(Workbench owner) : Component
         {
             Key = "testing-view-root",
             Class = "wb-testing-view",
-            Style = $"display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;height:100%;overflow:hidden;background:{palette.SurfaceBg};color:{palette.Foreground};",
+            Style = $"display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;height:100%;overflow:hidden;background:{palette.SurfaceBg};color:{palette.Foreground};--wb-testing-checkbox-bg:{palette.CheckboxBg};--wb-testing-checkbox-border:{palette.CheckboxBorder};--wb-testing-checkbox-hover-border:{palette.CheckboxHoverBorder};--wb-testing-checkbox-checked-bg:{palette.CheckboxCheckedBg};",
             Children = rootChildren,
         };
         root.Attributes["data-slot"] = "testing-view";
         root.Attributes["data-theme-id"] = themeDescriptor.Id;
         root.Attributes["data-testing-running"] = isRunning ? "true" : "false";
         root.Attributes["data-testing-discovering"] = isDiscovering ? "true" : "false";
+        root.Attributes["data-multi-select"] = isMultiSelectActive ? "true" : "false";
+        root.Attributes["data-checkbox-border"] = palette.CheckboxBorder;
         return root;
     }
 
@@ -124,6 +133,7 @@ internal sealed class TestingView(Workbench owner) : Component
         bool isDiscovering,
         bool isRunning,
         int selectedCount,
+        bool isMultiSelectActive,
         TestingThemePalette palette)
     {
         var refreshIcon = Workbench.Glyph(isDiscovering ? ArcIcons.LoaderCircle : ArcIcons.RefreshCw, 14, spin: isDiscovering);
@@ -152,12 +162,27 @@ internal sealed class TestingView(Workbench owner) : Component
             runFailedIcon);
         runFailedBtn.Attributes["data-slot"] = "testing-run-failed-btn";
 
+        var multiSelectLabel = isMultiSelectActive
+            ? owner.L("testing.toolbar.exitMultiSelect")
+            : owner.L("testing.toolbar.multiSelect");
+        var multiSelectIcon = Workbench.Glyph(ArcIcons.ListChecks, 14);
+        multiSelectIcon.Style = $"width:14px;height:14px;flex-shrink:0;pointer-events:none;color:{(isMultiSelectActive ? palette.Accent : palette.MutedForeground)};";
+        var multiSelectBtn = Workbench.ActionButton(
+            multiSelectLabel,
+            isMultiSelectActive ? "wb-tool wb-tool-active wb-testing-action" : "wb-tool wb-testing-action",
+            owner.ToggleTestingMultiSelectModeOnUi,
+            multiSelectIcon);
+        multiSelectBtn.Attributes["data-slot"] = "testing-multiselect-toggle-btn";
+        multiSelectBtn.Attributes["data-active"] = isMultiSelectActive ? "true" : "false";
+        multiSelectBtn.Attributes["aria-pressed"] = isMultiSelectActive ? "true" : "false";
+
         NodeList actions =
         [
-            with(capacity: isRunning ? 5 : 4),
+            with(capacity: isRunning ? 6 : 5),
             new Tooltip { Key = "testing-tip-refresh", Content = owner.L("testing.toolbar.refresh"), Side = Side.Bottom, Children = [refreshBtn] },
             new Tooltip { Key = "testing-tip-run-all", Content = owner.L("testing.toolbar.runAll"), Side = Side.Bottom, Children = [runAllBtn] },
             new Tooltip { Key = "testing-tip-run-failed", Content = owner.L("testing.toolbar.runFailed"), Side = Side.Bottom, Children = [runFailedBtn] },
+            new Tooltip { Key = "testing-tip-multiselect", Content = multiSelectLabel, Side = Side.Bottom, Children = [multiSelectBtn] },
         ];
 
         if (selectedCount > 0)
@@ -165,8 +190,8 @@ internal sealed class TestingView(Workbench owner) : Component
             var runSelectedLabel = selectedCount > 1
                 ? owner.L("testing.toolbar.runSelectedCount", selectedCount)
                 : owner.L("testing.toolbar.runSelected");
-            var runSelectedIcon = Workbench.Glyph(ArcIcons.ListChecks, 13);
-            runSelectedIcon.Style = $"width:13px;height:13px;flex-shrink:0;pointer-events:none;color:{palette.Accent};";
+            var runSelectedIcon = Workbench.Glyph(ArcIcons.Play, 12);
+            runSelectedIcon.Style = $"width:12px;height:12px;flex-shrink:0;pointer-events:none;color:{palette.Accent};";
             var runSelectedBtn = Workbench.ActionButton(
                 runSelectedLabel,
                 "wb-tool wb-testing-action",
@@ -409,6 +434,7 @@ internal sealed class TestingView(Workbench owner) : Component
         IReadOnlyList<WorkspaceTestNode> filteredRoots,
         string? selectedNodeId,
         bool hasActiveFilter,
+        bool isMultiSelectActive,
         TestingThemePalette palette)
     {
         if (snapshot.Roots.Count == 0 && snapshot.Summary.Total == 0)
@@ -493,17 +519,18 @@ internal sealed class TestingView(Workbench owner) : Component
         CollectVisibleNodeIds(filteredRoots, hasActiveFilter, visibleOrderedIds);
 
         var rows = new NodeList(32);
-        AppendTreeRows(rows, filteredRoots, depth: 0, selectedNodeId, hasActiveFilter, visibleOrderedIds, palette);
+        AppendTreeRows(rows, filteredRoots, depth: 0, selectedNodeId, hasActiveFilter, isMultiSelectActive, visibleOrderedIds, palette);
 
         var tree = new Div
         {
-            Class = "wb-testing-tree",
+            Class = isMultiSelectActive ? "wb-testing-tree wb-testing-tree-multiselect" : "wb-testing-tree",
             Style = "flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;padding:3px 0;",
             Children = rows,
         };
         tree.Attributes["data-slot"] = "testing-tree";
         tree.Attributes["role"] = "tree";
         tree.Attributes["aria-label"] = owner.L("testing.tree.aria");
+        tree.Attributes["data-multi-select"] = isMultiSelectActive ? "true" : "false";
         return tree;
     }
 
@@ -528,6 +555,7 @@ internal sealed class TestingView(Workbench owner) : Component
         int depth,
         string? selectedNodeId,
         bool hasActiveFilter,
+        bool isMultiSelectActive,
         IReadOnlyList<string> visibleOrderedIds,
         TestingThemePalette palette)
     {
@@ -535,11 +563,11 @@ internal sealed class TestingView(Workbench owner) : Component
         {
             var node = nodes[i];
             bool isCollapsed = node.IsContainer && !hasActiveFilter && owner.IsTestingNodeCollapsedOnUi(node.Id);
-            target.Add(BuildTreeRow(node, depth, isCollapsed, selectedNodeId, visibleOrderedIds, palette));
+            target.Add(BuildTreeRow(node, depth, isCollapsed, selectedNodeId, isMultiSelectActive, visibleOrderedIds, palette));
 
             if (node.IsContainer && !isCollapsed && node.Children.Count > 0)
             {
-                AppendTreeRows(target, node.Children, depth + 1, selectedNodeId, hasActiveFilter, visibleOrderedIds, palette);
+                AppendTreeRows(target, node.Children, depth + 1, selectedNodeId, hasActiveFilter, isMultiSelectActive, visibleOrderedIds, palette);
             }
         }
     }
@@ -549,6 +577,7 @@ internal sealed class TestingView(Workbench owner) : Component
         int depth,
         bool isCollapsed,
         string? selectedNodeId,
+        bool isMultiSelectActive,
         IReadOnlyList<string> visibleOrderedIds,
         TestingThemePalette palette)
     {
@@ -556,30 +585,44 @@ internal sealed class TestingView(Workbench owner) : Component
         var capturedFilePath = node.FilePath;
         var capturedLine = Math.Max(1, node.LineNumber);
         var isContainer = node.IsContainer;
-        bool isSelected = owner.IsTestingNodeSelectedOnUi(node.Id) ||
-                          string.Equals(selectedNodeId, node.Id, StringComparison.Ordinal);
+        bool isChecked = owner.IsTestingNodeSelectedOnUi(node.Id);
+        bool isFocused = string.Equals(selectedNodeId, node.Id, StringComparison.Ordinal);
+        bool isSelected = isChecked || isFocused;
+
+        var checkBoxBorder = isChecked ? palette.CheckboxCheckedBg : palette.CheckboxBorder;
+        var checkBoxClass = isMultiSelectActive
+            ? (isChecked
+                ? "wb-button wb-testing-node-checkbox wb-testing-node-checkbox-checked"
+                : "wb-button wb-testing-node-checkbox wb-testing-node-checkbox-unchecked")
+            : "wb-button wb-testing-node-checkbox wb-testing-node-checkbox-hover-only";
+        var checkBoxPositionStyle = isMultiSelectActive
+            ? string.Empty
+            : "position:absolute;top:1px;left:1px;z-index:1;";
+        var checkBoxStyle = isChecked
+            ? $"{checkBoxPositionStyle}width:14px;height:14px;border-radius:3px;border:1px solid {palette.CheckboxCheckedBg};background:{palette.CheckboxCheckedBg};color:{palette.CheckboxCheckedFg};justify-content:center;flex-shrink:0;padding:0;"
+            : $"{checkBoxPositionStyle}width:14px;height:14px;border-radius:3px;border:1px solid {palette.CheckboxBorder};background:{palette.CheckboxBg};color:transparent;justify-content:center;flex-shrink:0;padding:0;";
 
         var checkBox = new Button
         {
-            Class = "wb-button wb-testing-node-checkbox",
-            Style = isSelected
-                ? $"width:14px;height:14px;border-radius:3px;border:1px solid {palette.Accent};background:{palette.Accent};color:#ffffff;justify-content:center;flex-shrink:0;padding:0;"
-                : $"width:14px;height:14px;border-radius:3px;border:1px solid {palette.BorderColor};background:transparent;color:transparent;justify-content:center;flex-shrink:0;padding:0;",
+            Class = checkBoxClass,
+            Style = checkBoxStyle,
             OnClick = e =>
             {
                 e.StopPropagation();
                 owner.ToggleTestingNodeSelectionOnUi(capturedId);
             },
-            Children = isSelected
+            Children = isChecked
                 ? [with(capacity: 1), Workbench.Glyph(ArcIcons.Check, 10)]
                 : [],
         };
         checkBox.Attributes["type"] = "button";
         checkBox.Attributes["role"] = "checkbox";
-        checkBox.Attributes["aria-checked"] = isSelected ? "true" : "false";
+        checkBox.Attributes["aria-checked"] = isChecked ? "true" : "false";
         checkBox.Attributes["aria-label"] = owner.L("testing.tree.toggleSelect", node.Label);
         checkBox.Attributes["data-slot"] = "testing-node-checkbox";
         checkBox.Attributes["data-test-id"] = node.Id;
+        checkBox.Attributes["data-checkbox-visible"] = isMultiSelectActive ? "always" : "hover";
+        checkBox.Attributes["data-checkbox-border"] = checkBoxBorder;
 
         Node leadingToggle;
         if (isContainer)
@@ -609,7 +652,35 @@ internal sealed class TestingView(Workbench owner) : Component
             leadingToggle = new Div { Style = "width:16px;height:18px;flex-shrink:0;" };
         }
 
-        var statusIcon = BuildStatusIcon(node.State, palette);
+        // Unified 16x16 leading indicator slot:
+        // - Default mode: displays only the test status icon; hovering the row smoothly swaps in the checkbox.
+        // - Multi-select mode: displays only the selection checkbox in the leading slot; non-Idle status badges
+        //   move cleanly to the trailing side so an unchecked square never sits beside a hollow circle.
+        NodeList indicatorChildren;
+        if (isMultiSelectActive)
+        {
+            indicatorChildren = [with(capacity: 1), checkBox];
+        }
+        else
+        {
+            var statusWrap = new Div
+            {
+                Class = "wb-testing-status-wrap",
+                Style = "display:flex;align-items:center;justify-content:center;width:16px;height:16px;pointer-events:none;",
+                Children = [with(capacity: 1), BuildStatusIcon(node.State, palette, placement: "leading")],
+            };
+            indicatorChildren = [with(capacity: 2), statusWrap, checkBox];
+        }
+
+        var indicatorSlot = new Div
+        {
+            Class = isMultiSelectActive
+                ? "wb-testing-indicator-slot wb-testing-indicator-multiselect"
+                : "wb-testing-indicator-slot",
+            Style = "position:relative;width:16px;height:16px;display:flex;align-items:center;justify-content:center;flex-shrink:0;",
+            Children = indicatorChildren,
+        };
+        indicatorSlot.Attributes["data-slot"] = "testing-node-indicator";
 
         var labelText = new Text(node.Label)
         {
@@ -622,10 +693,14 @@ internal sealed class TestingView(Workbench owner) : Component
         var rowChildren = new NodeList(7)
         {
             leadingToggle,
-            checkBox,
-            statusIcon,
+            indicatorSlot,
             labelText,
         };
+
+        if (isMultiSelectActive && node.State != WorkspaceTestRunState.Idle)
+        {
+            rowChildren.Add(BuildStatusIcon(node.State, palette, placement: "trailing"));
+        }
 
         if (node.DurationMs is { } durationMs)
         {
@@ -687,7 +762,9 @@ internal sealed class TestingView(Workbench owner) : Component
         var row = new Div
         {
             Key = "test-row:" + node.Id,
-            Class = isSelected ? "wb-testing-node-row wb-current" : "wb-testing-node-row",
+            Class = isSelected
+                ? (isMultiSelectActive ? "wb-testing-node-row wb-testing-node-row-multiselect wb-current" : "wb-testing-node-row wb-current")
+                : (isMultiSelectActive ? "wb-testing-node-row wb-testing-node-row-multiselect" : "wb-testing-node-row"),
             Style = string.Create(
                 CultureInfo.InvariantCulture,
                 $"display:flex;flex-direction:row;align-items:center;gap:4px;height:23px;flex-shrink:0;padding:0 6px 0 {paddingLeft}px;margin:0 4px;border-radius:4px;cursor:pointer;min-width:0;{bgStyle}{borderStyle}"),
@@ -702,7 +779,7 @@ internal sealed class TestingView(Workbench owner) : Component
                 }
                 if (hasToggleMod)
                 {
-                    owner.ToggleTestingNodeSelectionOnUi(capturedId);
+                    owner.ToggleTestingNodeSelectionFromRowClickOnUi(capturedId);
                     return;
                 }
 
@@ -725,6 +802,8 @@ internal sealed class TestingView(Workbench owner) : Component
         row.Attributes["data-test-kind"] = isContainer ? "container" : "leaf";
         row.Attributes["data-test-framework"] = node.Framework.ToString();
         row.Attributes["data-selected"] = isSelected ? "true" : "false";
+        row.Attributes["data-checked"] = isChecked ? "true" : "false";
+        row.Attributes["data-multiselect-active"] = isMultiSelectActive ? "true" : "false";
         row.Attributes["aria-selected"] = isSelected ? "true" : "false";
         if (isContainer)
             row.Attributes["aria-expanded"] = isCollapsed ? "false" : "true";
@@ -735,7 +814,7 @@ internal sealed class TestingView(Workbench owner) : Component
         return row;
     }
 
-    private static Node BuildStatusIcon(WorkspaceTestRunState state, TestingThemePalette palette)
+    private static Node BuildStatusIcon(WorkspaceTestRunState state, TestingThemePalette palette, string placement)
     {
         var (iconDoc, color) = state switch
         {
@@ -750,6 +829,7 @@ internal sealed class TestingView(Workbench owner) : Component
         glyph.Style = $"width:13px;height:13px;flex-shrink:0;pointer-events:none;color:{color};";
         glyph.Attributes["data-slot"] = "testing-node-status-icon";
         glyph.Attributes["data-test-state"] = state.ToString();
+        glyph.Attributes["data-status-placement"] = placement;
         return glyph;
     }
 
@@ -989,6 +1069,7 @@ internal sealed class TestingView(Workbench owner) : Component
     {
         bool isLight = theme.IsLight;
         bool isHc = theme.IsHighContrast;
+        string checkboxCheckedFg = isHc || IsBrightAccentHex(theme.Accent) ? "#1f1f1f" : "#ffffff";
 
         return new TestingThemePalette(
             SurfaceBg: isHc ? "#000000" : theme.Chrome,
@@ -1012,7 +1093,28 @@ internal sealed class TestingView(Workbench owner) : Component
             BannerBorder: isHc ? "#ffd866" : (isLight ? "rgba(154,103,0,0.32)" : "rgba(204,167,0,0.35)"),
             FailurePanelBg: isHc ? "#000000" : (isLight ? "rgba(211,47,47,0.05)" : "rgba(241,76,76,0.07)"),
             FailureBorder: isHc ? "#ff6b6b" : (isLight ? "rgba(211,47,47,0.28)" : "rgba(241,76,76,0.32)"),
+            CheckboxBg: isHc ? "#000000" : (isLight ? "#ffffff" : "rgba(255,255,255,0.05)"),
+            CheckboxBorder: isHc ? "#6fc3df" : (isLight ? "#6e7781" : "#8b949e"),
+            CheckboxHoverBorder: isHc ? "#ffffff" : (isLight ? theme.Accent : "#c9d1d9"),
+            CheckboxCheckedBg: theme.Accent,
+            CheckboxCheckedFg: checkboxCheckedFg,
             IsLight: isLight,
             IsHighContrast: isHc);
+    }
+
+    private static bool IsBrightAccentHex(string hex)
+    {
+        if (hex.Length != 7 || hex[0] != '#')
+            return false;
+
+        if (!byte.TryParse(hex.AsSpan(1, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte r)
+            || !byte.TryParse(hex.AsSpan(3, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte g)
+            || !byte.TryParse(hex.AsSpan(5, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte b))
+        {
+            return false;
+        }
+
+        double luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+        return luminance >= 0.65;
     }
 }

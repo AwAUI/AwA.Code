@@ -1673,7 +1673,16 @@ public sealed partial class Workbench
                                 ActiveHunkIndex = activeHunkIdx,
                                 WidthPx = overviewWidth,
                                 IsLightTheme = isLightTheme,
+                                RenderSideBySide = sideBySide,
+                                HideUnchangedRegions = GitDiffHideUnchangedRegionsState.Value,
                                 OnSelectHunk = idx => JumpToDiffOverviewHunkOnUi(idx, savedHunkCount),
+                                OnNavigate = (target, diffBody) => JumpToDiffOverviewTargetOnUi(
+                                    target,
+                                    savedHunkCount,
+                                    diffBody,
+                                    string.Create(
+                                        CultureInfo.InvariantCulture,
+                                        $"saved:{diff.Tab.Document.Path}:{(ignoreTrimWs ? 1 : 0)}:{diff.Original.Length}:{diff.Tab.Document.Text.Length}")),
                             },
                         ],
                     },

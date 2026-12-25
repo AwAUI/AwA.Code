@@ -72,6 +72,12 @@ internal readonly struct NonTextTabPayload : IUnion
 
 internal sealed record ExternalFileConflictInfo(string FilePath, TextFile FreshDisk);
 
+internal sealed record LargeFileWindowState(
+    string FilePath,
+    LargeFileWindow Window,
+    bool IsLoading,
+    int LoadGeneration);
+
 internal sealed record ClosedTabHistoryEntry(
     string FilePath,
     IReadOnlyList<ExtensionSelection> Selections,
@@ -161,6 +167,7 @@ public sealed partial class Workbench
 
     private readonly HashSet<EditorSession> standaloneLifecycleSessions = [with(ReferenceEqualityComparer.Instance)];
     private readonly Dictionary<long, NonTextTabPayload> nonTextPayloadsBySession = [];
+    private readonly Dictionary<long, LargeFileWindowState> chunkedLargeFilesBySession = [];
     private readonly Dictionary<long, ExternalFileConflictInfo> externalFileConflictsBySession = [];
     private readonly Dictionary<long, string> dismissedConflictFingerprints = [];
     private readonly HashSet<long> reloadingFromDiskSessionIds = [];
@@ -430,7 +437,8 @@ public sealed partial class Workbench
         !session.IsDisposed &&
         !session.Document.IsUntitled &&
         !session.HasPendingSaves &&
-        !nonTextPayloadsBySession.ContainsKey(session.SessionId);
+        !nonTextPayloadsBySession.ContainsKey(session.SessionId) &&
+        !chunkedLargeFilesBySession.ContainsKey(session.SessionId);
 
     private void ScheduleBackgroundExplorerRefreshOnUi(
         string workspaceRoot,
@@ -627,7 +635,301 @@ public sealed partial class Workbench
     {
         if (tab is null || tab.Session.IsDisposed || !tab.Document.IsLargeFileReadOnly)
             return null;
+        if (chunkedLargeFilesBySession.ContainsKey(tab.Session.SessionId))
+            return L("file.largeChunkedReadOnly");
         return L("file.largeReadOnly");
+    }
+
+    internal LargeFileWindowState? GetLargeFileWindowStateForTabOnUi(EditorTab tab)
+    {
+        _ = fileLifecycleRevision.Value;
+        if (tab is null || tab.Session.IsDisposed)
+            return null;
+        return chunkedLargeFilesBySession.TryGetValue(tab.Session.SessionId, out var state) ? state : null;
+    }
+
+    internal bool TryGetLargeFileWindowStateForSessionOnUi(long sessionId, out LargeFileWindowState state) =>
+        chunkedLargeFilesBySession.TryGetValue(sessionId, out state!);
+
+    internal string FormatLargeFileWindowSummaryOnUi(LargeFileWindowState state)
+    {
+        var window = state.Window;
+        var startStr = LargeFileWindowReader.FormatByteSize(window.StartOffset);
+        var endStr = LargeFileWindowReader.FormatByteSize(window.EndOffset);
+        var totalStr = LargeFileWindowReader.FormatByteSize(window.TotalBytes);
+        var pctStr = window.EndPercent.ToString("0.0", CultureInfo.InvariantCulture);
+        var summary = L("file.largeChunk.summary", startStr, endStr, totalStr, pctStr);
+        return state.IsLoading ? $"{summary} · {L("file.largeChunk.loading")}" : summary;
+    }
+
+    internal void TriggerNavigateLargeFileStartOnUi(EditorTab tab) =>
+        _ = NavigateLargeFileStartAsync(tab, WindowScope.LifetimeToken);
+
+    internal void TriggerNavigateLargeFilePreviousOnUi(EditorTab tab) =>
+        _ = NavigateLargeFilePreviousAsync(tab, WindowScope.LifetimeToken);
+
+    internal void TriggerNavigateLargeFileNextOnUi(EditorTab tab) =>
+        _ = NavigateLargeFileNextAsync(tab, WindowScope.LifetimeToken);
+
+    internal void TriggerNavigateLargeFileEndOnUi(EditorTab tab) =>
+        _ = NavigateLargeFileEndAsync(tab, WindowScope.LifetimeToken);
+
+    internal void TriggerNavigateLargeFileJumpInputOnUi(EditorTab tab, string? rawInput) =>
+        _ = NavigateLargeFileJumpInputAsync(tab, rawInput ?? string.Empty, WindowScope.LifetimeToken);
+
+    internal Task<bool> NavigateLargeFileStartAsync(EditorTab tab, CancellationToken ct = default)
+    {
+        if (tab is null || tab.Session.IsDisposed ||
+            !chunkedLargeFilesBySession.TryGetValue(tab.Session.SessionId, out var state))
+        {
+            return Task.FromResult(false);
+        }
+
+        return NavigateLargeFileCoreAsync(
+            tab,
+            targetOffset: state.Window.DataStartOffset,
+            endingAt: false,
+            explicitEncoding: state.Window.Encoding,
+            ct: ct);
+    }
+
+    internal Task<bool> NavigateLargeFilePreviousAsync(EditorTab tab, CancellationToken ct = default)
+    {
+        if (tab is null || tab.Session.IsDisposed ||
+            !chunkedLargeFilesBySession.TryGetValue(tab.Session.SessionId, out var state) ||
+            !state.Window.HasPrevious)
+        {
+            return Task.FromResult(false);
+        }
+
+        return NavigateLargeFileCoreAsync(
+            tab,
+            targetOffset: state.Window.StartOffset,
+            endingAt: true,
+            explicitEncoding: state.Window.Encoding,
+            ct: ct);
+    }
+
+    internal Task<bool> NavigateLargeFileNextAsync(EditorTab tab, CancellationToken ct = default)
+    {
+        if (tab is null || tab.Session.IsDisposed ||
+            !chunkedLargeFilesBySession.TryGetValue(tab.Session.SessionId, out var state) ||
+            !state.Window.HasNext)
+        {
+            return Task.FromResult(false);
+        }
+
+        return NavigateLargeFileCoreAsync(
+            tab,
+            targetOffset: state.Window.EndOffset,
+            endingAt: false,
+            explicitEncoding: state.Window.Encoding,
+            ct: ct);
+    }
+
+    internal Task<bool> NavigateLargeFileEndAsync(EditorTab tab, CancellationToken ct = default)
+    {
+        if (tab is null || tab.Session.IsDisposed ||
+            !chunkedLargeFilesBySession.TryGetValue(tab.Session.SessionId, out var state))
+        {
+            return Task.FromResult(false);
+        }
+
+        return NavigateLargeFileCoreAsync(
+            tab,
+            targetOffset: long.MaxValue,
+            endingAt: true,
+            explicitEncoding: state.Window.Encoding,
+            ct: ct);
+    }
+
+    internal Task<bool> NavigateLargeFileToOffsetAsync(EditorTab tab, long byteOffset, CancellationToken ct = default)
+    {
+        if (tab is null || tab.Session.IsDisposed ||
+            !chunkedLargeFilesBySession.TryGetValue(tab.Session.SessionId, out var state))
+        {
+            return Task.FromResult(false);
+        }
+
+        bool jumpToEnd = byteOffset >= state.Window.TotalBytes && state.Window.TotalBytes > state.Window.DataStartOffset;
+        return NavigateLargeFileCoreAsync(
+            tab,
+            targetOffset: Math.Max(state.Window.DataStartOffset, byteOffset),
+            endingAt: jumpToEnd,
+            explicitEncoding: state.Window.Encoding,
+            ct: ct);
+    }
+
+    internal Task<bool> NavigateLargeFileJumpInputAsync(EditorTab tab, string rawInput, CancellationToken ct = default)
+    {
+        if (tab is null || tab.Session.IsDisposed ||
+            !chunkedLargeFilesBySession.TryGetValue(tab.Session.SessionId, out var state))
+        {
+            return Task.FromResult(false);
+        }
+
+        if (!LargeFileWindowReader.TryParseJumpTarget(
+                rawInput.AsSpan(),
+                state.Window.TotalBytes,
+                state.Window.DataStartOffset,
+                out long targetOffset,
+                out bool jumpToEnd))
+        {
+            if (!string.IsNullOrWhiteSpace(rawInput))
+            {
+                UpdateOnUiOrInline(() => ShowNotificationOnUi(
+                    NotificationSeverity.Warning,
+                    L("file.largeChunk.invalidJump", rawInput.Trim()),
+                    source: L("file.source")));
+            }
+            return Task.FromResult(false);
+        }
+
+        return NavigateLargeFileCoreAsync(
+            tab,
+            targetOffset: targetOffset,
+            endingAt: jumpToEnd,
+            explicitEncoding: state.Window.Encoding,
+            ct: ct);
+    }
+
+    internal Task<bool> ReloadLargeFileTabWithEncodingAsync(
+        EditorTab tab,
+        Encoding encoding,
+        CancellationToken ct = default)
+    {
+        if (tab is null || tab.Session.IsDisposed ||
+            !chunkedLargeFilesBySession.TryGetValue(tab.Session.SessionId, out var state))
+        {
+            return Task.FromResult(false);
+        }
+
+        return NavigateLargeFileCoreAsync(
+            tab,
+            targetOffset: state.Window.StartOffset,
+            endingAt: false,
+            explicitEncoding: encoding,
+            ct: ct);
+    }
+
+    private async Task<bool> NavigateLargeFileCoreAsync(
+        EditorTab tab,
+        long targetOffset,
+        bool endingAt,
+        Encoding? explicitEncoding,
+        CancellationToken ct)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive)
+            return false;
+
+        var startInfo = await InvokeOnUiAsync(() =>
+        {
+            if (IsTeardownStarted || tab.Session.IsDisposed ||
+                !chunkedLargeFilesBySession.TryGetValue(tab.Session.SessionId, out var currentState))
+            {
+                return (Valid: false, SessionId: 0L, FilePath: string.Empty, WindowBytes: LargeFileWindowReader.DefaultWindowBytes, Generation: 0);
+            }
+
+            int nextGen = currentState.LoadGeneration + 1;
+            chunkedLargeFilesBySession[tab.Session.SessionId] = currentState with
+            {
+                IsLoading = true,
+                LoadGeneration = nextGen,
+            };
+            BumpFileLifecycleRevisionOnUi();
+            return (
+                Valid: true,
+                SessionId: tab.Session.SessionId,
+                FilePath: currentState.FilePath,
+                WindowBytes: currentState.Window.WindowBytes,
+                Generation: nextGen);
+        }, ct).ConfigureAwait(false);
+
+        if (!startInfo.Valid)
+            return false;
+
+        LargeFileWindow nextWindow;
+        try
+        {
+            nextWindow = await Task.Run(
+                () => endingAt
+                    ? LargeFileWindowReader.ReadWindowEndingAtAsync(
+                        startInfo.FilePath,
+                        targetOffset,
+                        startInfo.WindowBytes,
+                        explicitEncoding,
+                        ct)
+                    : LargeFileWindowReader.ReadWindowFromOffsetAsync(
+                        startInfo.FilePath,
+                        targetOffset,
+                        startInfo.WindowBytes,
+                        explicitEncoding,
+                        ct),
+                ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            ClearLargeFileLoadingFlagOnUi(startInfo.SessionId, startInfo.Generation);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            ClearLargeFileLoadingFlagOnUi(startInfo.SessionId, startInfo.Generation);
+            UpdateOnUiOrInline(() => ShowNotificationOnUi(
+                NotificationSeverity.Error,
+                L("file.largeChunk.loadFailed", ex.Message),
+                source: L("file.source")));
+            return false;
+        }
+
+        return await InvokeOnUiAsync(() =>
+        {
+            if (IsTeardownStarted || tab.Session.IsDisposed ||
+                !chunkedLargeFilesBySession.TryGetValue(startInfo.SessionId, out var latestState) ||
+                latestState.LoadGeneration != startInfo.Generation)
+            {
+                return false;
+            }
+
+            chunkedLargeFilesBySession[startInfo.SessionId] = new LargeFileWindowState(
+                FilePath: startInfo.FilePath,
+                Window: nextWindow,
+                IsLoading: false,
+                LoadGeneration: startInfo.Generation);
+
+            var nextFile = new TextFile(nextWindow.Text, nextWindow.Encoding, nextWindow.Eol, Fingerprint: string.Empty);
+            tab.Session.Document.RevertToDisk(nextFile);
+            var disposeOldBuffer = tab.Session.ReplaceReadOnlyBuffer(nextWindow.Text);
+
+            var openTabs = tabs.Peek();
+            for (int i = 0; i < openTabs.Length; i++)
+            {
+                if (ReferenceEquals(openTabs[i].Session, tab.Session))
+                    openTabs[i].ResetViewStateForWindowChange();
+            }
+
+            sessionEncodingLabelOverrides.Remove(startInfo.SessionId);
+            BumpFileLifecycleRevisionOnUi();
+            BumpStatusPickerRevisionOnUi();
+
+            // Dispose previous EditorDocument after AwAUI unmounts the prior CodeEditor view.
+            Post(disposeOldBuffer);
+            return true;
+        }, ct).ConfigureAwait(false);
+    }
+
+    private void ClearLargeFileLoadingFlagOnUi(long sessionId, int expectedGeneration)
+    {
+        UpdateOnUiOrInline(() =>
+        {
+            if (chunkedLargeFilesBySession.TryGetValue(sessionId, out var state) &&
+                state.LoadGeneration == expectedGeneration &&
+                state.IsLoading)
+            {
+                chunkedLargeFilesBySession[sessionId] = state with { IsLoading = false };
+                BumpFileLifecycleRevisionOnUi();
+            }
+        });
     }
 
     internal void ReloadExternalConflictOnUi(EditorTab tab)
@@ -752,6 +1054,7 @@ public sealed partial class Workbench
         standaloneLifecycleSessions.Remove(session);
         if (nonTextPayloadsBySession.Remove(session.SessionId, out var payload) && payload.Value is ExtensionWebview webview)
             ReleaseWebviewOnUi(webview);
+        chunkedLargeFilesBySession.Remove(session.SessionId);
         externalFileConflictsBySession.Remove(session.SessionId);
         dismissedConflictFingerprints.Remove(session.SessionId);
         if (!session.IsDisposed)
@@ -934,7 +1237,8 @@ public sealed partial class Workbench
                     preserveFocus,
                     isLargeReadOnly: txt.IsLargeFileReadOnly,
                     notice: txt.Notice,
-                    openAsPreview: openAsPreview);
+                    openAsPreview: openAsPreview,
+                    largeFileWindow: txt.Window);
                 if (selection is not null)
                 {
                     var applied = tab.ApplySelections(
@@ -995,7 +1299,7 @@ public sealed partial class Workbench
             });
     }
 
-    private void ApplyInspectedFilePayloadOnUi(
+    internal void ApplyInspectedFilePayloadOnUi(
         string fullPath,
         Uri uri,
         FileOpenPayload payload,
@@ -1038,7 +1342,8 @@ public sealed partial class Workbench
                         preserveFocus: false,
                         isLargeReadOnly: true,
                         notice: txt.Notice,
-                        openAsPreview: openAsPreview);
+                        openAsPreview: openAsPreview,
+                        largeFileWindow: txt.Window);
                 }
                 else if (txt.File.Encoding.CodePage is 65001 or 1200 or 1201)
                 {
@@ -1161,11 +1466,7 @@ public sealed partial class Workbench
                 return default(StandardUtfFastPath);
             }
 
-            if (fileLength > LocalTextFiles.MaxLargeReadOnlyBytes)
-            {
-                immediateBinary = new BinaryPayload(fullPath, fileLength, L("file.oversizePreview"));
-            }
-            else if (fileLength > LocalTextFiles.MaxBytes)
+            if (fileLength > LocalTextFiles.MaxBytes)
             {
                 needsFullInspect = true;
             }
@@ -1328,7 +1629,8 @@ public sealed partial class Workbench
         bool isLargeReadOnly,
         string? notice,
         bool openAsPreview,
-        string? languageIdOverride = null)
+        string? languageIdOverride = null,
+        LargeFileWindow? largeFileWindow = null)
     {
         var doc = isLargeReadOnly
             ? WorkingCopy.CreateReadOnlyLarge(fullPath, preloadedFile, localFileInspector)
@@ -1338,6 +1640,14 @@ public sealed partial class Workbench
         if (isLargeReadOnly)
         {
             session.Buffer.IsReadOnly = true;
+        }
+        if (largeFileWindow is not null)
+        {
+            chunkedLargeFilesBySession[session.SessionId] = new LargeFileWindowState(
+                FilePath: fullPath,
+                Window: largeFileWindow,
+                IsLoading: false,
+                LoadGeneration: 0);
         }
 
         var tab = new EditorTab(session, group);
@@ -1496,7 +1806,8 @@ public sealed partial class Workbench
         {
             var tab = explicitTab ?? current.Peek();
             if (tab is null || tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed ||
-                nonTextPayloadsBySession.ContainsKey(tab.Session.SessionId))
+                nonTextPayloadsBySession.ContainsKey(tab.Session.SessionId) ||
+                chunkedLargeFilesBySession.ContainsKey(tab.Session.SessionId))
             {
                 return (
                     Valid: false,
@@ -1658,18 +1969,30 @@ public sealed partial class Workbench
         {
             var tab = explicitTab ?? current.Peek();
             if (tab is null || tab.Session.IsDisposed || tab.Session.Buffer.IsDisposed)
-                return (Valid: false, IsUntitled: false, Path: string.Empty, Encoding: TextFileEncodings.Utf8, Session: (EditorSession?)null, Name: string.Empty);
+            {
+                return (
+                    Valid: false,
+                    IsUntitled: false,
+                    IsChunkedLarge: false,
+                    Path: string.Empty,
+                    Encoding: TextFileEncodings.Utf8,
+                    Session: (EditorSession?)null,
+                    Tab: (EditorTab?)null,
+                    Name: string.Empty);
+            }
 
             return (
                 Valid: true,
                 IsUntitled: tab.Document.IsUntitled,
+                IsChunkedLarge: chunkedLargeFilesBySession.ContainsKey(tab.Session.SessionId),
                 Path: tab.Document.Path,
                 Encoding: tab.Document.Saved.Encoding,
                 Session: tab.Session,
+                Tab: tab,
                 Name: tab.Document.Name);
         }, ct).ConfigureAwait(false);
 
-        if (!info.Valid || info.Session is null)
+        if (!info.Valid || info.Session is null || info.Tab is null)
             return false;
 
         if (info.IsUntitled || !File.Exists(info.Path))
@@ -1680,6 +2003,9 @@ public sealed partial class Workbench
                 source: L("file.source")));
             return false;
         }
+
+        if (info.IsChunkedLarge)
+            return await ReloadLargeFileTabWithEncodingAsync(info.Tab, info.Encoding, ct).ConfigureAwait(false);
 
         TextFile freshDisk;
         try
@@ -2433,6 +2759,7 @@ public sealed partial class Workbench
         }
         standaloneLifecycleSessions.Clear();
         nonTextPayloadsBySession.Clear();
+        chunkedLargeFilesBySession.Clear();
         externalFileConflictsBySession.Clear();
         dismissedConflictFingerprints.Clear();
         reloadingFromDiskSessionIds.Clear();

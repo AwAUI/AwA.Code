@@ -86,9 +86,9 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
 
     private static readonly FrozenSet<string> CSharpControlKeywords = new[]
     {
-        "if", "else", "for", "foreach", "while", "do", "switch", "case", "catch", "finally",
+        "_", "if", "else", "for", "foreach", "while", "do", "switch", "case", "catch", "finally",
         "using", "lock", "fixed", "checked", "unchecked", "return", "throw", "yield", "await",
-        "new", "nameof", "typeof", "sizeof", "default", "when", "where", "try", "goto", "break",
+        "new", "nameof", "typeof", "sizeof", "stackalloc", "default", "when", "where", "try", "goto", "break",
         "continue", "base", "this", "get", "set", "init", "add", "remove", "var", "class",
         "struct", "interface", "record", "enum", "namespace", "delegate", "event", "operator",
         "implicit", "explicit", "true", "false", "null", "is", "as", "in", "out", "ref",
@@ -108,11 +108,20 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
     private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> TypeScriptControlKeywordsLookup =
         TypeScriptControlKeywords.GetAlternateLookup<ReadOnlySpan<char>>();
 
+    private static readonly FrozenSet<string> CSharpTypeModifiers = new[]
+    {
+        "public", "internal", "protected", "private", "static", "readonly",
+        "abstract", "sealed", "unsafe", "partial", "new", "ref", "file", "closed",
+    }.ToFrozenSet(StringComparer.Ordinal);
+
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> CSharpTypeModifiersLookup =
+        CSharpTypeModifiers.GetAlternateLookup<ReadOnlySpan<char>>();
+
     private static readonly FrozenSet<string> CSharpMemberModifiers = new[]
     {
         "public", "internal", "protected", "private", "static", "readonly", "const",
         "virtual", "override", "abstract", "sealed", "extern", "unsafe", "async",
-        "partial", "new", "required", "volatile", "ref", "file",
+        "partial", "new", "required", "volatile", "ref",
     }.ToFrozenSet(StringComparer.Ordinal);
 
     private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> CSharpMemberModifiersLookup =
@@ -324,7 +333,6 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
     private static IReadOnlyList<CodeLensDeclaration> ExtractCSharpDeclarations(string text, CancellationToken ct)
     {
         List<CodeLensDeclaration> decls = [with(capacity: 16)];
-        List<WordSpan> tokens = [with(capacity: 32)];
         bool inBlockComment = false;
         bool inVerbatimString = false;
         int rawQuoteCount = 0;
@@ -363,7 +371,7 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
                     trimmed[0] != '#' &&
                     trimmed[0] != '[')
                 {
-                    if (TryMatchCSharpTypeDeclaration(codeLine, tokens, lineNumber, out var typeDecl, out bool isInterface))
+                    if (TryMatchCSharpTypeDeclaration(codeLine, lineNumber, out var typeDecl, out bool isInterface))
                     {
                         decls.Add(typeDecl);
                         if (trimmed[^1] != ';')
@@ -372,7 +380,7 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
                             typeScopeStack.Push((openDepth, isInterface));
                         }
                     }
-                    else if (TryMatchCSharpMemberDeclaration(codeLine, trimmed, tokens, lineNumber, insideInterface, out var memberDecl))
+                    else if (TryMatchCSharpMemberDeclaration(codeLine, trimmed, lineNumber, insideInterface, out var memberDecl))
                     {
                         decls.Add(memberDecl);
                     }
@@ -404,53 +412,88 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
 
     private static bool TryMatchCSharpTypeDeclaration(
         ReadOnlySpan<char> codeLine,
-        List<WordSpan> tokens,
         int lineNumber,
         out CodeLensDeclaration declaration,
         out bool isInterface)
     {
         declaration = null!;
         isInterface = false;
-        TokenizeLineWords(codeLine, tokens);
-        if (tokens.Count < 2)
+
+        int pos = 0;
+        SkipWhitespace(codeLine, ref pos);
+        if (pos >= codeLine.Length || !IsIdentStart(codeLine[pos]))
             return false;
 
-        for (int i = 0; i < tokens.Count - 1; i++)
+        while (pos < codeLine.Length && IsIdentStart(codeLine[pos]))
         {
-            var tok = SliceToken(codeLine, tokens[i]);
+            int start = pos;
+            ReadIdentifier(codeLine, ref pos);
+            var tok = codeLine[start..pos];
+
             if (tok is "class" or "interface" or "struct" or "enum" or "record")
             {
-                // All preceding tokens must be valid modifiers (or attribute remnants).
-                for (int p = 0; p < i; p++)
+                // Type keyword must be followed strictly by whitespace (rejects `record.Foo`, `record = ...`, `record(...)`, `record => ...`).
+                if (pos >= codeLine.Length || !char.IsWhiteSpace(codeLine[pos]))
+                    return false;
+
+                SkipWhitespace(codeLine, ref pos);
+                if (pos >= codeLine.Length || !IsIdentStart(codeLine[pos]))
+                    return false;
+
+                int nameStart = pos;
+                ReadIdentifier(codeLine, ref pos);
+                var nameSpan = codeLine[nameStart..pos];
+
+                if (tok is "record" && nameSpan is "class" or "struct")
                 {
-                    if (!CSharpMemberModifiersLookup.Contains(SliceToken(codeLine, tokens[p])))
+                    if (pos >= codeLine.Length || !char.IsWhiteSpace(codeLine[pos]))
                         return false;
+
+                    SkipWhitespace(codeLine, ref pos);
+                    if (pos >= codeLine.Length || !IsIdentStart(codeLine[pos]))
+                        return false;
+
+                    nameStart = pos;
+                    ReadIdentifier(codeLine, ref pos);
+                    nameSpan = codeLine[nameStart..pos];
                 }
 
-                int nameIdx = i + 1;
-                if (tok is "record" && nameIdx + 1 < tokens.Count &&
-                    SliceToken(codeLine, tokens[nameIdx]) is "class" or "struct")
-                {
-                    nameIdx++;
-                }
+                if (CSharpControlKeywordsLookup.Contains(nameSpan) || CSharpTypeModifiersLookup.Contains(nameSpan))
+                    return false;
 
-                if (nameIdx < tokens.Count)
+                // Validate what follows the type name: EOL, generic `<`, primary ctor `(`, base list `:`, body `{`, `;`, or `where`.
+                SkipWhitespace(codeLine, ref pos);
+                if (pos < codeLine.Length)
                 {
-                    var nameSpan = SliceToken(codeLine, tokens[nameIdx]);
-                    if (IsValidIdentifier(nameSpan) && !CSharpControlKeywordsLookup.Contains(nameSpan))
+                    char next = codeLine[pos];
+                    if (next is not ('<' or '(' or ':' or '{' or ';'))
                     {
-                        var nameTok = tokens[nameIdx];
-                        isInterface = tok is "interface";
-                        declaration = new CodeLensDeclaration(
-                            SymbolName: nameSpan.ToString(),
-                            LineNumber: lineNumber,
-                            StartColumn: nameTok.StartIndex + 1,
-                            EndColumn: nameTok.StartIndex + nameTok.Length + 1,
-                            Kind: InternTypeKind(tok));
-                        return true;
+                        if (!codeLine[pos..].StartsWith("where", StringComparison.Ordinal) ||
+                            (pos + 5 < codeLine.Length && IsIdentPart(codeLine[pos + 5])))
+                        {
+                            return false;
+                        }
                     }
                 }
+
+                isInterface = tok is "interface";
+                declaration = new CodeLensDeclaration(
+                    SymbolName: nameSpan.ToString(),
+                    LineNumber: lineNumber,
+                    StartColumn: nameStart + 1,
+                    EndColumn: nameStart + nameSpan.Length + 1,
+                    Kind: InternTypeKind(tok));
+                return true;
             }
+
+            if (!CSharpTypeModifiersLookup.Contains(tok))
+                return false;
+
+            // Preceding modifiers must be separated by whitespace (rejects `partial.class`, etc.).
+            if (pos >= codeLine.Length || !char.IsWhiteSpace(codeLine[pos]))
+                return false;
+
+            SkipWhitespace(codeLine, ref pos);
         }
 
         return false;
@@ -459,116 +502,376 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
     private static bool TryMatchCSharpMemberDeclaration(
         ReadOnlySpan<char> codeLine,
         ReadOnlySpan<char> trimmed,
-        List<WordSpan> tokens,
         int lineNumber,
         bool insideInterface,
         out CodeLensDeclaration declaration)
     {
         declaration = null!;
 
-        // tokens was already populated by TryMatchCSharpTypeDeclaration on this same codeLine.
-        if (tokens.Count < 2)
+        int pos = 0;
+        SkipWhitespace(codeLine, ref pos);
+        if (pos >= codeLine.Length)
             return false;
 
-        var firstTok = SliceToken(codeLine, tokens[0]);
-        bool hasVisibilityModifier = firstTok is "public" or "internal" or "protected" or "private";
+        // 1. Parse leading member modifiers strictly from the beginning of the declaration.
+        //    Modifiers inside expressions (e.g. `_ => throw new InvalidOperationException(`, `x => new Foo(x)`,
+        //    `return new Bar(`, `cond ? new Foo() : ...`) are NEVER treated as declaration modifiers.
+        bool hasModifier = false;
+        bool hasPublicInternalProtected = false;
+        bool isConst = false;
+        bool isAbstractOrPartialOrExtern = false;
+        bool hasNonMethodModifier = false;
+        bool hasNonConstructorModifier = false;
 
-        // Skip statements (assignments, return, throw, var, using, namespace, etc.)
-        if (CSharpControlKeywordsLookup.Contains(firstTok) && !hasVisibilityModifier)
-            return false;
-        if (firstTok is "namespace" or "using" or "return" or "throw" or "yield" or "await")
-            return false;
-
-        // Check for method declaration: identifier immediately followed by '(' (or '<...>(')
-        int parenIdx = FindMethodParameterListOpenParen(codeLine);
-        if (parenIdx > 0)
+        while (pos < codeLine.Length && IsIdentStart(codeLine[pos]))
         {
-            // Must not be a statement call like `Foo();` or an anonymous lambda like `async () =>` / `static () =>`.
-            bool hasModifier = false;
-            bool isAbstractOrPartialOrExtern = false;
-            int tokensBeforeParen = 0;
-            bool hasNonKeywordTokenBeforeParen = false;
-            for (int i = 0; i < tokens.Count; i++)
-            {
-                if (tokens[i].StartIndex >= parenIdx)
-                    break;
-                tokensBeforeParen++;
-                var tok = SliceToken(codeLine, tokens[i]);
-                if (CSharpMemberModifiersLookup.Contains(tok))
-                {
-                    hasModifier = true;
-                    if (tok is "abstract" or "partial" or "extern")
-                        isAbstractOrPartialOrExtern = true;
-                }
-                else if (!CSharpControlKeywordsLookup.Contains(tok))
-                {
-                    hasNonKeywordTokenBeforeParen = true;
-                }
-            }
+            int start = pos;
+            int end = pos;
+            ReadIdentifier(codeLine, ref end);
+            var tok = codeLine[start..end];
 
-            if ((hasModifier || insideInterface) && tokensBeforeParen >= 2 && hasNonKeywordTokenBeforeParen)
-            {
-                bool endsWithSemicolon = trimmed[^1] == ';';
-                bool hasArrowOrBody = trimmed.Contains("=>", StringComparison.Ordinal) || trimmed.Contains('{');
-                bool isDeclarationLine = !endsWithSemicolon || insideInterface || isAbstractOrPartialOrExtern || hasArrowOrBody;
-                // Exclude assignment RHS like `public static readonly Foo Bar = Create();`
-                int eqIdx = IndexOfNonArrowEquals(codeLine);
-                if (isDeclarationLine && (eqIdx < 0 || eqIdx > parenIdx))
-                {
-                    if (TryExtractIdentifierBeforeMethodParen(codeLine, parenIdx, out var methodName, out var startIdx) &&
-                        !CSharpControlKeywordsLookup.Contains(methodName) &&
-                        !CSharpMemberModifiersLookup.Contains(methodName))
-                    {
-                        declaration = new CodeLensDeclaration(
-                            SymbolName: methodName.ToString(),
-                            LineNumber: lineNumber,
-                            StartColumn: startIdx + 1,
-                            EndColumn: startIdx + methodName.Length + 1,
-                            Kind: "method");
-                        return true;
-                    }
-                }
-            }
+            if (!CSharpMemberModifiersLookup.Contains(tok))
+                break;
+
+            // A real C# modifier is always followed by whitespace (rejects `async.Run(`, `partial(x)`, `new()`, etc.).
+            if (end >= codeLine.Length || !char.IsWhiteSpace(codeLine[end]))
+                break;
+
+            hasModifier = true;
+            if (tok is "public" or "internal" or "protected")
+                hasPublicInternalProtected = true;
+            if (tok is "const")
+                isConst = true;
+            if (tok is "abstract" or "partial" or "extern")
+                isAbstractOrPartialOrExtern = true;
+            if (tok is "const" or "required" or "volatile")
+                hasNonMethodModifier = true;
+            if (tok is "new" or "virtual" or "override" or "abstract" or "sealed" or "async" or "readonly" or "ref")
+                hasNonConstructorModifier = true;
+
+            pos = end;
+            SkipWhitespace(codeLine, ref pos);
         }
 
-        // Check for public/internal/protected const or property (`public const string X = ...`, `public int Prop { get; }`, `public string Prop => ...`)
-        if (firstTok is "public" or "internal" or "protected")
+        if (!hasModifier && !insideInterface)
+            return false;
+
+        if (pos >= codeLine.Length)
+            return false;
+
+        // 2. Parse the first type/name expression after leading modifiers:
+        //    - Constructor: `<Modifiers> <ConstructorName>(`
+        //    - Method:      `<Modifiers?> <ReturnType> <MethodName>[<TArgs>](`
+        //    - Const/Prop:  `<Modifiers> <Type> <MemberName> (= | => | {)`
+        if (!TryParseCSharpTypeExpression(
+                codeLine,
+                ref pos,
+                out var firstIdent,
+                out int firstIdentStart,
+                out bool firstIsSimpleIdent))
         {
-            bool isConst = false;
-            int idx = 0;
-            while (idx < tokens.Count)
+            return false;
+        }
+
+        SkipWhitespace(codeLine, ref pos);
+        if (pos >= codeLine.Length)
+            return false;
+
+        // 2a. Constructor declaration: `<Modifiers> <ConstructorName>(`
+        //     Rejects `new Foo(`, `new Ns.Foo<T>(`, `async () =>`, `static (x) =>`, etc.
+        if (codeLine[pos] == '(')
+        {
+            if (!insideInterface &&
+                hasModifier &&
+                !hasNonMethodModifier &&
+                !hasNonConstructorModifier &&
+                firstIsSimpleIdent &&
+                !firstIdent.IsEmpty)
             {
-                var tok = SliceToken(codeLine, tokens[idx]);
-                if (!CSharpMemberModifiersLookup.Contains(tok))
-                    break;
-                if (tok is "const")
-                    isConst = true;
-                idx++;
+                bool endsWithSemicolon = trimmed[^1] == ';';
+                var afterParen = codeLine[(pos + 1)..];
+                bool hasArrowOrBody = afterParen.Contains("=>", StringComparison.Ordinal) || afterParen.Contains('{');
+                bool isDeclarationLine = !endsWithSemicolon || isAbstractOrPartialOrExtern || hasArrowOrBody;
+                if (isDeclarationLine)
+                {
+                    declaration = new CodeLensDeclaration(
+                        SymbolName: firstIdent.ToString(),
+                        LineNumber: lineNumber,
+                        StartColumn: firstIdentStart + 1,
+                        EndColumn: firstIdentStart + firstIdent.Length + 1,
+                        Kind: "method");
+                    return true;
+                }
             }
 
-            bool isProperty = trimmed.Contains("=>", StringComparison.Ordinal) ||
-                              (trimmed.Contains('{') && (trimmed.Contains("get", StringComparison.Ordinal) || trimmed.Contains("set", StringComparison.Ordinal) || trimmed.Contains("init", StringComparison.Ordinal)));
+            return false;
+        }
 
-            if (isConst || isProperty)
+        // 2b. Member name after return/member type: `<Type> <MemberName>...`
+        //     Immediately rejects `=>`, `=`, `{`, `:`, `?`, control keywords, etc.
+        if (!TryParseCSharpMemberName(codeLine, ref pos, out var memberName, out int memberNameStart, out bool hadGenericTypeArgs))
+            return false;
+
+        SkipWhitespace(codeLine, ref pos);
+        if (pos >= codeLine.Length)
+            return false;
+
+        // 2c. Method declaration: `<Modifiers?> <ReturnType> <MethodName>[<T>](`
+        if (codeLine[pos] == '(')
+        {
+            if (!hasNonMethodModifier)
             {
-                // Find the identifier immediately before `=`, `=>`, or `{`.
-                int stopPos = FindMemberNameDelimiter(codeLine);
-                if (stopPos > 0 && TryExtractLastIdentifierBefore(codeLine, stopPos, out var memberName, out var memberStart) &&
-                    !CSharpControlKeywordsLookup.Contains(memberName) &&
-                    !CSharpMemberModifiersLookup.Contains(memberName))
+                bool endsWithSemicolon = trimmed[^1] == ';';
+                var afterParen = codeLine[(pos + 1)..];
+                bool hasArrowOrBody = afterParen.Contains("=>", StringComparison.Ordinal) || afterParen.Contains('{');
+                bool isDeclarationLine = !endsWithSemicolon || insideInterface || isAbstractOrPartialOrExtern || hasArrowOrBody;
+                if (isDeclarationLine)
                 {
                     declaration = new CodeLensDeclaration(
                         SymbolName: memberName.ToString(),
                         LineNumber: lineNumber,
-                        StartColumn: memberStart + 1,
-                        EndColumn: memberStart + memberName.Length + 1,
-                        Kind: isConst ? "constant" : "property");
+                        StartColumn: memberNameStart + 1,
+                        EndColumn: memberNameStart + memberName.Length + 1,
+                        Kind: "method");
                     return true;
                 }
+            }
+
+            return false;
+        }
+
+        // 2d. Public/internal/protected const or property:
+        //     `public const string X = ...`, `public int Prop { get; }`, `public string Prop => ...`
+        if (hasPublicInternalProtected && !hadGenericTypeArgs)
+        {
+            bool isArrow = codeLine[pos..].StartsWith("=>", StringComparison.Ordinal);
+            bool isEquals = codeLine[pos] == '=' && !isArrow && (pos + 1 >= codeLine.Length || codeLine[pos + 1] != '=');
+            bool isBrace = codeLine[pos] == '{';
+
+            bool isProperty = isArrow ||
+                              (isBrace && (codeLine[pos..].Contains("get", StringComparison.Ordinal) ||
+                                           codeLine[pos..].Contains("set", StringComparison.Ordinal) ||
+                                           codeLine[pos..].Contains("init", StringComparison.Ordinal)));
+
+            if ((isConst && isEquals) || isProperty)
+            {
+                declaration = new CodeLensDeclaration(
+                    SymbolName: memberName.ToString(),
+                    LineNumber: lineNumber,
+                    StartColumn: memberNameStart + 1,
+                    EndColumn: memberNameStart + memberName.Length + 1,
+                    Kind: isConst ? "constant" : "property");
+                return true;
             }
         }
 
         return false;
+    }
+
+    private static bool TryParseCSharpTypeExpression(
+        ReadOnlySpan<char> line,
+        ref int pos,
+        out ReadOnlySpan<char> lastIdent,
+        out int lastIdentStart,
+        out bool isSimpleIdentifier)
+    {
+        lastIdent = default;
+        lastIdentStart = -1;
+        isSimpleIdentifier = false;
+
+        if (pos >= line.Length)
+            return false;
+
+        if (line[pos] == '(')
+        {
+            // Tuple return/member type: `(int A, string? B)[]?`
+            if (!TrySkipBalancedTypeGroup(line, ref pos, '(', ')'))
+                return false;
+        }
+        else if (IsIdentStart(line[pos]))
+        {
+            isSimpleIdentifier = true;
+            while (true)
+            {
+                if (pos >= line.Length || !IsIdentStart(line[pos]))
+                    return false;
+
+                int start = pos;
+                ReadIdentifier(line, ref pos);
+                var seg = line[start..pos];
+
+                if (CSharpControlKeywordsLookup.Contains(seg) || CSharpMemberModifiersLookup.Contains(seg))
+                    return false;
+
+                lastIdent = seg;
+                lastIdentStart = start;
+
+                if (pos < line.Length && line[pos] == '<')
+                {
+                    isSimpleIdentifier = false;
+                    if (!TrySkipBalancedTypeGroup(line, ref pos, '<', '>'))
+                        return false;
+                }
+
+                if (pos + 1 < line.Length && line[pos] == ':' && line[pos + 1] == ':')
+                {
+                    isSimpleIdentifier = false;
+                    pos += 2;
+                    continue;
+                }
+
+                if (pos < line.Length && line[pos] == '.')
+                {
+                    isSimpleIdentifier = false;
+                    pos++;
+                    continue;
+                }
+
+                break;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        // Optional attached type suffixes: nullable `?`, pointer `*`, array rank `[]` / `[,]`.
+        while (pos < line.Length)
+        {
+            char ch = line[pos];
+            if (ch == '?')
+            {
+                // Reject null-coalescing `??` and null-conditional `?.`.
+                if (pos + 1 < line.Length && line[pos + 1] is '?' or '.')
+                    return false;
+                isSimpleIdentifier = false;
+                pos++;
+            }
+            else if (ch == '*')
+            {
+                isSimpleIdentifier = false;
+                pos++;
+            }
+            else if (ch == '[')
+            {
+                isSimpleIdentifier = false;
+                pos++;
+                while (pos < line.Length && line[pos] != ']')
+                {
+                    if (line[pos] != ',' && !char.IsWhiteSpace(line[pos]))
+                        return false;
+                    pos++;
+                }
+                if (pos >= line.Length)
+                    return false;
+                pos++; // consume ']'
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryParseCSharpMemberName(
+        ReadOnlySpan<char> line,
+        ref int pos,
+        out ReadOnlySpan<char> name,
+        out int nameStart,
+        out bool hadGenericTypeArgs)
+    {
+        name = default;
+        nameStart = -1;
+        hadGenericTypeArgs = false;
+
+        while (true)
+        {
+            if (pos >= line.Length || !IsIdentStart(line[pos]))
+                return false;
+
+            int start = pos;
+            ReadIdentifier(line, ref pos);
+            var seg = line[start..pos];
+
+            if (CSharpControlKeywordsLookup.Contains(seg) || CSharpMemberModifiersLookup.Contains(seg))
+                return false;
+
+            name = seg;
+            nameStart = start;
+
+            if (pos < line.Length && line[pos] == '<')
+            {
+                if (!TrySkipBalancedTypeGroup(line, ref pos, '<', '>'))
+                    return false;
+                hadGenericTypeArgs = true;
+            }
+
+            if (pos + 1 < line.Length && line[pos] == ':' && line[pos + 1] == ':')
+            {
+                pos += 2;
+                hadGenericTypeArgs = false;
+                continue;
+            }
+
+            if (pos < line.Length && line[pos] == '.')
+            {
+                pos++;
+                hadGenericTypeArgs = false;
+                continue;
+            }
+
+            return true;
+        }
+    }
+
+    private static bool TrySkipBalancedTypeGroup(ReadOnlySpan<char> line, ref int pos, char open, char close)
+    {
+        if (pos >= line.Length || line[pos] != open)
+            return false;
+
+        int depth = 0;
+        while (pos < line.Length)
+        {
+            char ch = line[pos];
+            if (ch == open)
+            {
+                depth++;
+            }
+            else if (ch == close)
+            {
+                depth--;
+                pos++;
+                if (depth == 0)
+                    return true;
+                continue;
+            }
+            else if (!IsIdentPart(ch) &&
+                     !char.IsWhiteSpace(ch) &&
+                     ch is not (',' or '.' or ':' or '?' or '[' or ']' or '(' or ')' or '<' or '>' or '*'))
+            {
+                return false;
+            }
+            pos++;
+        }
+
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SkipWhitespace(ReadOnlySpan<char> line, ref int pos)
+    {
+        while (pos < line.Length && char.IsWhiteSpace(line[pos]))
+            pos++;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ReadIdentifier(ReadOnlySpan<char> line, ref int pos)
+    {
+        pos++;
+        while (pos < line.Length && IsIdentPart(line[pos]))
+            pos++;
     }
 
     private static IReadOnlyList<CodeLensDeclaration> ExtractTypeScriptDeclarations(string text, CancellationToken ct)
@@ -1842,34 +2145,6 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
         return -1;
     }
 
-    private static int IndexOfNonArrowEquals(ReadOnlySpan<char> codeLine)
-    {
-        for (int i = 0; i < codeLine.Length; i++)
-        {
-            if (codeLine[i] != '=')
-                continue;
-            bool nextGt = i + 1 < codeLine.Length && codeLine[i + 1] == '>';
-            bool nextEq = i + 1 < codeLine.Length && codeLine[i + 1] == '=';
-            bool prevSpecial = i > 0 && codeLine[i - 1] is '=' or '!' or '<' or '>';
-            if (!nextGt && !nextEq && !prevSpecial)
-                return i;
-        }
-        return -1;
-    }
-
-    private static int FindMemberNameDelimiter(ReadOnlySpan<char> codeLine)
-    {
-        int eq = IndexOfNonArrowEquals(codeLine);
-        int arrow = codeLine.IndexOf("=>", StringComparison.Ordinal);
-        int brace = codeLine.IndexOf('{');
-
-        int best = int.MaxValue;
-        if (eq >= 0) best = Math.Min(best, eq);
-        if (arrow >= 0) best = Math.Min(best, arrow);
-        if (brace >= 0) best = Math.Min(best, brace);
-        return best == int.MaxValue ? -1 : best;
-    }
-
     private static bool TryExtractIdentifierBeforeMethodParen(
         ReadOnlySpan<char> codeLine,
         int parenIdx,
@@ -1913,31 +2188,6 @@ internal sealed class WorkspaceReferenceCodeLensAnalyzer
             pos--;
         startIndex = pos + 1;
 
-        if (startIndex >= end || !IsIdentStart(codeLine[startIndex]))
-            return false;
-
-        name = codeLine[startIndex..end];
-        return true;
-    }
-
-    private static bool TryExtractLastIdentifierBefore(
-        ReadOnlySpan<char> codeLine,
-        int stopPos,
-        out ReadOnlySpan<char> name,
-        out int startIndex)
-    {
-        name = default;
-        startIndex = -1;
-        int pos = stopPos - 1;
-        while (pos >= 0 && char.IsWhiteSpace(codeLine[pos]))
-            pos--;
-        if (pos < 0 || !IsIdentPart(codeLine[pos]))
-            return false;
-
-        int end = pos + 1;
-        while (pos >= 0 && IsIdentPart(codeLine[pos]))
-            pos--;
-        startIndex = pos + 1;
         if (startIndex >= end || !IsIdentStart(codeLine[startIndex]))
             return false;
 

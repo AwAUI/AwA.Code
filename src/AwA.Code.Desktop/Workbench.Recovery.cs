@@ -24,6 +24,8 @@ public sealed partial class Workbench
     }
 
     private const int MaxRecoveryDocumentIdCacheEntries = 1024;
+    private static readonly TimeSpan LayoutRecoverySaveDebounceDelay = TimeSpan.FromMilliseconds(750);
+    private static readonly TimeSpan TeardownRecoveryFlushTimeout = TimeSpan.FromSeconds(3);
     private static readonly ConcurrentDictionary<string, string> RecoveryDocumentIdCache = new(StringComparer.Ordinal);
     private static readonly DraftBackupSchedulerOptions ImmediateWriteSchedulerOptions =
         new(DebounceDelay: TimeSpan.Zero, MaxWaitDelay: TimeSpan.Zero);
@@ -37,17 +39,35 @@ public sealed partial class Workbench
     private readonly Dictionary<string, long> recoveryRevisionFloors = new(StringComparer.Ordinal);
     private readonly Dictionary<long, string> recoveryDocIdBySessionId = new();
     private readonly Dictionary<string, PendingDeferredDraftSlot> pendingDeferredDrafts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Task> pendingWorkspaceSavesById = new(StringComparer.Ordinal);
 
     private WorkspaceRecoveryStore? recoveryStore;
     private DraftBackupScheduler? recoveryScheduler;
     private TimeProvider recoveryTimeProvider = TimeProvider.System;
+    private ITimer? layoutRecoverySaveTimer;
+    private bool layoutRecoverySavePending;
+    private bool layoutRecoverySaveRequestedWhileInFlight;
+    private Task? inFlightLayoutRecoverySaveTask;
     private string recoveryWorkspaceRoot = string.Empty;
     private string recoveryWorkspaceId = string.Empty;
+    private string? lastAutoRestoredWorkspaceId;
+    private Task? lastAutoRestoreTask;
     private WorkspaceRecoveryReport? lastRecoveryReport;
     private long draftBackupMaterializeCount;
     private int recoveryInitialized;
+    private int recoveryMountedOnce;
     private int recoveryDetached;
     private int restoringWorkspaceState;
+    private int pendingAutoRestoreCount;
+    private int teardownRecoveryCaptured;
+    private WorkspaceRecoverySnapshotInput? pendingTeardownRecoverySnapshot;
+    private WorkspaceRecoveryStore? pendingTeardownRecoveryStore;
+    private DraftBackupScheduler? pendingTeardownRecoveryScheduler;
+    private Task? pendingTeardownInFlightLayoutSave;
+    private List<Task>? pendingTeardownWorkspaceSaves;
+
+    internal bool IsWorkspaceAutoRestoreInFlight =>
+        Volatile.Read(ref pendingAutoRestoreCount) > 0 || Volatile.Read(ref restoringWorkspaceState) > 0;
 
     internal long DraftBackupMaterializeCountForTesting => Interlocked.Read(ref draftBackupMaterializeCount);
 
@@ -112,10 +132,15 @@ public sealed partial class Workbench
         ArgumentNullException.ThrowIfNull(timeProvider);
         DraftBackupScheduler? oldScheduler;
         List<ITimer>? timersToDispose;
+        ITimer? oldLayoutTimer;
         lock (recoverySync)
         {
             recoveryTimeProvider = timeProvider;
             timersToDispose = ClearPendingDeferredDraftsLocked();
+            oldLayoutTimer = layoutRecoverySaveTimer;
+            layoutRecoverySaveTimer = null;
+            layoutRecoverySavePending = false;
+            layoutRecoverySaveRequestedWhileInFlight = false;
             oldScheduler = recoveryScheduler;
             recoveryScheduler = null;
             if (recoveryStore is not null)
@@ -133,6 +158,7 @@ public sealed partial class Workbench
             }
         }
         DisposeDeferredTimers(timersToDispose);
+        DisposeTimerBestEffort(oldLayoutTimer);
         oldScheduler?.Dispose();
     }
 
@@ -161,6 +187,8 @@ public sealed partial class Workbench
         }
 
         var registry = EnsureDocumentSessionsInitialized();
+        registry.SessionCreated += OnRecoverySessionLifecycleChanged;
+        registry.SessionDisposed += OnRecoverySessionLifecycleChanged;
         registry.SessionContentChanged += OnRecoverySessionContentChanged;
         registry.SessionSaved += OnRecoverySessionSaved;
         WindowScope.RegisterCleanup(DetachLayoutTreeAndRecoveryOnTeardown, "layout_recovery");
@@ -173,6 +201,8 @@ public sealed partial class Workbench
 
         if (sessionRegistry is { } registry)
         {
+            registry.SessionCreated -= OnRecoverySessionLifecycleChanged;
+            registry.SessionDisposed -= OnRecoverySessionLifecycleChanged;
             registry.SessionContentChanged -= OnRecoverySessionContentChanged;
             registry.SessionSaved -= OnRecoverySessionSaved;
         }
@@ -180,9 +210,14 @@ public sealed partial class Workbench
         DraftBackupScheduler? schedulerToDispose;
         EditorSession[] untitledToDispose;
         List<ITimer>? timersToDispose;
+        ITimer? layoutTimerToDispose;
         lock (recoverySync)
         {
             timersToDispose = ClearPendingDeferredDraftsLocked();
+            layoutTimerToDispose = layoutRecoverySaveTimer;
+            layoutRecoverySaveTimer = null;
+            layoutRecoverySavePending = false;
+            layoutRecoverySaveRequestedWhileInFlight = false;
             recoveryDocIdBySessionId.Clear();
             schedulerToDispose = recoveryScheduler;
             recoveryScheduler = null;
@@ -192,6 +227,7 @@ public sealed partial class Workbench
         }
 
         DisposeDeferredTimers(timersToDispose);
+        DisposeTimerBestEffort(layoutTimerToDispose);
         schedulerToDispose?.Dispose();
 
         foreach (var session in untitledToDispose)
@@ -213,6 +249,13 @@ public sealed partial class Workbench
         List<ITimer>? timersToDispose = null;
         lock (recoverySync)
         {
+            layoutRecoverySavePending = false;
+            layoutRecoverySaveRequestedWhileInFlight = false;
+            layoutRecoverySaveTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+            if (string.IsNullOrWhiteSpace(normalizedRoot))
+                lastAutoRestoredWorkspaceId = null;
+
             if (string.Equals(recoveryWorkspaceId, nextWorkspaceId, StringComparison.Ordinal))
             {
                 recoveryWorkspaceRoot = normalizedRoot;
@@ -396,9 +439,672 @@ public sealed partial class Workbench
 
         for (int i = 0; i < timers.Count; i++)
         {
-            try { timers[i].Dispose(); }
+            DisposeTimerBestEffort(timers[i]);
+        }
+    }
+
+    private static void DisposeTimerBestEffort(ITimer? timer)
+    {
+        if (timer is null)
+            return;
+
+        try { timer.Dispose(); }
+        catch { }
+    }
+
+    internal void ScheduleLayoutRecoverySave()
+    {
+        if (Volatile.Read(ref recoveryDetached) != 0 ||
+            Volatile.Read(ref restoringWorkspaceState) != 0 ||
+            Volatile.Read(ref pendingAutoRestoreCount) != 0 ||
+            IsTeardownStarted ||
+            IsWorkspaceExplicitlyClosed ||
+            composition.OwnsEphemeralProfile)
+        {
+            return;
+        }
+
+        EnsureLayoutTreeAndRecoveryInitialized();
+        lock (recoverySync)
+        {
+            if (Volatile.Read(ref recoveryDetached) != 0 ||
+                recoveryStore is null ||
+                string.IsNullOrWhiteSpace(recoveryWorkspaceRoot))
+            {
+                return;
+            }
+
+            layoutRecoverySavePending = true;
+            layoutRecoverySaveTimer ??= recoveryTimeProvider.CreateTimer(
+                OnLayoutRecoverySaveDebounceTimerFired,
+                state: null,
+                Timeout.InfiniteTimeSpan,
+                Timeout.InfiniteTimeSpan);
+            layoutRecoverySaveTimer.Change(LayoutRecoverySaveDebounceDelay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void OnLayoutRecoverySaveDebounceTimerFired(object? _)
+    {
+        lock (recoverySync)
+        {
+            if (Volatile.Read(ref recoveryDetached) != 0 ||
+                Volatile.Read(ref restoringWorkspaceState) != 0 ||
+                Volatile.Read(ref pendingAutoRestoreCount) != 0 ||
+                IsTeardownStarted ||
+                IsWorkspaceExplicitlyClosed ||
+                !layoutRecoverySavePending)
+            {
+                layoutRecoverySavePending = false;
+                return;
+            }
+
+            layoutRecoverySavePending = false;
+            if (inFlightLayoutRecoverySaveTask is { IsCompleted: false })
+            {
+                layoutRecoverySaveRequestedWhileInFlight = true;
+                return;
+            }
+
+            inFlightLayoutRecoverySaveTask = RunDebouncedLayoutRecoverySaveLoopAsync();
+        }
+    }
+
+    private async Task RunDebouncedLayoutRecoverySaveLoopAsync()
+    {
+        while (true)
+        {
+            try
+            {
+                if (Volatile.Read(ref recoveryDetached) != 0 ||
+                    Volatile.Read(ref restoringWorkspaceState) != 0 ||
+                    Volatile.Read(ref pendingAutoRestoreCount) != 0 ||
+                    IsTeardownStarted ||
+                    IsWorkspaceExplicitlyClosed ||
+                    composition.OwnsEphemeralProfile)
+                {
+                    return;
+                }
+
+                if (!uiDispatcher.CheckAccess() && !uiDispatcher.IsAlive)
+                    return;
+
+                var ct = WindowScope.LifetimeToken;
+                var captured = await RunOnUiOrDirectAsync(() =>
+                {
+                    if (Volatile.Read(ref recoveryDetached) != 0 ||
+                        Volatile.Read(ref restoringWorkspaceState) != 0 ||
+                        Volatile.Read(ref pendingAutoRestoreCount) != 0 ||
+                        IsTeardownStarted ||
+                        IsWorkspaceExplicitlyClosed)
+                    {
+                        return (Valid: false, LayoutJson: string.Empty, Chrome: (WorkspaceChromeSnapshot?)null, Root: string.Empty);
+                    }
+
+                    CaptureAllTabViewStatesOnUi();
+                    SyncLayoutTreeWithLegacyGroupsOnUi();
+                    var layoutJson = ExportLayoutSnapshotJson();
+                    var chrome = CaptureWorkspaceChromeSnapshotOnUi();
+                    var currentRoot = ResolveCurrentRecoveryWorkspaceRoot();
+                    return (Valid: !string.IsNullOrWhiteSpace(currentRoot), LayoutJson: layoutJson, Chrome: (WorkspaceChromeSnapshot?)chrome, Root: currentRoot);
+                }, ct).ConfigureAwait(false);
+
+                if (!captured.Valid)
+                    return;
+
+                WorkspaceRecoveryStore? store;
+                string workspaceId;
+                string workspaceRoot;
+                lock (recoverySync)
+                {
+                    if (Volatile.Read(ref recoveryDetached) != 0 || recoveryStore is null)
+                        return;
+
+                    var normalized = NormalizeWorkspaceRootPath(captured.Root);
+                    var capturedWorkspaceId = ComputeRecoveryWorkspaceId(normalized);
+                    if (!string.Equals(recoveryWorkspaceId, capturedWorkspaceId, StringComparison.Ordinal))
+                        return;
+
+                    store = recoveryStore;
+                    workspaceId = recoveryWorkspaceId;
+                    workspaceRoot = normalized;
+                }
+
+                await store.SaveLayoutAsync(
+                    workspaceId,
+                    workspaceRoot,
+                    captured.LayoutJson,
+                    captured.Chrome,
+                    ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.RecordException(
+                    DiagnosticCategories.Workspace,
+                    "recovery.debounced_layout_save_failed",
+                    ex,
+                    WindowId.Value,
+                    WorkspaceEpoch);
+            }
+
+            lock (recoverySync)
+            {
+                if (layoutRecoverySaveRequestedWhileInFlight &&
+                    Volatile.Read(ref recoveryDetached) == 0 &&
+                    Volatile.Read(ref restoringWorkspaceState) == 0 &&
+                    Volatile.Read(ref pendingAutoRestoreCount) == 0 &&
+                    !IsTeardownStarted &&
+                    !IsWorkspaceExplicitlyClosed)
+                {
+                    layoutRecoverySaveRequestedWhileInFlight = false;
+                    continue;
+                }
+
+                inFlightLayoutRecoverySaveTask = null;
+                return;
+            }
+        }
+    }
+
+    internal async Task WaitForAllRecoverySavesAsync(CancellationToken ct = default)
+    {
+        DraftBackupScheduler? scheduler;
+        Task? layoutTask;
+        Task[] workspaceSaveTasks;
+        lock (recoverySync)
+        {
+            scheduler = recoveryScheduler;
+            layoutTask = inFlightLayoutRecoverySaveTask;
+            workspaceSaveTasks = pendingWorkspaceSavesById.Count == 0
+                ? []
+                : [.. pendingWorkspaceSavesById.Values];
+        }
+
+        if (scheduler is not null)
+            await scheduler.WaitForIdleAsync(ct).ConfigureAwait(false);
+        if (layoutTask is not null)
+            await layoutTask.WaitAsync(ct).ConfigureAwait(false);
+        if (workspaceSaveTasks.Length > 0)
+            await Task.WhenAll(workspaceSaveTasks).WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    internal Task WaitForAutoRestoreAsync(CancellationToken ct = default)
+    {
+        Task? restoreTask;
+        lock (recoverySync)
+            restoreTask = lastAutoRestoreTask;
+        return restoreTask is not null ? restoreTask.WaitAsync(ct) : Task.CompletedTask;
+    }
+
+    internal WorkspaceRecoverySnapshotInput? TryCaptureCurrentWorkspaceRecoverySnapshot(
+        bool onUiThread,
+        bool includeDirtyDrafts = true)
+    {
+        if (Volatile.Read(ref recoveryInitialized) == 0 ||
+            Volatile.Read(ref recoveryDetached) != 0 ||
+            composition.OwnsEphemeralProfile)
+        {
+            return null;
+        }
+
+        // Never overwrite an existing persisted workspace snapshot with an empty layout while initial
+        // auto-restore has not yet completed.
+        if (Volatile.Read(ref restoringWorkspaceState) != 0 ||
+            (Volatile.Read(ref pendingAutoRestoreCount) > 0 && tabs.Peek().Length == 0))
+        {
+            return null;
+        }
+
+        var currentRoot = ResolveCurrentRecoveryWorkspaceRoot();
+        if (string.IsNullOrWhiteSpace(currentRoot))
+            return null;
+
+        var normalizedRoot = NormalizeWorkspaceRootPath(currentRoot);
+        if (string.IsNullOrWhiteSpace(normalizedRoot))
+            return null;
+
+        if (onUiThread)
+        {
+            CaptureAllTabViewStatesOnUi();
+            SyncLayoutTreeWithLegacyGroupsOnUi();
+        }
+
+        var layoutJson = ExportLayoutSnapshotJson();
+        var chrome = CaptureWorkspaceChromeSnapshotOnUi();
+        var dirtyDrafts = includeDirtyDrafts ? CaptureAllDirtyDraftInputsOnUi() : Array.Empty<DraftBackupInput>();
+        var workspaceId = ComputeRecoveryWorkspaceId(normalizedRoot);
+
+        return new WorkspaceRecoverySnapshotInput(
+            WorkspaceId: workspaceId,
+            WorkspaceRoot: normalizedRoot,
+            LayoutTreeJson: layoutJson,
+            Drafts: dirtyDrafts,
+            Chrome: chrome);
+    }
+
+    internal WorkspaceRecoverySnapshotInput? TryCaptureOutgoingWorkspaceRecoverySnapshotForSwitch(
+        string targetWorkspaceRoot,
+        bool onUiThread,
+        out bool isDifferentWorkspace)
+    {
+        EnsureLayoutTreeAndRecoveryInitialized();
+        var normalizedTarget = NormalizeWorkspaceRootPath(targetWorkspaceRoot);
+        var targetWorkspaceId = ComputeRecoveryWorkspaceId(normalizedTarget);
+
+        string currentRoot = ResolveCurrentRecoveryWorkspaceRoot();
+        string currentWorkspaceId;
+        lock (recoverySync)
+        {
+            currentWorkspaceId = string.IsNullOrWhiteSpace(currentRoot)
+                ? recoveryWorkspaceId
+                : ComputeRecoveryWorkspaceId(currentRoot);
+        }
+
+        isDifferentWorkspace = !string.Equals(currentWorkspaceId, targetWorkspaceId, StringComparison.Ordinal);
+        if (!isDifferentWorkspace || string.IsNullOrWhiteSpace(currentRoot))
+            return null;
+
+        var snapshot = TryCaptureCurrentWorkspaceRecoverySnapshot(onUiThread, includeDirtyDrafts: true);
+        if (snapshot is not null)
+        {
+            lock (recoverySync)
+            {
+                layoutRecoverySavePending = false;
+                layoutRecoverySaveRequestedWhileInFlight = false;
+                layoutRecoverySaveTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            }
+        }
+        return snapshot;
+    }
+
+    internal Task PersistCapturedWorkspaceRecoverySnapshotAsync(
+        WorkspaceRecoverySnapshotInput snapshot,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        EnsureLayoutTreeAndRecoveryInitialized();
+
+        WorkspaceRecoveryStore? store;
+        DraftBackupScheduler? matchingScheduler = null;
+        Task? inFlightLayout;
+        Task? priorWorkspaceSave;
+        lock (recoverySync)
+        {
+            store = recoveryStore;
+            if (store is null)
+                return Task.CompletedTask;
+
+            if (string.Equals(recoveryWorkspaceId, snapshot.WorkspaceId, StringComparison.Ordinal))
+            {
+                matchingScheduler = recoveryScheduler;
+                foreach (var slot in pendingDeferredDrafts.Values)
+                {
+                    slot.IsPending = false;
+                    slot.Session = null;
+                    slot.FirstDirtyAtUtc = null;
+                    slot.Timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                }
+            }
+
+            inFlightLayout = inFlightLayoutRecoverySaveTask;
+            pendingWorkspaceSavesById.TryGetValue(snapshot.WorkspaceId, out priorWorkspaceSave);
+        }
+
+        var saveTask = PersistCapturedSnapshotCoreAsync(
+            store,
+            snapshot,
+            matchingScheduler,
+            inFlightLayout,
+            priorWorkspaceSave,
+            ct);
+
+        TrackPendingWorkspaceSave(snapshot.WorkspaceId, saveTask);
+        return saveTask;
+    }
+
+    internal void StartBackgroundOutgoingWorkspaceSave(WorkspaceRecoverySnapshotInput snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var saveTask = PersistCapturedWorkspaceRecoverySnapshotAsync(snapshot, CancellationToken.None);
+        Tasks.Track(DiagnosticCategories.Workspace, "recovery.save_outgoing_workspace", saveTask);
+    }
+
+    private void TrackPendingWorkspaceSave(string workspaceId, Task saveTask)
+    {
+        lock (recoverySync)
+            pendingWorkspaceSavesById[workspaceId] = saveTask;
+
+        _ = saveTask.ContinueWith(
+            static (completed, state) =>
+            {
+                var (owner, wsId) = ((Workbench Owner, string WorkspaceId))state!;
+                lock (owner.recoverySync)
+                {
+                    if (owner.pendingWorkspaceSavesById.TryGetValue(wsId, out var current) &&
+                        ReferenceEquals(current, completed))
+                    {
+                        owner.pendingWorkspaceSavesById.Remove(wsId);
+                    }
+                }
+            },
+            (this, workspaceId),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private async Task PersistCapturedSnapshotCoreAsync(
+        WorkspaceRecoveryStore store,
+        WorkspaceRecoverySnapshotInput snapshot,
+        DraftBackupScheduler? matchingScheduler,
+        Task? inFlightLayout,
+        Task? priorWorkspaceSave,
+        CancellationToken ct)
+    {
+        try
+        {
+            if (priorWorkspaceSave is not null)
+            {
+                try { await priorWorkspaceSave.WaitAsync(ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch { }
+            }
+
+            if (inFlightLayout is not null)
+            {
+                try { await inFlightLayout.WaitAsync(ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch { }
+            }
+
+            if (matchingScheduler is not null)
+            {
+                try { await matchingScheduler.WaitForIdleAsync(ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch { }
+            }
+
+            var commit = await store.SaveSnapshotAsync(snapshot, ct).ConfigureAwait(false);
+            if (!commit.Succeeded)
+            {
+                Diagnostics.RecordEvent(
+                    DiagnosticCategories.Workspace,
+                    "recovery.snapshot_persist_failed",
+                    AwA.Code.Core.Foundation.DiagnosticSeverity.Warning,
+                    WindowId.Value,
+                    WorkspaceEpoch,
+                    anonymousTargetId: DiagnosticSanitizer.AnonymizePath(snapshot.WorkspaceRoot));
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.RecordException(
+                DiagnosticCategories.Workspace,
+                "recovery.snapshot_persist_exception",
+                ex,
+                WindowId.Value,
+                WorkspaceEpoch,
+                anonymousTargetId: DiagnosticSanitizer.AnonymizePath(snapshot.WorkspaceRoot));
+        }
+    }
+
+    internal void MarkRecoveryMountedOnUi() => Volatile.Write(ref recoveryMountedOnce, 1);
+
+    internal void CaptureRecoverySnapshotForTeardown(bool onUiThread)
+    {
+        if (Interlocked.Exchange(ref teardownRecoveryCaptured, 1) != 0)
+            return;
+
+        if (Volatile.Read(ref recoveryInitialized) == 0 ||
+            Volatile.Read(ref recoveryDetached) != 0 ||
+            composition.OwnsEphemeralProfile)
+        {
+            return;
+        }
+
+        // Do not create profile/recovery directories on disposal when a headless Workbench instance was
+        // constructed and disposed without ever mounting or opening/mutating any documents.
+        if (Volatile.Read(ref recoveryMountedOnce) == 0 &&
+            tabs.Peek().Length == 0 &&
+            CaptureAllDirtyDraftInputsOnUi().Count == 0)
+        {
+            return;
+        }
+
+        // If the user explicitly confirmed "Don't Save" on window close, preserve the open tab layout
+        // without resurrecting discarded dirty drafts on next launch.
+        WorkspaceRecoverySnapshotInput? snapshot = null;
+        try
+        {
+            snapshot = TryCaptureCurrentWorkspaceRecoverySnapshot(onUiThread, includeDirtyDrafts: !allowExit);
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.RecordException(
+                DiagnosticCategories.Workspace,
+                "recovery.teardown_capture_failed",
+                ex,
+                WindowId.Value,
+                WorkspaceEpoch);
+        }
+
+        lock (recoverySync)
+        {
+            pendingTeardownRecoverySnapshot = snapshot;
+            pendingTeardownRecoveryStore = recoveryStore;
+            pendingTeardownRecoveryScheduler = recoveryScheduler;
+            pendingTeardownInFlightLayoutSave = inFlightLayoutRecoverySaveTask;
+            if (pendingWorkspaceSavesById.Count > 0)
+                pendingTeardownWorkspaceSaves = [with(capacity: pendingWorkspaceSavesById.Count), .. pendingWorkspaceSavesById.Values];
+        }
+    }
+
+    internal async Task FlushCapturedTeardownRecoverySnapshotAsync()
+    {
+        WorkspaceRecoverySnapshotInput? snapshot;
+        WorkspaceRecoveryStore? store;
+        DraftBackupScheduler? scheduler;
+        Task? inFlightLayout;
+        List<Task>? workspaceSaves;
+
+        lock (recoverySync)
+        {
+            snapshot = pendingTeardownRecoverySnapshot;
+            store = pendingTeardownRecoveryStore;
+            scheduler = pendingTeardownRecoveryScheduler;
+            inFlightLayout = pendingTeardownInFlightLayoutSave;
+            workspaceSaves = pendingTeardownWorkspaceSaves;
+            pendingTeardownRecoverySnapshot = null;
+            pendingTeardownRecoveryStore = null;
+            pendingTeardownRecoveryScheduler = null;
+            pendingTeardownInFlightLayoutSave = null;
+            pendingTeardownWorkspaceSaves = null;
+        }
+
+        if (snapshot is null && scheduler is null && inFlightLayout is null && workspaceSaves is null)
+            return;
+
+        using var timeoutCts = new CancellationTokenSource(TeardownRecoveryFlushTimeout);
+        var ct = timeoutCts.Token;
+
+        try
+        {
+            if (workspaceSaves is { Count: > 0 })
+            {
+                try { await Task.WhenAll(workspaceSaves).WaitAsync(ct).ConfigureAwait(false); }
+                catch { }
+            }
+
+            if (inFlightLayout is not null)
+            {
+                try { await inFlightLayout.WaitAsync(ct).ConfigureAwait(false); }
+                catch { }
+            }
+
+            if (scheduler is not null)
+            {
+                try { await scheduler.WaitForIdleAsync(ct).ConfigureAwait(false); }
+                catch { }
+            }
+
+            if (snapshot is not null && store is not null)
+            {
+                var commit = await store.SaveSnapshotAsync(snapshot, ct).ConfigureAwait(false);
+                if (!commit.Succeeded)
+                {
+                    Diagnostics.RecordEvent(
+                        DiagnosticCategories.Workspace,
+                        "recovery.teardown_flush_failed",
+                        AwA.Code.Core.Foundation.DiagnosticSeverity.Warning,
+                        WindowId.Value,
+                        WorkspaceEpoch,
+                        anonymousTargetId: DiagnosticSanitizer.AnonymizePath(snapshot.WorkspaceRoot));
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.RecordException(
+                DiagnosticCategories.Workspace,
+                "recovery.teardown_flush_exception",
+                ex,
+                WindowId.Value,
+                WorkspaceEpoch);
+        }
+    }
+
+    private async Task WaitForPendingWorkspaceSaveAsync(string workspaceId, CancellationToken ct)
+    {
+        Task? pending;
+        lock (recoverySync)
+            pendingWorkspaceSavesById.TryGetValue(workspaceId, out pending);
+
+        if (pending is not null)
+        {
+            try { await pending.WaitAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { }
         }
+    }
+
+    internal bool ScheduleAutoRestoreForLoadedWorkspaceOnUi(string workspaceRoot)
+    {
+        if (string.IsNullOrWhiteSpace(workspaceRoot) ||
+            !IsMounted ||
+            !WindowScope.IsActive ||
+            IsTeardownStarted ||
+            Volatile.Read(ref recoveryDetached) != 0)
+        {
+            return false;
+        }
+
+        EnsureLayoutTreeAndRecoveryInitialized();
+        var normalizedRoot = NormalizeWorkspaceRootPath(workspaceRoot);
+        var targetRecoveryWorkspaceId = ComputeRecoveryWorkspaceId(normalizedRoot);
+
+        WorkspaceRecoveryStore store;
+        bool hasPendingSaveForTarget;
+        lock (recoverySync)
+        {
+            if (string.Equals(lastAutoRestoredWorkspaceId, targetRecoveryWorkspaceId, StringComparison.Ordinal))
+                return false;
+
+            lastAutoRestoredWorkspaceId = targetRecoveryWorkspaceId;
+            store = recoveryStore!;
+            hasPendingSaveForTarget = pendingWorkspaceSavesById.ContainsKey(targetRecoveryWorkspaceId);
+        }
+
+        // Respect tabs already opened concurrently (e.g., external file activation or explicit CLI args).
+        if (tabs.Peek().Length > 0)
+            return false;
+
+        // Fast path for brand-new workspaces with no saved recovery manifest: skip background task overhead
+        // and immediately honor startupEditor (e.g. README or Welcome).
+        bool hasPersistedManifest =
+            hasPendingSaveForTarget ||
+            File.Exists(store.GetManifestPath(targetRecoveryWorkspaceId)) ||
+            File.Exists(store.GetPreviousManifestPath(targetRecoveryWorkspaceId));
+
+        if (!hasPersistedManifest)
+        {
+            TryOpenStartupReadmeIfConfiguredOnUi(workspaceRoot);
+            return false;
+        }
+
+        var capturedWorkspaceScopeId = WorkspaceScope?.Id;
+        var capturedWorkspaceEpoch = WorkspaceEpoch;
+        var capturedUiEpoch = uiDispatcher.CurrentEpoch;
+
+        Interlocked.Increment(ref pendingAutoRestoreCount);
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (recoverySync)
+            lastAutoRestoreTask = completion.Task;
+
+        DispatchBackgroundUiWork(
+            DiagnosticCategories.Workspace,
+            "recovery.auto_restore",
+            async ct =>
+            {
+                try
+                {
+                    await RestoreWorkspaceStateCoreAsync(
+                        expectedRecoveryWorkspaceId: targetRecoveryWorkspaceId,
+                        expectedWorkspaceScopeId: capturedWorkspaceScopeId,
+                        expectedWorkspaceEpoch: capturedWorkspaceEpoch,
+                        expectedUiEpoch: capturedUiEpoch,
+                        skipIfTabsAlreadyOpen: true,
+                        ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Expected during workspace switch or window teardown.
+                }
+                catch (Exception ex)
+                {
+                    Diagnostics.RecordException(
+                        DiagnosticCategories.Workspace,
+                        "recovery.auto_restore_failed",
+                        ex,
+                        WindowId.Value,
+                        capturedWorkspaceEpoch,
+                        anonymousTargetId: DiagnosticSanitizer.AnonymizePath(workspaceRoot));
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref pendingAutoRestoreCount);
+                    if (uiDispatcher.IsAlive && WindowScope.IsActive && !IsTeardownStarted)
+                    {
+                        PostForEpoch(
+                            capturedUiEpoch,
+                            () =>
+                            {
+                                if (IsCurrentWorkspaceAndUi(capturedWorkspaceScopeId, capturedWorkspaceEpoch, capturedUiEpoch) &&
+                                    tabs.Peek().Length == 0)
+                                {
+                                    TryOpenStartupReadmeIfConfiguredOnUi(workspaceRoot);
+                                }
+                            },
+                            DiagnosticCategories.Workspace,
+                            "recovery.auto_restore_post_readme");
+                    }
+                    completion.TrySetResult();
+                }
+            },
+            epoch: capturedWorkspaceEpoch);
+
+        return true;
     }
 
     private string GetOrCacheRecoveryDocumentIdLocked(EditorSession session)
@@ -489,6 +1195,7 @@ public sealed partial class Workbench
         // Capture authoritative UI state first (runs synchronously when already on UI thread).
         var captured = await RunOnUiOrDirectAsync(() =>
         {
+            CaptureAllTabViewStatesOnUi();
             SyncLayoutTreeWithLegacyGroupsOnUi();
             var layoutJson = ExportLayoutSnapshotJson();
             var chrome = CaptureWorkspaceChromeSnapshotOnUi();
@@ -499,10 +1206,16 @@ public sealed partial class Workbench
 
         WorkspaceRecoveryStore store;
         DraftBackupScheduler? scheduler;
+        Task? inFlightLayout;
         string workspaceId;
         string workspaceRoot;
         lock (recoverySync)
         {
+            layoutRecoverySavePending = false;
+            layoutRecoverySaveRequestedWhileInFlight = false;
+            layoutRecoverySaveTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            inFlightLayout = inFlightLayoutRecoverySaveTask;
+
             foreach (var slot in pendingDeferredDrafts.Values)
             {
                 slot.IsPending = false;
@@ -527,6 +1240,13 @@ public sealed partial class Workbench
         }
 
         // Wait for any in-flight debounced write to finish before publishing the authoritative generation.
+        if (inFlightLayout is not null)
+        {
+            try { await inFlightLayout.WaitAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch { }
+        }
+        await WaitForPendingWorkspaceSaveAsync(workspaceId, ct).ConfigureAwait(false);
         if (scheduler is not null)
             await scheduler.WaitForIdleAsync(ct).ConfigureAwait(false);
 
@@ -547,12 +1267,53 @@ public sealed partial class Workbench
     /// Restores workspace chrome, nested editor layout tree, and Hot Exit dirty drafts for the active
     /// profile + workspace without auto-starting terminals, tasks, or extensions.
     /// </summary>
-    public async Task<WorkspaceRecoveryReport?> RestoreWorkspaceStateAsync(CancellationToken ct = default)
+    public Task<WorkspaceRecoveryReport?> RestoreWorkspaceStateAsync(CancellationToken ct = default) =>
+        RestoreWorkspaceStateCoreAsync(
+            expectedRecoveryWorkspaceId: null,
+            expectedWorkspaceScopeId: null,
+            expectedWorkspaceEpoch: null,
+            expectedUiEpoch: null,
+            skipIfTabsAlreadyOpen: false,
+            ct);
+
+    private async Task<WorkspaceRecoveryReport?> RestoreWorkspaceStateCoreAsync(
+        string? expectedRecoveryWorkspaceId,
+        WorkspaceId? expectedWorkspaceScopeId,
+        long? expectedWorkspaceEpoch,
+        long? expectedUiEpoch,
+        bool skipIfTabsAlreadyOpen,
+        CancellationToken ct)
     {
-        if (Volatile.Read(ref recoveryDetached) != 0)
+        if (Volatile.Read(ref recoveryDetached) != 0 || IsTeardownStarted)
             return null;
 
         EnsureLayoutTreeAndRecoveryInitialized();
+
+        bool IsRestoreStillValid()
+        {
+            if (Volatile.Read(ref recoveryDetached) != 0 || IsTeardownStarted || ct.IsCancellationRequested)
+                return false;
+
+            if (expectedWorkspaceEpoch.HasValue && expectedUiEpoch.HasValue &&
+                !IsCurrentWorkspaceAndUi(expectedWorkspaceScopeId, expectedWorkspaceEpoch.Value, expectedUiEpoch.Value))
+            {
+                return false;
+            }
+
+            if (expectedRecoveryWorkspaceId is not null)
+            {
+                lock (recoverySync)
+                {
+                    if (!string.Equals(recoveryWorkspaceId, expectedRecoveryWorkspaceId, StringComparison.Ordinal))
+                        return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (!IsRestoreStillValid())
+            return null;
 
         WorkspaceRecoveryStore store;
         string workspaceId;
@@ -573,10 +1334,23 @@ public sealed partial class Workbench
             workspaceId = recoveryWorkspaceId;
         }
 
+        if (expectedRecoveryWorkspaceId is not null &&
+            !string.Equals(workspaceId, expectedRecoveryWorkspaceId, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        await WaitForPendingWorkspaceSaveAsync(workspaceId, ct).ConfigureAwait(false);
+        if (!IsRestoreStillValid())
+            return null;
+
         var report = await store.RecoverAsync(
             workspaceId,
             ReadDiskSnapshotForRecoveryAsync,
             ct).ConfigureAwait(false);
+
+        if (!IsRestoreStillValid())
+            return null;
 
         lock (recoverySync)
         {
@@ -601,23 +1375,35 @@ public sealed partial class Workbench
         if (!report.ManifestFound || report.Manifest is null)
             return report;
 
-        Interlocked.Exchange(ref restoringWorkspaceState, 1);
+        if (skipIfTabsAlreadyOpen && tabs.Peek().Length > 0)
+            return report;
+
+        Interlocked.Increment(ref restoringWorkspaceState);
         try
         {
             // 1. Restore passive window chrome state (never auto-launch terminals, tasks, or extensions).
-            if (report.Manifest.Chrome is { } chrome)
+            if (report.Manifest.Chrome is { } chrome && IsRestoreStillValid())
             {
                 await RunOnUiOrDirectAsync(() =>
                 {
+                    if (!IsRestoreStillValid())
+                        return false;
                     ApplyRestoredChromeOnUi(chrome);
                     return true;
                 }, ct).ConfigureAwait(false);
             }
 
             // 2. Restore nested layout tree for files that still exist on disk.
-            if (!string.IsNullOrWhiteSpace(report.Manifest.LayoutTreeJson))
+            if (!string.IsNullOrWhiteSpace(report.Manifest.LayoutTreeJson) && IsRestoreStillValid())
             {
-                await TryApplyLayoutSnapshotAsync(report.Manifest.LayoutTreeJson, ct).ConfigureAwait(false);
+                var appliedLayout = await TryApplyLayoutSnapshotAsync(
+                    report.Manifest.LayoutTreeJson,
+                    skipIfTabsAlreadyOpen,
+                    canApplyOnUi: IsRestoreStillValid,
+                    ct).ConfigureAwait(false);
+
+                if (!appliedLayout && (skipIfTabsAlreadyOpen && tabs.Peek().Length > 0 || !IsRestoreStillValid()))
+                    return report;
             }
 
             // 3. Apply three-state Hot Exit draft recovery without ever overwriting disk files.
@@ -625,6 +1411,9 @@ public sealed partial class Workbench
             foreach (var item in report.Drafts)
             {
                 ct.ThrowIfCancellationRequested();
+                if (!IsRestoreStillValid())
+                    return report;
+
                 switch (item.Disposition)
                 {
                     case DraftRecoveryDisposition.RestoreDirty:
@@ -645,18 +1434,25 @@ public sealed partial class Workbench
                 }
             }
 
-            await RunOnUiOrDirectAsync(() =>
+            if (IsRestoreStillValid())
             {
-                SyncLayoutTreeWithLegacyGroupsOnUi();
-                extensions.NotifyWorkbenchLayoutChanged();
-                return true;
-            }, ct).ConfigureAwait(false);
+                await RunOnUiOrDirectAsync(() =>
+                {
+                    if (!IsRestoreStillValid())
+                        return false;
+                    if (tabs.Peek().Length > 0 && welcomeTabActive.Peek())
+                        DeactivateWelcomeTabOnUi();
+                    SyncLayoutTreeWithLegacyGroupsOnUi();
+                    extensions.NotifyWorkbenchLayoutChanged();
+                    return true;
+                }, ct).ConfigureAwait(false);
+            }
 
             return report;
         }
         finally
         {
-            Interlocked.Exchange(ref restoringWorkspaceState, 0);
+            Interlocked.Decrement(ref restoringWorkspaceState);
         }
     }
 
@@ -705,6 +1501,18 @@ public sealed partial class Workbench
     {
         if (Volatile.Read(ref recoveryInitialized) == 0)
             InitializeLayoutTreeAndRecovery();
+    }
+
+    private void OnRecoverySessionLifecycleChanged(EditorSession session)
+    {
+        if (Volatile.Read(ref restoringWorkspaceState) != 0 ||
+            Volatile.Read(ref pendingAutoRestoreCount) != 0 ||
+            Volatile.Read(ref recoveryDetached) != 0)
+        {
+            return;
+        }
+
+        ScheduleLayoutRecoverySave();
     }
 
     private void OnRecoverySessionContentChanged(EditorSession session, EditorDocumentContentChangedEvent _)
@@ -909,13 +1717,16 @@ public sealed partial class Workbench
 
     private void ApplyRestoredChromeOnUi(WorkspaceChromeSnapshot chrome)
     {
-        if (!chrome.SidebarVisible)
+        if (!hasExplicitInitialView)
         {
-            sidebar.Value = null;
-        }
-        else if (ParseInitialView(chrome.ActiveSidebarView) is { } parsedView)
-        {
-            sidebar.Value = parsedView;
+            if (!chrome.SidebarVisible)
+            {
+                sidebar.Value = null;
+            }
+            else if (ParseInitialView(chrome.ActiveSidebarView) is { } parsedView)
+            {
+                sidebar.Value = parsedView;
+            }
         }
 
         if (double.IsFinite(chrome.BottomPanelHeight) && chrome.BottomPanelHeight > 0)
@@ -1038,8 +1849,9 @@ public sealed partial class Workbench
         var candidate = WorkspaceFolderPath
             ?? WorkspaceScope?.WorkspaceRootPath
             ?? composition.InitialWorkspaceRoot
-            ?? WorkbenchCompositionRoot.ResolveWorkspaceRoot(initialPath)
-            ?? Directory.GetCurrentDirectory();
+            ?? WorkbenchCompositionRoot.ResolveWorkspaceRoot(initialPath);
+        if (string.IsNullOrWhiteSpace(candidate))
+            return options.StartEmptyWindow ? string.Empty : NormalizeWorkspaceRootPath(Directory.GetCurrentDirectory());
         return NormalizeWorkspaceRootPath(candidate);
     }
 
@@ -1060,6 +1872,7 @@ public sealed partial class Workbench
         View.Search => "search",
         View.Changes => "changes",
         View.Debug => "debug",
+        View.Testing => "testing",
         View.Extensions => "extensions",
         View.Settings => "settings",
         _ => null,

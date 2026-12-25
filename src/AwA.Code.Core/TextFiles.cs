@@ -189,7 +189,8 @@ public closed record class FileOpenPayload;
 public sealed record class TextPayload(
     TextFile File,
     bool IsLargeFileReadOnly,
-    string? Notice = null) : FileOpenPayload;
+    string? Notice = null,
+    LargeFileWindow? Window = null) : FileOpenPayload;
 
 public sealed record class ImagePayload(
     string Path,
@@ -249,6 +250,7 @@ public sealed class LocalTextFiles : ITextFiles
     private const string OversizePreviewReason = "The file exceeds 32 MiB and cannot be previewed directly.";
     private const string BinaryFileReason = "This file is binary and cannot be displayed in the text editor.";
     private const string LargeFileReadOnlyNotice = "Large-file read-only mode (over 4 MiB); syntax highlighting, minimap, and auto save are disabled for responsiveness.";
+    private const string LargeFileChunkedReadOnlyNotice = "Large-file windowed read-only mode (over 32 MiB); viewing bounded chunks with syntax highlighting, LSP, minimap, word wrap, and auto save disabled.";
 
     private readonly UiLocalizer? localizer;
 
@@ -370,7 +372,65 @@ public sealed class LocalTextFiles : ITextFiles
         }
 
         if (fileLength > MaxLargeReadOnlyBytes)
-            return new BinaryPayload(path, fileLength, Message("file.oversizePreview", OversizePreviewReason), BinaryPayloadKind.Oversize);
+        {
+            // Fast binary probe on the first 8 KiB BEFORE classifying > 32 MiB files:
+            // truly binary huge files still show the binary placeholder; valid huge text files
+            // open in bounded windowed read-only mode without loading the full file into memory.
+            int hugeProbeLen = (int)Math.Min(fileLength, BinaryProbeBytes);
+            byte[] hugeProbe = ArrayPool<byte>.Shared.Rent(hugeProbeLen);
+            try
+            {
+                int probeRead = 0;
+                while (probeRead < hugeProbeLen)
+                {
+                    int n = await input.ReadAsync(hugeProbe.AsMemory(probeRead, hugeProbeLen - probeRead), cancellation)
+                        .ConfigureAwait(false);
+                    if (n == 0)
+                        break;
+                    probeRead += n;
+                }
+
+                ReadOnlySpan<byte> probeSpan = hugeProbe.AsSpan(0, probeRead);
+                if (IsUnsupportedUtf32(probeSpan, explicitEncoding) || HasBinaryNul(probeSpan, explicitEncoding))
+                    return new BinaryPayload(path, fileLength, Message("file.binaryPreview", BinaryFileReason), BinaryPayloadKind.Binary);
+
+                Encoding detectedEncoding;
+                int dataStartOffset;
+                if (explicitEncoding is not null)
+                {
+                    detectedEncoding = explicitEncoding;
+                    ReadOnlySpan<byte> preamble = explicitEncoding.Preamble;
+                    dataStartOffset = !preamble.IsEmpty && probeSpan.StartsWith(preamble) ? preamble.Length : 0;
+                }
+                else
+                {
+                    (detectedEncoding, dataStartOffset) = LargeFileWindowReader.DetectEncodingFromProbe(
+                        probeSpan,
+                        isTruncated: fileLength > probeRead);
+                }
+
+                var window = await LargeFileWindowReader.ReadFirstWindowFromOpenStreamAsync(
+                    input,
+                    path,
+                    fileLength,
+                    hugeProbe.AsMemory(0, probeRead),
+                    detectedEncoding,
+                    dataStartOffset,
+                    LargeFileWindowReader.DefaultWindowBytes,
+                    cancellation).ConfigureAwait(false);
+
+                var windowedFile = new TextFile(window.Text, window.Encoding, window.Eol, Fingerprint: string.Empty);
+                return new TextPayload(
+                    windowedFile,
+                    IsLargeFileReadOnly: true,
+                    Notice: Message("file.largeChunkedReadOnly", LargeFileChunkedReadOnlyNotice),
+                    Window: window);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(hugeProbe);
+            }
+        }
 
         int length = (int)fileLength;
         if (length == 0)
@@ -668,7 +728,7 @@ public sealed class LocalTextFiles : ITextFiles
     /// Zero-allocation byte-level validator and CJK classifier for GB18030 / GBK sequences.
     /// Rejects invalid lead/trail bytes and Western Windows-1252 accented + ASCII pairs (e.g. "naïve").
     /// </summary>
-    private static bool LooksLikeGb18030(ReadOnlySpan<byte> data)
+    internal static bool LooksLikeGb18030(ReadOnlySpan<byte> data)
     {
         int gb2312Pairs = 0;
         int gbkHighTrailPairs = 0;

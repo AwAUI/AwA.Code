@@ -30,11 +30,13 @@ internal sealed class EditorSession : IDisposable
     }
 
     private static long s_nextSessionId;
-    private readonly DocumentLanguageFeatureHost languageFeatureHost;
+    private DocumentLanguageFeatureHost languageFeatureHost;
+    private List<IDisposable>? deferredDisposals;
 
     public long SessionId { get; } = Interlocked.Increment(ref s_nextSessionId);
     public WorkingCopy Document { get; }
-    public EditorDocument Buffer { get; }
+    public EditorDocument Buffer { get; private set; }
+    public int BufferGeneration { get; private set; }
     public Uri CanonicalUri { get; }
     public readonly State<bool> Dirty;
     public bool IsDisposed { get; private set; }
@@ -76,6 +78,44 @@ internal sealed class EditorSession : IDisposable
         Saved?.Invoke(this, e);
     }
 
+    /// <summary>
+    /// Replaces the read-only <see cref="EditorDocument"/> with a fresh instance for windowed large-file
+    /// navigation so previous multi-MiB chunks are never retained on the undo stack.
+    /// The caller must invoke the returned cleanup action on the next UI tick after the old
+    /// <see cref="CodeEditor"/> unmounts.
+    /// </summary>
+    public Action ReplaceReadOnlyBuffer(string text)
+    {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+
+        var oldBuffer = Buffer;
+        var oldHost = languageFeatureHost;
+        oldBuffer.ContentChanged -= OnBufferContentChanged;
+
+        var newBuffer = new EditorDocument(CanonicalUri, text, "plaintext")
+        {
+            IsReadOnly = true,
+        };
+        var newHost = new DocumentLanguageFeatureHost(newBuffer);
+
+        Buffer = newBuffer;
+        languageFeatureHost = newHost;
+        BufferGeneration++;
+        newBuffer.ContentChanged += OnBufferContentChanged;
+
+        deferredDisposals ??= [with(capacity: 4)];
+        deferredDisposals.Add(oldHost);
+        deferredDisposals.Add(oldBuffer);
+
+        return () =>
+        {
+            deferredDisposals?.Remove(oldHost);
+            deferredDisposals?.Remove(oldBuffer);
+            try { oldHost.Dispose(); } catch { }
+            try { oldBuffer.Dispose(); } catch { }
+        };
+    }
+
     public void Dispose()
     {
         if (IsDisposed) return;
@@ -86,6 +126,14 @@ internal sealed class EditorSession : IDisposable
         Saved = null;
         languageFeatureHost.Dispose();
         Buffer.Dispose();
+        if (deferredDisposals is { Count: > 0 } pending)
+        {
+            for (int i = 0; i < pending.Count; i++)
+            {
+                try { pending[i].Dispose(); } catch { }
+            }
+            pending.Clear();
+        }
     }
 }
 
@@ -522,6 +570,18 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
         return new TextPosition(line, col);
     }
 
+    internal void ResetViewStateForWindowChange()
+    {
+        savedArcViewState = null;
+        pendingSelections = null;
+        pendingRevealLine = null;
+        pendingExplicitRevealLine = null;
+        selections = [ExtensionSelection.Collapsed(1, 1)];
+        CursorLine.Value = 1;
+        CursorColumn.Value = 1;
+        Cursor.Value = "Ln 1, Col 1";
+    }
+
     public static string LanguageFor(string name) => LanguageRegistry.ResolveLanguageId(name);
 }
 
@@ -529,6 +589,7 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
 internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool> wrap) : Component
 {
     private CodeEditor? mountedEditor;
+    private readonly State<string> largeFileJumpInput = new(string.Empty);
 
     /// <summary>Optional hook for editor/context right-click triggers captured before focus shifts.</summary>
     public Action<EditorPaneContextRequest>? OnContextMenuRequested { get; set; }
@@ -667,14 +728,17 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         bool isMetadataReadOnly = !tab.Session.IsDisposed &&
             (isLargeReadOnly || tab.Session.Buffer.IsReadOnly || (ownerWorkbench?.IsMetadataFile(tab.Document.Path) ?? false));
         var externalConflict = ownerWorkbench?.GetExternalFileConflictForTabOnUi(tab);
-        var largeFileNotice = isLargeReadOnly ? ownerWorkbench?.GetLargeFileNoticeForTabOnUi(tab) : null;
+        var chunkedLargeFile = isLargeReadOnly ? ownerWorkbench?.GetLargeFileWindowStateForTabOnUi(tab) : null;
+        var largeFileNotice = isLargeReadOnly && chunkedLargeFile is null
+            ? ownerWorkbench?.GetLargeFileNoticeForTabOnUi(tab)
+            : null;
         UseEffect(() =>
         {
             ownerWorkbench?.AttachEditorPaneLanguageFeaturesOnUi(tab, this);
             return null;
         }, editorSettings.ConfigurationGeneration);
         var effectiveMinimap = !isLargeReadOnly && (editorSettings.MinimapOverride ?? minimap.Value);
-        var effectiveWrap = editorSettings.WordWrapOverride ?? wrap.Value;
+        var effectiveWrap = !isLargeReadOnly && (editorSettings.WordWrapOverride ?? wrap.Value);
         var effectiveFontFamily = editorSettings.FontFamily ?? CodeFontPreferences.DefaultFontFamilies;
         // window.zoomLevel is applied once for the whole window through UIHost.ContentScale (see
         // Workbench.SyncHostContentScaleOnUi); multiplying the editor font here as well would double-scale it.
@@ -742,7 +806,9 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         if (ownerWorkbench is not null && externalConflict is not null)
             paneChildren.Add(BuildExternalConflictBar(ownerWorkbench, tab));
 
-        if (!string.IsNullOrEmpty(largeFileNotice))
+        if (ownerWorkbench is not null && chunkedLargeFile is not null)
+            paneChildren.Add(BuildChunkedLargeFileBar(ownerWorkbench, tab, chunkedLargeFile));
+        else if (!string.IsNullOrEmpty(largeFileNotice))
             paneChildren.Add(BuildLargeFileReadOnlyBar(largeFileNotice));
 
         if (ownerWorkbench is not null && mergeConflicts.Count > 0 && !isMetadataReadOnly)
@@ -751,6 +817,9 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         paneChildren.Add(
             new CodeEditor(tab.Session.Buffer)
             {
+                Key = chunkedLargeFile is not null
+                    ? $"chunked-editor:{tab.Session.SessionId}:{tab.Session.BufferGeneration}"
+                    : null,
                 UseVsCodeDarkModernPalette = useDarkModernPalette,
                 IsReadOnly = isMetadataReadOnly,
                 Borderless = true,
@@ -784,11 +853,11 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
                 FindSeedSearchStringFromSelection = editorSettings.FindSeedSearchStringFromSelection,
                 FindAutoFindInSelection = editorSettings.FindAutoFindInSelection,
                 AccessibilityPageSize = editorSettings.AccessibilityPageSize,
-                ColorDecorators = editorSettings.ColorDecorators,
+                ColorDecorators = !isLargeReadOnly && editorSettings.ColorDecorators,
                 FormatOnType = editorSettings.FormatOnType,
                 FormatOnPaste = editorSettings.FormatOnPaste,
-                LinkedEditing = editorSettings.LinkedEditing,
-                SemanticHighlighting = editorSettings.SemanticHighlighting,
+                LinkedEditing = !isLargeReadOnly && editorSettings.LinkedEditing,
+                SemanticHighlighting = !isLargeReadOnly && editorSettings.SemanticHighlighting,
                 FontFamily = effectiveFontFamily,
                 SuppressSuggestPredicate = suppressSuggest,
                 ExternalWorkspaceEditHandler = ownerWorkbench is not null
@@ -860,7 +929,8 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
                     var wb = ResolveOwnerWorkbench();
                     if (wb is not null)
                     {
-                        tab.AttachHoverAndNavigation(wb, editor);
+                        if (!tab.Document.IsLargeFileReadOnly)
+                            tab.AttachHoverAndNavigation(wb, editor);
                         wb.AttachEditorPaneLanguageFeaturesOnUi(tab, this);
                         wb.SyncEditorDebugDecorationsOnUi(tab);
                         wb.OnEditorPaneReadyForGitProOnUi(tab, this, editor);
@@ -1153,6 +1223,111 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         };
         bar.Attributes["data-slot"] = "large-file-readonly-banner";
         return bar;
+    }
+
+    private Node BuildChunkedLargeFileBar(Workbench owner, EditorTab tab, LargeFileWindowState state)
+    {
+        var window = state.Window;
+        bool busy = state.IsLoading;
+        bool canPrev = window.HasPrevious && !busy;
+        bool canNext = window.HasNext && !busy;
+
+        var summaryText = owner.FormatLargeFileWindowSummaryOnUi(state);
+        var summaryNode = new Text(summaryText)
+        {
+            Class = "wb-truncate wb-large-file-range",
+        };
+        summaryNode.Attributes["data-slot"] = "large-file-range";
+        summaryNode.Attributes["title"] = owner.L("file.largeChunkedReadOnly");
+
+        var startBtn = CreateLargeFileNavButton(
+            owner.L("file.largeChunk.start"),
+            "large-file-nav-start",
+            disabled: !canPrev,
+            () => owner.TriggerNavigateLargeFileStartOnUi(tab));
+        var prevBtn = CreateLargeFileNavButton(
+            owner.L("file.largeChunk.prev"),
+            "large-file-nav-prev",
+            disabled: !canPrev,
+            () => owner.TriggerNavigateLargeFilePreviousOnUi(tab));
+        var nextBtn = CreateLargeFileNavButton(
+            owner.L("file.largeChunk.next"),
+            "large-file-nav-next",
+            disabled: !canNext,
+            () => owner.TriggerNavigateLargeFileNextOnUi(tab));
+        var endBtn = CreateLargeFileNavButton(
+            owner.L("file.largeChunk.end"),
+            "large-file-nav-end",
+            disabled: !canNext,
+            () => owner.TriggerNavigateLargeFileEndOnUi(tab));
+
+        var jumpRest = new AttributeDictionary
+        {
+            ["data-slot"] = "large-file-jump-input",
+            ["title"] = owner.L("file.largeChunk.jumpTitle"),
+            ["aria-label"] = owner.L("file.largeChunk.jumpTitle"),
+        };
+        var jumpInput = new AwA.Arc.Input
+        {
+            Size = ControlSize.Small,
+            Value = largeFileJumpInput.Value,
+            Placeholder = owner.L("file.largeChunk.jumpPlaceholder"),
+            Disabled = busy,
+            ValueChanged = next => largeFileJumpInput.Value = next,
+            OnSubmit = e => owner.TriggerNavigateLargeFileJumpInputOnUi(tab, e.Value),
+            Rest = jumpRest,
+        };
+        var jumpInputWrap = new Div
+        {
+            Class = "wb-large-file-jump-wrap",
+            Children = [jumpInput],
+        };
+
+        var jumpBtn = CreateLargeFileNavButton(
+            owner.L("file.largeChunk.jump"),
+            "large-file-nav-jump",
+            disabled: busy,
+            () => owner.TriggerNavigateLargeFileJumpInputOnUi(tab, largeFileJumpInput.Peek()));
+
+        var controls = new Div
+        {
+            Class = "wb-large-file-nav-controls",
+            Children = [startBtn, prevBtn, nextBtn, endBtn, jumpInputWrap, jumpBtn],
+        };
+        controls.Attributes["data-slot"] = "large-file-nav-controls";
+
+        var bar = new Div
+        {
+            Key = "large-file-chunked-bar",
+            Class = "wb-large-file-banner wb-large-file-chunked-banner",
+            Children =
+            [
+                Workbench.Glyph(ArcIcons.Info, 13),
+                summaryNode,
+                new Div { Class = "wb-fill" },
+                controls,
+            ],
+        };
+        bar.Attributes["data-slot"] = "large-file-readonly-banner";
+        bar.Attributes["data-chunked"] = "true";
+        bar.Attributes["data-loading"] = busy ? "true" : "false";
+        bar.Attributes["data-start-offset"] = window.StartOffset.ToString(CultureInfo.InvariantCulture);
+        bar.Attributes["data-end-offset"] = window.EndOffset.ToString(CultureInfo.InvariantCulture);
+        bar.Attributes["data-total-bytes"] = window.TotalBytes.ToString(CultureInfo.InvariantCulture);
+        bar.Attributes["title"] = owner.L("file.largeChunkedReadOnly");
+        return bar;
+    }
+
+    private static AwAUI.UI.Button CreateLargeFileNavButton(string label, string slot, bool disabled, Action onClick)
+    {
+        var btn = Workbench.ActionButton(
+            label,
+            disabled ? "wb-ext-btn wb-large-file-nav-btn wb-large-file-nav-btn-disabled" : "wb-ext-btn wb-large-file-nav-btn",
+            () => { if (!disabled) onClick(); },
+            new Text(label));
+        btn.Disabled = disabled;
+        btn.Attributes["data-slot"] = slot;
+        return btn;
     }
 
     private static AwAUI.UI.Button CreateConflictActionButton(string label, string slot, Action onClick)

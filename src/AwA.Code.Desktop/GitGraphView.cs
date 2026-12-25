@@ -84,7 +84,9 @@ internal sealed class GitGraphView(Workbench owner) : Component
         string ErrorBorder,
         string ErrorFg,
         string InspectorBg,
-        string DotInnerFill);
+        string DotInnerFill,
+        string DiffAdded,
+        string DiffDeleted);
 
     private Workbench owner = owner;
     private readonly Dictionary<string, SvgDocument> svgCache = new(StringComparer.Ordinal);
@@ -101,6 +103,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
     private string? lastRowOrderKey;
     private GitGraphRow? retainedSelectedRow;
     private IReadOnlyList<GitCommitFileChange> retainedSelectedFiles = Array.Empty<GitCommitFileChange>();
+    private GitCommitStats? retainedSelectedStats;
 
     protected override bool CanAdoptProps(Component other) =>
         other is GitGraphView v && ReferenceEquals(owner, v.owner);
@@ -123,6 +126,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
         var isLoading = owner.GitGraphLoadingState.Value;
         var selectedHash = owner.GitGraphSelectedHashState.Value;
         var selectedFiles = owner.GitGraphSelectedFilesState.Value;
+        var selectedStats = owner.GitGraphSelectedStatsState.Value;
         var selectedFilesLoading = owner.GitGraphSelectedFilesLoadingState.Value;
         var branchFilter = owner.GitGraphBranchFilterState.Value;
         var searchQuery = owner.GitGraphSearchQueryState.Value;
@@ -141,6 +145,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
         {
             retainedSelectedRow = selectedRow;
             retainedSelectedFiles = selectedFiles;
+            retainedSelectedStats = selectedStats;
         }
 
         var rowOrderKey = BuildRowOrderKey(branchFilter, searchQuery, visibleRows);
@@ -170,6 +175,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
 
         var inspectorRow = selectedRow ?? retainedSelectedRow;
         var inspectorFiles = selectedRow is not null ? selectedFiles : retainedSelectedFiles;
+        var inspectorStats = selectedRow is not null ? selectedStats : retainedSelectedStats;
         var inspectorHeightPx = owner.GitGraphInspectorHeightPxState.Value;
         var isSashDragging = inspectorSashDragging.Value;
         if (inspectorRow is not null)
@@ -202,7 +208,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
                     Class = "shrink-0",
                     Children =
                     [
-                        BuildCommitInspector(palette, inspectorRow, inspectorFiles, selectedRow is not null && selectedFilesLoading, inspectorHeightPx),
+                        BuildCommitInspector(palette, inspectorRow, inspectorFiles, inspectorStats, selectedRow is not null && selectedFilesLoading, inspectorHeightPx),
                     ],
                 });
 
@@ -660,6 +666,7 @@ internal sealed class GitGraphView(Workbench owner) : Component
         GraphThemePalette palette,
         GitGraphRow selectedRow,
         IReadOnlyList<GitCommitFileChange> files,
+        GitCommitStats? stats,
         bool filesLoading,
         double inspectorHeightPx)
     {
@@ -806,16 +813,67 @@ internal sealed class GitGraphView(Workbench owner) : Component
             bodyView.Attributes["data-slot"] = "git-graph-commit-body";
             inspectorBodyChildren.Add(bodyView);
         }
-        inspectorBodyChildren.Add(new Div
+        var filesHeaderChildren = new NodeList(2)
         {
-            Style = $"display:inline-flex;flex-direction:row;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:{palette.FgMuted};margin-top:2px;flex-shrink:0;",
-            Children =
-            [
-                new Text(owner.L("gitGraph.changedFiles")),
-                new ArcRollingDigits { Key = "git-graph-files-count", Text = files.Count.ToString(CultureInfo.InvariantCulture) },
-                new Text(")"),
-            ],
-        });
+            new Div
+            {
+                Style = $"display:inline-flex;flex-direction:row;align-items:center;gap:4px;height:18px;font-size:11.5px;font-weight:600;color:{palette.FgMuted};flex-shrink:0;",
+                Children =
+                [
+                    new Text(owner.L("gitGraph.changedFiles")) { Style = "line-height:1;" },
+                    new ArcRollingDigits { Key = "git-graph-files-count", Text = files.Count.ToString(CultureInfo.InvariantCulture) },
+                    new Text(")") { Style = "line-height:1;" },
+                ],
+            },
+        };
+
+        if (stats is not null)
+        {
+            var insWrap = new Div
+            {
+                Style = "display:inline-flex;align-items:center;height:18px;flex-shrink:0;",
+                Children =
+                [
+                    new Text(string.Create(CultureInfo.InvariantCulture, $"+{stats.Insertions}"))
+                    {
+                        Style = $"font-family:monospace;font-size:11.5px;font-weight:600;line-height:1;color:{palette.DiffAdded};",
+                    },
+                ],
+            };
+            insWrap.Attributes["data-slot"] = "git-graph-inspector-insertions";
+
+            var delWrap = new Div
+            {
+                Style = "display:inline-flex;align-items:center;height:18px;flex-shrink:0;",
+                Children =
+                [
+                    new Text(string.Create(CultureInfo.InvariantCulture, $"-{stats.Deletions}"))
+                    {
+                        Style = $"font-family:monospace;font-size:11.5px;font-weight:600;line-height:1;color:{palette.DiffDeleted};",
+                    },
+                ],
+            };
+            delWrap.Attributes["data-slot"] = "git-graph-inspector-deletions";
+
+            var statsSummary = new Div
+            {
+                Style = "display:inline-flex;flex-direction:row;align-items:center;gap:8px;height:18px;flex-shrink:0;",
+                Children = [insWrap, delWrap],
+            };
+            statsSummary.Attributes["data-slot"] = "git-graph-inspector-stats";
+            statsSummary.Attributes["data-insertions"] = stats.Insertions.ToString(CultureInfo.InvariantCulture);
+            statsSummary.Attributes["data-deletions"] = stats.Deletions.ToString(CultureInfo.InvariantCulture);
+            statsSummary.Attributes["data-files-changed"] = stats.FilesChanged.ToString(CultureInfo.InvariantCulture);
+            filesHeaderChildren.Add(statsSummary);
+        }
+
+        var filesHeaderRow = new Div
+        {
+            Style = "display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:10px;min-height:18px;margin-top:2px;flex-shrink:0;",
+            Children = filesHeaderChildren,
+        };
+        filesHeaderRow.Attributes["data-slot"] = "git-graph-inspector-files-header";
+        inspectorBodyChildren.Add(filesHeaderRow);
         inspectorBodyChildren.Add(filesList);
 
         var inspectorBody = new Div
@@ -1153,7 +1211,9 @@ internal sealed class GitGraphView(Workbench owner) : Component
                 ErrorBorder: "#ff8182",
                 ErrorFg: "#cf222e",
                 InspectorBg: "#f6f8fa",
-                DotInnerFill: descriptor.Bg);
+                DotInnerFill: descriptor.Bg,
+                DiffAdded: "#1a7f37",
+                DiffDeleted: "#cf222e");
         }
 
         if (descriptor.IsHighContrast)
@@ -1179,7 +1239,9 @@ internal sealed class GitGraphView(Workbench owner) : Component
                 ErrorBorder: "#f14c4c",
                 ErrorFg: "#ffffff",
                 InspectorBg: "#0a0a0a",
-                DotInnerFill: descriptor.Bg);
+                DotInnerFill: descriptor.Bg,
+                DiffAdded: "#89d185",
+                DiffDeleted: "#ff7b72");
         }
 
         return new GraphThemePalette(
@@ -1203,6 +1265,8 @@ internal sealed class GitGraphView(Workbench owner) : Component
             ErrorBorder: "#7a3432",
             ErrorFg: "#ffb8b3",
             InspectorBg: descriptor.Chrome,
-            DotInnerFill: descriptor.Bg);
+            DotInnerFill: descriptor.Bg,
+            DiffAdded: "#73c991",
+            DiffDeleted: "#f14c4c");
     }
 }

@@ -5,6 +5,27 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.22] - 2026-12-25
+
+### Added
+
+- **Automatic workspace session & layout recovery ([#78](https://github.com/AwAUI/AwA.Code/issues/78)):** Wired `Workbench.Recovery` persistence and restoration across the full workbench lifecycle (debounced layout saves, teardown flush, outgoing save on workspace switch / close folder, and automatic restore on reopen) to preserve open editor tabs, split layout, active tab, cursor/scroll state, and Hot Exit drafts while safely skipping deleted files.
+- **Windowed viewer for large text files over 32 MiB ([#75](https://github.com/AwAUI/AwA.Code/issues/75)):** Added `LargeFileWindowReader` and a bounded read-only windowed editor mode with chunk navigation (previous/next/start/end/jump) so multi-hundred-megabyte text files (such as `.jsonl` and `.log`) open smoothly with bounded memory usage.
+- **Commit diff line stats in Git History Graph ([#73](https://github.com/AwAUI/AwA.Code/issues/73)):** Added theme-aware green/red insertion and deletion line counts to the Git Commit History Graph details inspector and aligned color-coded `+N / -M` counts in the Source Control Recent Commits hover card.
+
+### Changed
+
+- **AwAUI 0.3.16 & AwAUI.Arc 0.3.7:** Upgraded `AwAUI.Desktop.App` and `AwAUI.WebView.Desktop` to `0.3.16`, and upgraded all `AwAUI.Arc.*` packages to `0.3.7`.
+- **Testing pane selection UX and Dark Mode contrast ([#74](https://github.com/AwAUI/AwA.Code/issues/74)):** Unified the test row leading status/checkbox slot so checkboxes appear on hover or in multi-select mode without sitting beside hollow status circles, added a toolbar multi-select toggle, and improved unchecked checkbox border contrast in Dark Mode.
+
+### Fixed
+
+- **Diff overview ruler marker positioning and click navigation ([#72](https://github.com/AwAUI/AwA.Code/issues/72)):** Projected `DiffOverviewRuler` markers in editor scroll space (accounting for short files, side-by-side alignment view zones, inline deleted rows, and collapsed unchanged regions) and fixed click hit-testing and direct line navigation.
+- **Source Control Recent Commits hover card jitter and bottom clipping ([#71](https://github.com/AwAUI/AwA.Code/issues/71)):** Isolated hover diff-stat updates into a dedicated `RecentCommitHoverStatsView` component with reserved row height to prevent double full-view rebuilds and popper jitter, and removed nested `overflow-y: auto` clipping on commit descriptions.
+- **Windows 11 integrated terminal double characters and `Shift` leaking `@` ([#76](https://github.com/AwAUI/AwA.Code/issues/76)):** Intercepted bare modifier keys (`VK_LSHIFT`/`VK_RSHIFT`, etc.) before PTY delivery and added `TerminalInputGuard` to deduplicate Win32 Input Mode (`?9001h`) CSI sequences against `WM_CHAR` / IME commits without affecting CJK, full-width input, or rapid repeated keys.
+- **False-positive "99+ references" CodeLens on C# switch arms ([#64](https://github.com/AwAUI/AwA.Code/issues/64)):** Replaced loose token scanning in `WorkspaceReferenceCodeLensAnalyzer` with zero-allocation `ReadOnlySpan<char>` C# declaration header parsing, eliminating false positives on switch expression arms (`_ => throw new ...`), object creations, lambdas, and control statements.
+- **Misleading binary-file notice for oversize text files ([#75](https://github.com/AwAUI/AwA.Code/issues/75)):** Ensured oversize files probe for binary content first and display accurate oversize/large-file messaging instead of reporting text files as binary.
+
 ## [v0.1.21] - 2026-12-24
 
 ### Added
