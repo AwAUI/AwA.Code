@@ -1440,7 +1440,11 @@ public sealed partial class Workbench
                 }
                 else
                 {
-                    terminalInstances.Add(instance);
+                    int srcInstanceIdx = FindTerminalIndexLocked(sourceInstance.TerminalId);
+                    if (srcInstanceIdx >= 0)
+                        terminalInstances.Insert(srcInstanceIdx + 1, instance);
+                    else
+                        terminalInstances.Add(instance);
                     if (group is not null)
                     {
                         int srcPos = group.IndexOf(sourceInstance.TerminalId);

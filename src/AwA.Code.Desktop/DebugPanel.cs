@@ -6,6 +6,8 @@ using AwAUI.Platform;
 using AwAUI.Svg;
 using AwAUI.UI;
 using Button = AwAUI.UI.Button;
+using PopoverPrimitive = AwAUI.Controls.Primitives.Popover;
+using PopperAlign = AwAUI.Controls.Primitives.PopperAlign;
 using Side = AwAUI.Controls.Primitives.Side;
 using Text = AwAUI.UI.Text;
 
@@ -147,14 +149,8 @@ internal static class DebugPanel
         bool isPaused = state == DebugSessionState.Stopped;
         bool isRunning = state == DebugSessionState.Running;
 
-        // Heading bar actions: add configuration (+), open/create launch.json (gear), refresh launch.json.
-        heading.Add(DebugTool(
-            owner.L("debug.addConfig"),
-            ArcIcons.Plus,
-            owner.TriggerCreateOrAddLaunchConfigFromUi,
-            "debug-action-add-config",
-            disabled: false));
-
+        // Heading bar actions: open/create launch.json (gear) and add configuration (+).
+        // Refresh is triggered automatically when opening the launch configuration dropdown.
         heading.Add(DebugTool(
             owner.L("debug.openLaunch"),
             ArcIcons.Settings,
@@ -163,13 +159,13 @@ internal static class DebugPanel
             disabled: false));
 
         heading.Add(DebugTool(
-            owner.L("debug.refreshConfig"),
-            ArcIcons.RefreshCw,
-            owner.TriggerReloadLaunchConfigurationsFromUi,
-            "debug-action-refresh",
+            owner.L("debug.addConfig"),
+            ArcIcons.Plus,
+            owner.TriggerCreateOrAddLaunchConfigFromUi,
+            "debug-action-add-config",
             disabled: false));
 
-        // Top launcher row: green Play button + configuration/compound selector + refresh.
+        // Top launcher row: compact green Play button + searchable configuration/compound Select dropdown.
         body.Add(BuildLauncherBar(owner, configs, compounds, selectedConfigName, state));
 
         // Empty-config quick-create CTA banner when no launch.json configurations exist yet.
@@ -218,19 +214,21 @@ internal static class DebugPanel
         DebugSessionState state)
     {
         bool startDisabled = state == DebugSessionState.Initializing;
-        var playIcon = Workbench.Glyph(ArcIcons.Play, 13);
-        playIcon.Style = "width:13px;height:13px;flex-shrink:0;pointer-events:none;color:var(--wb-success-icon);";
+        var dropdownOpen = owner.DebugConfigDropdownOpenState.Value;
+        var dropdownFilter = owner.DebugConfigDropdownFilterState.Value;
+
+        var playIcon = Workbench.Glyph(ArcIcons.Play, 14);
+        playIcon.Style = "width:14px;height:14px;flex-shrink:0;pointer-events:none;color:var(--wb-success-icon);";
 
         var startBtn = CreateActionButton(
             label: owner.L("debug.start"),
-            cls: "wb-ext-btn",
+            cls: "wb-tool",
             onClick: owner.TriggerStartDebuggingFromUi,
             disabled: startDisabled,
-            playIcon,
-            new Text(owner.L("debug.startShort")));
+            playIcon);
         startBtn.Style = startDisabled
-            ? "height:24px;padding:0 8px;gap:5px;background:var(--wb-success-bg);border:1px solid var(--wb-success-border);color:var(--wb-success-icon);opacity:0.55;cursor:default;"
-            : "height:24px;padding:0 8px;gap:5px;background:var(--wb-success-bg);border:1px solid var(--wb-success-border);color:var(--wb-success-fg);";
+            ? "width:26px;height:26px;border-radius:4px;opacity:0.45;cursor:default;flex-shrink:0;"
+            : "width:26px;height:26px;border-radius:4px;flex-shrink:0;";
         startBtn.Attributes["data-slot"] = "debug-action-start";
 
         int totalCount = configs.Count + compounds.Count;
@@ -247,33 +245,210 @@ internal static class DebugPanel
                     : owner.L("debug.defaultConfig");
         var activeName = isCompoundSelected ? owner.L("debug.compound", rawActiveName) : rawActiveName;
 
+        var chevronIcon = Workbench.Glyph(ArcIcons.ChevronDown, 12);
+        chevronIcon.Style = "width:12px;height:12px;flex-shrink:0;pointer-events:none;color:var(--wb-muted);";
+
         var configSelector = CreateActionButton(
-            label: totalCount > 1 ? owner.L("debug.currentConfig", activeName) : activeName,
+            label: owner.L("debug.currentConfig", activeName),
             cls: "wb-ext-btn",
-            onClick: owner.CycleSelectedLaunchConfigurationOnUi,
-            disabled: totalCount <= 1,
-            new Text(activeName) { Class = "wb-truncate", Style = "flex:1;min-width:0;text-align:left;" });
-        configSelector.Style = "flex:1;min-width:0;height:24px;padding:0 7px;background:var(--wb-surface);border:1px solid var(--wb-border-strong);color:var(--wb-text);";
+            onClick: static () => { },
+            disabled: false,
+            new Text(activeName) { Class = "wb-truncate", Style = "flex:1;min-width:0;text-align:left;" },
+            chevronIcon);
+        configSelector.Style = "flex:1;min-width:0;width:100%;height:26px;padding:0 8px;gap:6px;background:var(--wb-surface);border:1px solid var(--wb-border-strong);border-radius:4px;color:var(--wb-text);";
         configSelector.Attributes["data-slot"] = "debug-config-selector";
         configSelector.Attributes["data-config-count"] = totalCount.ToString(CultureInfo.InvariantCulture);
         configSelector.Attributes["data-compound-count"] = compounds.Count.ToString(CultureInfo.InvariantCulture);
+        configSelector.Attributes["aria-haspopup"] = "listbox";
+        configSelector.Attributes["aria-expanded"] = dropdownOpen ? "true" : "false";
 
-        var refreshBtn = DebugMiniButton(
-            owner.L("debug.reloadLaunch"),
-            ArcIcons.RefreshCw,
-            owner.TriggerReloadLaunchConfigurationsFromUi,
-            "debug-launch-refresh",
-            disabled: false);
+        var popupItems = new NodeList(totalCount + 5);
+        if (totalCount > 2)
+        {
+            var filterInput = new AwA.Arc.Input
+            {
+                Size = ControlSize.Small,
+                Value = dropdownFilter,
+                Placeholder = owner.L("debug.searchConfigsPlaceholder"),
+                ValueChanged = owner.SetDebugConfigDropdownFilterOnUi,
+                Rest = new AttributeDictionary { ["data-slot"] = "debug-config-dropdown-filter" },
+            };
+            popupItems.Add(new Div
+            {
+                Style = "padding:4px 6px 6px;",
+                Children = [filterInput],
+            });
+        }
+
+        var query = dropdownFilter.Trim();
+        int matchedEntries = 0;
+        for (int i = 0; i < configs.Count; i++)
+        {
+            var cfg = configs[i];
+            if (query.Length > 0 && !cfg.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
+                continue;
+            matchedEntries++;
+            bool isSelected = string.Equals(cfg.Name, rawActiveName, StringComparison.Ordinal) && !isCompoundSelected;
+            var capturedName = cfg.Name;
+            popupItems.Add(BuildConfigDropdownItem(
+                label: cfg.Name,
+                selected: isSelected,
+                slot: "debug-config-option",
+                onClick: () =>
+                {
+                    owner.SelectLaunchConfigurationNameOnUi(capturedName);
+                    owner.SetDebugConfigDropdownOpenOnUi(false);
+                }));
+        }
+
+        for (int i = 0; i < compounds.Count; i++)
+        {
+            var compound = compounds[i];
+            var display = owner.L("debug.compound", compound.Name);
+            if (query.Length > 0 &&
+                !compound.Name.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                !display.Contains(query, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            matchedEntries++;
+            bool isSelected = string.Equals(compound.Name, rawActiveName, StringComparison.Ordinal) && isCompoundSelected;
+            var capturedName = compound.Name;
+            popupItems.Add(BuildConfigDropdownItem(
+                label: display,
+                selected: isSelected,
+                slot: "debug-config-option",
+                onClick: () =>
+                {
+                    owner.SelectLaunchConfigurationNameOnUi(capturedName);
+                    owner.SetDebugConfigDropdownOpenOnUi(false);
+                }));
+        }
+
+        if (matchedEntries > 0)
+        {
+            popupItems.Add(new Div
+            {
+                Style = "height:1px;margin:4px 6px;background:var(--wb-border);flex-shrink:0;",
+            });
+        }
+
+        popupItems.Add(BuildConfigDropdownAction(
+            label: owner.L("debug.addConfig"),
+            icon: ArcIcons.Plus,
+            slot: "debug-config-dropdown-add",
+            onClick: () =>
+            {
+                owner.SetDebugConfigDropdownOpenOnUi(false);
+                owner.TriggerCreateOrAddLaunchConfigFromUi();
+            }));
+
+        popupItems.Add(BuildConfigDropdownAction(
+            label: owner.L("debug.openLaunch"),
+            icon: ArcIcons.Settings,
+            slot: "debug-config-dropdown-open-launch",
+            onClick: () =>
+            {
+                owner.SetDebugConfigDropdownOpenOnUi(false);
+                owner.TriggerOpenOrCreateLaunchJsonFromUi();
+            }));
+
+        var selectorPopover = new PopoverPrimitive.Root
+        {
+            Key = "debug-config-popover",
+            Open = dropdownOpen,
+            OnOpenChange = owner.SetDebugConfigDropdownOpenOnUi,
+            Children =
+            [
+                new PopoverPrimitive.Anchor
+                {
+                    AsChild = true,
+                    Children =
+                    [
+                        new Div
+                        {
+                            Style = "display:flex;flex:1;min-width:0;width:100%;",
+                            Children = [new PopoverPrimitive.Trigger { AsChild = true, Children = [configSelector] }],
+                        },
+                    ],
+                },
+                new PopoverPrimitive.Portal
+                {
+                    Children =
+                    [
+                        new PopoverPrimitive.Content
+                        {
+                            Side = Side.Bottom,
+                            SideOffset = 4,
+                            Align = PopperAlign.Start,
+                            CollisionPadding = 8,
+                            Class = "wb-ext-title-menu wb-debug-config-menu",
+                            Attributes = new AttributeDictionary
+                            {
+                                ["data-slot"] = "debug-config-dropdown",
+                                ["role"] = "listbox",
+                            },
+                            Children = popupItems,
+                        },
+                    ],
+                },
+            ],
+        };
 
         var bar = new Div
         {
             Class = "wb-debug-launcher",
-            Style = "display:flex;flex-direction:row;align-items:center;gap:4px;padding:6px 10px 6px;min-width:0;flex-shrink:0;",
-            Children = [startBtn, configSelector, refreshBtn],
+            Style = "display:flex;flex-direction:row;align-items:center;gap:6px;padding:8px 10px 8px;min-width:0;flex-shrink:0;",
+            Children =
+            [
+                new Tooltip { Key = "debug-tip-start", Content = owner.L("debug.start"), Side = Side.Bottom, Children = [startBtn] },
+                new Div { Style = "display:flex;flex:1;min-width:0;", Children = [selectorPopover] },
+            ],
         };
         bar.Attributes["data-slot"] = "debug-launcher-bar";
         bar.Attributes["data-debug-state"] = state.ToString().ToLowerInvariant();
         return bar;
+    }
+
+    private static Button BuildConfigDropdownItem(string label, bool selected, string slot, Action onClick)
+    {
+        Node leading = selected
+            ? Workbench.Glyph(ArcIcons.Check, 12)
+            : new Div { Style = "width:12px;height:12px;flex-shrink:0;" };
+        var btn = new Button
+        {
+            Class = selected ? "wb-menu-item wb-debug-config-item-selected" : "wb-menu-item",
+            OnClick = _ => onClick(),
+            Children =
+            [
+                leading,
+                new Text(label) { Class = "wb-truncate", Style = "flex:1;min-width:0;text-align:left;" },
+            ],
+        };
+        btn.Attributes["type"] = "button";
+        btn.Attributes["role"] = "option";
+        btn.Attributes["aria-selected"] = selected ? "true" : "false";
+        btn.Attributes["data-slot"] = slot;
+        btn.Attributes["data-config-name"] = label;
+        return btn;
+    }
+
+    private static Button BuildConfigDropdownAction(string label, SvgDocument icon, string slot, Action onClick)
+    {
+        var btn = new Button
+        {
+            Class = "wb-menu-item",
+            OnClick = _ => onClick(),
+            Children =
+            [
+                Workbench.Glyph(icon, 12),
+                new Text(label) { Class = "wb-truncate", Style = "flex:1;min-width:0;text-align:left;" },
+            ],
+        };
+        btn.Attributes["type"] = "button";
+        btn.Attributes["role"] = "menuitem";
+        btn.Attributes["data-slot"] = slot;
+        return btn;
     }
 
     private static Node BuildEmptyConfigCta(Workbench owner)
@@ -285,16 +460,15 @@ internal static class DebugPanel
             "wb-ext-btn wb-ext-btn-primary",
             owner.TriggerCreateOrAddLaunchConfigFromUi,
             disabled: false,
-            Workbench.Glyph(ArcIcons.FilePlus, 12),
             new Text(owner.L("debug.createLaunch")));
-        createBtn.Style = "height:24px;padding:0 8px;gap:5px;justify-content:center;width:100%;";
+        createBtn.Style = "height:28px;padding:0 10px;gap:5px;justify-content:center;width:100%;border-radius:4px;";
         createBtn.Attributes["data-slot"] = "debug-create-launch-json-btn";
 
-        var ctaChildren = new NodeList
+        var ctaChildren = new NodeList(3)
         {
             new Text(owner.L("debug.noLaunchConfig"))
             {
-                Style = "font-size:11px;color:var(--wb-text);line-height:1.4;white-space:normal;",
+                Style = "font-size:12px;color:var(--wb-muted);line-height:1.45;white-space:normal;",
             },
             createBtn,
         };
@@ -307,23 +481,23 @@ internal static class DebugPanel
                 "wb-ext-btn",
                 owner.TriggerQuickGenerateTopLaunchConfigFromUi,
                 disabled: false,
-                Workbench.Glyph(ArcIcons.Sparkles, 12),
+                Workbench.Glyph(ArcIcons.Play, 12),
                 new Text(quickLabel) { Class = "wb-truncate", Style = "min-width:0;" });
-            quickBtn.Style = "height:24px;padding:0 8px;gap:5px;justify-content:center;width:100%;background:var(--wb-success-bg);border:1px solid var(--wb-success-border);color:var(--wb-success-fg);";
+            quickBtn.Style = "height:26px;padding:0 10px;gap:5px;justify-content:center;width:100%;border-radius:4px;";
             quickBtn.Attributes["data-slot"] = "debug-quick-generate-btn";
             quickBtn.Attributes["data-template-id"] = recommended.Id;
             ctaChildren.Add(quickBtn);
         }
 
-        var card = new Div
+        var section = new Div
         {
             Key = "debug-empty-config-cta",
             Class = "wb-debug-empty-cta",
-            Style = "display:flex;flex-direction:column;gap:6px;margin:0 10px 6px;padding:8px 10px;border-radius:4px;background:var(--wb-surface);border:1px solid var(--wb-border-strong);flex-shrink:0;",
+            Style = "display:flex;flex-direction:column;gap:8px;padding:4px 12px 12px;border-bottom:1px solid var(--wb-border);flex-shrink:0;",
             Children = ctaChildren,
         };
-        card.Attributes["data-slot"] = "debug-empty-config-cta";
-        return card;
+        section.Attributes["data-slot"] = "debug-empty-config-cta";
+        return section;
     }
 
     private static Node BuildActiveDebugToolbar(

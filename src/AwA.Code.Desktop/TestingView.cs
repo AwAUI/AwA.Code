@@ -18,9 +18,35 @@ namespace AwA.Code.Desktop;
 /// Theme-aware across all 9 built-in Dark, Light, and High Contrast workbench themes.
 /// 100% reflection-free and Native AOT / Trimming safe.
 /// </summary>
-internal sealed class TestingView(Workbench owner) : Component
+internal sealed class TestingSidebarHeaderActions(Workbench owner) : Component
 {
-    private readonly record struct TestingThemePalette(
+    private Workbench owner = owner;
+
+    protected override bool CanAdoptProps(Component other) =>
+        other is TestingSidebarHeaderActions h && ReferenceEquals(owner, h.owner);
+
+    protected override void AdoptProps(Component other) =>
+        owner = ((TestingSidebarHeaderActions)other).owner;
+
+    protected override Node Build()
+    {
+        var isDiscovering = owner.TestingDiscoveringState.Value;
+        var isRunning = owner.TestingRunningState.Value;
+        var isExplicitMultiSelect = owner.TestingMultiSelectModeState.Value;
+        _ = owner.TestingSelectionRevisionState.Value;
+        var selectedCount = owner.SelectedTestNodeCount;
+        var isMultiSelectActive = isExplicitMultiSelect || selectedCount > 0;
+        _ = owner.AppearanceRevisionState.Value;
+
+        var themeDescriptor = BuiltInColorThemeCatalog.ResolveDescriptor(owner.ResolvedActiveColorThemeIdOnUi);
+        var palette = TestingView.ResolvePalette(themeDescriptor);
+        return TestingView.BuildActionCluster(owner, isDiscovering, isRunning, selectedCount, isMultiSelectActive, palette);
+    }
+}
+
+internal sealed class TestingView(Workbench owner, bool includeToolbarActions = true) : Component
+{
+    internal readonly record struct TestingThemePalette(
         string SurfaceBg,
         string SubSurfaceBg,
         string BorderColor,
@@ -51,12 +77,17 @@ internal sealed class TestingView(Workbench owner) : Component
         bool IsHighContrast);
 
     private Workbench owner = owner;
+    private bool includeToolbarActions = includeToolbarActions;
 
     protected override bool CanAdoptProps(Component other) =>
         other is TestingView tv && ReferenceEquals(owner, tv.owner);
 
-    protected override void AdoptProps(Component other) =>
-        owner = ((TestingView)other).owner;
+    protected override void AdoptProps(Component other)
+    {
+        var tv = (TestingView)other;
+        owner = tv.owner;
+        includeToolbarActions = tv.includeToolbarActions;
+    }
 
     protected override Node Build()
     {
@@ -89,15 +120,21 @@ internal sealed class TestingView(Workbench owner) : Component
         var hasActiveFilter = trimmedQuery.Length > 0 || !string.Equals(statusFilter, "all", StringComparison.Ordinal);
         var filteredRoots = FilterNodes(snapshot.Roots, trimmedQuery, statusFilter, ancestorTextMatched: false);
 
-        var rootChildren = new NodeList(8)
+        var rootChildren = new NodeList(8);
+        if (includeToolbarActions)
         {
-            BuildToolbar(summary, isDiscovering, isRunning, selectedCount, isMultiSelectActive, palette),
-        };
+            rootChildren.Add(BuildToolbar(summary, isDiscovering, isRunning, selectedCount, isMultiSelectActive, palette));
+        }
 
         if (isDiscovering || isRunning)
             rootChildren.Add(WorkbenchMotion.BuildProgressBar("testing-progress", active: true));
 
         rootChildren.Add(BuildFilterRow(filterText, statusFilter, palette));
+
+        if (!includeToolbarActions)
+        {
+            rootChildren.Add(BuildCompactSummaryRow(summary, palette));
+        }
 
         if (!isTrusted)
             rootChildren.Add(BuildRestrictedModeBanner(palette));
@@ -128,8 +165,8 @@ internal sealed class TestingView(Workbench owner) : Component
 
     // ---- Toolbar & Summary Row ----
 
-    private Node BuildToolbar(
-        WorkspaceTestRunSummary summary,
+    internal static Node BuildActionCluster(
+        Workbench owner,
         bool isDiscovering,
         bool isRunning,
         int selectedCount,
@@ -225,7 +262,12 @@ internal sealed class TestingView(Workbench owner) : Component
             Style = "display:flex;flex-direction:row;align-items:center;gap:2px;flex-shrink:0;",
             Children = actions,
         };
+        actionCluster.Attributes["data-slot"] = "testing-heading-actions";
+        return actionCluster;
+    }
 
+    private Node BuildSummaryBar(WorkspaceTestRunSummary summary, TestingThemePalette palette)
+    {
         var passedStr = FormatCount(summary.Passed);
         var failedStr = FormatCount(summary.Failed);
         var skippedStr = FormatCount(summary.Skipped);
@@ -250,6 +292,31 @@ internal sealed class TestingView(Workbench owner) : Component
         summaryBar.Attributes["data-failed"] = failedStr;
         summaryBar.Attributes["data-skipped"] = skippedStr;
         summaryBar.Attributes["data-running"] = FormatCount(summary.Running);
+        return summaryBar;
+    }
+
+    private Node BuildCompactSummaryRow(WorkspaceTestRunSummary summary, TestingThemePalette palette)
+    {
+        var row = new Div
+        {
+            Class = "wb-testing-toolbar",
+            Style = $"display:flex;flex-direction:row;align-items:center;padding:4px 8px;flex-shrink:0;border-bottom:1px solid {palette.BorderColor};",
+            Children = [with(capacity: 1), BuildSummaryBar(summary, palette)],
+        };
+        row.Attributes["data-slot"] = "testing-toolbar";
+        return row;
+    }
+
+    private Node BuildToolbar(
+        WorkspaceTestRunSummary summary,
+        bool isDiscovering,
+        bool isRunning,
+        int selectedCount,
+        bool isMultiSelectActive,
+        TestingThemePalette palette)
+    {
+        var actionCluster = BuildActionCluster(owner, isDiscovering, isRunning, selectedCount, isMultiSelectActive, palette);
+        var summaryBar = BuildSummaryBar(summary, palette);
 
         var toolbar = new Div
         {
@@ -1065,7 +1132,7 @@ internal sealed class TestingView(Workbench owner) : Component
         return string.Create(CultureInfo.InvariantCulture, $"{Math.Round(durationMs):0} ms");
     }
 
-    private static TestingThemePalette ResolvePalette(BuiltInColorThemeDescriptor theme)
+    internal static TestingThemePalette ResolvePalette(BuiltInColorThemeDescriptor theme)
     {
         bool isLight = theme.IsLight;
         bool isHc = theme.IsHighContrast;

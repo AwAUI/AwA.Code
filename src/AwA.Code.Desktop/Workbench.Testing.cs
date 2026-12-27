@@ -1027,13 +1027,14 @@ public sealed partial class Workbench
 
     // ---- Stage 2 Sidebar & Teardown Hooks ----
 
-    internal Node BuildTestingViewOnUi() => new TestingView(this) { Key = "testing-view" };
+    internal Node BuildTestingViewOnUi() => new TestingView(this, includeToolbarActions: true) { Key = "testing-view" };
 
     internal void RenderTestingSidebarOnUi(NodeList heading, NodeList body)
     {
         ArgumentNullException.ThrowIfNull(heading);
         ArgumentNullException.ThrowIfNull(body);
-        body.Add(BuildTestingViewOnUi());
+        heading.Add(new TestingSidebarHeaderActions(this) { Key = "testing-heading-actions" });
+        body.Add(new TestingView(this, includeToolbarActions: false) { Key = "testing-view" });
     }
 
     internal void ResetTestingStateForWorkspaceSwitchOnUi()

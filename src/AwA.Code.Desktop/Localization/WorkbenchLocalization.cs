@@ -47,7 +47,7 @@ internal sealed partial class WorkbenchCatalog : IUiLanguageCatalog
             "core" => CoreHolder.Map.TryGetValue(key, out entry),
             "settings" => SettingsHolder.Map.TryGetValue(key, out entry) || MessagesHolder.Map.TryGetValue(key, out entry),
             "topMenu" => TopMenuHolder.Map.TryGetValue(key, out entry) || SurfacesHolder.Map.TryGetValue(key, out entry),
-            "welcome" or "onboarding" or "trust" or "import" => OnboardingHolder.Map.TryGetValue(key, out entry),
+            "welcome" or "onboarding" or "trust" or "import" or "tabstrip" or "untitled" or "walkthrough" => OnboardingHolder.Map.TryGetValue(key, out entry),
             "taskRun" => DebugTasksHolder.Map.TryGetValue(key, out entry),
             "debug" => DebugTasksHolder.Map.TryGetValue(key, out entry) || SurfacesHolder.Map.TryGetValue(key, out entry),
             "cmdAuth" or "ext" or "extrt" or "extui" or "openvsx" or "webview" => ExtensionsHolder.Map.TryGetValue(key, out entry),

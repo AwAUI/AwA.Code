@@ -3130,7 +3130,7 @@ public sealed partial class Workbench
             {
                 if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
                     return;
-                gitFeedback.Value = new GitFeedbackBanner(GitFeedbackSeverity.Info, successMessage);
+                gitFeedback.Value = null;
                 RefreshAllOpenEditorsGitGutterAndBlameOnUi(invalidateBlameCache: true);
                 if (timelineExpanded.Peek())
                     NotifyTimelineRefreshNeededOnUi(current.Peek());

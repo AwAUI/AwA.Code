@@ -130,6 +130,7 @@ public sealed partial class Workbench
     private readonly State<string> gitCommitMessage = new("");
     private readonly Dictionary<string, string> gitCommitDraftsByRepo = new(StringComparer.Ordinal);
     private readonly State<bool> gitBusy = new(false);
+    private readonly State<bool> gitCommitDropdownOpen = new(false);
     private readonly State<GitFeedbackBanner?> gitFeedback = new((GitFeedbackBanner?)null);
     private readonly State<GitPendingDiscardTarget?> gitPendingDiscard = new((GitPendingDiscardTarget?)null);
     private readonly State<bool> gitConflictsExpanded = new(true);
@@ -217,7 +218,14 @@ public sealed partial class Workbench
     internal State<IReadOnlyList<GitCommitSummary>> RecentGitCommitsState => recentGitCommits;
     internal State<string> GitCommitMessageState => gitCommitMessage;
     internal State<bool> GitBusyState => gitBusy;
+    internal State<bool> GitCommitDropdownOpenState => gitCommitDropdownOpen;
     internal State<GitFeedbackBanner?> GitFeedbackState => gitFeedback;
+
+    internal void SetGitCommitDropdownOpenOnUi(bool open)
+    {
+        if (gitCommitDropdownOpen.Peek() != open)
+            gitCommitDropdownOpen.Value = open;
+    }
     internal State<GitPendingDiscardTarget?> GitPendingDiscardState => gitPendingDiscard;
     internal State<bool> GitConflictsExpandedState => gitConflictsExpanded;
     internal State<bool> GitStagedExpandedState => gitStagedExpanded;
@@ -2480,6 +2488,50 @@ public sealed partial class Workbench
         TrackSourceControlUiOperation("scm.ui_commit", ct => CommitGitChangesAsync(msg, ct));
     }
 
+    internal void TriggerCommitAndPushGitChangesOnUi()
+    {
+        var msg = gitCommitMessage.Peek();
+        TrackSourceControlUiOperation("scm.ui_commit_and_push", async ct =>
+        {
+            var commitRes = await CommitGitChangesAsync(msg, ct).ConfigureAwait(false);
+            if (commitRes.Succeeded)
+            {
+                bool setUpstream = string.IsNullOrWhiteSpace(gitStatus.Peek().UpstreamBranch);
+                await PushGitAsync(setUpstream, ct).ConfigureAwait(false);
+            }
+        });
+    }
+
+    internal void TriggerCommitAndSyncGitChangesOnUi()
+    {
+        var msg = gitCommitMessage.Peek();
+        TrackSourceControlUiOperation("scm.ui_commit_and_sync", async ct =>
+        {
+            var commitRes = await CommitGitChangesAsync(msg, ct).ConfigureAwait(false);
+            if (!commitRes.Succeeded)
+                return;
+            var pullRes = await PullGitAsync(rebase: false, ct).ConfigureAwait(false);
+            if (pullRes.Succeeded)
+            {
+                bool setUpstream = string.IsNullOrWhiteSpace(gitStatus.Peek().UpstreamBranch);
+                await PushGitAsync(setUpstream, ct).ConfigureAwait(false);
+            }
+        });
+    }
+
+    internal void TriggerGitSyncFromUi()
+    {
+        TrackSourceControlUiOperation("scm.ui_sync", async ct =>
+        {
+            var pullRes = await PullGitAsync(rebase: false, ct).ConfigureAwait(false);
+            if (pullRes.Succeeded)
+            {
+                bool setUpstream = string.IsNullOrWhiteSpace(gitStatus.Peek().UpstreamBranch);
+                await PushGitAsync(setUpstream, ct).ConfigureAwait(false);
+            }
+        });
+    }
+
     /// <summary>
     /// Saves the edited working-tree draft from the active editable diff editor to disk,
     /// reloads any clean open editor sessions for that file, and refreshes Git status and the active diff.
@@ -3661,6 +3713,13 @@ public sealed partial class Workbench
         {
             if (!IsSourceControlEpochValid(capturedWorkspaceId, capturedEpoch))
                 return;
+
+            if (severity == GitFeedbackSeverity.Info && !string.IsNullOrWhiteSpace(message))
+            {
+                gitFeedback.Value = null;
+                ShowNotificationOnUi(NotificationSeverity.Info, message, source: "Git");
+                return;
+            }
 
             gitFeedback.Value = severity.HasValue && !string.IsNullOrWhiteSpace(message)
                 ? new GitFeedbackBanner(severity.Value, message)

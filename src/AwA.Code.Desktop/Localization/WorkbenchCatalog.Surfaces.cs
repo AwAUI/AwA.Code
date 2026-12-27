@@ -139,8 +139,9 @@ internal sealed partial class WorkbenchCatalog
         map.Add("debug.start", ("Start Debugging (F5)", "启动调试 (F5)"));
         map.Add("debug.startShort", ("Start Debugging", "启动调试"));
         map.Add("debug.defaultConfig", ("Default Configuration", "默认配置"));
+        map.Add("debug.searchConfigsPlaceholder", ("Search configurations…", "搜索配置..."));
         map.Add("debug.compound", ("[Compound] {0}", "[组合] {0}"));
-        map.Add("debug.currentConfig", ("Current configuration: {0} (click to switch to the next configuration)", "当前配置: {0}（点击切换下一个配置）"));
+        map.Add("debug.currentConfig", ("Current configuration: {0} (click to select configuration)", "当前配置: {0}（点击选择配置）"));
         map.Add("debug.reloadLaunch", ("Reload .vscode/launch.json", "重新加载 .vscode/launch.json"));
         map.Add("debug.chooseTemplate", ("Choose a template and create .vscode/launch.json", "选择模板并创建 .vscode/launch.json 文件"));
         map.Add("debug.createLaunch", ("Create launch.json", "创建 launch.json 文件"));
@@ -222,9 +223,13 @@ internal sealed partial class WorkbenchCatalog
         map.Add("scm.amend", ("Amend Last Commit", "修改上次提交 (Amend)"));
         map.Add("scm.undoCommit", ("Undo Last Commit", "撤销上次提交"));
         map.Add("scm.commitMessageAria", ("Commit message", "提交信息"));
-        map.Add("scm.commitPlaceholder", ("Message (type a commit message and press Enter)", "消息（输入提交说明，按 Enter 提交）"));
+        map.Add("scm.commitPlaceholder", ("Message (Ctrl+Enter to commit)", "消息（按 Ctrl+Enter 提交）"));
         map.Add("scm.commit", ("Commit", "提交"));
         map.Add("scm.commitCount", ("Commit ({0})", "提交 ({0})"));
+        map.Add("scm.commitMoreActions", ("More Commit Actions…", "更多提交操作..."));
+        map.Add("scm.commitAndPush", ("Commit & Push", "提交并推送"));
+        map.Add("scm.commitAndSync", ("Commit & Sync", "提交并同步"));
+        map.Add("scm.syncChanges", ("Sync Changes", "同步更改"));
         map.Add("scm.conflicts", ("Cannot commit while merge conflicts are unresolved", "存在未解决的合并冲突，无法提交"));
         map.Add("scm.noStaged", ("No staged changes to commit", "没有已暂存的更改可提交"));
         map.Add("scm.commitStaged", ("Commit {0} staged changes", "提交 {0} 项已暂存的更改"));

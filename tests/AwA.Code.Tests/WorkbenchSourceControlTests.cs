@@ -148,12 +148,12 @@ public sealed class WorkbenchSourceControlTests : IDisposable
             await ui.WaitUntilAsync(host, () => shell.GitStatus.StagedChanges.Count == 1 &&
                 host.FindAllBySlot("scm-commit-input").Count == 1);
             var commitInput = Assert.Single(host.FindAllBySlot("scm-commit-input"));
-            Assert.Equal("Message (type a commit message and press Enter)", commitInput.GetAttribute("placeholder"));
+            Assert.Equal("Message (Ctrl+Enter to commit)", commitInput.GetAttribute("placeholder"));
             Assert.Contains("Commit (1)", CollectText(Assert.Single(host.FindAllBySlot("scm-commit-button"))), StringComparison.Ordinal);
             Assert.Contains("Staged Changes", CollectText(Assert.Single(host.FindAllBySlot("scm-section-staged"))), StringComparison.Ordinal);
             var sidebarText = CollectText(host.Root.RootElement);
             Assert.DoesNotContain("暂存的更改", sidebarText, StringComparison.Ordinal);
-            Assert.DoesNotContain("消息（输入提交说明，按 Enter 提交）", sidebarText, StringComparison.Ordinal);
+            Assert.DoesNotContain("消息（按 Ctrl+Enter 提交）", sidebarText, StringComparison.Ordinal);
         });
 
     [Fact]

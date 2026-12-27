@@ -5,6 +5,27 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.23] - 2026-12-27
+
+### Added
+
+- **Source Control commit split dropdown & quick actions ([#80](https://github.com/AwAUI/AwA.Code/issues/80)):** Added a split dropdown menu beside the primary Commit button exposing **Commit**, **Commit & Push**, **Commit & Sync**, **Amend Last Commit**, **Sync Changes**, **Pull**, **Push**, and **Undo Last Commit**.
+- **Searchable Run & Debug launch configuration dropdown ([#81](https://github.com/AwAUI/AwA.Code/issues/81)):** Upgraded the launch configuration selector to a popover dropdown that auto-refreshes `.vscode/launch.json` on open, supports filtering configurations and compounds, and includes **Add Configuration…** and **Open launch.json** actions directly in the menu.
+- **Terminal split-group tree indicators & grouped new-terminal controls ([#84](https://github.com/AwAUI/AwA.Code/issues/84)):** Grouped the **New Terminal (`+`)** and **Profile Picker (`⌄`)** header buttons together, and rendered VS Code-style tree connectors (`┌` / `├` / `└`) with inline split/close actions in the terminal session list to clearly visualize split relationships.
+- **Extension `editor/title/run`, `view/title`, and custom grammar/semantic token contributions ([#79](https://github.com/AwAUI/AwA.Code/issues/79)):** Added end-to-end support for extension `contributes.languages` / `grammars` / `semanticTokenTypes`, `DocumentSemanticTokensProvider` bridging across Extension Host and Desktop, `editor/title/run` buttons and split menus, `view/title` navigation actions, theme-aware package command icons (`IconLight`/`IconDark`), and `WhenExpression` regex (`=~`) and membership (`in` / `not in`) operators.
+
+### Changed
+
+- **Testing sidebar header alignment ([#82](https://github.com/AwAUI/AwA.Code/issues/82)):** Moved Refresh, Run All, Run Failed, Multi-Select, and Stop actions onto the Testing sidebar heading row to eliminate wasted vertical space and align with Explorer, Source Control, and Run & Debug views.
+- **Streamlined Run & Debug and Source Control sidebars ([#80](https://github.com/AwAUI/AwA.Code/issues/80), [#81](https://github.com/AwAUI/AwA.Code/issues/81)):** Removed duplicate refresh buttons and heavy card framing in Run & Debug, combined the Source Control branch pill and quick actions into a single balanced header row, hid the empty **Unsaved Changes (0)** section in active Git repositories, and routed transient Git `Info` feedback to auto-dismissing bottom-right toast notifications while centering inline warning/error banner baselines.
+
+### Fixed
+
+- **Missing localization for untitled buffer hints, tabstrip, and walkthroughs ([#85](https://github.com/AwAUI/AwA.Code/issues/85)):** Added missing `"untitled"`, `"tabstrip"`, and `"walkthrough"` prefix routes to `WorkbenchCatalog.TryLookupEntry` so untitled editor hints (`untitled.hintPrefix` / `untitled.selectLanguage` / `untitled.hintSuffix`) and 55 onboarding/walkthrough strings resolve cleanly in English and Simplified Chinese.
+- **Windows custom titlebar caption button height ([#83](https://github.com/AwAUI/AwA.Code/issues/83)):** Stretched the Windows titlebar right container and `.wb-win-controls` to full titlebar height (`100%`, `46px` wide) so minimize, maximize, and close buttons sit flush with the top and bottom edges.
+- **Terminal split ordering, empty-panel reopen state, selection drag capture, and Windows installer launch mitigation ([#84](https://github.com/AwAUI/AwA.Code/issues/84)):** Inserted split panes adjacent to their source terminal in both the session list and split groups, auto-created a default terminal when reopening the bottom panel onto the Terminal tab via `ToggleBottomPanel()` / `ToggleBottomPanelTab()`, captured left-button pointer drag on terminal viewports so releasing outside the terminal cleanly ends selection, and added `shellexec` to the Windows Inno Setup `[Run]` entry to avoid inheriting `ProcessRedirectionTrustPolicy` (`ERROR_UNTRUSTED_MOUNT_POINT`) when launching after install.
+- **Inlay hint settings and C# Roslyn configuration synchronization ([#77](https://github.com/AwAUI/AwA.Code/issues/77)):** Registered built-in `editor.inlayHints.enabled`, preserved dynamic sub-namespace setting titles, harmonized all six `awacode.csharp.inlayHints.*` keys to Roslyn, and pushed live `workspace/didChangeConfiguration` updates.
+
 ## [v0.1.22] - 2026-12-25
 
 ### Added

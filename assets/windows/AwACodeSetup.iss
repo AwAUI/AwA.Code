@@ -89,7 +89,7 @@ Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\AwACode"; Value
 Root: HKCU; Subkey: "Software\Classes\Directory\Background\shell\AwACode\command"; ValueType: string; ValueName: ""; ValueData: """{app}\AwA Code.exe"" ""%V"""; Tasks: addcontextmenufolders
 
 [Run]
-Filename: "{app}\AwA Code.exe"; Description: "{cm:LaunchProgram,AwA Code}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\AwA Code.exe"; Description: "{cm:LaunchProgram,AwA Code}"; Flags: nowait postinstall skipifsilent shellexec
 
 [Code]
 const

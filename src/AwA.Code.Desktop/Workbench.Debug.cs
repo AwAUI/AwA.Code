@@ -122,6 +122,8 @@ public sealed partial class Workbench
     private readonly State<IReadOnlyList<LaunchJsonDiagnostic>> debugLaunchDiagnostics =
         new(Array.Empty<LaunchJsonDiagnostic>());
     private readonly State<string?> debugSelectedLaunchConfigName = new((string?)null);
+    private readonly State<bool> debugConfigDropdownOpen = new(false);
+    private readonly State<string> debugConfigDropdownFilter = new(string.Empty);
     private readonly State<Core.Debug.DebugSessionState> debugSessionState = new(Core.Debug.DebugSessionState.Disconnected);
     private readonly State<IReadOnlyList<DapThread>> debugActiveThreads = new(Array.Empty<DapThread>());
     private readonly State<IReadOnlyList<DapStackFrame>> debugActiveStackFrames = new(Array.Empty<DapStackFrame>());
@@ -216,6 +218,30 @@ public sealed partial class Workbench
     internal State<bool> DebugWatchExpandedState => debugWatchExpanded;
     internal State<bool> DebugCallStackExpandedState => debugCallStackExpanded;
     internal State<bool> DebugBreakpointsExpandedState => debugBreakpointsExpanded;
+    internal State<bool> DebugConfigDropdownOpenState => debugConfigDropdownOpen;
+    internal State<string> DebugConfigDropdownFilterState => debugConfigDropdownFilter;
+
+    internal void SetDebugConfigDropdownOpenOnUi(bool open) => RunDebugUiMutation(() =>
+    {
+        if (debugConfigDropdownOpen.Peek() != open)
+            debugConfigDropdownOpen.Value = open;
+        if (!open)
+        {
+            if (debugConfigDropdownFilter.Peek().Length > 0)
+                debugConfigDropdownFilter.Value = string.Empty;
+        }
+        else
+        {
+            TriggerReloadLaunchConfigurationsFromUi();
+        }
+    });
+
+    internal void SetDebugConfigDropdownFilterOnUi(string text) => RunDebugUiMutation(() =>
+    {
+        var next = text ?? string.Empty;
+        if (!string.Equals(debugConfigDropdownFilter.Peek(), next, StringComparison.Ordinal))
+            debugConfigDropdownFilter.Value = next;
+    });
 
     internal event Action? DebugInlineValuesChanged;
 

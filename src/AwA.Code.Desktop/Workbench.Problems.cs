@@ -292,9 +292,16 @@ public sealed partial class Workbench
     public void ToggleBottomPanel() => RunProblemsUiMutation(() =>
     {
         if (bottomPanelOpen.Peek())
+        {
             CloseBottomPanelOnUi();
+        }
         else
-            OpenBottomPanelOnUi(activeBottomPanelTab.Peek());
+        {
+            var tab = activeBottomPanelTab.Peek();
+            OpenBottomPanelOnUi(tab);
+            if (string.Equals(tab, TerminalBottomPanelTabId, StringComparison.Ordinal))
+                EnsureDefaultTerminalCreatedFromUi();
+        }
     });
 
     public void OpenBottomPanelTab(string tabId)
@@ -316,6 +323,8 @@ public sealed partial class Workbench
             else
             {
                 OpenBottomPanelOnUi(normalized);
+                if (string.Equals(normalized, TerminalBottomPanelTabId, StringComparison.Ordinal))
+                    EnsureDefaultTerminalCreatedFromUi();
             }
         });
     }

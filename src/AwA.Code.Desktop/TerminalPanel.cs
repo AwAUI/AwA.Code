@@ -222,7 +222,28 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
             "wb-tool",
             owner.TriggerCreateTerminalSessionFromUi,
             Workbench.Glyph(ArcIcons.Plus, 15));
+        newButton.Style = "border-top-right-radius:0;border-bottom-right-radius:0;width:22px;";
         newButton.Attributes["data-slot"] = "terminal-action-new";
+
+        var profilesButton = Workbench.ActionButton(
+            owner.L("terminal.profiles"),
+            "wb-tool",
+            owner.TriggerSelectShellProfileFromUi,
+            Workbench.Glyph(ArcIcons.ChevronDown, 12));
+        profilesButton.Style = "border-top-left-radius:0;border-bottom-left-radius:0;width:16px;padding:0;";
+        profilesButton.Attributes["data-slot"] = "terminal-action-profiles";
+
+        var newSplitGroup = new Div
+        {
+            Class = "wb-terminal-new-group",
+            Style = "display:flex;flex-direction:row;align-items:center;gap:0;border-radius:4px;",
+            Children =
+            [
+                new Tooltip { Key = "term-new", Content = owner.L("terminal.new"), Side = Side.Top, Children = [newButton] },
+                new Tooltip { Key = "term-profiles", Content = owner.L("terminal.profiles"), Side = Side.Top, Children = [profilesButton] },
+            ],
+        };
+        newSplitGroup.Attributes["data-slot"] = "terminal-new-group";
 
         bool canSplit = activeInstance is not null && owner.CanSplitTerminalOnUi(activeInstance.TerminalId);
         var splitButton = Workbench.ActionButton(
@@ -242,13 +263,6 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
             splitButton.Attributes["aria-disabled"] = "true";
             splitButton.Style = "opacity:0.4;cursor:default;";
         }
-
-        var profilesButton = Workbench.ActionButton(
-            owner.L("terminal.profiles"),
-            "wb-tool",
-            owner.TriggerSelectShellProfileFromUi,
-            Workbench.Glyph(ArcIcons.ChevronDown, 13));
-        profilesButton.Attributes["data-slot"] = "terminal-action-profiles";
 
         var findButton = Workbench.ActionButton(
             hasActive ? owner.L("terminal.find") : owner.L("terminal.findNoActive"),
@@ -319,9 +333,8 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
             shellPill.Attributes["title"] = $"{activeShellLabel} ({activeInstance.WorkingDirectory})";
             headerChildren.Add(shellPill);
         }
-        headerChildren.Add(new Tooltip { Key = "term-new", Content = owner.L("terminal.new"), Side = Side.Top, Children = [newButton] });
+        headerChildren.Add(newSplitGroup);
         headerChildren.Add(new Tooltip { Key = "term-split", Content = owner.L("terminal.split"), Side = Side.Top, Children = [splitButton] });
-        headerChildren.Add(new Tooltip { Key = "term-profiles", Content = owner.L("terminal.profiles"), Side = Side.Top, Children = [profilesButton] });
         headerChildren.Add(new Tooltip { Key = "term-find", Content = owner.L("terminal.find"), Side = Side.Top, Children = [findButton] });
         headerChildren.Add(new Tooltip { Key = "term-clear", Content = owner.L("terminal.clear"), Side = Side.Top, Children = [clearButton] });
         headerChildren.Add(new Tooltip { Key = "term-kill", Content = owner.L("terminal.kill"), Side = Side.Top, Children = [killButton] });
@@ -383,6 +396,20 @@ internal sealed class TerminalPanel(Workbench owner) : Component
     private string[] splitDividerGroupIds = [];
     private int lastSplitDividerClickIndex = -1;
     private long lastSplitDividerClickTicks;
+    private Element? activeSelectionCaptureTarget;
+    private long activeSelectionPointerId;
+
+    private static readonly AwAUI.Svg.SvgDocument SplitTreeTopGlyph = AwAUI.Svg.SvgDocument.Parse(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"22\" viewBox=\"0 0 10 22\" fill=\"none\">" +
+        "<path d=\"M5 22V11H9.5\" stroke=\"currentColor\" stroke-width=\"1.2\" stroke-linecap=\"square\"/></svg>");
+
+    private static readonly AwAUI.Svg.SvgDocument SplitTreeMiddleGlyph = AwAUI.Svg.SvgDocument.Parse(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"22\" viewBox=\"0 0 10 22\" fill=\"none\">" +
+        "<path d=\"M5 0V22M5 11H9.5\" stroke=\"currentColor\" stroke-width=\"1.2\" stroke-linecap=\"square\"/></svg>");
+
+    private static readonly AwAUI.Svg.SvgDocument SplitTreeBottomGlyph = AwAUI.Svg.SvgDocument.Parse(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"22\" viewBox=\"0 0 10 22\" fill=\"none\">" +
+        "<path d=\"M5 0V11H9.5\" stroke=\"currentColor\" stroke-width=\"1.2\" stroke-linecap=\"square\"/></svg>");
 
     protected override bool CanAdoptProps(Component other) =>
         other is TerminalPanel p && ReferenceEquals(owner, p.owner);
@@ -392,7 +419,34 @@ internal sealed class TerminalPanel(Workbench owner) : Component
 
     protected override void OnUnmount()
     {
+        activeSelectionCaptureTarget = null;
         ClearAllTerminalImeBridges();
+    }
+
+    private void BeginTerminalSelectionPointerCapture(PointerEvent e)
+    {
+        if (e.Button != PointerButtons.Left ||
+            (e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0 ||
+            !IsTerminalInputTarget(e.Target))
+        {
+            return;
+        }
+
+        if (e.Target is { } target)
+        {
+            activeSelectionCaptureTarget = target;
+            activeSelectionPointerId = e.PointerId;
+            target.SetPointerCapture(e.PointerId);
+        }
+    }
+
+    private void EndTerminalSelectionPointerCapture(PointerEvent e)
+    {
+        if (activeSelectionCaptureTarget is { } target && e.PointerId == activeSelectionPointerId)
+        {
+            activeSelectionCaptureTarget = null;
+            target.ReleasePointerCapture(e.PointerId);
+        }
     }
 
     protected override Node Build()
@@ -594,7 +648,13 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                         e.StopPropagation();
                         owner.OpenTerminalContextMenuOnUi(capturedActive.TerminalId, e.Position);
                     }
+                    else
+                    {
+                        BeginTerminalSelectionPointerCapture(e);
+                    }
                 },
+                OnPointerUpCapture = EndTerminalSelectionPointerCapture,
+                OnPointerCancel = EndTerminalSelectionPointerCapture,
                 OnPointerDown = e =>
                 {
                     if (e.Button != PointerButtons.Right)
@@ -912,11 +972,15 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                         e.StopPropagation();
                         owner.OpenTerminalContextMenuOnUi(capturedPane.TerminalId, e.Position);
                     }
-                    else if (!string.Equals(owner.ActiveTerminalId, capturedPane.TerminalId, StringComparison.Ordinal))
+                    else
                     {
-                        owner.SelectTerminalSession(capturedPane.TerminalId);
+                        if (!string.Equals(owner.ActiveTerminalId, capturedPane.TerminalId, StringComparison.Ordinal))
+                            owner.SelectTerminalSession(capturedPane.TerminalId);
+                        BeginTerminalSelectionPointerCapture(e);
                     }
                 },
+                OnPointerUpCapture = EndTerminalSelectionPointerCapture,
+                OnPointerCancel = EndTerminalSelectionPointerCapture,
                 OnPointerDown = e =>
                 {
                     if (e.Button != PointerButtons.Right)
@@ -1471,16 +1535,56 @@ internal sealed class TerminalPanel(Workbench owner) : Component
         string renamingDraft,
         in TerminalChromeColors chrome)
     {
-        var rows = new NodeList(instances.Count);
+        Dictionary<string, ManagedTerminalInstance> instanceById = [with(capacity: instances.Count, comparer: StringComparer.Ordinal)];
+        for (int i = 0; i < instances.Count; i++)
+            instanceById[instances[i].TerminalId] = instances[i];
+
+        var splitGroups = owner.TerminalSplitGroupsState.Value;
+        List<(ManagedTerminalInstance Instance, int GroupIndex, int PosInGroup, int GroupCount)> orderedEntries = [with(capacity: instances.Count)];
+        HashSet<string> placedIds = [with(capacity: instances.Count, comparer: StringComparer.Ordinal)];
+
+        int visualGroupIndex = 0;
+        for (int g = 0; g < splitGroups.Count; g++)
+        {
+            var group = splitGroups[g];
+            List<ManagedTerminalInstance> resolved = [with(capacity: group.Count)];
+            for (int p = 0; p < group.Count; p++)
+            {
+                if (instanceById.TryGetValue(group[p], out var inst) && placedIds.Add(inst.TerminalId))
+                    resolved.Add(inst);
+            }
+            if (resolved.Count == 0)
+                continue;
+
+            for (int p = 0; p < resolved.Count; p++)
+                orderedEntries.Add((resolved[p], visualGroupIndex, p, resolved.Count));
+            visualGroupIndex++;
+        }
+
         for (int i = 0; i < instances.Count; i++)
         {
             var inst = instances[i];
+            if (placedIds.Add(inst.TerminalId))
+                orderedEntries.Add((inst, visualGroupIndex++, 0, 1));
+        }
+
+        var rows = new NodeList(orderedEntries.Count);
+        for (int i = 0; i < orderedEntries.Count; i++)
+        {
+            var (inst, groupIdx, posInGroup, groupCount) = orderedEntries[i];
             var title = inst.Title.Value;
             var state = inst.SessionState.Value;
             var exitCode = inst.ExitCode.Value;
             bool isActive = string.Equals(inst.TerminalId, activeId, StringComparison.Ordinal);
             bool isRenaming = string.Equals(inst.TerminalId, renamingId, StringComparison.Ordinal);
-            bool isInSplitGroup = owner.IsTerminalInMultiPaneSplitGroupOnUi(inst.TerminalId);
+            bool isInSplitGroup = groupCount >= 2;
+            string splitPos = !isInSplitGroup
+                ? "single"
+                : posInGroup == 0
+                    ? "first"
+                    : posInGroup == groupCount - 1
+                        ? "last"
+                        : "middle";
             var capturedId = inst.TerminalId;
 
             if (isRenaming)
@@ -1532,16 +1636,33 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                 renameRow.Attributes["data-slot"] = "terminal-session-row";
                 renameRow.Attributes["data-terminal-id"] = capturedId;
                 renameRow.Attributes["data-active"] = isActive ? "true" : "false";
+                renameRow.Attributes["data-split"] = isInSplitGroup ? "true" : "false";
+                renameRow.Attributes["data-split-group"] = groupIdx.ToString(CultureInfo.InvariantCulture);
+                renameRow.Attributes["data-split-position"] = splitPos;
                 renameRow.Attributes["data-renaming"] = "true";
                 rows.Add(renameRow);
                 continue;
             }
 
-            var selectChildren = new NodeList
+            var selectChildren = new NodeList(4);
+            if (isInSplitGroup)
             {
-                Workbench.Glyph(isInSplitGroup ? ArcIcons.Columns2 : ArcIcons.Terminal, 13),
-                new Text(title) { Class = "wb-truncate" },
-            };
+                var treeDoc = splitPos switch
+                {
+                    "first" => SplitTreeTopGlyph,
+                    "last" => SplitTreeBottomGlyph,
+                    _ => SplitTreeMiddleGlyph,
+                };
+                var connector = new AwAUI.UI.Svg(treeDoc)
+                {
+                    Style = $"width:10px;height:22px;flex-shrink:0;pointer-events:none;color:{chrome.TextSubtle};",
+                };
+                connector.Attributes["data-slot"] = "terminal-split-connector";
+                selectChildren.Add(connector);
+            }
+
+            selectChildren.Add(Workbench.Glyph(ArcIcons.Terminal, 13));
+            selectChildren.Add(new Text(title) { Class = "wb-truncate" });
 
             if (state is TerminalSessionState.Exited or TerminalSessionState.Faulted)
             {
@@ -1565,7 +1686,9 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             var selectBtn = new Button
             {
                 Class = "wb-button",
-                Style = "flex:1;min-width:0;height:22px;padding:0 4px 0 6px;gap:5px;font-size:12px;background:transparent;color:inherit;",
+                Style = isInSplitGroup
+                    ? "flex:1;min-width:0;height:22px;padding:0 2px 0 4px;gap:4px;font-size:12px;background:transparent;color:inherit;"
+                    : "flex:1;min-width:0;height:22px;padding:0 4px 0 8px;gap:5px;font-size:12px;background:transparent;color:inherit;",
                 OnClick = _ => owner.SelectTerminalSession(capturedId),
                 Children = selectChildren,
             };
@@ -1576,14 +1699,29 @@ internal sealed class TerminalPanel(Workbench owner) : Component
             selectBtn.Attributes["data-slot"] = "terminal-session-select";
             selectBtn.Attributes["data-terminal-id"] = capturedId;
 
+            var rowChildren = new NodeList(3) { selectBtn };
+            if (isActive && owner.CanSplitTerminalOnUi(capturedId))
+            {
+                var rowSplitBtn = Workbench.ActionButton(
+                    owner.L("terminal.split"),
+                    "wb-close",
+                    () => owner.TriggerSplitTerminalFromUi(capturedId),
+                    Workbench.Glyph(ArcIcons.Columns2, 12));
+                rowSplitBtn.Style = "width:18px;height:18px;flex-shrink:0;";
+                rowSplitBtn.Attributes["data-slot"] = "terminal-session-split";
+                rowSplitBtn.Attributes["data-terminal-id"] = capturedId;
+                rowChildren.Add(rowSplitBtn);
+            }
+
             var closeBtn = Workbench.ActionButton(
                 owner.L("terminal.close", title),
                 "wb-close",
                 () => owner.TriggerKillTerminalFromUi(capturedId),
-                Workbench.Glyph(ArcIcons.X, 12));
+                Workbench.Glyph(ArcIcons.Trash2, 12));
             closeBtn.Style = "width:18px;height:18px;flex-shrink:0;margin-right:3px;";
             closeBtn.Attributes["data-slot"] = "terminal-session-close";
             closeBtn.Attributes["data-terminal-id"] = capturedId;
+            rowChildren.Add(closeBtn);
 
             var rowBg = isActive
                 ? $"background:{chrome.RowActiveBg};color:{chrome.RowActiveText};"
@@ -1602,19 +1740,21 @@ internal sealed class TerminalPanel(Workbench owner) : Component
                         owner.OpenTerminalContextMenuOnUi(capturedId, e.Position);
                     }
                 },
-                Children = [selectBtn, closeBtn],
+                Children = rowChildren,
             };
             row.Attributes["data-slot"] = "terminal-session-row";
             row.Attributes["data-terminal-id"] = capturedId;
             row.Attributes["data-active"] = isActive ? "true" : "false";
             row.Attributes["data-split"] = isInSplitGroup ? "true" : "false";
+            row.Attributes["data-split-group"] = groupIdx.ToString(CultureInfo.InvariantCulture);
+            row.Attributes["data-split-position"] = splitPos;
             row.Attributes["data-state"] = state.ToString().ToLowerInvariant();
             rows.Add(row);
         }
 
         var sidebar = new Div
         {
-            Style = $"width:140px;flex-shrink:0;display:flex;flex-direction:column;background:{chrome.ChromeBg};border-left:1px solid {chrome.Border};overflow-y:auto;overflow-x:hidden;padding:4px 0;gap:1px;",
+            Style = $"width:140px;flex-shrink:0;display:flex;flex-direction:column;background:{chrome.ChromeBg};border-left:1px solid {chrome.Border};overflow-y:auto;overflow-x:hidden;padding:4px 0;gap:0;",
             Children = rows,
         };
         sidebar.Attributes["data-slot"] = "terminal-session-list";

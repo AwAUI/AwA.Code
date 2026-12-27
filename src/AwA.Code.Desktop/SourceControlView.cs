@@ -10,6 +10,7 @@ using AwAUI.Platform;
 using AwAUI.Svg;
 using AwAUI.UI;
 using Button = AwAUI.UI.Button;
+using PopoverPrimitive = AwAUI.Controls.Primitives.Popover;
 using PopperAlign = AwAUI.Controls.Primitives.PopperAlign;
 using Side = AwAUI.Controls.Primitives.Side;
 using Text = AwAUI.UI.Text;
@@ -493,8 +494,12 @@ internal static class SourceControlView
                 dirtyRelativePaths);
         }
 
-        // Always keep the "未保存的更改" section at the bottom for 100% compatibility with dirty tabs.
-        RenderUnsavedChangesSection(owner, body, unsavedTabs, unsavedExpanded);
+        // Show "未保存的更改" in non-Git folders or whenever there are actual unsaved dirty tabs.
+        bool isGitRepoActive = gitEnabled && status.IsGitAvailable && status.IsRepository;
+        if (unsavedTabs.Length > 0 || !isGitRepoActive)
+        {
+            RenderUnsavedChangesSection(owner, body, unsavedTabs, unsavedExpanded);
+        }
     }
 
     internal static Node? BuildDiffView(Workbench owner)
@@ -1200,62 +1205,9 @@ internal static class SourceControlView
                 rows: repoRows);
         }
 
-        // Compact repository picker (when multi-repo) + branch picker row + Pro Git quick action bar.
+        // Compact branch + Pro Git quick-actions bar (single balanced row that wraps gracefully when narrow).
         var branchText = Workbench.FormatStatusBarBranchText(status);
-        if (!string.IsNullOrEmpty(branchText) || repositories.Count > 1)
-        {
-            var repoChildren = new NodeList();
-            if (repositories.Count > 1 && !string.IsNullOrWhiteSpace(status.RepositoryRoot))
-            {
-                var activeRepoName = owner.FormatGitRepositoryDisplayName(status.RepositoryRoot);
-                var repoPill = CreateActionButton(
-                    label: owner.L("scm.switchRepository", activeRepoName),
-                    cls: "wb-ext-btn",
-                    onClick: owner.OpenGitRepositoryQuickPickOnUi,
-                    disabled: isBusy,
-                    Workbench.Glyph(ArcIcons.Folder, 12),
-                    new Text(activeRepoName) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-text-bright);" });
-                repoPill.Style = "height:22px;padding:0 7px;gap:5px;max-width:55%;min-width:0;";
-                repoPill.Attributes["data-slot"] = "scm-active-repo-picker";
-                repoPill.Attributes["data-repo-root"] = status.RepositoryRoot;
-                repoChildren.Add(repoPill);
-            }
-
-            if (!string.IsNullOrEmpty(branchText))
-            {
-                var branchPill = CreateActionButton(
-                    label: owner.L("scm.switchBranch", branchText),
-                    cls: "wb-ext-btn",
-                    onClick: owner.OpenGitBranchQuickPickOnUi,
-                    disabled: isBusy,
-                    Workbench.Glyph(ArcIcons.GitBranch, 12),
-                    new Text(branchText) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-text-bright);" });
-                branchPill.Style = "height:22px;padding:0 7px;gap:5px;max-width:100%;min-width:0;";
-                branchPill.Attributes["data-slot"] = "scm-branch-picker";
-                branchPill.Attributes["data-branch"] = status.BranchName ?? string.Empty;
-                repoChildren.Add(branchPill);
-            }
-            if (status.IsInitialBranch && !status.HasHead)
-            {
-                repoChildren.Add(new Div
-                {
-                    Class = "wb-ext-badge wb-ext-badge-muted",
-                    Children = [new Text(owner.L("scm.firstCommit"))],
-                });
-            }
-            var repoHeader = new Div
-            {
-                Class = "wb-scm-repo-header",
-                Style = "display:flex;flex-direction:row;align-items:center;gap:6px;padding:4px 10px 2px;color:var(--wb-muted);min-width:0;",
-                Children = repoChildren,
-            };
-            repoHeader.Attributes["data-slot"] = "scm-repo-header";
-            repoHeader.Attributes["data-view-mode"] = isTreeView ? "tree" : "list";
-            body.Add(repoHeader);
-        }
-
-        // Pro Git quick actions bar: Pull, Push, Fetch, Stash, Merge Branch, Amend, Undo Last Commit (+ Abort Merge when active).
-        var proActionChildren = new NodeList
+        var proActionChildren = new NodeList(10)
         {
             ScmMiniTool(owner.L("scm.pull"), ArcIcons.ArrowDown, owner.TriggerGitPullFromUi, "scm-action-pull", disabled: isBusy),
             ScmMiniTool(owner.L("scm.push"), ArcIcons.ArrowUp, owner.TriggerGitPushFromUi, "scm-action-push", disabled: isBusy),
@@ -1298,11 +1250,62 @@ internal static class SourceControlView
         var proActions = new Div
         {
             Class = "wb-scm-pro-actions",
-            Style = "display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:3px;padding:2px 10px 4px;",
+            Style = "display:flex;flex-direction:row;align-items:center;gap:2px;flex-shrink:0;",
             Children = proActionChildren,
         };
         proActions.Attributes["data-slot"] = "scm-pro-actions";
-        body.Add(proActions);
+
+        var repoChildren = new NodeList(5);
+        if (repositories.Count > 1 && !string.IsNullOrWhiteSpace(status.RepositoryRoot))
+        {
+            var activeRepoName = owner.FormatGitRepositoryDisplayName(status.RepositoryRoot);
+            var repoPill = CreateActionButton(
+                label: owner.L("scm.switchRepository", activeRepoName),
+                cls: "wb-ext-btn",
+                onClick: owner.OpenGitRepositoryQuickPickOnUi,
+                disabled: isBusy,
+                Workbench.Glyph(ArcIcons.Folder, 12),
+                new Text(activeRepoName) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-text-bright);" });
+            repoPill.Style = "height:22px;padding:0 7px;gap:5px;max-width:48%;min-width:0;";
+            repoPill.Attributes["data-slot"] = "scm-active-repo-picker";
+            repoPill.Attributes["data-repo-root"] = status.RepositoryRoot;
+            repoChildren.Add(repoPill);
+        }
+
+        if (!string.IsNullOrEmpty(branchText))
+        {
+            var branchPill = CreateActionButton(
+                label: owner.L("scm.switchBranch", branchText),
+                cls: "wb-ext-btn",
+                onClick: owner.OpenGitBranchQuickPickOnUi,
+                disabled: isBusy,
+                Workbench.Glyph(ArcIcons.GitBranch, 12),
+                new Text(branchText) { Class = "wb-truncate", Style = "font-size:11px;color:var(--wb-text-bright);" });
+            branchPill.Style = "height:22px;padding:0 7px;gap:5px;max-width:100%;min-width:0;";
+            branchPill.Attributes["data-slot"] = "scm-branch-picker";
+            branchPill.Attributes["data-branch"] = status.BranchName ?? string.Empty;
+            repoChildren.Add(branchPill);
+        }
+        if (status.IsInitialBranch && !status.HasHead)
+        {
+            repoChildren.Add(new Div
+            {
+                Class = "wb-ext-badge wb-ext-badge-muted",
+                Children = [new Text(owner.L("scm.firstCommit"))],
+            });
+        }
+
+        repoChildren.Add(proActions);
+
+        var repoHeader = new Div
+        {
+            Class = "wb-scm-repo-header",
+            Style = "display:flex;flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 6px;padding:6px 10px 4px;color:var(--wb-muted);min-width:0;",
+            Children = repoChildren,
+        };
+        repoHeader.Attributes["data-slot"] = "scm-repo-header";
+        repoHeader.Attributes["data-view-mode"] = isTreeView ? "tree" : "list";
+        body.Add(repoHeader);
 
         // Commit message multiline auto-growing TextArea + primary Commit button.
         int stagedCount = status.StagedChanges.Count;
@@ -1357,6 +1360,7 @@ internal static class SourceControlView
                     ? owner.L("scm.noStaged")
                     : owner.L("scm.commitTooltip", stagedCount);
 
+        bool commitDropdownOpen = owner.GitCommitDropdownOpenState.Value;
         var commitButton = CreateActionButton(
             label: commitButtonTooltip,
             cls: commitDisabled ? "wb-ext-btn" : "wb-ext-btn wb-ext-btn-primary",
@@ -1365,15 +1369,154 @@ internal static class SourceControlView
             Workbench.Glyph(ArcIcons.Check, 13),
             new Text(commitButtonText));
         commitButton.Style = commitDisabled
-            ? "width:100%;height:26px;justify-content:center;opacity:0.55;cursor:default;"
-            : "width:100%;height:26px;justify-content:center;";
+            ? "flex:1;min-width:0;height:28px;justify-content:center;border-top-right-radius:0;border-bottom-right-radius:0;opacity:0.55;cursor:default;"
+            : "flex:1;min-width:0;height:28px;justify-content:center;border-top-right-radius:0;border-bottom-right-radius:0;";
         commitButton.Attributes["data-slot"] = "scm-commit-button";
+
+        var commitMenuTrigger = CreateActionButton(
+            label: owner.L("scm.commitMoreActions"),
+            cls: commitDisabled ? "wb-ext-btn" : "wb-ext-btn wb-ext-btn-primary",
+            onClick: static () => { },
+            disabled: isBusy,
+            Workbench.Glyph(ArcIcons.ChevronDown, 13));
+        commitMenuTrigger.Style = commitDisabled
+            ? "width:28px;height:28px;padding:0;justify-content:center;border-top-left-radius:0;border-bottom-left-radius:0;border-left:1px solid rgba(255,255,255,0.16);flex-shrink:0;"
+            : "width:28px;height:28px;padding:0;justify-content:center;border-top-left-radius:0;border-bottom-left-radius:0;border-left:1px solid rgba(255,255,255,0.22);flex-shrink:0;";
+        commitMenuTrigger.Attributes["data-slot"] = "scm-commit-menu-trigger";
+        commitMenuTrigger.Attributes["aria-haspopup"] = "menu";
+        commitMenuTrigger.Attributes["aria-expanded"] = commitDropdownOpen ? "true" : "false";
+
+        var commitMenuItems = new NodeList(10)
+        {
+            BuildScmDropdownMenuItem(
+                owner.L("scm.commit"),
+                ArcIcons.Check,
+                "scm-commit-menu-commit",
+                disabled: commitDisabled,
+                onClick: () =>
+                {
+                    owner.SetGitCommitDropdownOpenOnUi(false);
+                    owner.TriggerCommitGitChanges();
+                }),
+            BuildScmDropdownMenuItem(
+                owner.L("scm.commitAndPush"),
+                ArcIcons.ArrowUp,
+                "scm-commit-menu-commit-push",
+                disabled: commitDisabled,
+                onClick: () =>
+                {
+                    owner.SetGitCommitDropdownOpenOnUi(false);
+                    owner.TriggerCommitAndPushGitChangesOnUi();
+                }),
+            BuildScmDropdownMenuItem(
+                owner.L("scm.commitAndSync"),
+                ArcIcons.RefreshCw,
+                "scm-commit-menu-commit-sync",
+                disabled: commitDisabled,
+                onClick: () =>
+                {
+                    owner.SetGitCommitDropdownOpenOnUi(false);
+                    owner.TriggerCommitAndSyncGitChangesOnUi();
+                }),
+            BuildScmDropdownMenuItem(
+                owner.L("scm.amend"),
+                ArcIcons.Pencil,
+                "scm-commit-menu-amend",
+                disabled: isBusy || !status.HasHead || status.HasConflicts,
+                onClick: () =>
+                {
+                    owner.SetGitCommitDropdownOpenOnUi(false);
+                    owner.TriggerGitAmendCommitFromUi();
+                }),
+            new Div { Style = "height:1px;margin:4px 6px;background:var(--wb-border);flex-shrink:0;" },
+            BuildScmDropdownMenuItem(
+                owner.L("scm.syncChanges"),
+                ArcIcons.RefreshCw,
+                "scm-commit-menu-sync",
+                disabled: isBusy,
+                onClick: () =>
+                {
+                    owner.SetGitCommitDropdownOpenOnUi(false);
+                    owner.TriggerGitSyncFromUi();
+                }),
+            BuildScmDropdownMenuItem(
+                owner.L("scm.pull"),
+                ArcIcons.ArrowDown,
+                "scm-commit-menu-pull",
+                disabled: isBusy,
+                onClick: () =>
+                {
+                    owner.SetGitCommitDropdownOpenOnUi(false);
+                    owner.TriggerGitPullFromUi();
+                }),
+            BuildScmDropdownMenuItem(
+                owner.L("scm.push"),
+                ArcIcons.ArrowUp,
+                "scm-commit-menu-push",
+                disabled: isBusy,
+                onClick: () =>
+                {
+                    owner.SetGitCommitDropdownOpenOnUi(false);
+                    owner.TriggerGitPushFromUi();
+                }),
+            BuildScmDropdownMenuItem(
+                owner.L("scm.undoCommit"),
+                ArcIcons.Undo2,
+                "scm-commit-menu-undo",
+                disabled: isBusy || !status.HasHead,
+                onClick: () =>
+                {
+                    owner.SetGitCommitDropdownOpenOnUi(false);
+                    owner.TriggerGitUndoLastCommitFromUi();
+                }),
+        };
+
+        var commitSplitRow = new Div
+        {
+            Style = "display:flex;flex-direction:row;align-items:stretch;width:100%;gap:0;",
+            Children =
+            [
+                commitButton,
+                new PopoverPrimitive.Trigger { AsChild = true, Children = [commitMenuTrigger] },
+            ],
+        };
+
+        var commitSplitPopover = new PopoverPrimitive.Root
+        {
+            Key = "scm-commit-menu-popover",
+            Open = commitDropdownOpen,
+            OnOpenChange = owner.SetGitCommitDropdownOpenOnUi,
+            Children =
+            [
+                new PopoverPrimitive.Anchor { AsChild = true, Children = [commitSplitRow] },
+                new PopoverPrimitive.Portal
+                {
+                    Children =
+                    [
+                        new PopoverPrimitive.Content
+                        {
+                            Side = Side.Bottom,
+                            SideOffset = 4,
+                            Align = PopperAlign.End,
+                            CollisionPadding = 8,
+                            Class = "wb-ext-title-menu",
+                            Attributes = new AttributeDictionary
+                            {
+                                ["data-slot"] = "scm-commit-dropdown",
+                                ["role"] = "menu",
+                            },
+                            Children = commitMenuItems,
+                        },
+                    ],
+                },
+            ],
+        };
 
         var commitBox = new Div
         {
             Class = "wb-scm-commit-box",
             Style = "display:flex;flex-direction:column;gap:6px;padding:4px 10px 8px;",
-            Children = [commitInput, commitButton],
+            Children = [commitInput, commitSplitPopover],
         };
         commitBox.Attributes["data-slot"] = "scm-commit-box";
         body.Add(commitBox);
@@ -2843,24 +2986,51 @@ internal static class SourceControlView
         return box;
     }
 
+    private static Button BuildScmDropdownMenuItem(string label, SvgDocument icon, string slot, bool disabled, Action onClick)
+    {
+        var btn = new Button
+        {
+            Class = "wb-menu-item",
+            Disabled = disabled,
+            OnClick = _ =>
+            {
+                if (!disabled)
+                    onClick();
+            },
+            Children =
+            [
+                Workbench.Glyph(icon, 13),
+                new Text(label) { Class = "wb-truncate", Style = "flex:1;min-width:0;text-align:left;" },
+            ],
+        };
+        if (disabled)
+            btn.Style = "opacity:0.45;cursor:default;";
+        btn.Attributes["type"] = "button";
+        btn.Attributes["role"] = "menuitem";
+        btn.Attributes["data-slot"] = slot;
+        if (disabled)
+            btn.Attributes["aria-disabled"] = "true";
+        return btn;
+    }
+
     private static Node BuildFeedbackBanner(Workbench owner, GitFeedbackBanner feedback, Action? onDismiss)
     {
         var (style, icon) = feedback.Severity switch
         {
             GitFeedbackSeverity.Error => (
-                "display:flex;flex-direction:row;align-items:flex-start;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:var(--wb-danger-bg);border:1px solid var(--wb-danger-border);color:var(--wb-danger-fg);font-size:11px;line-height:1.35;",
+                "display:flex;flex-direction:row;align-items:center;gap:7px;margin:0 10px 6px;padding:6px 8px;border-radius:4px;background:var(--wb-danger-bg);border:1px solid var(--wb-danger-border);color:var(--wb-danger-fg);font-size:12px;line-height:1.4;",
                 ArcIcons.CircleAlert),
             GitFeedbackSeverity.Warning => (
-                "display:flex;flex-direction:row;align-items:flex-start;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:var(--wb-warn-bg);border:1px solid var(--wb-warn-border);color:var(--wb-warn-fg);font-size:11px;line-height:1.35;",
+                "display:flex;flex-direction:row;align-items:center;gap:7px;margin:0 10px 6px;padding:6px 8px;border-radius:4px;background:var(--wb-warn-bg);border:1px solid var(--wb-warn-border);color:var(--wb-warn-fg);font-size:12px;line-height:1.4;",
                 ArcIcons.TriangleAlert),
             _ => (
-                "display:flex;flex-direction:row;align-items:flex-start;gap:6px;margin:0 10px 6px;padding:6px 8px;border-radius:3px;background:var(--wb-info-bg);border:1px solid var(--wb-info-border);color:var(--wb-info-fg);font-size:11px;line-height:1.35;",
+                "display:flex;flex-direction:row;align-items:center;gap:7px;margin:0 10px 6px;padding:6px 8px;border-radius:4px;background:var(--wb-info-bg);border:1px solid var(--wb-info-border);color:var(--wb-info-fg);font-size:12px;line-height:1.4;",
                 ArcIcons.Info),
         };
 
         var children = new NodeList
         {
-            Workbench.Glyph(icon, 13),
+            Workbench.Glyph(icon, 14),
             new Text(feedback.Message) { Style = "flex:1;min-width:0;" },
         };
         if (onDismiss is not null)
