@@ -851,6 +851,7 @@ public sealed partial class Workbench
                                 break;
                             case 11:
                                 OpenBottomPanelTab(TerminalBottomPanelTabId);
+                                EnsureDefaultTerminalCreatedFromUi();
                                 break;
                         }
                     });

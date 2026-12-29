@@ -1741,7 +1741,13 @@ public sealed partial class Workbench
             activeBottomPanelTab.Value = NormalizeBottomPanelTabId(chrome.ActiveBottomPanelTab);
 
         // Restoring panel visibility state alone never auto-launches terminals, tasks, or extensions.
-        bottomPanelOpen.Value = chrome.BottomPanelVisible;
+        // Keep the bottom panel collapsed if it would otherwise reopen onto an empty Terminal tab
+        // with zero sessions (preserving activeBottomPanelTab="terminal" and height so toggling the
+        // panel immediately creates a fresh terminal).
+        bool wouldOpenEmptyTerminal = chrome.BottomPanelVisible &&
+            string.Equals(activeBottomPanelTab.Peek(), TerminalBottomPanelTabId, StringComparison.Ordinal) &&
+            GetTerminalSessionCount() == 0;
+        bottomPanelOpen.Value = chrome.BottomPanelVisible && !wouldOpenEmptyTerminal;
     }
 
     private WorkspaceChromeSnapshot CaptureWorkspaceChromeSnapshotOnUi()

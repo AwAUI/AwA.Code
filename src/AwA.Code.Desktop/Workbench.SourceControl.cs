@@ -1336,7 +1336,8 @@ public sealed partial class Workbench
                 gitCommitMessage.Value = "";
                 if (gitDiff.Peek()?.Kind == GitDiffKind.Staged)
                     gitDiff.Value = null;
-                gitFeedback.Value = new GitFeedbackBanner(GitFeedbackSeverity.Info, L("scmOp.commitSucceeded"));
+                gitFeedback.Value = null;
+                ShowNotificationOnUi(NotificationSeverity.Info, L("scmOp.commitSucceeded"), source: "Git");
             }, ct).ConfigureAwait(false);
 
             // Re-query commit history from Git so the sidebar history reflects the real new commit.

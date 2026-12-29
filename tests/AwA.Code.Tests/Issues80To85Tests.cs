@@ -298,6 +298,7 @@ public sealed class Issues80To85Tests : IDisposable
                 var dropdown = Assert.Single(host.FindAllBySlot("debug-config-dropdown"));
                 SaveVerificationPng(host, "81_debug_dropdown.png");
                 Assert.NotNull(dropdown);
+                Assert.Single(host.FindAllBySlot("debug-config-dropdown-filter"));
                 var options = host.FindAllBySlot("debug-config-option");
                 Assert.Equal(2, options.Count);
                 Assert.Single(host.FindAllBySlot("debug-config-dropdown-add"));
@@ -368,7 +369,45 @@ public sealed class Issues80To85Tests : IDisposable
                 await ui.DrainUiAsync(host, shell);
                 Assert.Empty(host.FindAllBySlot("scm-commit-dropdown"));
 
-                // 3) Discarding changes routes Info notification to bottom-right Toast (NOT permanent inline scm-feedback).
+                // 3) Clicking discard opens a centered modal Dialog (NOT an inline sidebar bar).
+                var discardBtn = Assert.Single(host.FindAllBySlot("scm-discard-file"));
+                host.Click(discardBtn);
+                await ui.DrainUiAsync(host, shell);
+
+                var confirmModal = Assert.Single(host.FindAllBySlot("scm-discard-confirm"));
+                // Confirm dialog must render inside a centered modal dialog (NOT inline inside the left sidebar).
+                bool insideDialogRole = false;
+                for (var cur = confirmModal; cur is not null; cur = cur.Parent)
+                {
+                    if (string.Equals(cur.GetAttribute("role"), "dialog", StringComparison.Ordinal))
+                    {
+                        insideDialogRole = true;
+                        break;
+                    }
+                }
+                Assert.True(insideDialogRole);
+                var modalRect = confirmModal.GetBoundingClientRect();
+                var modalCenterX = modalRect.X + modalRect.Width / 2f;
+                Assert.InRange(modalCenterX, 1360f / 2f - 120f, 1360f / 2f + 120f);
+                Assert.Empty(host.FindAllBySlot("scm-feedback"));
+                host.Click(Assert.Single(host.FindAllBySlot("scm-discard-confirm-cancel")));
+                await ui.DrainUiAsync(host, shell);
+                Assert.Empty(host.FindAllBySlot("scm-discard-confirm"));
+
+                // 4) Committing staged changes routes commitSucceeded Info to bottom-right Toast (NOT permanent inline scm-feedback).
+                await ui.PumpWhileWaitingAsync(host, shell.StageGitFilesAsync(["README.md"]));
+                await ui.DrainUiAsync(host, shell);
+                var commitRes = await ui.PumpWhileWaitingAsync(host, shell.CommitGitChangesAsync("test toast commit"));
+                await ui.DrainUiAsync(host, shell);
+                Assert.True(commitRes.Succeeded);
+                Assert.Empty(host.FindAllBySlot("scm-feedback"));
+                Assert.Null(shell.GitFeedbackMessage);
+                Assert.Contains(shell.Notifications, n => n.Severity == NotificationSeverity.Info && n.Source == "Git");
+
+                // 5) Discarding changes also routes Info notification to bottom-right Toast (NOT permanent inline scm-feedback).
+                File.WriteAllText(filePath, "hello modified again\n", Utf8NoBom);
+                await ui.PumpWhileWaitingAsync(host, shell.RefreshGitStatusAsync());
+                await ui.DrainUiAsync(host, shell);
                 var discardRes = await ui.PumpWhileWaitingAsync(host, shell.DiscardGitWorkingTreeChangesAsync(["README.md"], confirmDiscard: true));
                 await ui.DrainUiAsync(host, shell);
                 Assert.True(discardRes.Succeeded);
@@ -378,6 +417,158 @@ public sealed class Issues80To85Tests : IDisposable
             finally
             {
                 shell.DetachSourceControlOnTeardown();
+                await shell.DisposeAsync();
+            }
+        });
+
+    [Fact]
+    public Task Issue84_TerminalSelectionDragOutside_StopsTrackingAfterPointerUpOutside() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            if (!TerminalSessionFactory.IsNativePtySupported)
+                return;
+
+            var wsDir = CreateTempDir("issue84-sel-ws-");
+            var profile = CreateTempDir("issue84-sel-prof-");
+            var filePath = Path.Combine(wsDir, "App.cs");
+            File.WriteAllText(filePath, "class App {}\n", Utf8NoBom);
+
+            using var host = new ArcTestHost(1360, 814);
+            var shell = new Workbench(new WorkbenchOptions
+            {
+                InitialPath = filePath,
+                ProfileDirectory = profile,
+                DisplayLocaleOverride = "zh-CN",
+                DisableExtensionHost = true,
+                DisableConfigurationWatching = true,
+            });
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+
+            try
+            {
+                shell.OpenTerminalPanel();
+                var termId = await shell.CreateTerminalSessionAsync(new TerminalSessionOptions
+                {
+                    ShellPath = TestShell.Interactive,
+                    Args = TestShell.InteractiveArgs,
+                });
+                await ui.DrainUiAsync(host, shell);
+
+                var inst = shell.GetActiveTerminalInstance();
+                Assert.NotNull(inst);
+                Assert.Equal(termId, inst!.TerminalId);
+
+                inst.Backend.Feed("\x1b[2J\x1b[HLINE_ONE_ALPHA_1111111111\r\nLINE_TWO_BETA_2222222222\r\nLINE_THREE_GAMMA_3333333333\r\n");
+                await ui.DrainUiAsync(host, shell);
+
+                var surface = Assert.Single(host.FindAllBySlot("arc-terminal-surface"));
+                var rect = surface.GetBoundingClientRect();
+                Assert.True(rect.Width > 80 && rect.Height > 60);
+
+                var startPt = new Point(rect.X + 20, rect.Y + 14);
+                var dragPt = new Point(rect.X + 120, rect.Y + 14);
+                var outsidePt = new Point(rect.X + 120, Math.Max(8, rect.Y - 80));
+                var laterInsidePt = new Point(rect.X + 200, rect.Y + 56);
+
+                // Press inside terminal, drag across text, leave terminal bounds, release outside.
+                host.PointerDown(startPt, PointerButtons.Left);
+                host.Frame();
+                host.PointerMove(dragPt, PointerButtons.Left);
+                host.Frame();
+                host.PointerMove(outsidePt, PointerButtons.Left);
+                host.Frame();
+                host.PointerUp(outsidePt, PointerButtons.Left);
+                host.Frame();
+
+                var selectedAfterRelease = inst.Backend.GetSelectedText(AwA.Arc.Terminal.TextFormat.Plain);
+                Assert.False(string.IsNullOrEmpty(selectedAfterRelease));
+
+                // Moving back into the terminal with NO mouse button pressed must NOT keep mutating selection!
+                host.PointerMove(laterInsidePt, PointerButtons.None);
+                host.Frame();
+
+                var selectedAfterHoverBack = inst.Backend.GetSelectedText(AwA.Arc.Terminal.TextFormat.Plain);
+                Assert.Equal(selectedAfterRelease, selectedAfterHoverBack);
+            }
+            finally
+            {
+                await shell.DisposeAsync();
+            }
+        });
+
+    [Fact]
+    public Task Issue84_TerminalRecoveryAndZenMode_NeverStrandsEmptyTerminalState() =>
+        RunOnSingleUiThreadAsync(async ui =>
+        {
+            if (!TerminalSessionFactory.IsNativePtySupported)
+                return;
+
+            var wsDir = CreateTempDir("issue84-rec-ws-");
+            var profile = CreateTempDir("issue84-rec-prof-");
+            var filePath = Path.Combine(wsDir, "App.cs");
+            File.WriteAllText(filePath, "class App {}\n", Utf8NoBom);
+
+            // Seed a saved recovery manifest with BottomPanelVisible=true and ActiveBottomPanelTab="terminal".
+            var normalizedWsDir = Path.GetFullPath(wsDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var store = new AwA.Code.Core.Recovery.WorkspaceRecoveryStore(profile);
+            var wsId = AwA.Code.Core.Foundation.WorkspaceId.FromCanonicalKey(normalizedWsDir).Value;
+            var layoutJson = AwA.Code.Core.Layout.LayoutTreeSerializer.Serialize(
+                AwA.Code.Core.Layout.EditorGridState.CreateInitial("g1"));
+            var chrome = new AwA.Code.Core.Recovery.WorkspaceChromeSnapshot(
+                "explorer",
+                SidebarVisible: true,
+                BottomPanelVisible: true,
+                ActiveBottomPanelTab: "terminal",
+                BottomPanelHeight: 240.0);
+            var saveRes = await store.SaveSnapshotAsync(new AwA.Code.Core.Recovery.WorkspaceRecoverySnapshotInput(
+                wsId, normalizedWsDir, layoutJson, [], chrome));
+            Assert.True(saveRes.Succeeded);
+
+            using var host = new ArcTestHost(1360, 814);
+            var shell = new Workbench(new WorkbenchOptions
+            {
+                InitialPath = normalizedWsDir,
+                ProfileDirectory = profile,
+                DisplayLocaleOverride = "zh-CN",
+                DisableExtensionHost = true,
+                DisableConfigurationWatching = true,
+            });
+            host.Mount(shell);
+            await ui.DrainUiAsync(host, shell);
+            var restoreTask = shell.WaitForAutoRestoreAsync();
+            await ui.WaitUntilAsync(host, () => restoreTask.IsCompleted && !shell.IsWorkspaceAutoRestoreInFlight, TimeSpan.FromSeconds(5));
+            await restoreTask;
+            await ui.DrainUiAsync(host, shell);
+
+            try
+            {
+                // Recovery must NOT expose an empty Terminal tab with 0 sessions; it preserves tab="terminal"
+                // while keeping the bottom panel collapsed until the user toggles it.
+                Assert.Equal("terminal", shell.ActiveBottomPanelTab);
+                Assert.False(shell.IsBottomPanelOpen);
+                Assert.Empty(host.FindAllBySlot("terminal-empty"));
+
+                // Toggling bottom panel immediately opens Terminal and auto-creates a live session.
+                shell.ToggleBottomPanel();
+                await ui.WaitUntilAsync(host, () => shell.IsBottomPanelOpen && shell.TerminalSessions.Count == 1, TimeSpan.FromSeconds(5));
+                Assert.Empty(host.FindAllBySlot("terminal-empty"));
+
+                // Enter Zen Mode while terminal is open, kill the terminal while in Zen Mode, then exit Zen Mode:
+                // exiting Zen Mode restores the terminal tab and auto-creates a fresh terminal instead of stranding empty state.
+                shell.ToggleZenModeOnUi();
+                await ui.DrainUiAsync(host, shell);
+                var existingId = shell.TerminalSessions[0].TerminalId;
+                await shell.KillTerminalSessionAsync(existingId);
+                await ui.DrainUiAsync(host, shell);
+                Assert.Empty(shell.TerminalSessions);
+
+                shell.ToggleZenModeOnUi();
+                await ui.WaitUntilAsync(host, () => shell.IsBottomPanelOpen && shell.TerminalSessions.Count == 1, TimeSpan.FromSeconds(5));
+                Assert.Empty(host.FindAllBySlot("terminal-empty"));
+            }
+            finally
+            {
                 await shell.DisposeAsync();
             }
         });

@@ -2536,6 +2536,7 @@ public sealed partial class Workbench
                 !IsGitGutterPeekOpen &&
                 !IsGutterBreakpointEditorOpen &&
                 prompt.Peek() is null &&
+                gitPendingDiscard.Peek() is null &&
                 trustPrompt.Peek() is null &&
                 !IsWorkspaceTrustPromptOpenOnUi &&
                 quickPick.Peek() is null &&
@@ -2547,7 +2548,7 @@ public sealed partial class Workbench
                     ActiveEditor?.FocusEditor();
             }
             return null;
-        }, current.Value, GetInPlaceMarkdownPreviewOnUi(current.Value) is not null, comparison.Value, prompt.Value, trustPrompt.Value, workspaceTrustPrompt.Value, quickPick.Value, contextMenu.Value, KeybindingsEditorTabOpenState.Value, GitGraphOpenState.Value);
+        }, current.Value, GetInPlaceMarkdownPreviewOnUi(current.Value) is not null, comparison.Value, prompt.Value, gitPendingDiscard.Value, trustPrompt.Value, workspaceTrustPrompt.Value, quickPick.Value, contextMenu.Value, KeybindingsEditorTabOpenState.Value, GitGraphOpenState.Value);
 
         UseEffect(() =>
         {
@@ -2716,6 +2717,8 @@ public sealed partial class Workbench
         if (!wrappedByExternalSettingsHarness && RenderSettingsModalOverlayOnUi() is { } settingsModalOverlay)
             overlays.Add(settingsModalOverlay);
         if (prompt.Value is { } question) overlays.Add(CloseDialog(question));
+        if (gitPendingDiscard.Value is { } pendingGitDiscard)
+            overlays.Add(SourceControlView.BuildDiscardConfirmationDialog(this, pendingGitDiscard, gitBusy.Value));
         if (trustPrompt.Value is { } trust) overlays.Add(TrustDialog(trust));
         if (RenderWorkspaceTrustDialogOnUi() is { } wsTrustDialog) overlays.Add(wsTrustDialog);
         if (RenderVsCodeImportDialogOnUi() is { } vsCodeImportDialog) overlays.Add(vsCodeImportDialog);

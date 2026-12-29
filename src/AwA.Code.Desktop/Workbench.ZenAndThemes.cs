@@ -741,6 +741,8 @@ public sealed partial class Workbench
             if (saved.BottomPanelOpen)
             {
                 OpenBottomPanelOnUi(saved.BottomPanelTabId);
+                if (string.Equals(activeBottomPanelTab.Peek(), TerminalBottomPanelTabId, StringComparison.Ordinal))
+                    EnsureDefaultTerminalCreatedFromUi();
                 if (bottomPanelMaximized.Peek() != saved.BottomPanelMaximized)
                     bottomPanelMaximized.Value = saved.BottomPanelMaximized;
             }

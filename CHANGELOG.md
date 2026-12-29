@@ -5,6 +5,18 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.24] - 2026-12-29
+
+### Changed
+
+- **Source Control discard confirmation modal ([#80](https://github.com/AwAUI/AwA.Code/issues/80)):** Upgraded working-tree discard and untracked file deletion confirmations from an inline sidebar strip to a centered modal dialog consistent with workbench confirmation prompts, with focus-restoration guards while open.
+- **Run & Debug launch configuration dropdown search ([#81](https://github.com/AwAUI/AwA.Code/issues/81)):** Always show the configuration search input in the Run & Debug dropdown whenever at least one launch or compound configuration exists.
+
+### Fixed
+
+- **Source Control commit confirmation banner persisting in sidebar ([#80](https://github.com/AwAUI/AwA.Code/issues/80)):** Routed Git commit success feedback (`scmOp.commitSucceeded`) to auto-dismissing bottom-right toast notifications instead of leaving a permanent inline `Info` banner in the Source Control sidebar.
+- **Empty terminal panel state on workspace recovery, top menu open, and Zen Mode exit ([#84](https://github.com/AwAUI/AwA.Code/issues/84)):** Collapsed the bottom panel on workspace chrome restore when it would otherwise reopen onto an empty Terminal tab with zero sessions (preserving the saved Terminal tab and height so toggling the panel immediately spawns a shell), and ensured opening the Terminal tab via the top menu or exiting Zen Mode auto-creates a default terminal session.
+
 ## [v0.1.23] - 2026-12-27
 
 ### Added

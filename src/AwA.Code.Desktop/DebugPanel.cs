@@ -263,7 +263,7 @@ internal static class DebugPanel
         configSelector.Attributes["aria-expanded"] = dropdownOpen ? "true" : "false";
 
         var popupItems = new NodeList(totalCount + 5);
-        if (totalCount > 2)
+        if (totalCount > 0)
         {
             var filterInput = new AwA.Arc.Input
             {

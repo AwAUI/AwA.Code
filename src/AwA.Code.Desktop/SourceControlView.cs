@@ -330,7 +330,6 @@ internal static class SourceControlView
         var commitMessage = owner.GitCommitMessageState.Value;
         var isBusy = owner.GitBusyState.Value;
         var feedback = owner.GitFeedbackState.Value;
-        var pendingDiscard = owner.GitPendingDiscardState.Value;
         var commits = owner.RecentGitCommitsState.Value;
         var commitsLoaded = owner.GitCommitsLoadedState.Value;
         var hasMoreCommits = owner.HasMoreRecentCommitsState.Value;
@@ -480,7 +479,6 @@ internal static class SourceControlView
                 isBusy,
                 isTreeView,
                 feedback,
-                pendingDiscard,
                 commits,
                 commitsLoaded,
                 hasMoreCommits,
@@ -1151,7 +1149,6 @@ internal static class SourceControlView
         bool isBusy,
         bool isTreeView,
         GitFeedbackBanner? feedback,
-        GitPendingDiscardTarget? pendingDiscard,
         IReadOnlyList<GitCommitSummary> commits,
         bool commitsLoaded,
         bool hasMoreCommits,
@@ -1529,12 +1526,6 @@ internal static class SourceControlView
         else if (!string.IsNullOrWhiteSpace(status.ErrorMessage))
         {
             body.Add(BuildFeedbackBanner(owner, new GitFeedbackBanner(GitFeedbackSeverity.Error, status.ErrorMessage), null));
-        }
-
-        // Inline explicit two-step confirmation bar for discarding working tree changes / deleting untracked files.
-        if (pendingDiscard is not null)
-        {
-            body.Add(BuildDiscardConfirmationBar(owner, pendingDiscard, isBusy));
         }
 
         // Inline Batch Action Bar when one or more files are multi-selected (Ctrl/Cmd+Click or Shift+Click).
@@ -3050,7 +3041,7 @@ internal static class SourceControlView
         return banner;
     }
 
-    private static Node BuildDiscardConfirmationBar(Workbench owner, GitPendingDiscardTarget target, bool isBusy)
+    internal static Node BuildDiscardConfirmationDialog(Workbench owner, GitPendingDiscardTarget target, bool isBusy)
     {
         string promptText;
         if (target.IsBatch)
@@ -3080,22 +3071,29 @@ internal static class SourceControlView
                 : owner.L("scm.confirmDiscardWorking", target.RelativePath);
         }
 
-        var children = new NodeList
+        string titleText = target.IsUntracked ? owner.L("scm.confirmDelete") : owner.L("scm.confirmDiscard");
+
+        var contentChildren = new NodeList(4)
         {
-            new Text(promptText) { Style = "font-size:11px;color:var(--wb-danger-fg);line-height:1.35;" },
+            new DialogTitle { Children = [new Text(titleText)] },
+            new DialogDescription { Children = [new Text(promptText)] },
         };
 
         if (target.HasDirtyBuffer)
         {
-            children.Add(new Text(target.IsBatch ? owner.L("scm.discardBatchBlockedDirty") : owner.L("scm.discardBlockedDirty"))
+            contentChildren.Add(new Div
             {
-                Style = "font-size:11px;color:var(--wb-warn-fg);line-height:1.35;",
+                Style = "padding:8px 10px;border-radius:4px;background:var(--wb-warn-bg);border:1px solid var(--wb-warn-border);color:var(--wb-warn-fg);font-size:12px;line-height:1.4;",
+                Children =
+                [
+                    new Text(target.IsBatch ? owner.L("scm.discardBatchBlockedDirty") : owner.L("scm.discardBlockedDirty")),
+                ],
             });
         }
 
         var acceptBtn = CreateActionButton(
-            label: target.IsUntracked ? owner.L("scm.confirmDelete") : owner.L("scm.confirmDiscard"),
-            cls: "wb-ext-btn wb-ext-btn-danger",
+            label: titleText,
+            cls: "wb-dialog-button wb-ext-btn-danger",
             onClick: owner.ConfirmPendingGitDiscard,
             disabled: isBusy,
             new Text(target.IsUntracked ? owner.L("scm.deleteShort") : owner.L("scm.discardShort")));
@@ -3103,29 +3101,46 @@ internal static class SourceControlView
 
         var cancelBtn = CreateActionButton(
             label: owner.L("scm.cancel"),
-            cls: "wb-ext-btn",
+            cls: "wb-dialog-button",
             onClick: owner.CancelGitDiscardConfirmation,
             disabled: isBusy,
             new Text(owner.L("scm.cancel")));
         cancelBtn.Attributes["data-slot"] = "scm-discard-confirm-cancel";
 
-        children.Add(new Div
+        contentChildren.Add(new DialogFooter
         {
-            Style = "display:flex;flex-direction:row;align-items:center;gap:6px;margin-top:2px;",
             Children = [acceptBtn, cancelBtn],
         });
 
-        var box = new Div
+        var wrapper = new Div
         {
             Class = "wb-scm-discard-confirm",
-            Style = "display:flex;flex-direction:column;gap:5px;margin:0 10px 8px;padding:8px;border-radius:4px;background:var(--wb-danger-bg);border:1px solid var(--wb-danger-border);",
-            Children = children,
+            Style = "display:flex;flex-direction:column;gap:12px;",
+            Children = contentChildren,
         };
-        box.Attributes["data-slot"] = "scm-discard-confirm";
-        box.Attributes["data-path"] = target.RelativePath;
+        wrapper.Attributes["data-slot"] = "scm-discard-confirm";
+        wrapper.Attributes["data-path"] = target.RelativePath;
         if (target.IsBatch)
-            box.Attributes["data-batch-count"] = target.BatchItems!.Count.ToString(CultureInfo.InvariantCulture);
-        return box;
+            wrapper.Attributes["data-batch-count"] = target.BatchItems!.Count.ToString(CultureInfo.InvariantCulture);
+
+        return new Dialog
+        {
+            Key = "scm-discard-confirm-dialog",
+            Open = true,
+            OnOpenChange = open =>
+            {
+                if (!open && !isBusy)
+                    owner.CancelGitDiscardConfirmation();
+            },
+            Children =
+            [
+                new DialogContent
+                {
+                    ShowCloseButton = false,
+                    Children = [wrapper],
+                },
+            ],
+        };
     }
 
     private static Node BuildStatusLetterNode(string letter, GitFileChangeKind kind)
