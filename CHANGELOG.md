@@ -18,14 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **AwAUI 0.3.32 & AwAUI.Arc 0.3.11:** Upgraded `AwAUI.Desktop.App` and `AwAUI.WebView.Desktop` to `0.3.32`, upgraded all `AwAUI.Arc.*` packages to `0.3.11`, and updated desktop components to source-generated `partial` components with `PropsEqual` optimizations.
+- **AwAUI 0.4.0 & AwAUI.Arc 0.4.0:** Upgraded `AwAUI.Desktop.App`, `AwAUI.WebView.Desktop`, and all `AwAUI.Arc.*` packages to `0.4.0`, and updated desktop components to source-generated `partial` components with `PropsEqual` optimizations.
 - **Hover-revealed inline row actions in Source Control ([#80](https://github.com/AwAUI/AwA.Code/issues/80)):** Wrapped per-file and per-folder Stage, Unstage, Discard, History, and Open File actions inside `.wb-scm-row-actions`, hiding them when idle so file names use the full sidebar width and revealing them on row hover, keyboard focus, or selection.
 - **Persistent Source Control Tree/List view mode ([#80](https://github.com/AwAUI/AwA.Code/issues/80)):** Persisted the Source Control **View as Tree / View as List** toggle in workspace chrome recovery across restarts, with `scm.defaultViewMode` as fallback when not explicitly set.
 
 ### Fixed
 
 - **`editor.formatOnSave` bypassing extension formatters ([#87](https://github.com/AwAUI/AwA.Code/issues/87)):** Removed the native-LSP-only gate in `FormatTabBeforeSaveIfEnabledAsync` so save-time formatting follows the unified `LSP -> Extension DocumentFormattingEditProvider -> LocalDocumentFormatter` pipeline even when no native LSP server is active.
-- **Terminal find navigation direction with `AwAUI.Arc.Terminal 0.3.11`:** Aligned `NavigateSearchMatchOnUi` with `ManagedVtBackend.NextMatch()` / `PreviousMatch()` in `AwAUI.Arc.Terminal 0.3.11` so Previous (`↑`) and Next (`↓`) navigate in the expected direction.
+- **Terminal find navigation direction with `AwAUI.Arc.Terminal 0.4.0`:** Aligned `NavigateSearchMatchOnUi` with `ManagedVtBackend.NextMatch()` / `PreviousMatch()` in `AwAUI.Arc.Terminal 0.4.0` so Previous (`↑`) and Next (`↓`) navigate in the expected direction.
 
 ## [v0.1.24] - 2026-12-29
 

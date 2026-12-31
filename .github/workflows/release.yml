@@ -156,7 +156,7 @@ jobs:
             runner: windows-11-arm
             target_os: Windows
           - rid: osx-arm64
-            runner: macos-15
+            runner: macos-latest
             target_os: macOS
           - rid: osx-x64
             runner: macos-15-intel
