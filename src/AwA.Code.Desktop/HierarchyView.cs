@@ -17,7 +17,7 @@ namespace AwA.Code.Desktop;
 /// Theme-aware across all 9 built-in Dark, Light, and High Contrast workbench themes.
 /// 100% reflection-free and Native AOT / Trimming safe.
 /// </summary>
-internal sealed class HierarchyView(Workbench owner) : Component
+internal sealed partial class HierarchyView(Workbench owner) : Component
 {
     private const int MaxRenderDepth = 16;
 

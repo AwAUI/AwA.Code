@@ -627,6 +627,23 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
     }
 
     /// <summary>
+    /// Fires a VS Code activation event (e.g. <c>*</c>, <c>onStartupFinished</c>, <c>workspaceContains:*.hlsl</c>,
+    /// <c>onLanguage:hlsl</c>) on the Node Extension Host bridge. Idempotent per event.
+    /// </summary>
+    public async Task ActivateByEventAsync(string activationEvent, CancellationToken cancellation = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(activationEvent);
+        EnsureRunning();
+
+        await CallVoidAsync(
+            "activateByEvent",
+            writer => writer.WriteString("activationEvent", activationEvent),
+            options.RequestTimeout,
+            cancellation,
+            pauseDuringInteractiveUi: true).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Native hosts only (<see cref="ExtensionHostCapabilities.ExplicitActivation"/>): activates the hosted extension
     /// for <paramref name="reason"/> (e.g. <c>onCommand:x</c>) and returns the commands it registered. Idempotent.
     /// </summary>
@@ -1485,6 +1502,191 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
 
         var result = await CallRawAsync(
             "provideDefinition",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+                writer.WriteNumber("lineNumber", lineNumber);
+                writer.WriteNumber("column", column);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParseLocations(result);
+    }
+
+    public async Task<IReadOnlyList<ExtensionLocationItem>> ProvideTypeDefinitionAsync(
+        int handle,
+        Uri uri,
+        int lineNumber,
+        int column,
+        CancellationToken ct = default) =>
+        await ProvideLocationFeatureAsync("provideTypeDefinition", handle, uri, lineNumber, column, ct).ConfigureAwait(false);
+
+    public async Task<IReadOnlyList<ExtensionLocationItem>> ProvideImplementationAsync(
+        int handle,
+        Uri uri,
+        int lineNumber,
+        int column,
+        CancellationToken ct = default) =>
+        await ProvideLocationFeatureAsync("provideImplementation", handle, uri, lineNumber, column, ct).ConfigureAwait(false);
+
+    public async Task<IReadOnlyList<ExtensionLocationItem>> ProvideDeclarationAsync(
+        int handle,
+        Uri uri,
+        int lineNumber,
+        int column,
+        CancellationToken ct = default) =>
+        await ProvideLocationFeatureAsync("provideDeclaration", handle, uri, lineNumber, column, ct).ConfigureAwait(false);
+
+    public async Task<IReadOnlyList<ExtensionLocationItem>> ProvideReferencesAsync(
+        int handle,
+        Uri uri,
+        int lineNumber,
+        int column,
+        bool includeDeclaration = true,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            "provideReferences",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+                writer.WriteNumber("lineNumber", lineNumber);
+                writer.WriteNumber("column", column);
+                writer.WriteBoolean("includeDeclaration", includeDeclaration);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParseLocations(result);
+    }
+
+    public async Task<IReadOnlyList<ExtensionDocumentSymbolItem>> ProvideDocumentSymbolsAsync(
+        int handle,
+        Uri uri,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            "provideDocumentSymbols",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParseDocumentSymbols(result);
+    }
+
+    public async Task<ExtensionSignatureHelpResult?> ProvideSignatureHelpAsync(
+        int handle,
+        Uri uri,
+        int lineNumber,
+        int column,
+        string? triggerCharacter = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            "provideSignatureHelp",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+                writer.WriteNumber("lineNumber", lineNumber);
+                writer.WriteNumber("column", column);
+                if (!string.IsNullOrEmpty(triggerCharacter))
+                    writer.WriteString("triggerCharacter", triggerCharacter);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParseSignatureHelp(result);
+    }
+
+    public async Task<ExtensionPrepareRenameResult?> ResolveRenameLocationAsync(
+        int handle,
+        Uri uri,
+        int lineNumber,
+        int column,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            "resolveRenameLocation",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+                writer.WriteNumber("lineNumber", lineNumber);
+                writer.WriteNumber("column", column);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParsePrepareRename(result);
+    }
+
+    public async Task<ExtensionRenameResult?> ProvideRenameEditsAsync(
+        int handle,
+        Uri uri,
+        int lineNumber,
+        int column,
+        string newName,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        ArgumentException.ThrowIfNullOrEmpty(newName);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            "provideRenameEdits",
+            writer =>
+            {
+                writer.WriteNumber("handle", handle);
+                writer.WriteString("uri", uri.AbsoluteUri);
+                writer.WriteNumber("lineNumber", lineNumber);
+                writer.WriteNumber("column", column);
+                writer.WriteString("newName", newName);
+            },
+            options.RequestTimeout,
+            ct).ConfigureAwait(false);
+
+        return ParseRenameResult(result);
+    }
+
+    private async Task<IReadOnlyList<ExtensionLocationItem>> ProvideLocationFeatureAsync(
+        string method,
+        int handle,
+        Uri uri,
+        int lineNumber,
+        int column,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        EnsureRunning();
+        EnsureCapability(ExtensionHostCapabilities.LanguageFeatures);
+
+        var result = await CallRawAsync(
+            method,
             writer =>
             {
                 writer.WriteNumber("handle", handle);
@@ -4434,6 +4636,13 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
             "inlayHints" => ExtensionLanguageFeatureKind.InlayHints,
             "documentSemanticTokens" => ExtensionLanguageFeatureKind.DocumentSemanticTokens,
             "documentRangeSemanticTokens" => ExtensionLanguageFeatureKind.DocumentRangeSemanticTokens,
+            "references" => ExtensionLanguageFeatureKind.References,
+            "typeDefinition" => ExtensionLanguageFeatureKind.TypeDefinition,
+            "implementation" => ExtensionLanguageFeatureKind.Implementation,
+            "declaration" => ExtensionLanguageFeatureKind.Declaration,
+            "documentSymbols" => ExtensionLanguageFeatureKind.DocumentSymbols,
+            "signatureHelp" => ExtensionLanguageFeatureKind.SignatureHelp,
+            "rename" => ExtensionLanguageFeatureKind.Rename,
             _ => ExtensionLanguageFeatureKind.Other,
         };
 
@@ -4654,6 +4863,140 @@ public sealed class ExtensionHostClient : IExtensionHostDocumentBridge, IAsyncDi
         }
 
         return list;
+    }
+
+    internal static IReadOnlyList<ExtensionDocumentSymbolItem> ParseDocumentSymbols(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty("symbols", out var symsEl)
+            || symsEl.ValueKind != JsonValueKind.Array
+            || symsEl.GetArrayLength() == 0)
+        {
+            return [];
+        }
+
+        return ParseDocumentSymbolArray(symsEl, depth: 0);
+    }
+
+    private static IReadOnlyList<ExtensionDocumentSymbolItem> ParseDocumentSymbolArray(JsonElement array, int depth)
+    {
+        if (depth > 24 || array.ValueKind != JsonValueKind.Array || array.GetArrayLength() == 0)
+            return [];
+
+        List<ExtensionDocumentSymbolItem> list = [with(capacity: array.GetArrayLength())];
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+
+            var name = ReadOptionalString(item, "name");
+            if (string.IsNullOrEmpty(name))
+                continue;
+
+            var detail = ReadOptionalString(item, "detail") ?? string.Empty;
+            int kind = Math.Clamp(ReadOptionalInt32(item, "kind") ?? 13, 1, 26);
+            int startLine = Math.Max(1, ReadOptionalInt32(item, "startLineNumber") ?? 1);
+            int startCol = Math.Max(1, ReadOptionalInt32(item, "startColumn") ?? 1);
+            int endLine = Math.Max(startLine, ReadOptionalInt32(item, "endLineNumber") ?? startLine);
+            int endCol = Math.Max(1, ReadOptionalInt32(item, "endColumn") ?? startCol);
+            int selStartLine = Math.Max(1, ReadOptionalInt32(item, "selectionStartLineNumber") ?? startLine);
+            int selStartCol = Math.Max(1, ReadOptionalInt32(item, "selectionStartColumn") ?? startCol);
+            int selEndLine = Math.Max(selStartLine, ReadOptionalInt32(item, "selectionEndLineNumber") ?? endLine);
+            int selEndCol = Math.Max(1, ReadOptionalInt32(item, "selectionEndColumn") ?? endCol);
+
+            IReadOnlyList<ExtensionDocumentSymbolItem> children = item.TryGetProperty("children", out var chEl)
+                ? ParseDocumentSymbolArray(chEl, depth + 1)
+                : [];
+
+            list.Add(new ExtensionDocumentSymbolItem(
+                name, detail, kind,
+                startLine, startCol, endLine, endCol,
+                selStartLine, selStartCol, selEndLine, selEndCol,
+                children));
+        }
+        return list;
+    }
+
+    internal static ExtensionSignatureHelpResult? ParseSignatureHelp(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty("signatures", out var sigsEl)
+            || sigsEl.ValueKind != JsonValueKind.Array
+            || sigsEl.GetArrayLength() == 0)
+        {
+            return null;
+        }
+
+        List<ExtensionSignatureInformationItem> sigs = [with(capacity: sigsEl.GetArrayLength())];
+        foreach (var item in sigsEl.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+            var label = ReadOptionalString(item, "label");
+            if (string.IsNullOrEmpty(label))
+                continue;
+            var doc = ReadOptionalString(item, "documentation");
+            var parameters = ReadStringArray(item, "parameters");
+            sigs.Add(new ExtensionSignatureInformationItem(label, doc, parameters));
+        }
+
+        if (sigs.Count == 0)
+            return null;
+
+        int activeSig = Math.Max(0, ReadOptionalInt32(payload, "activeSignature") ?? 0);
+        int activeParam = Math.Max(0, ReadOptionalInt32(payload, "activeParameter") ?? 0);
+        return new ExtensionSignatureHelpResult(sigs, activeSig, activeParam);
+    }
+
+    internal static ExtensionPrepareRenameResult? ParsePrepareRename(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        bool resolved = payload.TryGetProperty("resolved", out var resEl) && resEl.ValueKind == JsonValueKind.True;
+        if (!resolved)
+            return null;
+
+        bool canRename = payload.TryGetProperty("canRename", out var canEl) && canEl.ValueKind == JsonValueKind.True;
+        var rejectReason = ReadOptionalString(payload, "rejectReason");
+        var placeholder = ReadOptionalString(payload, "placeholder");
+        int startLine = ReadOptionalInt32(payload, "startLineNumber") ?? 0;
+        int startCol = ReadOptionalInt32(payload, "startColumn") ?? 0;
+        int endLine = ReadOptionalInt32(payload, "endLineNumber") ?? startLine;
+        int endCol = ReadOptionalInt32(payload, "endColumn") ?? startCol;
+        return new ExtensionPrepareRenameResult(canRename, placeholder, rejectReason, startLine, startCol, endLine, endCol);
+    }
+
+    internal static ExtensionRenameResult? ParseRenameResult(JsonElement payload)
+    {
+        if (payload.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var rejectReason = ReadOptionalString(payload, "rejectReason");
+        List<ExtensionTextEdit> edits = [];
+        if (payload.TryGetProperty("edits", out var editsEl) && editsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var editEl in editsEl.EnumerateArray())
+            {
+                if (editEl.ValueKind != JsonValueKind.Object)
+                    continue;
+                var uriStr = ReadOptionalString(editEl, "uri");
+                Uri? editUri = !string.IsNullOrEmpty(uriStr) && Uri.TryCreate(uriStr, UriKind.Absolute, out var parsed)
+                    ? parsed
+                    : null;
+                int startLine = Math.Max(1, ReadOptionalInt32(editEl, "startLineNumber") ?? 1);
+                int startCol = Math.Max(1, ReadOptionalInt32(editEl, "startColumn") ?? 1);
+                int endLine = Math.Max(startLine, ReadOptionalInt32(editEl, "endLineNumber") ?? startLine);
+                int endCol = Math.Max(1, ReadOptionalInt32(editEl, "endColumn") ?? startCol);
+                var text = ReadOptionalString(editEl, "text") ?? string.Empty;
+                edits.Add(new ExtensionTextEdit(startLine, startCol, endLine, endCol, text, editUri));
+            }
+        }
+
+        if (edits.Count == 0 && string.IsNullOrWhiteSpace(rejectReason))
+            return null;
+
+        return new ExtensionRenameResult(edits, rejectReason);
     }
 
     internal static IReadOnlyList<ExtensionCodeLensItem> ParseCodeLenses(JsonElement payload)

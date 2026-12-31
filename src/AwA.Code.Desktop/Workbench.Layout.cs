@@ -2848,7 +2848,7 @@ public sealed partial class Workbench
 /// VS Code Dark Modern editor breadcrumbs bar displaying workspace-relative folder segments,
 /// colorful file icon + filename, and the active enclosing symbol path (LSP document symbols or Markdown headings).
 /// </summary>
-internal sealed class BreadcrumbsBar(Workbench owner, EditorTab tab, string caption) : Component
+internal sealed partial class BreadcrumbsBar(Workbench owner, EditorTab tab, string caption) : Component
 {
     private Workbench owner = owner;
     private EditorTab tab = tab;

@@ -22,7 +22,7 @@ namespace AwA.Code.Desktop;
 /// ahead/behind counts strictly when the workspace is a real Git repository; renders an empty hidden
 /// placeholder (zero simulated values) for non-Git folders or when Git is unavailable.
 /// </summary>
-internal sealed class StatusBarGitBranchButton(Workbench owner) : Component
+internal sealed partial class StatusBarGitBranchButton(Workbench owner) : Component
 {
     private Workbench owner = owner;
 
@@ -74,7 +74,7 @@ internal sealed class StatusBarGitBranchButton(Workbench owner) : Component
 /// Self-contained styling (reusing existing <c>Workbench.css</c> tokens plus compact inline layout rules)
 /// so the view renders cleanly both standalone and after Wave 5 shell wiring.
 /// </summary>
-internal static class SourceControlView
+internal static partial class SourceControlView
 {
     internal const int SectionSpringAnimationItemLimit = 24;
     internal const int CommitInputLineHeightPx = 18;
@@ -2033,6 +2033,8 @@ internal static class SourceControlView
             "scm-conflict-open-file");
         openFileBtn.Attributes["data-path"] = change.RelativePath;
 
+        var conflictActions = WrapScmRowActions(openFileBtn);
+
         var badge = new Div
         {
             Class = "wb-ext-badge wb-ext-badge-err",
@@ -2046,7 +2048,7 @@ internal static class SourceControlView
             Key = "conflict:" + change.RelativePath,
             Class = "wb-scm-row",
             Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding-right:8px;gap:4px;min-width:0;",
-            Children = [mainBtn, openFileBtn, badge],
+            Children = [mainBtn, conflictActions, badge],
         };
         row.Attributes["data-slot"] = "scm-item-conflict";
         row.Attributes["data-path"] = change.RelativePath;
@@ -2240,6 +2242,7 @@ internal static class SourceControlView
         toggleBtn.Attributes["aria-expanded"] = expanded ? "true" : "false";
 
         var rowChildren = new NodeList { toggleBtn };
+        var folderActions = new NodeList();
         var capturedChanges = subtreeChanges;
         var capturedFolderName = folder.FullPath;
 
@@ -2256,7 +2259,7 @@ internal static class SourceControlView
                 "scm-folder-unstage",
                 disabled: isBusy);
             unstageFolderBtn.Attributes["data-folder-path"] = folder.FullPath;
-            rowChildren.Add(unstageFolderBtn);
+            folderActions.Add(unstageFolderBtn);
         }
         else
         {
@@ -2273,7 +2276,7 @@ internal static class SourceControlView
                 "scm-folder-discard",
                 disabled: isBusy);
             discardFolderBtn.Attributes["data-folder-path"] = folder.FullPath;
-            rowChildren.Add(discardFolderBtn);
+            folderActions.Add(discardFolderBtn);
 
             var stageFolderBtn = ScmMiniButton(
                 owner.L("scm.stageFolder", capturedFolderName),
@@ -2282,8 +2285,10 @@ internal static class SourceControlView
                 "scm-folder-stage",
                 disabled: isBusy || hasConflicts);
             stageFolderBtn.Attributes["data-folder-path"] = folder.FullPath;
-            rowChildren.Add(stageFolderBtn);
+            folderActions.Add(stageFolderBtn);
         }
+
+        rowChildren.Add(WrapScmRowActions(folderActions));
 
         var row = new Div
         {
@@ -2360,6 +2365,7 @@ internal static class SourceControlView
             disabled: isBusy);
         unstageBtn.Attributes["data-path"] = change.RelativePath;
 
+        var stagedActions = WrapScmRowActions(historyBtn, unstageBtn);
         var statusGlyph = BuildStatusLetterNode(letter, change.Kind);
 
         var row = new Div
@@ -2367,7 +2373,7 @@ internal static class SourceControlView
             Key = "staged:" + change.RelativePath,
             Class = isSelected ? "wb-scm-row wb-scm-row-selected" : "wb-scm-row",
             Style = "display:flex;flex-direction:row;align-items:center;height:22px;padding-right:8px;gap:3px;min-width:0;",
-            Children = [mainBtn, historyBtn, unstageBtn, statusGlyph],
+            Children = [mainBtn, stagedActions, statusGlyph],
         };
         row.Attributes["data-slot"] = "scm-item-staged";
         row.Attributes["data-path"] = change.RelativePath;
@@ -2435,6 +2441,7 @@ internal static class SourceControlView
             rowChildren.Add(dirtyBadge);
         }
 
+        var actionButtons = new NodeList();
         if (!isUntracked && !string.IsNullOrWhiteSpace(capturedFullPath))
         {
             var historyBtn = ScmMiniButton(
@@ -2444,7 +2451,7 @@ internal static class SourceControlView
                 "scm-row-history",
                 disabled: false);
             historyBtn.Attributes["data-path"] = change.RelativePath;
-            rowChildren.Add(historyBtn);
+            actionButtons.Add(historyBtn);
         }
 
         var discardBtn = ScmMiniButton(
@@ -2454,7 +2461,7 @@ internal static class SourceControlView
             "scm-discard-file",
             disabled: isBusy);
         discardBtn.Attributes["data-path"] = change.RelativePath;
-        rowChildren.Add(discardBtn);
+        actionButtons.Add(discardBtn);
 
         var stageBtn = ScmMiniButton(
             owner.L("scm.stageFile", fileName),
@@ -2463,8 +2470,9 @@ internal static class SourceControlView
             "scm-stage-file",
             disabled: isBusy);
         stageBtn.Attributes["data-path"] = change.RelativePath;
-        rowChildren.Add(stageBtn);
+        actionButtons.Add(stageBtn);
 
+        rowChildren.Add(WrapScmRowActions(actionButtons));
         rowChildren.Add(BuildStatusLetterNode(letter, change.Kind));
 
         var row = new Div
@@ -2481,6 +2489,25 @@ internal static class SourceControlView
         row.Attributes["data-selected"] = isSelected ? "true" : "false";
         row.Attributes["data-open-direct"] = openDirectly ? "true" : "false";
         return row;
+    }
+
+    private static Div WrapScmRowActions(params Node[] buttons)
+    {
+        var list = new NodeList(buttons.Length);
+        for (int i = 0; i < buttons.Length; i++)
+            list.Add(buttons[i]);
+        return WrapScmRowActions(list);
+    }
+
+    private static Div WrapScmRowActions(NodeList buttons)
+    {
+        var wrap = new Div
+        {
+            Class = "wb-scm-row-actions",
+            Children = buttons,
+        };
+        wrap.Attributes["data-slot"] = "scm-row-actions";
+        return wrap;
     }
 
     private static Node BuildCommitRow(Workbench owner, GitCommitSummary commit)
@@ -2626,7 +2653,7 @@ internal static class SourceControlView
     internal static string ResolveCommitDiffDeletedColor(BuiltInColorThemeDescriptor theme) =>
         theme.IsLight ? "#cf222e" : theme.IsHighContrast ? "#ff7b72" : "#f14c4c";
 
-    private sealed class RecentCommitHoverStatsView(Workbench owner, string commitOid) : Component
+    private sealed partial class RecentCommitHoverStatsView(Workbench owner, string commitOid) : Component
     {
         private Workbench owner = owner;
         private string commitOid = commitOid;

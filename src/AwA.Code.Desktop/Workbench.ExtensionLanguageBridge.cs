@@ -576,6 +576,13 @@ public sealed partial class Workbench
         }
     }
 
+    internal bool HasExtensionDocumentFormattingProvider(Uri? documentUri, string languageId) =>
+        !IsTeardownStarted &&
+        WindowScope.IsActive &&
+        documentUri is not null &&
+        extensions.HasLanguageFeatureHosts &&
+        extensions.HasLanguageFeatureProvider(ExtensionLanguageFeatureKind.DocumentFormatting, documentUri, languageId);
+
     internal async Task<IReadOnlyList<LanguageClientTextEdit>> QueryExtensionDocumentFormattingEditsAsync(
         Uri documentUri,
         string languageId,
@@ -613,6 +620,321 @@ public sealed partial class Workbench
         catch
         {
             return [];
+        }
+    }
+
+    internal CodeEditorSemanticTokensLegend? ResolveExtensionSemanticTokensLegend(Uri? documentUri, string languageId)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive || documentUri is null || !extensions.HasLanguageFeatureHosts)
+            return null;
+
+        var matches = extensions.GetMatchingLanguageFeatureRegistrations(
+            ExtensionLanguageFeatureKind.DocumentSemanticTokens,
+            documentUri,
+            languageId);
+        for (int i = 0; i < matches.Count; i++)
+        {
+            var legend = matches[i].SemanticTokensLegend;
+            if (legend is null || legend.TokenTypes.Count == 0)
+                continue;
+
+            var mappedTypes = new string[legend.TokenTypes.Count];
+            for (int t = 0; t < legend.TokenTypes.Count; t++)
+                mappedTypes[t] = ResolveExtensionSemanticTokenType(legend.TokenTypes[t]);
+
+            return new CodeEditorSemanticTokensLegend(mappedTypes, legend.TokenModifiers);
+        }
+
+        return null;
+    }
+
+    internal async Task<CodeEditorSemanticTokens?> QueryExtensionDocumentSemanticTokensForEditorAsync(
+        Uri documentUri,
+        string languageId,
+        CancellationToken ct = default)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.HasLanguageFeatureHosts || documentUri is null)
+            return null;
+
+        try
+        {
+            var result = await extensions.QueryExtensionDocumentSemanticTokensAsync(
+                documentUri,
+                languageId,
+                ResolveExtensionSemanticTokenType,
+                ct).ConfigureAwait(false);
+            if (result is null || result.Data.Length < 5)
+                return null;
+
+            return new CodeEditorSemanticTokens(result.Data, result.ResultId);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal async Task<IReadOnlyList<LanguageClientLocation>> QueryExtensionTypeDefinitionLocationsAsync(
+        Uri documentUri, string languageId, int lineNumber, int column, CancellationToken ct = default) =>
+        await QueryExtensionLocationFeatureAsync(
+            documentUri,
+            (u, token) => extensions.QueryExtensionTypeDefinitionAsync(u, languageId, lineNumber, column, token),
+            ct).ConfigureAwait(false);
+
+    internal async Task<IReadOnlyList<LanguageClientLocation>> QueryExtensionImplementationLocationsAsync(
+        Uri documentUri, string languageId, int lineNumber, int column, CancellationToken ct = default) =>
+        await QueryExtensionLocationFeatureAsync(
+            documentUri,
+            (u, token) => extensions.QueryExtensionImplementationAsync(u, languageId, lineNumber, column, token),
+            ct).ConfigureAwait(false);
+
+    internal async Task<IReadOnlyList<LanguageClientLocation>> QueryExtensionDeclarationLocationsAsync(
+        Uri documentUri, string languageId, int lineNumber, int column, CancellationToken ct = default) =>
+        await QueryExtensionLocationFeatureAsync(
+            documentUri,
+            (u, token) => extensions.QueryExtensionDeclarationAsync(u, languageId, lineNumber, column, token),
+            ct).ConfigureAwait(false);
+
+    internal async Task<IReadOnlyList<LanguageClientLocation>> QueryExtensionReferencesLocationsAsync(
+        Uri documentUri, string languageId, int lineNumber, int column, bool includeDeclaration, CancellationToken ct = default) =>
+        await QueryExtensionLocationFeatureAsync(
+            documentUri,
+            (u, token) => extensions.QueryExtensionReferencesAsync(u, languageId, lineNumber, column, includeDeclaration, token),
+            ct).ConfigureAwait(false);
+
+    private async Task<IReadOnlyList<LanguageClientLocation>> QueryExtensionLocationFeatureAsync(
+        Uri documentUri,
+        Func<Uri, CancellationToken, Task<IReadOnlyList<ExtensionLocationItem>>> query,
+        CancellationToken ct)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.HasLanguageFeatureHosts || documentUri is null)
+            return [];
+
+        try
+        {
+            var raw = await query(documentUri, ct).ConfigureAwait(false);
+            if (raw.Count == 0)
+                return [];
+
+            var mapped = new LanguageClientLocation[raw.Count];
+            for (int i = 0; i < raw.Count; i++)
+            {
+                var item = raw[i];
+                mapped[i] = new LanguageClientLocation(
+                    item.Uri,
+                    Math.Max(1, item.StartLineNumber),
+                    Math.Max(1, item.StartColumn),
+                    Math.Max(1, item.EndLineNumber),
+                    Math.Max(1, item.EndColumn));
+            }
+            return mapped;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    internal async Task<IReadOnlyList<LanguageClientDocumentSymbol>> QueryExtensionDocumentSymbolsAsync(
+        Uri documentUri,
+        string languageId,
+        CancellationToken ct = default)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.HasLanguageFeatureHosts || documentUri is null)
+            return [];
+
+        try
+        {
+            var raw = await extensions.QueryExtensionDocumentSymbolsAsync(documentUri, languageId, ct).ConfigureAwait(false);
+            if (raw.Count == 0)
+                return [];
+            return MapExtensionDocumentSymbols(raw);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private static IReadOnlyList<LanguageClientDocumentSymbol> MapExtensionDocumentSymbols(
+        IReadOnlyList<ExtensionDocumentSymbolItem> items)
+    {
+        if (items.Count == 0)
+            return [];
+
+        var mapped = new LanguageClientDocumentSymbol[items.Count];
+        for (int i = 0; i < items.Count; i++)
+        {
+            var s = items[i];
+            mapped[i] = new LanguageClientDocumentSymbol(
+                s.Name,
+                s.Detail,
+                s.Kind,
+                s.StartLineNumber,
+                s.StartColumn,
+                s.EndLineNumber,
+                s.EndColumn,
+                s.SelectionStartLineNumber,
+                s.SelectionStartColumn,
+                s.SelectionEndLineNumber,
+                s.SelectionEndColumn,
+                MapExtensionDocumentSymbols(s.Children));
+        }
+        return mapped;
+    }
+
+    internal async Task<LanguageClientSignatureHelp?> QueryExtensionSignatureHelpAsync(
+        Uri documentUri,
+        string languageId,
+        int lineNumber,
+        int column,
+        string? triggerCharacter,
+        CancellationToken ct = default)
+    {
+        if (IsTeardownStarted || !WindowScope.IsActive || !extensions.HasLanguageFeatureHosts || documentUri is null)
+            return null;
+
+        try
+        {
+            var raw = await extensions.QueryExtensionSignatureHelpAsync(
+                documentUri, languageId, lineNumber, column, triggerCharacter, ct).ConfigureAwait(false);
+            if (raw is null || raw.Signatures.Count == 0)
+                return null;
+
+            var sigs = new LanguageClientSignatureInformation[raw.Signatures.Count];
+            for (int i = 0; i < raw.Signatures.Count; i++)
+            {
+                var s = raw.Signatures[i];
+                sigs[i] = new LanguageClientSignatureInformation(s.Label, s.Documentation, s.Parameters);
+            }
+            return new LanguageClientSignatureHelp(sigs, raw.ActiveSignature, raw.ActiveParameter);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal bool HasExtensionRenameProvider(Uri? documentUri, string languageId) =>
+        !IsTeardownStarted &&
+        WindowScope.IsActive &&
+        documentUri is not null &&
+        extensions.HasLanguageFeatureHosts &&
+        extensions.HasLanguageFeatureProvider(ExtensionLanguageFeatureKind.Rename, documentUri, languageId);
+
+    internal async Task<LanguageClientPrepareRenameResult?> QueryExtensionPrepareRenameAsync(
+        Uri documentUri,
+        string languageId,
+        int lineNumber,
+        int column,
+        CancellationToken ct = default)
+    {
+        if (!HasExtensionRenameProvider(documentUri, languageId))
+            return null;
+
+        try
+        {
+            var raw = await extensions.QueryExtensionPrepareRenameAsync(
+                documentUri, languageId, lineNumber, column, ct).ConfigureAwait(false);
+            if (raw is null)
+                return null;
+
+            return new LanguageClientPrepareRenameResult(
+                CanRename: raw.CanRename,
+                StartLineNumber: raw.StartLineNumber,
+                StartColumn: raw.StartColumn,
+                EndLineNumber: raw.EndLineNumber,
+                EndColumn: raw.EndColumn,
+                Placeholder: raw.Placeholder ?? string.Empty,
+                RejectReason: raw.RejectReason);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal async Task<LanguageClientRenameResult?> QueryExtensionRenameAsync(
+        Uri documentUri,
+        string languageId,
+        int lineNumber,
+        int column,
+        string newName,
+        CancellationToken ct = default)
+    {
+        if (!HasExtensionRenameProvider(documentUri, languageId))
+            return null;
+
+        try
+        {
+            var raw = await extensions.QueryExtensionRenameEditsAsync(
+                documentUri, languageId, lineNumber, column, newName, ct).ConfigureAwait(false);
+            if (raw is null)
+                return null;
+
+            if (!string.IsNullOrWhiteSpace(raw.RejectReason))
+                return new LanguageClientRenameResult(Edit: null, RejectReason: raw.RejectReason);
+
+            if (raw.Edits.Count == 0)
+                return null;
+
+            var byUri = new Dictionary<Uri, List<LanguageClientTextEdit>>();
+            for (int i = 0; i < raw.Edits.Count; i++)
+            {
+                var te = raw.Edits[i];
+                var targetUri = te.Uri ?? documentUri;
+                if (!byUri.TryGetValue(targetUri, out var bucket))
+                {
+                    bucket = [];
+                    byUri[targetUri] = bucket;
+                }
+                bucket.Add(new LanguageClientTextEdit(
+                    Math.Max(1, te.StartLineNumber),
+                    Math.Max(1, te.StartColumn),
+                    Math.Max(1, te.EndLineNumber),
+                    Math.Max(1, te.EndColumn),
+                    te.Text ?? string.Empty));
+            }
+
+            List<LanguageClientDocumentTextEdits> docEdits = [with(capacity: byUri.Count)];
+            foreach (var (targetUri, edits) in byUri)
+            {
+                var openSession = FindOpenSessionByCanonicalOrRealUri(targetUri);
+                int? expectedVersion = openSession is { IsDisposed: false } ? openSession.Buffer.Version : null;
+                docEdits.Add(new LanguageClientDocumentTextEdits(targetUri, expectedVersion, edits));
+            }
+
+            return new LanguageClientRenameResult(
+                Edit: new LanguageClientWorkspaceEdit(docEdits, []),
+                RejectReason: null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
         }
     }
 

@@ -1,4 +1,8 @@
 using System.Collections.Frozen;
+using System.Text;
+using System.Text.Json;
+using System.Xml.Linq;
+using AwA.Arc;
 using AwA.Code.Core.Extensions;
 using AwA.Code.Core.Foundation;
 using AwA.Code.Core.Languages;
@@ -15,6 +19,15 @@ public sealed record ActiveExtensionGrammar(
     IReadOnlyDictionary<string, string>? EmbeddedLanguages,
     string? LanguageConfigurationFilePath);
 
+/// <summary>Observability record capturing whether an extension's TextMate grammar was loaded into AwA.Arc.</summary>
+public sealed record ExtensionGrammarLoadDiagnostic(
+    string ExtensionId,
+    string ScopeName,
+    string? LanguageId,
+    string DeclaredPath,
+    bool Loaded,
+    string? FailureReason = null);
+
 /// <summary>
 /// Synchronizes enabled &amp; trusted extensions' <c>contributes.languages</c>, <c>contributes.grammars</c>,
 /// and <c>contributes.semanticTokenTypes</c> into <see cref="LanguageRegistry"/> and a live grammar /
@@ -24,6 +37,8 @@ public sealed record ActiveExtensionGrammar(
 internal sealed class ExtensionLanguageAndGrammarSynchronizer : IDisposable
 {
     private const int MaxManifestBytes = 8 * 1024 * 1024;
+    private const int MaxLanguageConfigBytes = 1 * 1024 * 1024;
+    private const int MaxGrammarBytes = 16 * 1024 * 1024;
 
     private static readonly FrozenSet<string> StandardSemanticTokenTypes = new[]
     {
@@ -38,26 +53,37 @@ internal sealed class ExtensionLanguageAndGrammarSynchronizer : IDisposable
         string PackageSha256,
         string EntryDirectory,
         IDisposable? LanguageRegistryHandle,
+        IReadOnlyList<IDisposable> ArcRegistrations,
         IReadOnlyList<ActiveExtensionGrammar> Grammars,
+        IReadOnlyList<ExtensionGrammarLoadDiagnostic> GrammarDiagnostics,
         IReadOnlyList<ExtensionSemanticTokenTypeContribution> SemanticTokenTypes);
 
     private readonly IDiagnosticSink diagnostics;
     private readonly string scopeId;
+    private readonly Action<string>? logOutput;
     private readonly Lock gate = new();
     private readonly Dictionary<string, ActiveExtensionEntry> activeByExtensionId = new(StringComparer.OrdinalIgnoreCase);
 
     private IReadOnlyList<ActiveExtensionGrammar> grammarsSnapshot = [];
+    private IReadOnlyList<ExtensionGrammarLoadDiagnostic> grammarDiagnosticsSnapshot = [];
     private FrozenDictionary<string, string> semanticTokenSuperTypes = FrozenDictionary<string, string>.Empty;
     private bool disposed;
 
-    public ExtensionLanguageAndGrammarSynchronizer(IDiagnosticSink diagnostics, string scopeId)
+    public ExtensionLanguageAndGrammarSynchronizer(
+        IDiagnosticSink diagnostics,
+        string scopeId,
+        Action<string>? logOutput = null)
     {
         this.diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
         this.scopeId = scopeId;
+        this.logOutput = logOutput;
     }
 
     public IReadOnlyList<ActiveExtensionGrammar> GetActiveGrammarsSnapshot() =>
         Volatile.Read(ref grammarsSnapshot);
+
+    public IReadOnlyList<ExtensionGrammarLoadDiagnostic> GetGrammarDiagnosticsSnapshot() =>
+        Volatile.Read(ref grammarDiagnosticsSnapshot);
 
     public IReadOnlyDictionary<string, string> GetSemanticTokenSuperTypeMap() =>
         Volatile.Read(ref semanticTokenSuperTypes);
@@ -126,6 +152,8 @@ internal sealed class ExtensionLanguageAndGrammarSynchronizer : IDisposable
                     activeByExtensionId.Remove(extId);
                     if (existing.LanguageRegistryHandle is not null)
                         handlesToDispose.Add(existing.LanguageRegistryHandle);
+                    for (int h = 0; h < existing.ArcRegistrations.Count; h++)
+                        handlesToDispose.Add(existing.ArcRegistrations[h]);
                     changed = true;
                 }
             }
@@ -152,11 +180,15 @@ internal sealed class ExtensionLanguageAndGrammarSynchronizer : IDisposable
 
             var descriptors = BuildLanguageDescriptors(languages);
             var langConfigByLangId = BuildLanguageConfigPaths(ext.EntryDirectory, languages);
-            var activeGrammars = BuildActiveGrammars(ext.ExtensionId, ext.EntryDirectory, grammars, langConfigByLangId);
+            var (activeGrammars, grammarDiags) = BuildActiveGrammarsWithDiagnostics(
+                ext.ExtensionId, ext.EntryDirectory, grammars, langConfigByLangId);
 
             IDisposable? langHandle = descriptors.Count > 0
                 ? LanguageRegistry.RegisterDynamicLanguages(ext.ExtensionId, descriptors)
                 : null;
+
+            List<IDisposable> arcRegistrations = RegisterWithArcEditor(
+                ext.ExtensionId, descriptors, langConfigByLangId, activeGrammars, grammarDiags);
 
             bool keep = false;
             lock (gate)
@@ -168,16 +200,25 @@ internal sealed class ExtensionLanguageAndGrammarSynchronizer : IDisposable
                         ext.PackageSha256,
                         ext.EntryDirectory,
                         langHandle,
+                        arcRegistrations,
                         activeGrammars,
+                        grammarDiags,
                         semTypes);
                     keep = true;
                     changed = true;
                 }
             }
 
-            if (!keep && langHandle is not null)
+            if (!keep)
             {
-                try { langHandle.Dispose(); } catch { }
+                if (langHandle is not null)
+                {
+                    try { langHandle.Dispose(); } catch { }
+                }
+                for (int h = 0; h < arcRegistrations.Count; h++)
+                {
+                    try { arcRegistrations[h].Dispose(); } catch { }
+                }
             }
         }
 
@@ -288,22 +329,36 @@ internal sealed class ExtensionLanguageAndGrammarSynchronizer : IDisposable
         return map;
     }
 
-    private static IReadOnlyList<ActiveExtensionGrammar> BuildActiveGrammars(
-        string extensionId,
-        string entryDirectory,
-        IReadOnlyList<ExtensionGrammarContribution> grammars,
-        Dictionary<string, string> langConfigByLangId)
+    private (IReadOnlyList<ActiveExtensionGrammar> Grammars, List<ExtensionGrammarLoadDiagnostic> Diagnostics)
+        BuildActiveGrammarsWithDiagnostics(
+            string extensionId,
+            string entryDirectory,
+            IReadOnlyList<ExtensionGrammarContribution> grammars,
+            Dictionary<string, string> langConfigByLangId)
     {
         if (grammars.Count == 0)
-            return [];
+            return ([], []);
 
         var list = new List<ActiveExtensionGrammar>(grammars.Count);
+        var diags = new List<ExtensionGrammarLoadDiagnostic>(grammars.Count);
         for (int i = 0; i < grammars.Count; i++)
         {
             var g = grammars[i];
             var resolved = ResolveContainedPath(entryDirectory, g.Path);
-            if (resolved is null || !File.Exists(resolved))
+            if (resolved is null)
+            {
+                var reason = "Grammar path escapes extension directory or is invalid.";
+                diags.Add(new ExtensionGrammarLoadDiagnostic(extensionId, g.ScopeName, g.LanguageId, g.Path, Loaded: false, FailureReason: reason));
+                LogSafe($"[grammar:{extensionId}] Skipped '{g.ScopeName}' ({g.Path}): {reason}");
                 continue;
+            }
+            if (!File.Exists(resolved))
+            {
+                var reason = "Grammar file not found.";
+                diags.Add(new ExtensionGrammarLoadDiagnostic(extensionId, g.ScopeName, g.LanguageId, g.Path, Loaded: false, FailureReason: reason));
+                LogSafe($"[grammar:{extensionId}] Skipped '{g.ScopeName}' ({g.Path}): {reason}");
+                continue;
+            }
 
             string? configPath = null;
             if (!string.IsNullOrWhiteSpace(g.LanguageId))
@@ -318,7 +373,187 @@ internal sealed class ExtensionLanguageAndGrammarSynchronizer : IDisposable
                 EmbeddedLanguages: g.EmbeddedLanguages,
                 LanguageConfigurationFilePath: configPath));
         }
-        return list;
+        return (list, diags);
+    }
+
+    private List<IDisposable> RegisterWithArcEditor(
+        string extensionId,
+        IReadOnlyList<LanguageDescriptor> descriptors,
+        Dictionary<string, string> langConfigByLangId,
+        IReadOnlyList<ActiveExtensionGrammar> activeGrammars,
+        List<ExtensionGrammarLoadDiagnostic> grammarDiags)
+    {
+        List<IDisposable> registrations = [];
+        HashSet<string> grammarLanguageIds = new(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < descriptors.Count; i++)
+        {
+            var desc = descriptors[i];
+            string? langConfigJson = null;
+            if (langConfigByLangId.TryGetValue(desc.Id, out var configPath))
+                langConfigJson = TryReadBoundedUtf8File(configPath, MaxLanguageConfigBytes, out _);
+
+            try
+            {
+                registrations.Add(CodeEditorLanguages.RegisterLanguage(new CodeEditorLanguageRegistration(
+                    Id: desc.Id,
+                    Aliases: desc.Aliases,
+                    Extensions: desc.Extensions,
+                    Filenames: desc.Filenames,
+                    LanguageConfigurationJson: langConfigJson)));
+            }
+            catch (Exception ex)
+            {
+                LogSafe($"[language:{extensionId}] Failed to register language '{desc.Id}' in editor: {ex.Message}");
+            }
+        }
+
+        for (int i = 0; i < activeGrammars.Count; i++)
+        {
+            var g = activeGrammars[i];
+            var content = TryReadBoundedUtf8File(g.GrammarFilePath, MaxGrammarBytes, out var readError);
+            if (content is null)
+            {
+                grammarDiags.Add(new ExtensionGrammarLoadDiagnostic(
+                    extensionId, g.ScopeName, g.LanguageId, g.GrammarFilePath, Loaded: false, FailureReason: readError));
+                LogSafe($"[grammar:{extensionId}] Failed to read '{g.ScopeName}' ({g.GrammarFilePath}): {readError}");
+                continue;
+            }
+
+            if (!TryValidateGrammarSyntax(content, out var syntaxError))
+            {
+                grammarDiags.Add(new ExtensionGrammarLoadDiagnostic(
+                    extensionId, g.ScopeName, g.LanguageId, g.GrammarFilePath, Loaded: false, FailureReason: syntaxError));
+                LogSafe($"[grammar:{extensionId}] Invalid TextMate grammar '{g.ScopeName}' ({g.GrammarFilePath}): {syntaxError}");
+                continue;
+            }
+
+            try
+            {
+                var handle = CodeEditorLanguages.RegisterTextMateGrammar(new CodeEditorTextMateGrammarRegistration(
+                    ScopeName: g.ScopeName,
+                    GrammarContent: content,
+                    LanguageId: g.LanguageId,
+                    IsPlist: null,
+                    InjectTo: g.InjectTo,
+                    EmbeddedLanguages: g.EmbeddedLanguages,
+                    OverrideBuiltIn: false));
+                registrations.Add(handle);
+
+                if (!string.IsNullOrWhiteSpace(g.LanguageId))
+                    grammarLanguageIds.Add(g.LanguageId.Trim());
+
+                grammarDiags.Add(new ExtensionGrammarLoadDiagnostic(
+                    extensionId, g.ScopeName, g.LanguageId, g.GrammarFilePath, Loaded: true));
+                LogSafe(string.IsNullOrWhiteSpace(g.LanguageId)
+                    ? $"[grammar:{extensionId}] Registered TextMate scope '{g.ScopeName}' (injectTo: {string.Join(", ", g.InjectTo)})"
+                    : $"[grammar:{extensionId}] Registered TextMate grammar '{g.ScopeName}' -> language '{g.LanguageId}'");
+            }
+            catch (Exception ex)
+            {
+                grammarDiags.Add(new ExtensionGrammarLoadDiagnostic(
+                    extensionId, g.ScopeName, g.LanguageId, g.GrammarFilePath, Loaded: false, FailureReason: ex.Message));
+                LogSafe($"[grammar:{extensionId}] Failed to register '{g.ScopeName}': {ex.Message}");
+            }
+        }
+
+        for (int i = 0; i < descriptors.Count; i++)
+        {
+            var desc = descriptors[i];
+            if (!grammarLanguageIds.Contains(desc.Id) && !CodeEditorLanguages.HasCustomRegistration(desc.Id))
+            {
+                LogSafe($"[language:{extensionId}] Language '{desc.Id}' has no TextMate grammar; falling back to built-in/plaintext or semantic tokens.");
+            }
+        }
+
+        return registrations;
+    }
+
+    private static string? TryReadBoundedUtf8File(string path, int maxBytes, out string? error)
+    {
+        error = null;
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists)
+            {
+                error = "File does not exist.";
+                return null;
+            }
+            if (info.Length <= 0)
+            {
+                error = "File is empty.";
+                return null;
+            }
+            if (info.Length > maxBytes)
+            {
+                error = $"File exceeds size limit ({maxBytes / (1024 * 1024)} MB).";
+                return null;
+            }
+            return File.ReadAllText(path, Encoding.UTF8);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+            return null;
+        }
+    }
+
+    private static bool TryValidateGrammarSyntax(string content, out string? error)
+    {
+        error = null;
+        var trimmed = content.AsSpan().TrimStart("\ufeff \t\r\n");
+        if (trimmed.IsEmpty)
+        {
+            error = "Grammar content is empty.";
+            return false;
+        }
+
+        if (trimmed[0] == '<')
+        {
+            try
+            {
+                var doc = XDocument.Parse(content);
+                if (doc.Root is null || !string.Equals(doc.Root.Name.LocalName, "plist", StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "XML TextMate grammar root element must be <plist>.";
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = $"Invalid XML Plist grammar: {ex.Message}";
+                return false;
+            }
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(content, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+                MaxDepth = 64,
+            });
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                error = "JSON TextMate grammar root must be an object.";
+                return false;
+            }
+            return true;
+        }
+        catch (JsonException ex)
+        {
+            error = $"Invalid JSON grammar: {ex.Message}";
+            return false;
+        }
+    }
+
+    private void LogSafe(string message)
+    {
+        try { logOutput?.Invoke(message); }
+        catch { }
     }
 
     private static string? ResolveContainedPath(string rootDirectory, string relativePath)
@@ -345,12 +580,15 @@ internal sealed class ExtensionLanguageAndGrammarSynchronizer : IDisposable
     private void RebuildSnapshotsLocked()
     {
         var grammars = new List<ActiveExtensionGrammar>();
+        var grammarDiags = new List<ExtensionGrammarLoadDiagnostic>();
         var superTypes = new Dictionary<string, string>(StringComparer.Ordinal);
 
         foreach (var entry in activeByExtensionId.Values)
         {
             if (entry.Grammars.Count > 0)
                 grammars.AddRange(entry.Grammars);
+            if (entry.GrammarDiagnostics.Count > 0)
+                grammarDiags.AddRange(entry.GrammarDiagnostics);
 
             for (int i = 0; i < entry.SemanticTokenTypes.Count; i++)
             {
@@ -361,6 +599,7 @@ internal sealed class ExtensionLanguageAndGrammarSynchronizer : IDisposable
         }
 
         Volatile.Write(ref grammarsSnapshot, grammars);
+        Volatile.Write(ref grammarDiagnosticsSnapshot, grammarDiags);
         Volatile.Write(ref semanticTokenSuperTypes, superTypes.Count > 0
             ? superTypes.ToFrozenDictionary(StringComparer.Ordinal)
             : FrozenDictionary<string, string>.Empty);
@@ -373,14 +612,17 @@ internal sealed class ExtensionLanguageAndGrammarSynchronizer : IDisposable
         {
             if (disposed) return;
             disposed = true;
-            handles = new List<IDisposable>(activeByExtensionId.Count);
+            handles = new List<IDisposable>(activeByExtensionId.Count * 2);
             foreach (var entry in activeByExtensionId.Values)
             {
                 if (entry.LanguageRegistryHandle is not null)
                     handles.Add(entry.LanguageRegistryHandle);
+                for (int h = 0; h < entry.ArcRegistrations.Count; h++)
+                    handles.Add(entry.ArcRegistrations[h]);
             }
             activeByExtensionId.Clear();
             Volatile.Write(ref grammarsSnapshot, []);
+            Volatile.Write(ref grammarDiagnosticsSnapshot, []);
             Volatile.Write(ref semanticTokenSuperTypes, FrozenDictionary<string, string>.Empty);
         }
 

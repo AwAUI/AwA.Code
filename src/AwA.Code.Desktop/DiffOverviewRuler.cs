@@ -77,7 +77,7 @@ internal readonly record struct DiffOverviewClickTarget(
 /// active viewport indicator, and jumps accurately to the clicked marker or line on click.
 /// 100% reflection-free and Native AOT / Trimming safe.
 /// </summary>
-internal sealed class DiffOverviewRuler : Component
+internal sealed partial class DiffOverviewRuler : Component
 {
     public const int DefaultWidthPx = 14;
     public const int MinWidthPx = 10;

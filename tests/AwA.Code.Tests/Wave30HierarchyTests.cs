@@ -14,7 +14,7 @@ using AwAUI.UI;
 namespace AwA.Code.Tests;
 
 [Collection("Test collection for AwA.Code.Tests.WorkbenchTests")]
-public sealed class Wave30HierarchyTests : IDisposable
+public sealed partial class Wave30HierarchyTests : IDisposable
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private readonly List<DirectoryInfo> tempDirectories = [];
@@ -902,7 +902,7 @@ public sealed class Wave30HierarchyTests : IDisposable
     // Test Infrastructure & Helpers
     // =========================================================================
 
-    private sealed class HierarchyViewHostHarness(Workbench shell) : Component
+    private sealed partial class HierarchyViewHostHarness(Workbench shell) : Component
     {
         protected override Node Build()
         {

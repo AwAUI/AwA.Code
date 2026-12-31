@@ -720,10 +720,11 @@ public sealed partial class Workbench
     }
 
     /// <summary>
-    /// Runs LSP document formatting before saving <paramref name="tab"/> if and only if
-    /// <c>editor.formatOnSave</c> is enabled for the tab's resource &amp; language and a ready LSP
-    /// server supporting formatting is attached. Always enforces a bounded timeout and swallows
-    /// timeout/server errors so user saves are never blocked.
+    /// Runs document formatting before saving <paramref name="tab"/> if and only if
+    /// <c>editor.formatOnSave</c> is enabled for the tab's resource &amp; language. Follows the unified
+    /// pipeline: ready LSP server supporting formatting → extension <c>DocumentFormattingEditProvider</c> →
+    /// built-in <c>LocalDocumentFormatter</c>. Always enforces a bounded timeout and swallows
+    /// timeout/provider errors so user saves are never blocked.
     /// </summary>
     internal async Task<bool> FormatTabBeforeSaveIfEnabledAsync(EditorTab tab, CancellationToken ct = default)
     {
@@ -735,9 +736,12 @@ public sealed partial class Workbench
         if (!ConfigurationSnapshot.Get<bool>(KeyFormatOnSave, uri, languageId, fallback: false))
             return false;
 
-        if (languageServices is { } mgr &&
+        bool hasLspFormatter = languageServices is { } mgr &&
             mgr.TryGetReadySessionStatusForDocument(tab.Session, out var status) &&
-            status.SupportsFormatting)
+            status.SupportsFormatting;
+        bool hasExtensionFormatter = HasExtensionDocumentFormattingProvider(uri, languageId);
+
+        if (hasLspFormatter || hasExtensionFormatter)
         {
             var timeout = FormatOnSaveTimeout > TimeSpan.Zero ? FormatOnSaveTimeout : TimeSpan.FromSeconds(2);
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);

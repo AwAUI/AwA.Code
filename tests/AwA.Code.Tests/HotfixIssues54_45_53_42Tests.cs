@@ -15,7 +15,7 @@ using AwAUI.UI;
 namespace AwA.Code.Tests;
 
 [Collection("Test collection for AwA.Code.Tests.WorkbenchTests")]
-public sealed class HotfixIssues54_45_53_42Tests
+public sealed partial class HotfixIssues54_45_53_42Tests
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -630,7 +630,7 @@ public sealed class HotfixIssues54_45_53_42Tests
         public override Task<IReadOnlyList<StorageFolder>> GetFoldersAsync() => Task.FromResult<IReadOnlyList<StorageFolder>>(Array.Empty<StorageFolder>());
     }
 
-    private sealed class MarkdownPreviewTestHostHarness(Workbench shell) : Component
+    private sealed partial class MarkdownPreviewTestHostHarness(Workbench shell) : Component
     {
         protected override Node Build() =>
             new Div

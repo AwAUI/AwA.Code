@@ -648,7 +648,7 @@ public sealed partial class Workbench
         }
     }
 
-    private sealed class ImperativeQuickPickOverlay(ImperativeQuickPickController controller) : Component
+    private sealed partial class ImperativeQuickPickOverlay(ImperativeQuickPickController controller) : Component
     {
         private readonly Ref<Element> input = new();
 

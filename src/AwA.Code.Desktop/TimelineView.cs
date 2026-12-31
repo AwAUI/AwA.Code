@@ -15,7 +15,7 @@ namespace AwA.Code.Desktop;
 /// beneath Outline. Displays real per-file Git commit history via <see cref="IGitRepositoryService"/>,
 /// and degrades gracefully in non-Git workspaces.
 /// </summary>
-internal sealed class TimelineView(Workbench owner, bool enableDrag = true) : Component
+internal sealed partial class TimelineView(Workbench owner, bool enableDrag = true) : Component
 {
     private Workbench owner = owner;
     private bool enableDrag = enableDrag;
@@ -105,7 +105,10 @@ internal sealed class TimelineView(Workbench owner, bool enableDrag = true) : Co
             Children = [headerToggleBtn, refreshBtn],
         };
 
-        var sectionChildren = new NodeList { header };
+        var sectionChildren = new NodeList();
+        if (enableDrag && isExpanded)
+            sectionChildren.Add(owner.BuildExplorerSectionSashOnUi(Workbench.ExplorerTimelineViewId, growsDown: false));
+        sectionChildren.Add(header);
         if (isExpanded)
         {
             if (isLoading)
@@ -223,9 +226,18 @@ internal sealed class TimelineView(Workbench owner, bool enableDrag = true) : Co
                 }
             }
 
+            double? customTimelineHeight = enableDrag
+                ? owner.GetExplorerSectionBodyHeightOnUi(Workbench.ExplorerTimelineViewId)
+                : null;
+            string? timelineListStyle = customTimelineHeight is { } h
+                ? FormattableString.Invariant($"height:{h:0.#}px;min-height:56px;max-height:none;")
+                : null;
+
             var list = new Div
             {
+                Ref = enableDrag ? owner.GetExplorerSectionBodyRef(Workbench.ExplorerTimelineViewId) : null,
                 Class = "wb-timeline-list",
+                Style = timelineListStyle,
                 Children = bodyRows,
             };
             list.Attributes["data-slot"] = "timeline-list";

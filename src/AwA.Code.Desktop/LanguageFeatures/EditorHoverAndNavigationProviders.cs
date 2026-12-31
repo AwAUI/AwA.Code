@@ -215,6 +215,7 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
             var extLensAdapter = new ArcExtensionCodeLensProviderAdapter(this);
             TrackDisposable(extLensAdapter);
             TrackDisposable(buffer.RegisterCodeLensProvider(extLensAdapter));
+            TrackDisposable(new ArcExtensionSemanticTokensHost(this, buffer));
         }
     }
 
@@ -812,6 +813,163 @@ internal sealed class EditorHoverAndNavigationRegistration : IDisposable
                 return;
             reg.owner.ExtensionDecorationsOrFeaturesChanged -= OnExtensionFeaturesChanged;
             Changed = null;
+        }
+    }
+
+    private sealed class ArcExtensionSemanticTokensHost : IDisposable
+    {
+        private readonly EditorHoverAndNavigationRegistration reg;
+        private readonly EditorDocument buffer;
+        private readonly Lock gate = new();
+        private IDisposable? activeRegistration;
+        private ArcExtensionSemanticTokensProviderAdapter? activeAdapter;
+        private CodeEditorSemanticTokensLegend? activeLegend;
+        private int hostDisposed;
+
+        public ArcExtensionSemanticTokensHost(EditorHoverAndNavigationRegistration reg, EditorDocument buffer)
+        {
+            this.reg = reg;
+            this.buffer = buffer;
+            reg.owner.ExtensionDecorationsOrFeaturesChanged += OnExtensionFeaturesChanged;
+            SyncRegistrationOnUi();
+        }
+
+        private void OnExtensionFeaturesChanged()
+        {
+            if (Volatile.Read(ref hostDisposed) != 0 || reg.IsDisposed || buffer.IsDisposed)
+                return;
+
+            if (reg.owner.UiDispatcher.CheckAccess() || !reg.owner.UiDispatcher.IsAlive)
+                SyncRegistrationOnUi();
+            else
+                reg.owner.UiDispatcher.TryPost(
+                    SyncRegistrationOnUi,
+                    expectedEpoch: null,
+                    category: DiagnosticCategories.ExtensionHost,
+                    operationName: "exthost.semantic_tokens.sync");
+        }
+
+        private void SyncRegistrationOnUi()
+        {
+            if (Volatile.Read(ref hostDisposed) != 0 || reg.IsDisposed || buffer.IsDisposed)
+                return;
+
+            var desiredLegend = reg.owner.ResolveExtensionSemanticTokensLegend(buffer.Resource, buffer.LanguageId);
+
+            IDisposable? toDispose = null;
+            ArcExtensionSemanticTokensProviderAdapter? toNotify = null;
+
+            lock (gate)
+            {
+                if (Volatile.Read(ref hostDisposed) != 0)
+                    return;
+
+                if (desiredLegend is null)
+                {
+                    toDispose = activeRegistration;
+                    activeRegistration = null;
+                    activeAdapter = null;
+                    activeLegend = null;
+                }
+                else if (activeRegistration is not null &&
+                         activeAdapter is not null &&
+                         activeLegend is not null &&
+                         LegendsEqual(activeLegend, desiredLegend))
+                {
+                    toNotify = activeAdapter;
+                }
+                else
+                {
+                    toDispose = activeRegistration;
+                    activeRegistration = null;
+                    activeAdapter = null;
+                    activeLegend = null;
+
+                    if (!buffer.IsDisposed)
+                    {
+                        var adapter = new ArcExtensionSemanticTokensProviderAdapter(reg, desiredLegend);
+                        activeRegistration = buffer.RegisterSemanticTokensProvider(adapter);
+                        activeAdapter = adapter;
+                        activeLegend = desiredLegend;
+                    }
+                }
+            }
+
+            if (toDispose is not null)
+            {
+                try { toDispose.Dispose(); }
+                catch { }
+            }
+
+            toNotify?.NotifyChanged();
+        }
+
+        private static bool LegendsEqual(CodeEditorSemanticTokensLegend a, CodeEditorSemanticTokensLegend b)
+        {
+            if (a.TokenTypes.Count != b.TokenTypes.Count || a.TokenModifiers.Count != b.TokenModifiers.Count)
+                return false;
+            for (int i = 0; i < a.TokenTypes.Count; i++)
+            {
+                if (!string.Equals(a.TokenTypes[i], b.TokenTypes[i], StringComparison.Ordinal))
+                    return false;
+            }
+            for (int i = 0; i < a.TokenModifiers.Count; i++)
+            {
+                if (!string.Equals(a.TokenModifiers[i], b.TokenModifiers[i], StringComparison.Ordinal))
+                    return false;
+            }
+            return true;
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref hostDisposed, 1) != 0)
+                return;
+
+            reg.owner.ExtensionDecorationsOrFeaturesChanged -= OnExtensionFeaturesChanged;
+
+            IDisposable? toDispose;
+            lock (gate)
+            {
+                toDispose = activeRegistration;
+                activeRegistration = null;
+                activeAdapter = null;
+                activeLegend = null;
+            }
+
+            if (toDispose is not null)
+            {
+                try { toDispose.Dispose(); }
+                catch { }
+            }
+        }
+    }
+
+    private sealed class ArcExtensionSemanticTokensProviderAdapter(
+        EditorHoverAndNavigationRegistration reg,
+        CodeEditorSemanticTokensLegend legend) : ICodeEditorSemanticTokensProvider
+    {
+        public CodeEditorSemanticTokensLegend Legend => legend;
+
+        public event Action? Changed;
+
+        public void NotifyChanged() => Changed?.Invoke();
+
+        public async ValueTask<CodeEditorSemanticTokens?> ProvideDocumentSemanticTokensAsync(
+            EditorDocument document,
+            CancellationToken cancellationToken)
+        {
+            if (reg.IsDisposed || document.IsDisposed || cancellationToken.IsCancellationRequested)
+                return null;
+
+            using var linked = reg.TryCreateLinkedCancellation(cancellationToken);
+            if (linked is null)
+                return null;
+
+            return await reg.owner.QueryExtensionDocumentSemanticTokensForEditorAsync(
+                document.Resource,
+                document.LanguageId,
+                linked.Token).ConfigureAwait(false);
         }
     }
 }

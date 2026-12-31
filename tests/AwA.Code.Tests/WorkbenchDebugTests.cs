@@ -65,7 +65,7 @@ public sealed class WorkbenchDebugTests : IDisposable
             await ui.DrainUiAsync(host, shell);
 
             var text = CollectText(host.Root.RootElement);
-            Assert.Contains("Start Debugging", text, StringComparison.Ordinal);
+            Assert.Contains("Create launch.json", text, StringComparison.Ordinal);
             Assert.Contains("Variables", text, StringComparison.Ordinal);
             Assert.Contains("Watch", text, StringComparison.Ordinal);
             Assert.Contains("Call Stack", text, StringComparison.Ordinal);

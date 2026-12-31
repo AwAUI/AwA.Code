@@ -15,7 +15,7 @@ using AwAUI.UI;
 namespace AwA.Code.Tests;
 
 [Collection("Test collection for AwA.Code.Tests.WorkbenchTests")]
-public sealed class Wave29ZenThemesAndMruTests : IDisposable
+public sealed partial class Wave29ZenThemesAndMruTests : IDisposable
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private readonly List<DirectoryInfo> tempDirectories = [];
@@ -756,7 +756,7 @@ public sealed class Wave29ZenThemesAndMruTests : IDisposable
         }
     }
 
-    private sealed class ZenBadgeProbeHost(Workbench owner) : Component
+    private sealed partial class ZenBadgeProbeHost(Workbench owner) : Component
     {
         protected override Node Build()
         {

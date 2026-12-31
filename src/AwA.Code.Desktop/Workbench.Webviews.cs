@@ -223,7 +223,7 @@ public sealed partial class Workbench
         view.Dispose();
     }
 
-    internal sealed class SidebarWebview(Workbench owner, ResolvedExtensionViewDescriptor descriptor) : Component
+    internal sealed partial class SidebarWebview(Workbench owner, ResolvedExtensionViewDescriptor descriptor) : Component
     {
         private readonly State<ExtensionWebview?> currentView = new((ExtensionWebview?)null);
         private readonly State<string> status = new(owner.L("webview.loading"));

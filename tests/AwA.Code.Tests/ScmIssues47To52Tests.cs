@@ -721,7 +721,7 @@ public sealed class ScmIssues47To52Tests : IDisposable
             await ui.WaitUntilAsync(host, () => shell.GitStatus.StagedChanges.Count == 1 && host.FindAllBySlot("scm-commit-input").Count == 1);
 
             var commitInput = Assert.Single(host.FindAllBySlot("scm-commit-input"));
-            Assert.Equal("Message (type a commit message and press Enter)", commitInput.GetAttribute("placeholder"));
+            Assert.Equal("Message (Ctrl+Enter to commit)", commitInput.GetAttribute("placeholder"));
             Assert.Equal("Commit message", commitInput.GetAttribute("aria-label"));
             Assert.Equal(SourceControlView.CommitInputMinHeightPx.ToString(CultureInfo.InvariantCulture), commitInput.GetAttribute("data-input-height-px"));
             Assert.Equal("false", commitInput.GetAttribute("data-scrollable"));

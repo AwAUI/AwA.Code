@@ -287,7 +287,7 @@ public sealed partial class Workbench
         }
     }
 
-    private sealed class QuickPickOverlay(QuickPickController controller) : Component
+    private sealed partial class QuickPickOverlay(QuickPickController controller) : Component
     {
         private readonly Ref<Element> input = new();
         private readonly State<string> filter = new("");

@@ -187,7 +187,7 @@ internal readonly record struct TerminalChromeColors(
 /// Header action strip for the integrated Terminal tab inside the bottom panel
 /// (<c>+</c> new terminal, clear terminal output, kill active terminal).
 /// </summary>
-internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
+internal sealed partial class TerminalPanelHeaderActions(Workbench owner) : Component
 {
     private Workbench owner = owner;
 
@@ -359,7 +359,7 @@ internal sealed class TerminalPanelHeaderActions(Workbench owner) : Component
 /// through <see cref="TerminalView"/> alongside a compact multi-session right-hand list when multiple
 /// terminals exist. Panel unmounting/hiding never terminates PTY sessions or emits 0x0 resize dimensions.
 /// </summary>
-internal sealed class TerminalPanel(Workbench owner) : Component
+internal sealed partial class TerminalPanel(Workbench owner) : Component
 {
     private const float TerminalFontSize = 13f;
     private const double TerminalLineHeight = 1.25;

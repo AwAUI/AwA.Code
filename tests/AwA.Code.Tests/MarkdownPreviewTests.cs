@@ -15,7 +15,7 @@ using AwAUI.UI;
 namespace AwA.Code.Tests;
 
 [Collection("Test collection for AwA.Code.Tests.WorkbenchTests")]
-public sealed class MarkdownPreviewTests : IDisposable
+public sealed partial class MarkdownPreviewTests : IDisposable
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private readonly DirectoryInfo tempRoot = Directory.CreateTempSubdirectory("awacode-p20b-md-preview-");
@@ -1078,7 +1078,7 @@ public sealed class MarkdownPreviewTests : IDisposable
     /// Side-by-side host harness mounting <see cref="MarkdownPreviewView"/> alongside <see cref="Workbench"/>
     /// without editing <c>Workbench.Layout.cs</c>.
     /// </summary>
-    private sealed class MarkdownPreviewHostHarness(Workbench shell) : Component
+    private sealed partial class MarkdownPreviewHostHarness(Workbench shell) : Component
     {
         protected override Node Build()
         {

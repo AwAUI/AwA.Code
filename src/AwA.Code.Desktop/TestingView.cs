@@ -18,7 +18,7 @@ namespace AwA.Code.Desktop;
 /// Theme-aware across all 9 built-in Dark, Light, and High Contrast workbench themes.
 /// 100% reflection-free and Native AOT / Trimming safe.
 /// </summary>
-internal sealed class TestingSidebarHeaderActions(Workbench owner) : Component
+internal sealed partial class TestingSidebarHeaderActions(Workbench owner) : Component
 {
     private Workbench owner = owner;
 
@@ -44,7 +44,7 @@ internal sealed class TestingSidebarHeaderActions(Workbench owner) : Component
     }
 }
 
-internal sealed class TestingView(Workbench owner, bool includeToolbarActions = true) : Component
+internal sealed partial class TestingView(Workbench owner, bool includeToolbarActions = true) : Component
 {
     internal readonly record struct TestingThemePalette(
         string SurfaceBg,

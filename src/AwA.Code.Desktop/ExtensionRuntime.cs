@@ -82,6 +82,8 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         public Dictionary<string, MirroredDocumentState> MirroredByUriKey { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, PublishedEditorRecord> PublishedEditors { get; } = new(StringComparer.Ordinal);
         public HashSet<string> DynamicCommands { get; } = new(StringComparer.Ordinal);
+        /// <summary>Activation events already dispatched to this host session (guarded by <see cref="StateLock"/>).</summary>
+        public HashSet<string> FiredActivationEvents { get; } = new(StringComparer.Ordinal);
         public string? ActiveEditorId { get; set; }
         public Task SyncTail { get; set; } = Task.CompletedTask;
         public bool Stopping { get; set; }
@@ -346,6 +348,7 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         await trustStore.LoadAsync(cancellation).ConfigureAwait(false);
         var snapshot = await manager.LoadAsync(cancellation).ConfigureAwait(false);
         ScheduleNativeStartupActivation(snapshot);
+        ScheduleNodeStartupActivation(snapshot);
         return snapshot;
     }
 
@@ -951,35 +954,35 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
         await lifecycleGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (activeHost is not { Stopping: false } host)
-                return;
-
-            var snapshot = owner.ConfigurationSnapshot;
-            if (host.WorkspaceEpoch != owner.WorkspaceEpoch || host.WorkspaceEpoch != snapshot.WorkspaceEpoch ||
-                (host.WorkspaceTrusted && !snapshot.IsWorkspaceTrusted))
+            if (activeHost is { Stopping: false } host)
             {
-                // Code OSS has a grant event but no revoke event. Discard the old trust context.
-                await StopHostLockedAsync(null).ConfigureAwait(false);
-                return;
-            }
-
-            if (host.WorkspaceTrusted || !snapshot.IsWorkspaceTrusted)
-                return;
-
-            try
-            {
-                await host.Client.GrantWorkspaceTrustAsync().ConfigureAwait(false);
-                host.WorkspaceTrusted = true;
-            }
-            catch (Exception ex)
-            {
-                await StopHostLockedAsync(ex.Message).ConfigureAwait(false);
+                var snapshot = owner.ConfigurationSnapshot;
+                if (host.WorkspaceEpoch != owner.WorkspaceEpoch || host.WorkspaceEpoch != snapshot.WorkspaceEpoch ||
+                    (host.WorkspaceTrusted && !snapshot.IsWorkspaceTrusted))
+                {
+                    // Code OSS has a grant event but no revoke event. Discard the old trust context.
+                    await StopHostLockedAsync(null).ConfigureAwait(false);
+                }
+                else if (!host.WorkspaceTrusted && snapshot.IsWorkspaceTrusted)
+                {
+                    try
+                    {
+                        await host.Client.GrantWorkspaceTrustAsync().ConfigureAwait(false);
+                        host.WorkspaceTrusted = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        await StopHostLockedAsync(ex.Message).ConfigureAwait(false);
+                    }
+                }
             }
         }
         finally
         {
             lifecycleGate.Release();
         }
+
+        ScheduleNodeStartupActivation(manager.GetSnapshot());
     }
 
     public async Task StopHostAsync(string? notice = null, CancellationToken cancellation = default)
@@ -1007,22 +1010,152 @@ internal sealed partial class ExtensionRuntime : IAsyncDisposable
             if (host is null)
             {
                 owner.NotifyExtensionRuntimeChanged();
-                return;
             }
-
-            var trustedNode = GetTrustedActivatableNodeExtensions(snapshot);
-            var desiredSignature = ComputeSignature(trustedNode);
-            if (!string.Equals(host.LoadedSignature, desiredSignature, StringComparison.Ordinal))
+            else
             {
-                var notice = trustedNode.Count == 0
-                    ? owner.L("extrt.hostStoppedNoExtensions")
-                    : owner.L("extrt.hostStoppedConfigChanged");
-                await StopHostLockedAsync(notice).ConfigureAwait(false);
+                var trustedNode = GetTrustedActivatableNodeExtensions(snapshot);
+                var desiredSignature = ComputeSignature(trustedNode);
+                if (!string.Equals(host.LoadedSignature, desiredSignature, StringComparison.Ordinal))
+                {
+                    var notice = trustedNode.Count == 0
+                        ? owner.L("extrt.hostStoppedNoExtensions")
+                        : owner.L("extrt.hostStoppedConfigChanged");
+                    await StopHostLockedAsync(notice).ConfigureAwait(false);
+                }
             }
         }
         finally
         {
             lifecycleGate.Release();
+        }
+
+        ScheduleNodeStartupActivation(snapshot);
+    }
+
+    /// <summary>
+    /// Evaluates startup activation events (<c>*</c>, <c>onStartupFinished</c>, <c>onLanguage</c> for
+    /// already-open documents, and <c>workspaceContains:*</c>) for trusted enabled Node extensions,
+    /// mirroring the native extension activation model in <see cref="ScheduleNativeStartupActivation"/>.
+    /// </summary>
+    internal void ScheduleNodeStartupActivation(ExtensionCatalogSnapshot snapshot)
+    {
+        if (disposed || options.DisableExtensionHost || owner.IsTeardownStarted)
+            return;
+
+        if (options.HostClientFactory is null && ResolveHostBundle().Bundle is null)
+            return;
+
+        var candidates = GetTrustedActivatableNodeExtensions(snapshot);
+        if (candidates.Count == 0)
+            return;
+
+        long targetEpoch = owner.WorkspaceEpoch;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await StartEagerNodeExtensionsAsync(snapshot, targetEpoch, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) when (disposed) { }
+            catch (Exception ex)
+            {
+                owner.AppendOutputLine(Workbench.ExtensionHostOutputChannel, $"[node] Startup activation failed: {ex.Message}");
+            }
+        });
+    }
+
+    internal async Task<IReadOnlyList<(string ExtensionId, string ActivationEvent)>> CollectNodeStartupActivationReasonsAsync(
+        ExtensionCatalogSnapshot snapshot,
+        CancellationToken cancellation)
+    {
+        var trustedNode = GetTrustedActivatableNodeExtensions(snapshot);
+        if (trustedNode.Count == 0)
+            return [];
+
+        HashSet<string>? openLanguages = null;
+        List<(string ExtensionId, string ActivationEvent)> matches = [];
+
+        for (int i = 0; i < trustedNode.Count; i++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var ext = trustedNode[i];
+            var reason = GetEagerActivationEvent(ext);
+            if (reason is null && HasLanguageActivationEvent(ext))
+            {
+                openLanguages ??= await CaptureOpenLanguagesAsync(cancellation).ConfigureAwait(false);
+                foreach (var language in openLanguages)
+                {
+                    if (MatchLanguageActivationEvent(ext, language) is { } matchedLang)
+                    {
+                        reason = matchedLang;
+                        break;
+                    }
+                }
+            }
+            reason ??= MatchWorkspaceContains(ext, cancellation);
+            if (reason is not null)
+                matches.Add((ext.ExtensionId, reason));
+        }
+
+        return matches;
+    }
+
+    private async Task StartEagerNodeExtensionsAsync(
+        ExtensionCatalogSnapshot snapshot,
+        long targetWorkspaceEpoch,
+        CancellationToken cancellation)
+    {
+        if (disposed || options.DisableExtensionHost || owner.IsTeardownStarted || owner.WorkspaceEpoch != targetWorkspaceEpoch)
+            return;
+
+        var matches = await CollectNodeStartupActivationReasonsAsync(snapshot, cancellation).ConfigureAwait(false);
+        if (matches.Count == 0 || disposed || owner.IsTeardownStarted || owner.WorkspaceEpoch != targetWorkspaceEpoch)
+            return;
+
+        var latestSnapshot = manager.GetSnapshot();
+        var host = await EnsureHostStartedAsync(latestSnapshot, cancellation).ConfigureAwait(false);
+        await SyncWorkbenchStateAsync(host, cancellation).ConfigureAwait(false);
+        await FlushHostSyncAsync(host, cancellation).ConfigureAwait(false);
+
+        if (disposed || host.Stopping || !host.Client.IsConnected || owner.WorkspaceEpoch != targetWorkspaceEpoch)
+            return;
+
+        HashSet<string> uniqueEvents = new(StringComparer.Ordinal);
+        for (int i = 0; i < matches.Count; i++)
+        {
+            var (extId, activationEvent) = matches[i];
+            if (!uniqueEvents.Add(activationEvent))
+                continue;
+
+            bool shouldFire;
+            lock (host.StateLock)
+                shouldFire = host.FiredActivationEvents.Add(activationEvent);
+
+            if (!shouldFire)
+                continue;
+
+            owner.AppendOutputLine(
+                Workbench.ExtensionHostOutputChannel,
+                $"[node:{extId}] Activating on '{activationEvent}'...");
+            try
+            {
+                await host.Client.ActivateByEventAsync(activationEvent, cancellation).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (ExtensionHostDisconnectedException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                owner.AppendOutputLine(
+                    Workbench.ExtensionHostOutputChannel,
+                    $"[node:{extId}] Activation for '{activationEvent}' failed: {ex.Message}");
+            }
         }
     }
 

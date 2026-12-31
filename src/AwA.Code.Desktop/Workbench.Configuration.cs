@@ -227,7 +227,8 @@ public sealed partial class Workbench
 
         extensionLanguageGrammarSync = new ExtensionLanguageAndGrammarSynchronizer(
             Diagnostics,
-            WindowId.Value);
+            WindowId.Value,
+            line => AppendOutputLine(ExtensionHostOutputChannel, line));
 
         keybindingsWatcher = new ProfileKeybindingsWatcher(
             ProfileDirectory,
@@ -326,6 +327,9 @@ public sealed partial class Workbench
 
     internal IReadOnlyList<ActiveExtensionGrammar> GetActiveExtensionGrammars() =>
         extensionLanguageGrammarSync?.GetActiveGrammarsSnapshot() ?? [];
+
+    internal IReadOnlyList<ExtensionGrammarLoadDiagnostic> GetExtensionGrammarDiagnostics() =>
+        extensionLanguageGrammarSync?.GetGrammarDiagnosticsSnapshot() ?? [];
 
     internal string ResolveExtensionSemanticTokenType(string tokenType) =>
         extensionLanguageGrammarSync?.ResolveSemanticTokenType(tokenType) ?? tokenType;

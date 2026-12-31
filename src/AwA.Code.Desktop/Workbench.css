@@ -802,7 +802,15 @@
 
 /* Explorer split (top scrollable file tree + bottom collapsible Outline section) */
 .wb-explorer-split { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
-.wb-explorer-files { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.wb-explorer-files { flex: 1; min-height: 64px; overflow-y: auto; overflow-x: hidden; }
+.wb-explorer-section-sash {
+  height: 4px; width: 100%; flex-shrink: 0; cursor: row-resize;
+  background: transparent; transition: background-color 120ms var(--wb-ease-standard);
+}
+.wb-explorer-section-sash:hover,
+.wb-explorer-section-sash-active {
+  background: var(--wb-accent);
+}
 .wb-sidebar-body { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 
 /* Outline View (Explorer bottom collapsible section) */
@@ -893,6 +901,18 @@
 .wb-scm-batch-bar { border-radius: 4px; }
 .wb-scm-row-main { flex: 1; min-width: 0; height: 22px; padding: 0 4px 0 18px; gap: 5px; }
 .wb-scm-row-main:hover { background: transparent; }
+.wb-scm-row-actions {
+  display: none;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.wb-scm-row:hover .wb-scm-row-actions,
+.wb-scm-row:focus-within .wb-scm-row-actions,
+.wb-scm-row-selected .wb-scm-row-actions {
+  display: flex;
+}
 .wb-scm-commit-row {
   display: flex; flex-direction: column; gap: 1px; padding: 4px 10px 4px 20px;
   border-bottom: 1px solid #232323; min-width: 0;

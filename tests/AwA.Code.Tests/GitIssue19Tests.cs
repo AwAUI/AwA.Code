@@ -239,7 +239,11 @@ public sealed class GitIssue19Tests : IDisposable
             await ui.DrainUiAsync(host, shell);
             Assert.Equal(3, host.FindAllBySlot("scm-item-change").Count);
 
-            // Folder-level stage button stages both files in src/App/Core
+            // Hovering the folder row reveals its inline stage button; clicking it stages both files in src/App/Core.
+            var coreFolderRow = host.FindAllBySlot("scm-tree-folder")
+                .Single(r => r.GetAttribute("data-folder-path") == "src/App/Core");
+            host.PointerMove(coreFolderRow.GetBoundingClientRect().Center, PointerButtons.None);
+            await ui.DrainUiAsync(host, shell);
             var stageFolderBtn = host.FindAllBySlot("scm-folder-stage")
                 .Single(b => b.GetAttribute("data-folder-path") == "src/App/Core");
             host.Click(stageFolderBtn);

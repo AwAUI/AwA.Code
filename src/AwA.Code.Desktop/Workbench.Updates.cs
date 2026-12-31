@@ -724,7 +724,7 @@ public sealed partial class Workbench
 /// friendly OS description, clickable repository link, rich update status banner, and quick actions.
 /// Theme-aware across Dark Modern, Light Modern, High Contrast Dark, and built-in developer themes.
 /// </summary>
-internal sealed class AboutDialogOverlay(Workbench owner) : Component
+internal sealed partial class AboutDialogOverlay(Workbench owner) : Component
 {
     private readonly Ref<Element> dialogRef = new();
     private readonly State<bool> copiedFeedback = new(false);

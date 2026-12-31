@@ -641,7 +641,7 @@ public sealed partial class Workbench
 /// <summary>
 /// VS Code 1.150.0 bottom-right notification toast stack (#图3) and expandable Notification History Drawer.
 /// </summary>
-internal sealed class NotificationCenter(Workbench owner) : Component
+internal sealed partial class NotificationCenter(Workbench owner) : Component
 {
     private Workbench owner = owner;
 

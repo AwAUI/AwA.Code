@@ -16,7 +16,7 @@ namespace AwA.Code.Desktop;
 /// and command palette (<c>&gt;</c>).
 /// Mounted via <see cref="Workbench.AppendQuickOpenOverlayOnUi"/>.
 /// </summary>
-internal sealed class QuickOpenOverlay(Workbench owner, Workbench.QuickOpenSession session) : Component
+internal sealed partial class QuickOpenOverlay(Workbench owner, Workbench.QuickOpenSession session) : Component
 {
     private Workbench owner = owner;
     private Workbench.QuickOpenSession session = session;

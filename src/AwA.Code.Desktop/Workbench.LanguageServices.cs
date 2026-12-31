@@ -223,7 +223,7 @@ public sealed partial class Workbench
             : mgr.RequestHoverAsync(session, lineNumber, column, cancellation);
     }
 
-    public Task<LanguageClientSignatureHelp?> RequestLspSignatureHelpAsync(
+    public async Task<LanguageClientSignatureHelp?> RequestLspSignatureHelpAsync(
         Uri documentUri,
         int lineNumber,
         int column,
@@ -231,12 +231,24 @@ public sealed partial class Workbench
         CancellationToken cancellation = default)
     {
         ArgumentNullException.ThrowIfNull(documentUri);
-        if (languageServices is not { } mgr)
-            return Task.FromResult<LanguageClientSignatureHelp?>(null);
         var session = FindOpenSessionByCanonicalOrRealUri(documentUri);
-        return session is null
-            ? Task.FromResult<LanguageClientSignatureHelp?>(null)
-            : mgr.RequestSignatureHelpAsync(session, lineNumber, column, triggerCharacter, cancellation);
+        if (session is null || session.IsDisposed)
+            return null;
+
+        if (languageServices is { } mgr)
+        {
+            var lsp = await mgr.RequestSignatureHelpAsync(session, lineNumber, column, triggerCharacter, cancellation).ConfigureAwait(false);
+            if (lsp is not null && lsp.Signatures.Count > 0)
+                return lsp;
+        }
+
+        return await QueryExtensionSignatureHelpAsync(
+            session.CanonicalUri,
+            session.Buffer.LanguageId,
+            lineNumber,
+            column,
+            triggerCharacter,
+            cancellation).ConfigureAwait(false);
     }
 
     public Task<IReadOnlyList<LanguageClientLocation>> RequestLspDefinitionAsync(
@@ -254,49 +266,70 @@ public sealed partial class Workbench
             : mgr.RequestDefinitionAsync(session, lineNumber, column, cancellation);
     }
 
-    public Task<IReadOnlyList<LanguageClientLocation>> RequestLspTypeDefinitionAsync(
+    public async Task<IReadOnlyList<LanguageClientLocation>> RequestLspTypeDefinitionAsync(
         Uri documentUri,
         int lineNumber,
         int column,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(documentUri);
-        if (languageServices is not { } mgr)
-            return Task.FromResult<IReadOnlyList<LanguageClientLocation>>([]);
         var session = FindOpenSessionByCanonicalOrRealUri(documentUri);
-        return session is null
-            ? Task.FromResult<IReadOnlyList<LanguageClientLocation>>([])
-            : mgr.RequestTypeDefinitionAsync(session, lineNumber, column, ct);
+        if (session is null || session.IsDisposed)
+            return [];
+
+        if (languageServices is { } mgr)
+        {
+            var lsp = await mgr.RequestTypeDefinitionAsync(session, lineNumber, column, ct).ConfigureAwait(false);
+            if (lsp.Count > 0)
+                return lsp;
+        }
+
+        return await QueryExtensionTypeDefinitionLocationsAsync(
+            session.CanonicalUri, session.Buffer.LanguageId, lineNumber, column, ct).ConfigureAwait(false);
     }
 
-    public Task<IReadOnlyList<LanguageClientLocation>> RequestLspImplementationAsync(
+    public async Task<IReadOnlyList<LanguageClientLocation>> RequestLspImplementationAsync(
         Uri documentUri,
         int lineNumber,
         int column,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(documentUri);
-        if (languageServices is not { } mgr)
-            return Task.FromResult<IReadOnlyList<LanguageClientLocation>>([]);
         var session = FindOpenSessionByCanonicalOrRealUri(documentUri);
-        return session is null
-            ? Task.FromResult<IReadOnlyList<LanguageClientLocation>>([])
-            : mgr.RequestImplementationAsync(session, lineNumber, column, ct);
+        if (session is null || session.IsDisposed)
+            return [];
+
+        if (languageServices is { } mgr)
+        {
+            var lsp = await mgr.RequestImplementationAsync(session, lineNumber, column, ct).ConfigureAwait(false);
+            if (lsp.Count > 0)
+                return lsp;
+        }
+
+        return await QueryExtensionImplementationLocationsAsync(
+            session.CanonicalUri, session.Buffer.LanguageId, lineNumber, column, ct).ConfigureAwait(false);
     }
 
-    public Task<IReadOnlyList<LanguageClientLocation>> RequestLspDeclarationAsync(
+    public async Task<IReadOnlyList<LanguageClientLocation>> RequestLspDeclarationAsync(
         Uri documentUri,
         int lineNumber,
         int column,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(documentUri);
-        if (languageServices is not { } mgr)
-            return Task.FromResult<IReadOnlyList<LanguageClientLocation>>([]);
         var session = FindOpenSessionByCanonicalOrRealUri(documentUri);
-        return session is null
-            ? Task.FromResult<IReadOnlyList<LanguageClientLocation>>([])
-            : mgr.RequestDeclarationAsync(session, lineNumber, column, ct);
+        if (session is null || session.IsDisposed)
+            return [];
+
+        if (languageServices is { } mgr)
+        {
+            var lsp = await mgr.RequestDeclarationAsync(session, lineNumber, column, ct).ConfigureAwait(false);
+            if (lsp.Count > 0)
+                return lsp;
+        }
+
+        return await QueryExtensionDeclarationLocationsAsync(
+            session.CanonicalUri, session.Buffer.LanguageId, lineNumber, column, ct).ConfigureAwait(false);
     }
 
     /// <summary>

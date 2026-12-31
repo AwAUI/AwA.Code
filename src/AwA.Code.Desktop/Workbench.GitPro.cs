@@ -20,7 +20,7 @@ namespace AwA.Code.Desktop;
 /// Status-bar inline Git Blame annotation for the active editor line.
 /// Renders hidden placeholder when blame is unavailable, outside a Git repo, or <c>git.enabled == false</c>.
 /// </summary>
-internal sealed class StatusBarGitBlameLabel(Workbench owner) : Component
+internal sealed partial class StatusBarGitBlameLabel(Workbench owner) : Component
 {
     private Workbench owner = owner;
 

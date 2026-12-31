@@ -16,7 +16,7 @@ using AwAUI.UI;
 namespace AwA.Code.Tests;
 
 [Collection("Test collection for AwA.Code.Tests.WorkbenchTests")]
-public sealed class Wave27TopMenuAndMultiWindowTests : IDisposable
+public sealed partial class Wave27TopMenuAndMultiWindowTests : IDisposable
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private readonly DirectoryInfo tempRoot = Directory.CreateTempSubdirectory("awacode-wave27-");
@@ -530,7 +530,7 @@ public sealed class Wave27TopMenuAndMultiWindowTests : IDisposable
     /// and <see cref="Workbench.BuildTopMenuDropdownOverlayOnUi"/> builders so every UI interaction
     /// is verified in a real <see cref="ArcTestHost"/> without modifying <c>Workbench.Layout.cs</c>.
     /// </summary>
-    private sealed class Wave27ShellHarness(Workbench shell) : Component
+    private sealed partial class Wave27ShellHarness(Workbench shell) : Component
     {
         protected override Node Build()
         {

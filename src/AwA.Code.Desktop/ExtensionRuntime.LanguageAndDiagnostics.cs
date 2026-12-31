@@ -527,6 +527,189 @@ internal sealed partial class ExtensionRuntime
             ct).ConfigureAwait(false);
     }
 
+    public async Task<IReadOnlyList<ExtensionLocationItem>> QueryExtensionTypeDefinitionAsync(
+        Uri uri,
+        string languageId,
+        int lineNumber,
+        int column,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.TypeDefinition, uri, languageId, null, out var canonicalUri, out var targets))
+            return [];
+
+        return await QueryAggregateProvidersAsync(
+            targets,
+            (client, h, token) => client.ProvideTypeDefinitionAsync(h, canonicalUri, lineNumber, column, token),
+            ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<ExtensionLocationItem>> QueryExtensionImplementationAsync(
+        Uri uri,
+        string languageId,
+        int lineNumber,
+        int column,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.Implementation, uri, languageId, null, out var canonicalUri, out var targets))
+            return [];
+
+        return await QueryAggregateProvidersAsync(
+            targets,
+            (client, h, token) => client.ProvideImplementationAsync(h, canonicalUri, lineNumber, column, token),
+            ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<ExtensionLocationItem>> QueryExtensionDeclarationAsync(
+        Uri uri,
+        string languageId,
+        int lineNumber,
+        int column,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.Declaration, uri, languageId, null, out var canonicalUri, out var targets))
+            return [];
+
+        return await QueryAggregateProvidersAsync(
+            targets,
+            (client, h, token) => client.ProvideDeclarationAsync(h, canonicalUri, lineNumber, column, token),
+            ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<ExtensionLocationItem>> QueryExtensionReferencesAsync(
+        Uri uri,
+        string languageId,
+        int lineNumber,
+        int column,
+        bool includeDeclaration = true,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.References, uri, languageId, null, out var canonicalUri, out var targets))
+            return [];
+
+        return await QueryAggregateProvidersAsync(
+            targets,
+            (client, h, token) => client.ProvideReferencesAsync(h, canonicalUri, lineNumber, column, includeDeclaration, token),
+            ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<ExtensionDocumentSymbolItem>> QueryExtensionDocumentSymbolsAsync(
+        Uri uri,
+        string languageId,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.DocumentSymbols, uri, languageId, null, out var canonicalUri, out var targets))
+            return [];
+
+        return await QueryAggregateProvidersAsync(
+            targets,
+            (client, h, token) => client.ProvideDocumentSymbolsAsync(h, canonicalUri, token),
+            ct).ConfigureAwait(false);
+    }
+
+    public async Task<ExtensionSignatureHelpResult?> QueryExtensionSignatureHelpAsync(
+        Uri uri,
+        string languageId,
+        int lineNumber,
+        int column,
+        string? triggerCharacter = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.SignatureHelp, uri, languageId, triggerCharacter, out var canonicalUri, out var targets))
+            return null;
+
+        for (int i = 0; i < targets.Count; i++)
+        {
+            try
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(LanguageFeatureQueryTimeout);
+                var res = await targets[i].Host.Client
+                    .ProvideSignatureHelpAsync(targets[i].Handle, canonicalUri, lineNumber, column, triggerCharacter, timeoutCts.Token)
+                    .ConfigureAwait(false);
+                if (res is not null && res.Signatures.Count > 0)
+                    return res;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    public async Task<ExtensionPrepareRenameResult?> QueryExtensionPrepareRenameAsync(
+        Uri uri,
+        string languageId,
+        int lineNumber,
+        int column,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.Rename, uri, languageId, null, out var canonicalUri, out var targets))
+            return null;
+
+        for (int i = 0; i < targets.Count; i++)
+        {
+            try
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(LanguageFeatureQueryTimeout);
+                var res = await targets[i].Host.Client
+                    .ResolveRenameLocationAsync(targets[i].Handle, canonicalUri, lineNumber, column, timeoutCts.Token)
+                    .ConfigureAwait(false);
+                if (res is not null)
+                    return res;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    public async Task<ExtensionRenameResult?> QueryExtensionRenameEditsAsync(
+        Uri uri,
+        string languageId,
+        int lineNumber,
+        int column,
+        string newName,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        ArgumentException.ThrowIfNullOrEmpty(newName);
+        if (!TryGetLanguageFeatureContext(ExtensionLanguageFeatureKind.Rename, uri, languageId, null, out var canonicalUri, out var targets))
+            return null;
+
+        for (int i = 0; i < targets.Count; i++)
+        {
+            try
+            {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(LanguageFeatureQueryTimeout);
+                var res = await targets[i].Host.Client
+                    .ProvideRenameEditsAsync(targets[i].Handle, canonicalUri, lineNumber, column, newName, timeoutCts.Token)
+                    .ConfigureAwait(false);
+                if (res is not null && (!string.IsNullOrWhiteSpace(res.RejectReason) || res.Edits.Count > 0))
+                    return res;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch { }
+        }
+        return null;
+    }
+
     public async Task<IReadOnlyList<ExtensionCodeLensItem>> QueryExtensionCodeLensesAsync(
         Uri uri,
         string languageId,
@@ -632,6 +815,41 @@ internal sealed partial class ExtensionRuntime
         }
 
         return null;
+    }
+
+    public bool HasLanguageFeatureProvider(
+        ExtensionLanguageFeatureKind kind,
+        Uri uri,
+        string languageId) =>
+        TryGetLanguageFeatureContext(kind, uri, languageId, triggerCharacter: null, out _, out _);
+
+    public IReadOnlyList<ExtensionLanguageFeatureRegistration> GetMatchingLanguageFeatureRegistrations(
+        ExtensionLanguageFeatureKind kind,
+        Uri uri,
+        string languageId)
+    {
+        if (!TryGetLanguageFeatureContext(kind, uri, languageId, triggerCharacter: null, out _, out var targets) ||
+            targets.Count == 0)
+            return [];
+
+        List<ExtensionLanguageFeatureRegistration> matches = [with(capacity: targets.Count)];
+        lock (langDiagLock)
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                var target = targets[i];
+                if (languageFeaturesByHandle.TryGetValue(target.Handle, out var reg))
+                {
+                    matches.Add(reg);
+                }
+                else if (nativeLangDiag.TryGetValue(target.Host, out var nativeState) &&
+                         nativeState.Features.TryGetValue(target.Handle, out var nativeReg))
+                {
+                    matches.Add(nativeReg);
+                }
+            }
+        }
+        return matches;
     }
 
     private bool TryGetLanguageFeatureContext(

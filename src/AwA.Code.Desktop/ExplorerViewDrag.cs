@@ -7,8 +7,12 @@ namespace AwA.Code.Desktop;
 
 public sealed partial class Workbench
 {
+    internal const string ExplorerOpenEditorsSectionId = "openEditors";
     internal const string ExplorerOutlineViewId = "outline";
     internal const string ExplorerTimelineViewId = "timeline";
+    internal const double MinExplorerSectionBodyHeight = 56;
+    internal const double MaxExplorerSectionBodyHeight = 640;
+    internal const double DefaultExplorerSectionResizeStartHeight = 160;
     internal const string ExplorerExtensionViewIdPrefix = "ext:";
 
     private const double ExplorerViewDragActivationThresholdPx = 5.0;
@@ -340,6 +344,189 @@ public sealed partial class Workbench
             return null;
 
         return new ExplorerViewDropTarget(targetId, point.Y >= rect.Y + rect.Height * 0.5);
+    }
+
+    private readonly Dictionary<string, double> explorerSectionBodyHeights = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Ref<Element>> explorerSectionBodyRefs = new(StringComparer.Ordinal);
+    private readonly Ref<Element> explorerSplitRef = new();
+    private readonly State<int> explorerSectionHeightRevision = new(0);
+    private readonly State<string?> activeExplorerResizeSectionId = new((string?)null);
+    private long? explorerSectionResizePointer;
+    private string? explorerSectionResizeTargetId;
+    private bool explorerSectionResizeGrowsDown;
+    private double explorerSectionResizeStartY;
+    private double explorerSectionResizeStartHeight;
+
+    internal Ref<Element> GetExplorerSectionBodyRef(string sectionId)
+    {
+        if (!explorerSectionBodyRefs.TryGetValue(sectionId, out var bodyRef))
+        {
+            bodyRef = new Ref<Element>();
+            explorerSectionBodyRefs[sectionId] = bodyRef;
+        }
+        return bodyRef;
+    }
+
+    internal double? GetExplorerSectionBodyHeightOnUi(string sectionId)
+    {
+        _ = explorerSectionHeightRevision.Value;
+        return explorerSectionBodyHeights.TryGetValue(sectionId, out var h) ? h : null;
+    }
+
+    internal double? PeekExplorerSectionBodyHeight(string sectionId) =>
+        explorerSectionBodyHeights.TryGetValue(sectionId, out var h) ? h : null;
+
+    internal void SetExplorerSectionBodyHeightOnUi(string sectionId, double? heightPx)
+    {
+        if (string.IsNullOrWhiteSpace(sectionId))
+            return;
+
+        if (!heightPx.HasValue)
+        {
+            if (explorerSectionBodyHeights.Remove(sectionId))
+            {
+                explorerSectionHeightRevision.Value = explorerSectionHeightRevision.Peek() + 1;
+                ScheduleLayoutRecoverySave();
+            }
+            return;
+        }
+
+        double maxAllowed = ResolveMaxExplorerSectionBodyHeight();
+        double clamped = Math.Clamp(Math.Round(heightPx.Value), MinExplorerSectionBodyHeight, maxAllowed);
+        if (!explorerSectionBodyHeights.TryGetValue(sectionId, out var existing) || Math.Abs(existing - clamped) >= 0.5)
+        {
+            explorerSectionBodyHeights[sectionId] = clamped;
+            explorerSectionHeightRevision.Value = explorerSectionHeightRevision.Peek() + 1;
+            ScheduleLayoutRecoverySave();
+        }
+    }
+
+    internal Dictionary<string, double>? CaptureExplorerSectionHeightsOnUi()
+    {
+        if (explorerSectionBodyHeights.Count == 0)
+            return null;
+        return new Dictionary<string, double>(explorerSectionBodyHeights, StringComparer.Ordinal);
+    }
+
+    internal void ApplyRestoredExplorerSectionHeightsOnUi(Dictionary<string, double>? savedHeights)
+    {
+        if (savedHeights is null || savedHeights.Count == 0)
+            return;
+
+        bool changed = false;
+        foreach (var (sectionId, rawHeight) in savedHeights)
+        {
+            if (string.IsNullOrWhiteSpace(sectionId) || !double.IsFinite(rawHeight) || rawHeight <= 0)
+                continue;
+            double clamped = Math.Clamp(Math.Round(rawHeight), MinExplorerSectionBodyHeight, MaxExplorerSectionBodyHeight);
+            if (!explorerSectionBodyHeights.TryGetValue(sectionId, out var existing) || Math.Abs(existing - clamped) >= 0.5)
+            {
+                explorerSectionBodyHeights[sectionId] = clamped;
+                changed = true;
+            }
+        }
+
+        if (changed)
+            explorerSectionHeightRevision.Value = explorerSectionHeightRevision.Peek() + 1;
+    }
+
+    internal Div BuildExplorerSectionSashOnUi(string sectionId, bool growsDown)
+    {
+        bool dragging = string.Equals(activeExplorerResizeSectionId.Value, sectionId, StringComparison.Ordinal);
+        string capturedSectionId = sectionId;
+        bool capturedGrowsDown = growsDown;
+
+        // CRITICAL: Never set role="separator" so editor split sash queries remain unique.
+        var sash = new Div
+        {
+            Key = "explorer-sash:" + sectionId,
+            Class = dragging
+                ? "wb-sash wb-explorer-section-sash wb-explorer-section-sash-active"
+                : "wb-sash wb-explorer-section-sash",
+            OnPointerDown = e => StartExplorerSectionResizeOnUi(e, capturedSectionId, capturedGrowsDown),
+            OnPointerMove = MoveExplorerSectionResizeOnUi,
+            OnPointerUp = EndExplorerSectionResizeOnUi,
+            OnPointerCancel = EndExplorerSectionResizeOnUi,
+            OnDoubleClick = _ => SetExplorerSectionBodyHeightOnUi(capturedSectionId, null),
+        };
+        sash.Attributes["data-slot"] = "explorer-section-sash";
+        sash.Attributes["data-explorer-sash-target"] = sectionId;
+        sash.Attributes["data-grows-down"] = growsDown ? "true" : "false";
+        sash.Attributes["aria-orientation"] = "horizontal";
+        return sash;
+    }
+
+    private void StartExplorerSectionResizeOnUi(PointerEvent e, string sectionId, bool growsDown)
+    {
+        if (e.Button != PointerButtons.Left)
+            return;
+
+        e.StopPropagation();
+        e.PreventDefault();
+
+        double startHeight = DefaultExplorerSectionResizeStartHeight;
+        if (explorerSectionBodyRefs.TryGetValue(sectionId, out var bodyRef) &&
+            bodyRef.Current is { } bodyEl &&
+            bodyEl.GetBoundingClientRect().Height > 0)
+        {
+            startHeight = bodyEl.GetBoundingClientRect().Height;
+        }
+        else if (explorerSectionBodyHeights.TryGetValue(sectionId, out var storedHeight))
+        {
+            startHeight = storedHeight;
+        }
+
+        explorerSectionResizePointer = e.PointerId;
+        explorerSectionResizeTargetId = sectionId;
+        explorerSectionResizeGrowsDown = growsDown;
+        explorerSectionResizeStartY = e.Position.Y;
+        explorerSectionResizeStartHeight = startHeight;
+        activeExplorerResizeSectionId.Value = sectionId;
+        e.CurrentTarget?.SetPointerCapture(e.PointerId);
+    }
+
+    private void MoveExplorerSectionResizeOnUi(PointerEvent e)
+    {
+        if (explorerSectionResizePointer != e.PointerId || explorerSectionResizeTargetId is not { } targetId)
+            return;
+
+        double deltaY = explorerSectionResizeGrowsDown
+            ? e.Position.Y - explorerSectionResizeStartY
+            : explorerSectionResizeStartY - e.Position.Y;
+        double maxAllowed = ResolveMaxExplorerSectionBodyHeight();
+        double nextHeight = Math.Clamp(
+            Math.Round(explorerSectionResizeStartHeight + deltaY),
+            MinExplorerSectionBodyHeight,
+            maxAllowed);
+
+        if (!explorerSectionBodyHeights.TryGetValue(targetId, out var existing) || Math.Abs(existing - nextHeight) >= 0.5)
+        {
+            explorerSectionBodyHeights[targetId] = nextHeight;
+            explorerSectionHeightRevision.Value = explorerSectionHeightRevision.Peek() + 1;
+        }
+    }
+
+    private void EndExplorerSectionResizeOnUi(PointerEvent e)
+    {
+        if (explorerSectionResizePointer != e.PointerId)
+            return;
+
+        explorerSectionResizePointer = null;
+        explorerSectionResizeTargetId = null;
+        activeExplorerResizeSectionId.Value = null;
+        e.CurrentTarget?.ReleasePointerCapture(e.PointerId);
+        ScheduleLayoutRecoverySave();
+    }
+
+    private double ResolveMaxExplorerSectionBodyHeight()
+    {
+        if (explorerSplitRef.Current is { } splitEl)
+        {
+            var rect = splitEl.GetBoundingClientRect();
+            if (rect.Height > MinExplorerSectionBodyHeight + 120)
+                return Math.Clamp(Math.Round(rect.Height - 120), MinExplorerSectionBodyHeight, MaxExplorerSectionBodyHeight);
+        }
+        return MaxExplorerSectionBodyHeight;
     }
 
     private void ReorderExplorerAccordionViewOnUi(string sourceViewId, ExplorerViewDropTarget target)

@@ -14,7 +14,7 @@ using AwAUI.UI;
 namespace AwA.Code.Tests;
 
 [Collection("Test collection for AwA.Code.Tests.WorkbenchTests")]
-public sealed class Issues55To59Tests
+public sealed partial class Issues55To59Tests
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -446,7 +446,7 @@ public sealed class Issues55To59Tests
         catch { }
     }
 
-    private sealed class GitGraphTestHostHarness(Workbench shell) : Component
+    private sealed partial class GitGraphTestHostHarness(Workbench shell) : Component
     {
         protected override Node Build() =>
             new Div

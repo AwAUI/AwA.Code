@@ -537,7 +537,10 @@ public sealed class WorkbenchSourceControlTests : IDisposable
             Assert.Equal(v4Memory, shell.ActiveDocument.Text);
             Assert.True(shell.ActiveDocument.Dirty);
 
-            // Verify sidebar inline discard confirmation bar arms and cancels cleanly without mutating files.
+            // Hovering the change row reveals inline discard action; confirmation arms and cancels cleanly without mutating files.
+            var dataChangeRow = Assert.Single(host.FindAllBySlot("scm-item-change"));
+            host.PointerMove(dataChangeRow.GetBoundingClientRect().Center, PointerButtons.None);
+            await ui.DrainUiAsync(host, shell);
             var discardRowBtn = Assert.Single(host.FindAllBySlot("scm-discard-file"));
             host.Click(discardRowBtn);
             await ui.DrainUiAsync(host, shell);
@@ -828,7 +831,10 @@ public sealed class WorkbenchSourceControlTests : IDisposable
             Assert.Null(shell.ActiveGitDiff);
             Assert.Empty(host.FindAllBySlot("git-diff-view"));
 
-            // Click per-file "+" button on App.cs -> stages App.cs via UI.
+            // Hover App.cs row to reveal per-file "+" button -> stages App.cs via UI.
+            var appChangeRow = host.FindAllBySlot("scm-item-change").Single(el => el.GetAttribute("data-path") == "App.cs");
+            host.PointerMove(appChangeRow.GetBoundingClientRect().Center, PointerButtons.None);
+            await ui.DrainUiAsync(host, shell);
             var stageAppBtn = host.FindAllBySlot("scm-stage-file").Single(el => el.GetAttribute("data-path") == "App.cs");
             host.Click(stageAppBtn);
             await ui.WaitUntilAsync(host, () => shell.GitStatus.StagedChanges.Count == 1 && shell.GitStatus.WorkingTreeChanges.Count == 0);
@@ -840,7 +846,10 @@ public sealed class WorkbenchSourceControlTests : IDisposable
             Assert.Equal("int a = 1;\n", shell.ActiveGitDiff!.LeftText);
             Assert.Equal("int a = 2;\n", shell.ActiveGitDiff.RightText);
 
-            // Click per-file trash/discard on untracked Scratch.txt -> shows explicit confirmation -> confirm deletes file.
+            // Hover Scratch.txt row to reveal per-file trash/discard -> shows explicit confirmation -> confirm deletes file.
+            var untrackedRow = host.FindAllBySlot("scm-item-untracked").Single(el => el.GetAttribute("data-path") == "Scratch.txt");
+            host.PointerMove(untrackedRow.GetBoundingClientRect().Center, PointerButtons.None);
+            await ui.DrainUiAsync(host, shell);
             var discardUntrackedBtn = host.FindAllBySlot("scm-discard-file").Single(el => el.GetAttribute("data-path") == "Scratch.txt");
             host.Click(discardUntrackedBtn);
             await ui.DrainUiAsync(host, shell);

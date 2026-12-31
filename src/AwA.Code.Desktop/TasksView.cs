@@ -29,7 +29,7 @@ internal sealed record TaskQuickPickAction(
 /// Renders <c>wb-hidden</c> when zero tasks are active, and matches <c>StatusBarGitBranchButton</c>
 /// / <c>StatusBarProblemsButton</c> inline height and density when one or more tasks are running or ready.
 /// </summary>
-internal sealed class StatusBarTaskIndicator(Workbench owner) : Component
+internal sealed partial class StatusBarTaskIndicator(Workbench owner) : Component
 {
     private Workbench owner = owner;
 

@@ -391,7 +391,7 @@ internal sealed class ExtensionWebview(ExtensionHostClient client, string handle
     }
 }
 
-internal sealed class WebviewPane(Workbench owner, ExtensionWebview view) : Component
+internal sealed partial class WebviewPane(Workbench owner, ExtensionWebview view) : Component
 {
     private readonly ExtensionWebview session = view;
     protected override bool CanAdoptProps(Component other) => other is WebviewPane p && session == p.session;

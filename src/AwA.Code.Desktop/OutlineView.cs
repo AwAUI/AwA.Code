@@ -12,7 +12,7 @@ namespace AwA.Code.Desktop;
 /// VS Code-style collapsible "大纲 (OUTLINE)" section mounted at the bottom of the Explorer sidebar
 /// via <see cref="Workbench.BuildOutlineSectionOnUi"/>.
 /// </summary>
-internal sealed class OutlineView(Workbench owner, bool enableDrag = true) : Component
+internal sealed partial class OutlineView(Workbench owner, bool enableDrag = true) : Component
 {
     private Workbench owner = owner;
     private bool enableDrag = enableDrag;
@@ -110,7 +110,10 @@ internal sealed class OutlineView(Workbench owner, bool enableDrag = true) : Com
             Children = [headerToggleBtn, refreshBtn, collapseBtn],
         };
 
-        var sectionChildren = new NodeList { header };
+        var sectionChildren = new NodeList();
+        if (enableDrag && isExpanded)
+            sectionChildren.Add(owner.BuildExplorerSectionSashOnUi(Workbench.ExplorerOutlineViewId, growsDown: false));
+        sectionChildren.Add(header);
 
         if (isExpanded)
         {
@@ -146,10 +149,18 @@ internal sealed class OutlineView(Workbench owner, bool enableDrag = true) : Com
                 AppendSymbolRows(bodyRows, symbols, parentPath: "", depth: 0, collapsedKeys, selectedKey);
             }
 
+            double? customOutlineHeight = enableDrag
+                ? owner.GetExplorerSectionBodyHeightOnUi(Workbench.ExplorerOutlineViewId)
+                : null;
+            string outlineTreeStyle = customOutlineHeight is { } h
+                ? FormattableString.Invariant($"display:flex;flex-direction:column;height:{h:0.#}px;min-height:56px;max-height:none;overflow-y:auto;overflow-x:hidden;padding:2px 0 4px;")
+                : "display:flex;flex-direction:column;max-height:240px;min-height:48px;overflow-y:auto;overflow-x:hidden;padding:2px 0 4px;";
+
             var tree = new Div
             {
+                Ref = enableDrag ? owner.GetExplorerSectionBodyRef(Workbench.ExplorerOutlineViewId) : null,
                 Class = "wb-outline-tree",
-                Style = "display:flex;flex-direction:column;max-height:240px;min-height:48px;overflow-y:auto;overflow-x:hidden;padding:2px 0 4px;",
+                Style = outlineTreeStyle,
                 Children = bodyRows,
             };
             tree.Attributes["data-slot"] = "outline-tree";

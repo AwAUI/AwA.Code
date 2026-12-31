@@ -19,7 +19,7 @@ namespace AwA.Code.Desktop;
 /// Supports backdrop click / Escape dismissal, maximize/restore, pop-out to full editor tab,
 /// and direct jump to active scope <c>settings.json</c>.
 /// </summary>
-internal sealed class SettingsModalOverlay(Workbench owner) : Component
+internal sealed partial class SettingsModalOverlay(Workbench owner) : Component
 {
     private Workbench owner = owner;
 
@@ -149,7 +149,7 @@ internal sealed class SettingsModalOverlay(Workbench owner) : Component
 /// - <see cref="SettingsPresentationMode.EditorTab"/>: Full-pane Settings Editor tab with TOC + top bar.
 /// - <see cref="SettingsPresentationMode.Sidebar"/>: Compact sidebar panel (preserves Wave 7 API/tests).
 /// </summary>
-internal sealed class SettingsView(Workbench owner, SettingsPresentationMode mode = SettingsPresentationMode.Sidebar) : Component
+internal sealed partial class SettingsView(Workbench owner, SettingsPresentationMode mode = SettingsPresentationMode.Sidebar) : Component
 {
     private Workbench owner = owner;
     private SettingsPresentationMode mode = mode;
@@ -2020,7 +2020,7 @@ internal sealed class SettingsStringInput(
 /// <see cref="Workbench.AppendExplorerCreationToolsOnUi"/> when creating a new workspace file or folder.
 /// Supports Enter to confirm, Escape to cancel, and inline validation errors.
 /// </summary>
-internal sealed class ExplorerInlineCreateBar(Workbench owner, ExplorerInlineCreateSession session) : Component
+internal sealed partial class ExplorerInlineCreateBar(Workbench owner, ExplorerInlineCreateSession session) : Component
 {
     private Workbench owner = owner;
     private ExplorerInlineCreateSession session = session;

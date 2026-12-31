@@ -13,7 +13,7 @@ namespace AwA.Code.Desktop;
 /// <summary>
 /// Header action strip for the Debug Console tab inside the bottom panel (clear console action).
 /// </summary>
-internal sealed class DebugConsoleHeaderActions(Workbench owner) : Component
+internal sealed partial class DebugConsoleHeaderActions(Workbench owner) : Component
 {
     private Workbench owner = owner;
 
@@ -73,7 +73,7 @@ internal sealed class DebugConsoleHeaderActions(Workbench owner) : Component
 /// scrollable categorized output log (<c>stdout</c>, <c>stderr</c>, <c>console</c>, <c>input</c>, <c>result</c>, <c>error</c>)
 /// plus a bottom <c>&gt;</c> REPL expression evaluation input bar.
 /// </summary>
-internal sealed class DebugConsolePanel(Workbench owner) : Component
+internal sealed partial class DebugConsolePanel(Workbench owner) : Component
 {
     private Workbench owner = owner;
 
@@ -261,7 +261,7 @@ internal sealed class DebugConsolePanel(Workbench owner) : Component
 /// <summary>
 /// Status bar debug indicator reflecting live session state (active VS Code orange pill) or idle breakpoint count.
 /// </summary>
-internal sealed class StatusBarDebugIndicator(Workbench owner) : Component
+internal sealed partial class StatusBarDebugIndicator(Workbench owner) : Component
 {
     private Workbench owner = owner;
 

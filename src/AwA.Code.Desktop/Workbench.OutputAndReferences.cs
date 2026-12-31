@@ -1159,7 +1159,7 @@ public sealed partial class Workbench
 
     // ---- Output Panel UI Components ----
 
-    private sealed class OutputPanelHeaderActions(Workbench owner) : Component
+    private sealed partial class OutputPanelHeaderActions(Workbench owner) : Component
     {
         private Workbench owner = owner;
 
@@ -1223,7 +1223,7 @@ public sealed partial class Workbench
 
     internal const int OutputVirtualizationThreshold = 200;
 
-    private sealed class OutputPanel(Workbench owner) : Component
+    private sealed partial class OutputPanel(Workbench owner) : Component
     {
         private const double EstimatedLineHeightPx = 18.0;
         private const double DefaultViewportHeightPx = 360.0;
@@ -1379,7 +1379,7 @@ public sealed partial class Workbench
 
     // ---- References Panel UI Components ----
 
-    private sealed class ReferencesPanelHeaderActions(Workbench owner) : Component
+    private sealed partial class ReferencesPanelHeaderActions(Workbench owner) : Component
     {
         private Workbench owner = owner;
 
@@ -1430,7 +1430,7 @@ public sealed partial class Workbench
         }
     }
 
-    private sealed class ReferencesPanel(Workbench owner) : Component
+    private sealed partial class ReferencesPanel(Workbench owner) : Component
     {
         private Workbench owner = owner;
 

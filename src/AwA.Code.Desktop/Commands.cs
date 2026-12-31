@@ -1853,7 +1853,7 @@ public sealed partial class Workbench
 
     // ---- Command Palette UI ----
 
-    private sealed class CommandPalette(Workbench owner) : Component
+    private sealed partial class CommandPalette(Workbench owner) : Component
     {
         private sealed record PaletteItem(
             string Id,

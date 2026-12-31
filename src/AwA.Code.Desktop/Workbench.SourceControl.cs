@@ -156,6 +156,7 @@ public sealed partial class Workbench
     private readonly State<string?> gitDiffModifiedDraft = new((string?)null);
     private readonly State<bool> gitDiffDirty = new(false);
     private readonly State<bool> gitScmTreeView = new(false);
+    private bool gitScmTreeViewExplicitlySet;
     private readonly State<int> gitScmTreeRevision = new(0);
     private readonly HashSet<string> collapsedScmFolders = new(StringComparer.Ordinal);
     private readonly State<int> gitScmSelectionRevision = new(0);
@@ -371,6 +372,12 @@ public sealed partial class Workbench
 
         _ = GetGitService();
         EnsureSourceControlCts();
+        if (!gitScmTreeViewExplicitlySet)
+        {
+            var defaultMode = ConfigurationSnapshot.Get<string>("scm.defaultViewMode", fallback: "list");
+            if (string.Equals(defaultMode?.Trim(), "tree", StringComparison.OrdinalIgnoreCase))
+                gitScmTreeView.Value = true;
+        }
         WindowScope.RegisterCleanup(DetachSourceControlOnTeardown, "source_control");
         // Initial Git repository discovery is triggered from StartLanguageServicesOnMount() once
         // uiDispatcher is attached, avoiding both a duplicate pre-mount git spawn and pre-attach races.
@@ -2154,14 +2161,39 @@ public sealed partial class Workbench
 
     public void ToggleGitScmTreeViewOnUi() => RunSourceControlUiMutation(() =>
     {
+        gitScmTreeViewExplicitlySet = true;
         gitScmTreeView.Value = !gitScmTreeView.Peek();
+        ScheduleLayoutRecoverySave();
     });
 
     public void SetGitScmTreeViewOnUi(bool enabled) => RunSourceControlUiMutation(() =>
     {
+        gitScmTreeViewExplicitlySet = true;
         if (gitScmTreeView.Peek() != enabled)
+        {
             gitScmTreeView.Value = enabled;
+            ScheduleLayoutRecoverySave();
+        }
     });
+
+    internal void ApplyRestoredScmTreeViewOnUi(bool? restoredTreeView)
+    {
+        if (restoredTreeView is { } saved)
+        {
+            gitScmTreeViewExplicitlySet = true;
+            if (gitScmTreeView.Peek() != saved)
+                gitScmTreeView.Value = saved;
+            return;
+        }
+
+        if (!gitScmTreeViewExplicitlySet)
+        {
+            var defaultMode = ConfigurationSnapshot.Get<string>("scm.defaultViewMode", fallback: "list");
+            bool preferTree = string.Equals(defaultMode?.Trim(), "tree", StringComparison.OrdinalIgnoreCase);
+            if (gitScmTreeView.Peek() != preferTree)
+                gitScmTreeView.Value = preferTree;
+        }
+    }
 
     internal bool IsScmFolderCollapsedOnUi(string folderKey) =>
         collapsedScmFolders.Contains(folderKey);

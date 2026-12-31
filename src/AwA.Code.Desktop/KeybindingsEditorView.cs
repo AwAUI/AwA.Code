@@ -16,7 +16,7 @@ namespace AwA.Code.Desktop;
 /// <c>@assigned</c>, <c>@unassigned</c>, quoted chord queries), interactive key-chord capture,
 /// live conflict warnings, atomic <c>keybindings.json</c> mutations, and paginated rendering.
 /// </summary>
-internal sealed class KeybindingsEditorView(Workbench owner) : Component
+internal sealed partial class KeybindingsEditorView(Workbench owner) : Component
 {
     private Workbench owner = owner;
 

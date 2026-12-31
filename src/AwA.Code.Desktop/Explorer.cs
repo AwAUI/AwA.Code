@@ -2065,6 +2065,7 @@ public sealed partial class Workbench
                 var explorerViewStack = new Div
                 {
                     Key = view,
+                    Ref = explorerSplitRef,
                     Class = "wb-explorer-split wb-view-enter",
                     Children = explorerChildren,
                 };
@@ -2322,13 +2323,20 @@ public sealed partial class Workbench
                 }
             }
 
+            double? customOpenEditorsHeight = GetExplorerSectionBodyHeightOnUi(ExplorerOpenEditorsSectionId);
+            string openEditorsListStyle = customOpenEditorsHeight is { } h
+                ? FormattableString.Invariant($"display:flex;flex-direction:column;height:{h:0.#}px;min-height:56px;max-height:none;overflow-y:auto;overflow-x:hidden;padding:2px 0 4px;")
+                : "display:flex;flex-direction:column;max-height:180px;overflow-y:auto;overflow-x:hidden;padding:2px 0 4px;";
+
             var list = new Div
             {
-                Style = "display:flex;flex-direction:column;max-height:180px;overflow-y:auto;overflow-x:hidden;padding:2px 0 4px;",
+                Ref = GetExplorerSectionBodyRef(ExplorerOpenEditorsSectionId),
+                Style = openEditorsListStyle,
                 Children = listChildren,
             };
             list.Attributes["data-slot"] = "explorer-open-editors-list";
             sectionChildren.Add(list);
+            sectionChildren.Add(BuildExplorerSectionSashOnUi(ExplorerOpenEditorsSectionId, growsDown: true));
         }
 
         var section = new Div

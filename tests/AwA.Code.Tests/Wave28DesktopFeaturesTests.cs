@@ -17,7 +17,7 @@ using AwAUI.UI;
 namespace AwA.Code.Tests;
 
 [Collection("Test collection for AwA.Code.Tests.WorkbenchTests")]
-public sealed class Wave28DesktopFeaturesTests : IDisposable
+public sealed partial class Wave28DesktopFeaturesTests : IDisposable
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private readonly List<DirectoryInfo> tempDirectories = [];
@@ -646,7 +646,7 @@ public sealed class Wave28DesktopFeaturesTests : IDisposable
     // Helpers
     // -------------------------------------------------------------------------
 
-    private sealed class WorkbenchWithChordGuideHost(Workbench shell) : Component
+    private sealed partial class WorkbenchWithChordGuideHost(Workbench shell) : Component
     {
         protected override Node Build() =>
             new Div

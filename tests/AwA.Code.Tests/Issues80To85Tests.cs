@@ -369,7 +369,10 @@ public sealed class Issues80To85Tests : IDisposable
                 await ui.DrainUiAsync(host, shell);
                 Assert.Empty(host.FindAllBySlot("scm-commit-dropdown"));
 
-                // 3) Clicking discard opens a centered modal Dialog (NOT an inline sidebar bar).
+                // 3) Hovering the change row reveals inline actions; clicking discard opens a centered modal Dialog.
+                var changeRow = Assert.Single(host.FindAllBySlot("scm-item-change"));
+                host.PointerMove(changeRow.GetBoundingClientRect().Center, PointerButtons.None);
+                await ui.DrainUiAsync(host, shell);
                 var discardBtn = Assert.Single(host.FindAllBySlot("scm-discard-file"));
                 host.Click(discardBtn);
                 await ui.DrainUiAsync(host, shell);

@@ -5,6 +5,28 @@ All notable changes to **AwA Code** (`AwAUI/AwA.Code`) are documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.25] - 2026-12-31
+
+### Added
+
+- **Extension Host `MainThreadSecretState` RPC and persistent secret storage ([#80](https://github.com/AwAUI/AwA.Code/issues/80)):** Implemented `MainThreadSecretState` (`$getPassword`, `$setPassword`, `$deletePassword`, `$getKeys`, and `$onDidChangePassword` notifications) in the Code OSS Extension Host bridge with atomic `0o600` persistence to `host-data/secret-storage.json`, unblocking extensions that rely on `context.secrets` (such as Git/AI commit extensions). Also restored persisted `memento-storage.json` entries on host startup.
+- **Full `MainThreadLanguageFeatures` provider bridging for third-party extensions ([#87](https://github.com/AwAUI/AwA.Code/issues/87)):** Upgraded `references`, `typeDefinition`, `implementation`, `declaration`, `documentSymbols` (with 0-based Code OSS to 1-based LSP `SymbolKind` mapping), `signatureHelp`, and `rename` (`prepareRename` + `provideRenameEdits`) from stubs to full end-to-end RPC implementations wired into the workbench `LSP -> Extension` fallback chain, enabling standard `vscode-languageclient` extensions to drive Outline, Go to Symbol, Find References, navigation, parameter hints, and F2 Rename natively.
+- **Live TextMate grammar & language configuration registration in `AwA.Arc` ([#87](https://github.com/AwAUI/AwA.Code/issues/87)):** Wired `ExtensionLanguageAndGrammarSynchronizer` directly into `AwA.Arc.CodeEditorLanguages` (`RegisterLanguage` with `language-configuration.json` and `RegisterTextMateGrammar` supporting `.tmLanguage.json`, XML Plist `.tmLanguage`, `injectTo`, and `embeddedLanguages`), with clean revocation on disable/untrust/uninstall/teardown, pre-parse syntax validation, and structured load diagnostics in the **Extension Host** output channel.
+- **Extension semantic tokens wired into `CodeEditor` rendering ([#87](https://github.com/AwAUI/AwA.Code/issues/87)):** Connected `QueryExtensionDocumentSemanticTokensAsync` and `contributes.semanticTokenTypes.superType` resolution to `EditorDocument.RegisterSemanticTokensProvider`, dynamically binding per-document providers and refreshing on `$emitDocumentSemanticTokensEvent`.
+- **Unified eager activation for trusted Node extensions ([#87](https://github.com/AwAUI/AwA.Code/issues/87)):** Added `activateByEvent` RPC support and aligned Node extension startup activation with the native host model so trusted enabled Node extensions declaring `*`, `onStartupFinished`, matching `onLanguage:*`, or `workspaceContains:*` activate automatically with activation reasons logged to the **Extension Host** output channel.
+- **Draggable vertical splitters and persistent heights in the Explorer sidebar ([#86](https://github.com/AwAUI/AwA.Code/issues/86)):** Added 4px vertical resize sashes for expanded **Open Editors**, **Outline**, **Timeline**, and Explorer extension view sections, removed the fixed 240px max-height cap, supported double-click reset to auto height, and persisted section heights in workspace chrome recovery.
+
+### Changed
+
+- **AwAUI 0.3.32 & AwAUI.Arc 0.3.11:** Upgraded `AwAUI.Desktop.App` and `AwAUI.WebView.Desktop` to `0.3.32`, upgraded all `AwAUI.Arc.*` packages to `0.3.11`, and updated desktop components to source-generated `partial` components with `PropsEqual` optimizations.
+- **Hover-revealed inline row actions in Source Control ([#80](https://github.com/AwAUI/AwA.Code/issues/80)):** Wrapped per-file and per-folder Stage, Unstage, Discard, History, and Open File actions inside `.wb-scm-row-actions`, hiding them when idle so file names use the full sidebar width and revealing them on row hover, keyboard focus, or selection.
+- **Persistent Source Control Tree/List view mode ([#80](https://github.com/AwAUI/AwA.Code/issues/80)):** Persisted the Source Control **View as Tree / View as List** toggle in workspace chrome recovery across restarts, with `scm.defaultViewMode` as fallback when not explicitly set.
+
+### Fixed
+
+- **`editor.formatOnSave` bypassing extension formatters ([#87](https://github.com/AwAUI/AwA.Code/issues/87)):** Removed the native-LSP-only gate in `FormatTabBeforeSaveIfEnabledAsync` so save-time formatting follows the unified `LSP -> Extension DocumentFormattingEditProvider -> LocalDocumentFormatter` pipeline even when no native LSP server is active.
+- **Terminal find navigation direction with `AwAUI.Arc.Terminal 0.3.11`:** Aligned `NavigateSearchMatchOnUi` with `ManagedVtBackend.NextMatch()` / `PreviousMatch()` in `AwAUI.Arc.Terminal 0.3.11` so Previous (`↑`) and Next (`↓`) navigate in the expected direction.
+
 ## [v0.1.24] - 2026-12-29
 
 ### Changed

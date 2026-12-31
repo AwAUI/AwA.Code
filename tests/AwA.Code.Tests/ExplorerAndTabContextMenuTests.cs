@@ -17,7 +17,7 @@ using AwAUI.WebView;
 namespace AwA.Code.Tests;
 
 [Collection("Test collection for AwA.Code.Tests.WorkbenchTests")]
-public sealed class ExplorerAndTabContextMenuTests : IDisposable
+public sealed partial class ExplorerAndTabContextMenuTests : IDisposable
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private readonly DirectoryInfo tempRoot = Directory.CreateTempSubdirectory("awacode-p13b-ctx-");
@@ -894,7 +894,7 @@ public sealed class ExplorerAndTabContextMenuTests : IDisposable
     /// Simulates Wave 13.2 root mounting of <see cref="Workbench.RenderExplorerAndTabContextMenuOverlayOnUi"/>
     /// at the top of the workbench tree so overlays paint above the sidebar &amp; editor grid.
     /// </summary>
-    private sealed class ContextMenuHostHarness(Workbench shell) : Component
+    private sealed partial class ContextMenuHostHarness(Workbench shell) : Component
     {
         protected override Node Build()
         {

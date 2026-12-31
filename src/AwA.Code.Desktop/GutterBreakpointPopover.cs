@@ -109,7 +109,7 @@ internal readonly record struct GutterBreakpointPalette(
 /// Inline VS Code-style Breakpoint Editor bar anchored inside <see cref="EditorPane"/> for editing
 /// conditional expressions, hit-count conditions, and logpoint messages directly at the target line.
 /// </summary>
-internal sealed class GutterBreakpointPopover(
+internal sealed partial class GutterBreakpointPopover(
     Workbench owner,
     EditorTab hostTab,
     GutterBreakpointEditorState state) : Component

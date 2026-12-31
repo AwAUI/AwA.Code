@@ -7,7 +7,7 @@ import { ChatStageB, stageBActivationEvents, stageBDevelopmentExtension } from '
 import { DiagnosticTextTail, RecentDiagnostics } from './diagnostic-buffers.js';
 
 declare const __AWA_CHAT_STAGE_B__: boolean;
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import * as net from 'node:net';
 import { opendir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -122,6 +122,8 @@ const BRIDGE_CAPABILITIES = [
 	'terminalService',
 	'testing',
 	'debugService',
+	'secretState',
+	'activateByEvent',
 ] as const;
 
 const CAPABILITY_SET = new Set<string>(BRIDGE_CAPABILITIES);
@@ -2120,6 +2122,7 @@ class CodeOssHostSession {
 	private readonly hostStdout = new DiagnosticTextTail();
 	private readonly storageGlobal = new Map<string, Record<string, unknown>>();
 	private readonly storageWorkspace = new Map<string, Record<string, unknown>>();
+	private readonly secretStorage = new Map<string, Map<string, string>>();
 	private readonly syncedDocuments = new Map<string, SyncedDocumentRecord>();
 	private readonly syncedEditors = new Map<string, SyncedEditorRecord>();
 	private activeEditorId: string | null = null;
@@ -2133,6 +2136,7 @@ class CodeOssHostSession {
 	private currentConfigInitData: IConfigurationInitData | null = null;
 	private configurationDefaultKeys: string[] = [];
 	private storageFilePath: string | null = null;
+	private secretStorageFilePath: string | null = null;
 	private performanceMarksReceived = false;
 	private exitPromise: Promise<{ code: number | null; signal: NodeJS.Signals | null }> | null = null;
 	private isShuttingDown = false;
@@ -2260,6 +2264,32 @@ class CodeOssHostSession {
 		this.activeQuickInputs.clear();
 	}
 
+	private loadStorage(): void {
+		if (!this.storageFilePath || !existsSync(this.storageFilePath)) {
+			return;
+		}
+		try {
+			const parsed = JSON.parse(readFileSync(this.storageFilePath, 'utf8')) as {
+				global?: Record<string, Record<string, unknown>>;
+				workspace?: Record<string, Record<string, unknown>>;
+			};
+			if (parsed && typeof parsed === 'object') {
+				if (parsed.global && typeof parsed.global === 'object') {
+					for (const [k, v] of Object.entries(parsed.global)) {
+						if (v && typeof v === 'object') this.storageGlobal.set(k, v);
+					}
+				}
+				if (parsed.workspace && typeof parsed.workspace === 'object') {
+					for (const [k, v] of Object.entries(parsed.workspace)) {
+						if (v && typeof v === 'object') this.storageWorkspace.set(k, v);
+					}
+				}
+			}
+		} catch {
+			// Ignore malformed persisted memento file and start clean.
+		}
+	}
+
 	private persistStorage(): void {
 		if (!this.storageFilePath) {
 			return;
@@ -2269,6 +2299,49 @@ class CodeOssHostSession {
 			workspace: Object.fromEntries(this.storageWorkspace.entries()),
 		};
 		writeFileSync(this.storageFilePath, JSON.stringify(payload, null, 2), 'utf8');
+	}
+
+	private loadSecretStorage(): void {
+		if (!this.secretStorageFilePath || !existsSync(this.secretStorageFilePath)) {
+			return;
+		}
+		try {
+			const parsed = JSON.parse(readFileSync(this.secretStorageFilePath, 'utf8')) as {
+				secrets?: Record<string, Record<string, unknown>>;
+			};
+			if (parsed && typeof parsed === 'object' && parsed.secrets && typeof parsed.secrets === 'object') {
+				for (const [rawExtId, entries] of Object.entries(parsed.secrets)) {
+					if (!entries || typeof entries !== 'object') continue;
+					const extKey = ExtensionIdentifier.toKey(rawExtId);
+					const map = new Map<string, string>();
+					for (const [k, v] of Object.entries(entries)) {
+						if (typeof v === 'string') map.set(k, v);
+					}
+					if (map.size > 0) this.secretStorage.set(extKey, map);
+				}
+			}
+		} catch {
+			// Ignore malformed secret storage file and start with empty store.
+		}
+	}
+
+	private persistSecretStorage(): void {
+		if (!this.secretStorageFilePath) {
+			return;
+		}
+		const secrets: Record<string, Record<string, string>> = Object.create(null);
+		for (const [extId, entries] of this.secretStorage.entries()) {
+			if (entries.size === 0) continue;
+			const record: Record<string, string> = Object.create(null);
+			for (const [k, v] of entries.entries()) {
+				record[k] = v;
+			}
+			secrets[extId] = record;
+		}
+		const tmpPath = `${this.secretStorageFilePath}.${process.pid}.${Date.now()}.tmp`;
+		const serialized = JSON.stringify({ version: 1, secrets }, null, 2);
+		writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
+		renameSync(tmpPath, this.secretStorageFilePath);
 	}
 
 	private createPartialActor(
@@ -2506,6 +2579,56 @@ class CodeOssHostSession {
 			},
 			$registerExtensionStorageKeysToSync: () => {
 				this.recordCall('MainThreadStorage', '$registerExtensionStorageKeysToSync');
+			},
+		}) as never);
+
+		// --- MainThreadSecretState (extension context.secrets persistent key/value store) ---
+		rpc.set(MainContext.MainThreadSecretState, this.createPartialActor('MainThreadSecretState', {
+			$getPassword: async (extensionId: string, key: string): Promise<string | undefined> => {
+				this.recordCall('MainThreadSecretState', '$getPassword');
+				const extKey = ExtensionIdentifier.toKey(String(extensionId ?? ''));
+				return this.secretStorage.get(extKey)?.get(String(key ?? ''));
+			},
+			$setPassword: async (extensionId: string, key: string, value: string): Promise<void> => {
+				this.recordCall('MainThreadSecretState', '$setPassword');
+				const extKey = ExtensionIdentifier.toKey(String(extensionId ?? ''));
+				const secretKey = String(key ?? '');
+				let entries = this.secretStorage.get(extKey);
+				if (!entries) {
+					entries = new Map<string, string>();
+					this.secretStorage.set(extKey, entries);
+				}
+				entries.set(secretKey, String(value ?? ''));
+				this.persistSecretStorage();
+				if (!this.disconnected) {
+					void rpc.getProxy(ExtHostContext.ExtHostSecretState)
+						.$onDidChangePassword({ extensionId, key: secretKey })
+						.catch(() => { /* ignore disconnect race */ });
+				}
+			},
+			$deletePassword: async (extensionId: string, key: string): Promise<void> => {
+				this.recordCall('MainThreadSecretState', '$deletePassword');
+				const extKey = ExtensionIdentifier.toKey(String(extensionId ?? ''));
+				const secretKey = String(key ?? '');
+				const entries = this.secretStorage.get(extKey);
+				const removed = entries?.delete(secretKey) ?? false;
+				if (entries && entries.size === 0) {
+					this.secretStorage.delete(extKey);
+				}
+				if (removed) {
+					this.persistSecretStorage();
+					if (!this.disconnected) {
+						void rpc.getProxy(ExtHostContext.ExtHostSecretState)
+							.$onDidChangePassword({ extensionId, key: secretKey })
+							.catch(() => { /* ignore disconnect race */ });
+					}
+				}
+			},
+			$getKeys: async (extensionId: string): Promise<string[]> => {
+				this.recordCall('MainThreadSecretState', '$getKeys');
+				const extKey = ExtensionIdentifier.toKey(String(extensionId ?? ''));
+				const entries = this.secretStorage.get(extKey);
+				return entries ? [...entries.keys()] : [];
 			},
 		}) as never);
 
@@ -4410,27 +4533,33 @@ class CodeOssHostSession {
 				this.recordCall('MainThreadLanguageFeatures', '$emitInlayHintsEvent');
 				this.emitEvent('languageFeatureEvent', { kind: 'inlayHints', eventHandle });
 			},
-			// Safe stubs for remaining MainThreadLanguageFeatures providers so real extensions never hit Unsupported RPC traps
 			$registerReferenceSupport: (handle: number, selector: IDocumentFilterDto[]): void => {
-				registerFeature('$registerReferenceSupport', handle, 'other', selector);
+				registerFeature('$registerReferenceSupport', handle, 'references', selector);
 			},
 			$registerTypeDefinitionSupport: (handle: number, selector: IDocumentFilterDto[]): void => {
-				registerFeature('$registerTypeDefinitionSupport', handle, 'other', selector);
+				registerFeature('$registerTypeDefinitionSupport', handle, 'typeDefinition', selector);
 			},
 			$registerImplementationSupport: (handle: number, selector: IDocumentFilterDto[]): void => {
-				registerFeature('$registerImplementationSupport', handle, 'other', selector);
+				registerFeature('$registerImplementationSupport', handle, 'implementation', selector);
 			},
 			$registerDeclarationSupport: (handle: number, selector: IDocumentFilterDto[]): void => {
-				registerFeature('$registerDeclarationSupport', handle, 'other', selector);
+				registerFeature('$registerDeclarationSupport', handle, 'declaration', selector);
 			},
 			$registerDocumentSymbolProvider: (handle: number, selector: IDocumentFilterDto[], label: string): void => {
-				registerFeature('$registerDocumentSymbolProvider', handle, 'other', selector, undefined, label);
+				registerFeature('$registerDocumentSymbolProvider', handle, 'documentSymbols', selector, undefined, label);
 			},
 			$registerDocumentSymbolSupport: (handle: number, selector: IDocumentFilterDto[], label?: string): void => {
-				registerFeature('$registerDocumentSymbolSupport', handle, 'other', selector, undefined, label ?? null);
+				registerFeature('$registerDocumentSymbolSupport', handle, 'documentSymbols', selector, undefined, label ?? null);
 			},
-			$registerSignatureHelpProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
-				registerFeature('$registerSignatureHelpProvider', handle, 'other', selector);
+			$registerSignatureHelpProvider: (
+				handle: number,
+				selector: IDocumentFilterDto[],
+				metadata?: { triggerCharacters?: readonly string[]; retriggerCharacters?: readonly string[] }
+			): void => {
+				const triggers = Array.isArray(metadata?.triggerCharacters)
+					? metadata.triggerCharacters.filter((c): c is string => typeof c === 'string')
+					: undefined;
+				registerFeature('$registerSignatureHelpProvider', handle, 'signatureHelp', selector, triggers);
 			},
 			$registerDocumentSemanticTokensProvider: (
 				handle: number,
@@ -4478,8 +4607,8 @@ class CodeOssHostSession {
 			$emitFoldingRangeEvent: (_eventHandle: number): void => {
 				this.recordCall('MainThreadLanguageFeatures', '$emitFoldingRangeEvent');
 			},
-			$registerRenameSupport: (handle: number, selector: IDocumentFilterDto[]): void => {
-				registerFeature('$registerRenameSupport', handle, 'other', selector);
+			$registerRenameSupport: (handle: number, selector: IDocumentFilterDto[], supportsResolveInitialValues?: boolean): void => {
+				registerFeature('$registerRenameSupport', handle, 'rename', selector, undefined, null, Boolean(supportsResolveInitialValues));
 			},
 			$registerDocumentHighlightProvider: (handle: number, selector: IDocumentFilterDto[]): void => {
 				registerFeature('$registerDocumentHighlightProvider', handle, 'other', selector);
@@ -5126,6 +5255,9 @@ class CodeOssHostSession {
 		mkdirSync(workspaceStorageDir, { recursive: true });
 		mkdirSync(logsDir, { recursive: true });
 		this.storageFilePath = join(baseDir, 'memento-storage.json');
+		this.secretStorageFilePath = join(baseDir, 'secret-storage.json');
+		this.loadStorage();
+		this.loadSecretStorage();
 
 		const socketPath =
 			process.platform === 'win32'
@@ -5490,6 +5622,24 @@ class CodeOssHostSession {
 			throw new BridgeCodedError('HOST_DISCONNECTED', 'Extension host process is disconnected.');
 		}
 		return this.rpc;
+	}
+
+	async activateByEvent(params: { activationEvent: string }): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const activationEvent = typeof params.activationEvent === 'string' ? params.activationEvent.trim() : '';
+		if (!activationEvent) {
+			return {
+				activationEvent: '',
+				activatedExtensions: Object.fromEntries(this.activatedExtensions.entries()),
+			};
+		}
+		const extHostExt = rpc.getProxy(ExtHostContext.ExtHostExtensionService);
+		this.pendingLanguageActivationEvents.delete(activationEvent);
+		await extHostExt.$activateByEvent(activationEvent, ActivationKind.Normal);
+		return {
+			activationEvent,
+			activatedExtensions: Object.fromEntries(this.activatedExtensions.entries()),
+		};
 	}
 
 	async executeCommand(params: ExecuteCommandParams): Promise<Record<string, unknown>> {
@@ -6435,6 +6585,38 @@ class CodeOssHostSession {
 		}
 	}
 
+	private normalizeLocations(rawLocations: ILocationLinkDto[] | undefined): Array<{
+		uri: string;
+		startLineNumber: number;
+		startColumn: number;
+		endLineNumber: number;
+		endColumn: number;
+	}> {
+		const locations: Array<{
+			uri: string;
+			startLineNumber: number;
+			startColumn: number;
+			endLineNumber: number;
+			endColumn: number;
+		}> = [];
+		const list = Array.isArray(rawLocations) ? rawLocations : rawLocations ? [rawLocations] : [];
+		for (const raw of list) {
+			if (!raw || typeof raw !== 'object') continue;
+			const rec = raw as Record<string, any>;
+			const uriComp = rec.uri ?? rec.targetUri;
+			const range = (rec.targetSelectionRange ?? rec.range ?? rec.targetRange) as IRange | undefined;
+			if (!uriComp || !range) continue;
+			locations.push({
+				uri: URI.revive(uriComp as UriComponents).toString(),
+				startLineNumber: range.startLineNumber,
+				startColumn: range.startColumn,
+				endLineNumber: range.endLineNumber,
+				endColumn: range.endColumn,
+			});
+		}
+		return locations;
+	}
+
 	async provideDefinition(params: {
 		handle: number;
 		uri: string;
@@ -6450,29 +6632,281 @@ class CodeOssHostSession {
 			{ lineNumber: params.lineNumber, column: params.column },
 			CancellationToken.None
 		);
-		const locations: Array<{
+		return { locations: this.normalizeLocations(rawLocations) };
+	}
+
+	async provideTypeDefinition(params: {
+		handle: number;
+		uri: string;
+		lineNumber: number;
+		column: number;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const rawLocations: ILocationLinkDto[] | undefined = await extHostLang.$provideTypeDefinition(
+			params.handle,
+			uri,
+			{ lineNumber: params.lineNumber, column: params.column },
+			CancellationToken.None
+		);
+		return { locations: this.normalizeLocations(rawLocations) };
+	}
+
+	async provideImplementation(params: {
+		handle: number;
+		uri: string;
+		lineNumber: number;
+		column: number;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const rawLocations: ILocationLinkDto[] | undefined = await extHostLang.$provideImplementation(
+			params.handle,
+			uri,
+			{ lineNumber: params.lineNumber, column: params.column },
+			CancellationToken.None
+		);
+		return { locations: this.normalizeLocations(rawLocations) };
+	}
+
+	async provideDeclaration(params: {
+		handle: number;
+		uri: string;
+		lineNumber: number;
+		column: number;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const rawLocations: ILocationLinkDto[] | undefined = await extHostLang.$provideDeclaration(
+			params.handle,
+			uri,
+			{ lineNumber: params.lineNumber, column: params.column },
+			CancellationToken.None
+		);
+		return { locations: this.normalizeLocations(rawLocations) };
+	}
+
+	async provideReferences(params: {
+		handle: number;
+		uri: string;
+		lineNumber: number;
+		column: number;
+		includeDeclaration?: boolean;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const rawLocations: ILocationLinkDto[] | undefined = await extHostLang.$provideReferences(
+			params.handle,
+			uri,
+			{ lineNumber: params.lineNumber, column: params.column },
+			{ includeDeclaration: params.includeDeclaration !== false },
+			CancellationToken.None
+		);
+		return { locations: this.normalizeLocations(rawLocations) };
+	}
+
+	async provideDocumentSymbols(params: {
+		handle: number;
+		uri: string;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const rawSymbols = (await extHostLang.$provideDocumentSymbols(
+			params.handle,
+			uri,
+			CancellationToken.None
+		)) as Array<Record<string, any>> | undefined;
+
+		const mapSymbol = (sym: Record<string, any>, depth: number): Record<string, unknown> | null => {
+			if (!sym || typeof sym !== 'object' || depth > 24) return null;
+			const range = sym.range as IRange | undefined;
+			const sel = (sym.selectionRange ?? sym.range) as IRange | undefined;
+			if (!range || !sel) return null;
+			const rawKind = typeof sym.kind === 'number' && Number.isInteger(sym.kind) ? sym.kind : 12;
+			// Code OSS languages.SymbolKind is 0-based (File=0..TypeParameter=25); LSP SymbolKind is 1-based.
+			const lspKind = Math.max(1, Math.min(26, rawKind + 1));
+			const children: Array<Record<string, unknown>> = [];
+			if (Array.isArray(sym.children)) {
+				for (const child of sym.children) {
+					const mapped = mapSymbol(child as Record<string, any>, depth + 1);
+					if (mapped) children.push(mapped);
+				}
+			}
+			return {
+				name: typeof sym.name === 'string' ? sym.name : '',
+				detail: typeof sym.detail === 'string' ? sym.detail : '',
+				kind: lspKind,
+				startLineNumber: range.startLineNumber,
+				startColumn: range.startColumn,
+				endLineNumber: range.endLineNumber,
+				endColumn: range.endColumn,
+				selectionStartLineNumber: sel.startLineNumber,
+				selectionStartColumn: sel.startColumn,
+				selectionEndLineNumber: sel.endLineNumber,
+				selectionEndColumn: sel.endColumn,
+				children,
+			};
+		};
+
+		const symbols: Array<Record<string, unknown>> = [];
+		if (Array.isArray(rawSymbols)) {
+			for (const s of rawSymbols) {
+				const mapped = mapSymbol(s, 0);
+				if (mapped) symbols.push(mapped);
+			}
+		}
+		return { symbols };
+	}
+
+	async provideSignatureHelp(params: {
+		handle: number;
+		uri: string;
+		lineNumber: number;
+		column: number;
+		triggerCharacter?: string | null;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const triggerChar =
+			typeof params.triggerCharacter === 'string' && params.triggerCharacter.length > 0
+				? params.triggerCharacter
+				: undefined;
+		const dto = (await extHostLang.$provideSignatureHelp(
+			params.handle,
+			uri,
+			{ lineNumber: params.lineNumber, column: params.column },
+			{
+				triggerKind: triggerChar ? 2 : 1,
+				triggerCharacter: triggerChar,
+				isRetrigger: false,
+			},
+			CancellationToken.None
+		)) as Record<string, any> | undefined;
+
+		if (!dto || !Array.isArray(dto.signatures) || dto.signatures.length === 0) {
+			return { hasSignatureHelp: false, signatures: [], activeSignature: 0, activeParameter: 0 };
+		}
+
+		try {
+			const signatures: Array<{ label: string; documentation: string | null; parameters: string[] }> = [];
+			for (const sig of dto.signatures) {
+				if (!sig || typeof sig !== 'object') continue;
+				const label = typeof sig.label === 'string' ? sig.label : '';
+				const doc = extractMarkdownOrString(sig.documentation);
+				const parameters: string[] = [];
+				if (Array.isArray(sig.parameters)) {
+					for (const p of sig.parameters) {
+						if (!p || typeof p !== 'object') continue;
+						if (typeof p.label === 'string') {
+							parameters.push(p.label);
+						} else if (Array.isArray(p.label) && p.label.length === 2 &&
+							typeof p.label[0] === 'number' && typeof p.label[1] === 'number') {
+							parameters.push(label.slice(p.label[0], p.label[1]));
+						}
+					}
+				}
+				signatures.push({ label, documentation: doc, parameters });
+			}
+			return {
+				hasSignatureHelp: signatures.length > 0,
+				signatures,
+				activeSignature: typeof dto.activeSignature === 'number' ? dto.activeSignature : 0,
+				activeParameter: typeof dto.activeParameter === 'number' ? dto.activeParameter : 0,
+			};
+		} finally {
+			if (typeof dto.id === 'number') {
+				extHostLang.$releaseSignatureHelp(params.handle, dto.id);
+			}
+		}
+	}
+
+	async resolveRenameLocation(params: {
+		handle: number;
+		uri: string;
+		lineNumber: number;
+		column: number;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const raw = (await extHostLang.$resolveRenameLocation(
+			params.handle,
+			uri,
+			{ lineNumber: params.lineNumber, column: params.column },
+			CancellationToken.None
+		)) as Record<string, any> | undefined;
+
+		if (!raw) {
+			return { resolved: false };
+		}
+		if (typeof raw.rejectReason === 'string' && raw.rejectReason.length > 0) {
+			return { resolved: true, canRename: false, rejectReason: raw.rejectReason };
+		}
+		const range = raw.range as IRange | undefined;
+		return {
+			resolved: true,
+			canRename: Boolean(range),
+			placeholder: typeof raw.text === 'string' ? raw.text : null,
+			startLineNumber: range?.startLineNumber ?? params.lineNumber,
+			startColumn: range?.startColumn ?? params.column,
+			endLineNumber: range?.endLineNumber ?? params.lineNumber,
+			endColumn: range?.endColumn ?? params.column,
+		};
+	}
+
+	async provideRenameEdits(params: {
+		handle: number;
+		uri: string;
+		lineNumber: number;
+		column: number;
+		newName: string;
+	}): Promise<Record<string, unknown>> {
+		const rpc = this.ensureConnectedRpc();
+		const extHostLang = rpc.getProxy(ExtHostContext.ExtHostLanguageFeatures);
+		const uri = URI.parse(params.uri);
+		const raw = (await extHostLang.$provideRenameEdits(
+			params.handle,
+			uri,
+			{ lineNumber: params.lineNumber, column: params.column },
+			params.newName,
+			CancellationToken.None
+		)) as Record<string, any> | undefined;
+
+		if (!raw) {
+			return { rejectReason: null, edits: [] };
+		}
+		if (typeof raw.rejectReason === 'string' && raw.rejectReason.length > 0) {
+			return { rejectReason: raw.rejectReason, edits: [] };
+		}
+		const edits: Array<{
 			uri: string;
 			startLineNumber: number;
 			startColumn: number;
 			endLineNumber: number;
 			endColumn: number;
+			text: string;
 		}> = [];
-		const list = Array.isArray(rawLocations) ? rawLocations : rawLocations ? [rawLocations] : [];
-		for (const raw of list) {
-			if (!raw || typeof raw !== 'object') continue;
-			const rec = raw as Record<string, any>;
-			const uriComp = rec.uri ?? rec.targetUri;
-			const range = (rec.range ?? rec.targetRange ?? rec.targetSelectionRange) as IRange | undefined;
-			if (!uriComp || !range) continue;
-			locations.push({
-				uri: URI.revive(uriComp as UriComponents).toString(),
-				startLineNumber: range.startLineNumber,
-				startColumn: range.startColumn,
-				endLineNumber: range.endLineNumber,
-				endColumn: range.endColumn,
-			});
+		if (Array.isArray(raw.edits)) {
+			for (const entry of raw.edits) {
+				if (!entry || typeof entry !== 'object' || !entry.resource || !entry.textEdit?.range) continue;
+				const r = entry.textEdit.range as IRange;
+				edits.push({
+					uri: URI.revive(entry.resource as UriComponents).toString(),
+					startLineNumber: r.startLineNumber,
+					startColumn: r.startColumn,
+					endLineNumber: r.endLineNumber,
+					endColumn: r.endColumn,
+					text: typeof entry.textEdit.text === 'string' ? entry.textEdit.text : '',
+				});
+			}
 		}
-		return { locations };
+		return { rejectReason: null, edits };
 	}
 
 	async provideCodeLenses(params: {
@@ -6994,6 +7428,64 @@ async function handleRequest(req: InboundRequestMessage): Promise<boolean> {
 					(req.params ?? {}) as unknown as { handle: number; uri: string; lineNumber: number; column: number }
 				);
 				break;
+			case 'provideTypeDefinition':
+				result = await session.provideTypeDefinition(
+					(req.params ?? {}) as unknown as { handle: number; uri: string; lineNumber: number; column: number }
+				);
+				break;
+			case 'provideImplementation':
+				result = await session.provideImplementation(
+					(req.params ?? {}) as unknown as { handle: number; uri: string; lineNumber: number; column: number }
+				);
+				break;
+			case 'provideDeclaration':
+				result = await session.provideDeclaration(
+					(req.params ?? {}) as unknown as { handle: number; uri: string; lineNumber: number; column: number }
+				);
+				break;
+			case 'provideReferences':
+				result = await session.provideReferences(
+					(req.params ?? {}) as unknown as {
+						handle: number;
+						uri: string;
+						lineNumber: number;
+						column: number;
+						includeDeclaration?: boolean;
+					}
+				);
+				break;
+			case 'provideDocumentSymbols':
+				result = await session.provideDocumentSymbols(
+					(req.params ?? {}) as unknown as { handle: number; uri: string }
+				);
+				break;
+			case 'provideSignatureHelp':
+				result = await session.provideSignatureHelp(
+					(req.params ?? {}) as unknown as {
+						handle: number;
+						uri: string;
+						lineNumber: number;
+						column: number;
+						triggerCharacter?: string | null;
+					}
+				);
+				break;
+			case 'resolveRenameLocation':
+				result = await session.resolveRenameLocation(
+					(req.params ?? {}) as unknown as { handle: number; uri: string; lineNumber: number; column: number }
+				);
+				break;
+			case 'provideRenameEdits':
+				result = await session.provideRenameEdits(
+					(req.params ?? {}) as unknown as {
+						handle: number;
+						uri: string;
+						lineNumber: number;
+						column: number;
+						newName: string;
+					}
+				);
+				break;
 			case 'provideCodeLenses':
 				result = await session.provideCodeLenses((req.params ?? {}) as unknown as { handle: number; uri: string });
 				break;
@@ -7007,6 +7499,11 @@ async function handleRequest(req: InboundRequestMessage): Promise<boolean> {
 						endLineNumber: number;
 						endColumn: number;
 					}
+				);
+				break;
+			case 'activateByEvent':
+				result = await session.activateByEvent(
+					(req.params ?? {}) as unknown as { activationEvent: string }
 				);
 				break;
 			case 'provideDocumentSemanticTokens':

@@ -481,7 +481,7 @@ public sealed partial class Workbench
         }
     }
 
-    private sealed class InputBoxOverlay(InputBoxController controller) : Component
+    private sealed partial class InputBoxOverlay(InputBoxController controller) : Component
     {
         private readonly Ref<Element> input = new();
         private bool appliedInitialSelection;

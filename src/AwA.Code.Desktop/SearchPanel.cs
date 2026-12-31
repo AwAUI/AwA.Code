@@ -77,7 +77,7 @@ internal readonly struct SearchVirtualRow : IUnion
 /// VS Code-style workspace full-text Search &amp; Cross-File Replace sidebar panel.
 /// Mounted via <see cref="Workbench.RenderSearchSidebarOnUi"/>.
 /// </summary>
-internal sealed class SearchPanel(Workbench owner) : Component
+internal sealed partial class SearchPanel(Workbench owner) : Component
 {
     internal const int VirtualizationThreshold = 150;
     private const double VirtualRowHeightPx = 22.0;

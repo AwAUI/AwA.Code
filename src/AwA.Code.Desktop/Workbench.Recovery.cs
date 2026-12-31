@@ -1748,6 +1748,8 @@ public sealed partial class Workbench
             string.Equals(activeBottomPanelTab.Peek(), TerminalBottomPanelTabId, StringComparison.Ordinal) &&
             GetTerminalSessionCount() == 0;
         bottomPanelOpen.Value = chrome.BottomPanelVisible && !wouldOpenEmptyTerminal;
+        ApplyRestoredScmTreeViewOnUi(chrome.ScmTreeView);
+        ApplyRestoredExplorerSectionHeightsOnUi(chrome.ExplorerSectionHeights);
     }
 
     private WorkspaceChromeSnapshot CaptureWorkspaceChromeSnapshotOnUi()
@@ -1758,7 +1760,9 @@ public sealed partial class Workbench
             SidebarVisible: currentSidebar.HasValue,
             BottomPanelVisible: bottomPanelOpen.Peek(),
             ActiveBottomPanelTab: activeBottomPanelTab.Peek(),
-            BottomPanelHeight: bottomPanelHeight.Peek());
+            BottomPanelHeight: bottomPanelHeight.Peek(),
+            ScmTreeView: gitScmTreeView.Peek(),
+            ExplorerSectionHeights: CaptureExplorerSectionHeightsOnUi());
     }
 
     private IReadOnlyList<DraftBackupInput> CaptureAllDirtyDraftInputsOnUi()

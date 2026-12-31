@@ -586,7 +586,7 @@ internal sealed class EditorTab(EditorSession session, EditorGroup group)
 }
 
 // Only these two settings can rebuild the editor. Never replay the original text on a shell update.
-internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool> wrap) : Component
+internal sealed partial class EditorPane(EditorTab tab, State<bool> minimap, State<bool> wrap) : Component
 {
     private CodeEditor? mountedEditor;
     private readonly State<string> largeFileJumpInput = new(string.Empty);
@@ -610,6 +610,9 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         other is EditorPane pane && ReferenceEquals(tab, pane.Tab);
 
     internal EditorTab Tab => tab;
+
+    protected override bool PropsEqual(Component other) =>
+        other is EditorPane pane && ReferenceEquals(tab, pane.Tab);
 
     protected override void AdoptProps(Component other)
     {
@@ -1356,7 +1359,7 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
         mountedEditor = null;
     }
 
-    private sealed class EditorViewStateUnmountGuard(EditorPane owner) : Component
+    private sealed partial class EditorViewStateUnmountGuard(EditorPane owner) : Component
     {
         private EditorPane owner = owner;
 
@@ -1372,7 +1375,7 @@ internal sealed class EditorPane(EditorTab tab, State<bool> minimap, State<bool>
     }
 }
 
-internal sealed class CursorLabel(Workbench owner, EditorTab tab) : Component
+internal sealed partial class CursorLabel(Workbench owner, EditorTab tab) : Component
 {
     protected override Node Build() =>
         new AwAUI.UI.Text(owner.L("status.lineColumn", tab.CursorLine.Value, tab.CursorColumn.Value));

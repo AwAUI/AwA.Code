@@ -81,7 +81,7 @@ internal readonly record struct ChordGuidePalette(
 /// Floating bottom-right VS Code Chord Shortcut Live Guide card shown whenever a 2-step keybinding chord
 /// prefix is pending. Lists all context-active second-stroke continuations and lets users click any row to invoke immediately.
 /// </summary>
-internal sealed class ChordGuideOverlayComponent(Workbench owner) : Component
+internal sealed partial class ChordGuideOverlayComponent(Workbench owner) : Component
 {
     private const int MaxVisibleGuideRows = 16;
 

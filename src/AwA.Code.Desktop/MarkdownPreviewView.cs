@@ -205,7 +205,7 @@ internal readonly record struct MarkdownPreviewPalette(
 /// <see cref="Workbench.AppearanceRevisionState"/> so live edits and Dark/Light/High Contrast
 /// theme changes re-render instantaneously with zero external CSS dependency.
 /// </summary>
-internal sealed class MarkdownPreviewView(Workbench owner) : Component
+internal sealed partial class MarkdownPreviewView(Workbench owner) : Component
 {
     private const string MonoFontStack = "Menlo, Consolas, 'SF Mono', 'JetBrains Mono', monospace";
 

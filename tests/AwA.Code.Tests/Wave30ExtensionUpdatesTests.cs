@@ -15,7 +15,7 @@ using AwAUI.UI;
 namespace AwA.Code.Tests;
 
 [Collection("Test collection for AwA.Code.Tests.WorkbenchTests")]
-public sealed class Wave30ExtensionUpdatesTests : IDisposable
+public sealed partial class Wave30ExtensionUpdatesTests : IDisposable
 {
     private readonly VsixTestWorkspace workspace = new("awacode-wave30-extupd-");
 
@@ -869,7 +869,7 @@ public sealed class Wave30ExtensionUpdatesTests : IDisposable
     // Test Harness & Reflection-Free Helpers
     // =========================================================================
 
-    private sealed class ExtensionUpdatesBannerSlot(Workbench shell) : Component
+    private sealed partial class ExtensionUpdatesBannerSlot(Workbench shell) : Component
     {
         protected override Node Build()
         {
@@ -885,7 +885,7 @@ public sealed class Wave30ExtensionUpdatesTests : IDisposable
         }
     }
 
-    private sealed class ExtensionUpdatesHostHarness(Workbench shell) : Component
+    private sealed partial class ExtensionUpdatesHostHarness(Workbench shell) : Component
     {
         protected override Node Build() =>
             new Div

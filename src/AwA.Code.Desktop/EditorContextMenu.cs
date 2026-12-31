@@ -66,7 +66,7 @@ public sealed partial class Workbench
         }
     }
 
-    private sealed class EditorContextMenuOverlay(Workbench owner, EditorContextMenuSession session) : Component
+    private sealed partial class EditorContextMenuOverlay(Workbench owner, EditorContextMenuSession session) : Component
     {
         private readonly Ref<Element> rootMenuRef = new();
         private readonly State<int> rootActive = new(FirstSelectableIndex(session.Entries));

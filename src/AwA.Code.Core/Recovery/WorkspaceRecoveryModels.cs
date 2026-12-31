@@ -8,7 +8,9 @@ public sealed record WorkspaceChromeSnapshot(
     bool SidebarVisible,
     bool BottomPanelVisible,
     string? ActiveBottomPanelTab,
-    double BottomPanelHeight);
+    double BottomPanelHeight,
+    bool? ScmTreeView = null,
+    Dictionary<string, double>? ExplorerSectionHeights = null);
 
 public sealed record DraftBackupRecord(
     string DocumentId,

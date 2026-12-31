@@ -116,7 +116,7 @@ internal readonly record struct GitGutterPeekPalette(
 /// Inline VS Code-style Git Gutter Peek Diff overlay anchored inside <see cref="EditorPane"/>.
 /// Supports hunk navigation (prev/next), one-click hunk staging, undoable in-buffer hunk revert, and Escape dismissal.
 /// </summary>
-internal sealed class GitGutterPeekView(Workbench owner, GitGutterPeekSession session) : Component
+internal sealed partial class GitGutterPeekView(Workbench owner, GitGutterPeekSession session) : Component
 {
     private const double PeekMaxBodyHeightPx = 220.0;
     private const double EstimatedTotalHeightPx = 264.0;

@@ -336,20 +336,32 @@ public sealed partial class Workbench
         return executed;
     }
 
-    public Task<LanguageClientPrepareRenameResult?> RequestLspPrepareRenameAsync(
+    public async Task<LanguageClientPrepareRenameResult?> RequestLspPrepareRenameAsync(
         Uri documentUri,
         int line,
         int column,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(documentUri);
-        if (languageServices is not { } mgr)
-            return Task.FromResult<LanguageClientPrepareRenameResult?>(null);
-
         var session = FindOpenSessionByCanonicalOrRealUri(documentUri);
-        return session is null || session.IsDisposed
-            ? Task.FromResult<LanguageClientPrepareRenameResult?>(null)
-            : mgr.RequestPrepareRenameAsync(session, line, column, ct);
+        if (session is null || session.IsDisposed)
+            return null;
+
+        if (languageServices is { } mgr &&
+            mgr.TryGetReadySessionStatusForDocument(session, out var status) &&
+            status.SupportsRename)
+        {
+            var lspPrepared = await mgr.RequestPrepareRenameAsync(session, line, column, ct).ConfigureAwait(false);
+            if (lspPrepared is not null)
+                return lspPrepared;
+        }
+
+        return await QueryExtensionPrepareRenameAsync(
+            session.CanonicalUri,
+            session.Buffer.LanguageId,
+            line,
+            column,
+            ct).ConfigureAwait(false);
     }
 
     public async Task<LspRenameExecutionResult> ApplyLspRenameAsync(
@@ -366,33 +378,57 @@ public sealed partial class Workbench
         if (!WindowScope.IsActive || IsTeardownStarted)
             return LspRenameExecutionResult.Rejected("Window is closed or tearing down.");
 
-        if (languageServices is not { } mgr)
-            return LspRenameExecutionResult.Rejected("Language services are not initialized.");
-
         var session = FindOpenSessionByCanonicalOrRealUri(documentUri);
         if (session is null || session.IsDisposed)
             return LspRenameExecutionResult.Rejected("Target document is not open.");
 
-        if (!mgr.TryGetReadySessionStatusForDocument(session, out var status) || !status.SupportsRename)
+        bool hasLspRename = languageServices is { } mgr &&
+            mgr.TryGetReadySessionStatusForDocument(session, out var status) &&
+            status.SupportsRename;
+        bool hasExtRename = HasExtensionRenameProvider(session.CanonicalUri, session.Buffer.LanguageId);
+
+        if (!hasLspRename && !hasExtRename)
             return LspRenameExecutionResult.Rejected("Active language server does not support symbol rename.");
 
         var expectedEpoch = WorkspaceEpoch;
 
-        // 1. Validate with prepareRename first (zero mutations when rejected!).
-        var prepared = await mgr.RequestPrepareRenameAsync(session, line, column, ct).ConfigureAwait(false);
-        if (prepared is null)
-            return LspRenameExecutionResult.Rejected("Unable to prepare symbol rename at this location.");
-        if (!prepared.CanRename)
-            return LspRenameExecutionResult.Rejected(
-                string.IsNullOrWhiteSpace(prepared.RejectReason)
-                    ? "The element can't be renamed."
-                    : prepared.RejectReason);
+        LanguageClientRenameResult? renameResponse = null;
+        if (hasLspRename && languageServices is { } activeMgr)
+        {
+            // 1. Validate with prepareRename first (zero mutations when rejected!).
+            var prepared = await activeMgr.RequestPrepareRenameAsync(session, line, column, ct).ConfigureAwait(false);
+            if (prepared is null)
+                return LspRenameExecutionResult.Rejected("Unable to prepare symbol rename at this location.");
+            if (!prepared.CanRename)
+                return LspRenameExecutionResult.Rejected(
+                    string.IsNullOrWhiteSpace(prepared.RejectReason)
+                        ? "The element can't be renamed."
+                        : prepared.RejectReason);
 
-        if (!WindowScope.IsActive || WorkspaceEpoch != expectedEpoch)
-            return LspRenameExecutionResult.Rejected("Workspace changed while preparing rename.");
+            if (!WindowScope.IsActive || WorkspaceEpoch != expectedEpoch)
+                return LspRenameExecutionResult.Rejected("Workspace changed while preparing rename.");
 
-        // 2. Request cross-file rename edits from the language server.
-        var renameResponse = await mgr.RequestRenameAsync(session, line, column, newName, ct).ConfigureAwait(false);
+            // 2. Request cross-file rename edits from the language server.
+            renameResponse = await activeMgr.RequestRenameAsync(session, line, column, newName, ct).ConfigureAwait(false);
+        }
+
+        if (renameResponse is null && hasExtRename)
+        {
+            var extPrepared = await QueryExtensionPrepareRenameAsync(
+                session.CanonicalUri, session.Buffer.LanguageId, line, column, ct).ConfigureAwait(false);
+            if (extPrepared is not null && !extPrepared.CanRename)
+                return LspRenameExecutionResult.Rejected(
+                    string.IsNullOrWhiteSpace(extPrepared.RejectReason)
+                        ? "The element can't be renamed."
+                        : extPrepared.RejectReason);
+
+            if (!WindowScope.IsActive || WorkspaceEpoch != expectedEpoch)
+                return LspRenameExecutionResult.Rejected("Workspace changed while preparing rename.");
+
+            renameResponse = await QueryExtensionRenameAsync(
+                session.CanonicalUri, session.Buffer.LanguageId, line, column, newName, ct).ConfigureAwait(false);
+        }
+
         if (renameResponse is null)
             return LspRenameExecutionResult.Rejected("Language server did not return rename edits.");
         if (!string.IsNullOrWhiteSpace(renameResponse.RejectReason))
@@ -418,7 +454,7 @@ public sealed partial class Workbench
             TotalEditCount: applyResult.TotalEditCount);
     }
 
-    public Task<IReadOnlyList<LanguageClientLocation>> RequestLspReferencesAsync(
+    public async Task<IReadOnlyList<LanguageClientLocation>> RequestLspReferencesAsync(
         Uri documentUri,
         int line,
         int column,
@@ -426,27 +462,39 @@ public sealed partial class Workbench
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(documentUri);
-        if (languageServices is not { } mgr)
-            return Task.FromResult<IReadOnlyList<LanguageClientLocation>>([]);
-
         var session = FindOpenSessionByCanonicalOrRealUri(documentUri);
-        return session is null || session.IsDisposed
-            ? Task.FromResult<IReadOnlyList<LanguageClientLocation>>([])
-            : mgr.RequestReferencesAsync(session, line, column, includeDeclaration, ct);
+        if (session is null || session.IsDisposed)
+            return [];
+
+        if (languageServices is { } mgr)
+        {
+            var lsp = await mgr.RequestReferencesAsync(session, line, column, includeDeclaration, ct).ConfigureAwait(false);
+            if (lsp.Count > 0)
+                return lsp;
+        }
+
+        return await QueryExtensionReferencesLocationsAsync(
+            session.CanonicalUri, session.Buffer.LanguageId, line, column, includeDeclaration, ct).ConfigureAwait(false);
     }
 
-    public Task<IReadOnlyList<LanguageClientDocumentSymbol>> RequestLspDocumentSymbolsAsync(
+    public async Task<IReadOnlyList<LanguageClientDocumentSymbol>> RequestLspDocumentSymbolsAsync(
         Uri documentUri,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(documentUri);
-        if (languageServices is not { } mgr)
-            return Task.FromResult<IReadOnlyList<LanguageClientDocumentSymbol>>([]);
-
         var session = FindOpenSessionByCanonicalOrRealUri(documentUri);
-        return session is null || session.IsDisposed
-            ? Task.FromResult<IReadOnlyList<LanguageClientDocumentSymbol>>([])
-            : mgr.RequestDocumentSymbolsAsync(session, ct);
+        if (session is null || session.IsDisposed)
+            return [];
+
+        if (languageServices is { } mgr)
+        {
+            var lsp = await mgr.RequestDocumentSymbolsAsync(session, ct).ConfigureAwait(false);
+            if (lsp.Count > 0)
+                return lsp;
+        }
+
+        return await QueryExtensionDocumentSymbolsAsync(
+            session.CanonicalUri, session.Buffer.LanguageId, ct).ConfigureAwait(false);
     }
 
     public async Task<LspWorkspaceEditApplyResult> FormatDocumentWithLspAsync(
@@ -1305,7 +1353,7 @@ public sealed partial class Workbench
 
     // ---- Native Code Action Menu Overlay ----
 
-    private sealed class CodeActionMenuOverlay(Workbench owner, CodeActionMenuSession session) : Component
+    private sealed partial class CodeActionMenuOverlay(Workbench owner, CodeActionMenuSession session) : Component
     {
         private readonly Ref<Element> menuRef = new();
 
@@ -1467,7 +1515,7 @@ public sealed partial class Workbench
 
     // ---- Native Rename Input Overlay ----
 
-    private sealed class RenameInputOverlay(Workbench owner, RenameInputSession session) : Component
+    private sealed partial class RenameInputOverlay(Workbench owner, RenameInputSession session) : Component
     {
         private readonly Ref<Element> inputRef = new();
 

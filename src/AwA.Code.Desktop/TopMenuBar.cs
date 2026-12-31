@@ -1169,7 +1169,7 @@ public sealed partial class Workbench
 /// Root-mounted overlay presenting the active VS Code top-level menu dropdown (and optional compact category list)
 /// with click-outside backdrop dismissal and full keyboard navigation.
 /// </summary>
-internal sealed class TopMenuDropdownOverlay(Workbench owner) : Component
+internal sealed partial class TopMenuDropdownOverlay(Workbench owner) : Component
 {
     private readonly Ref<Element> activeMenuRef = new();
     private Workbench owner = owner;

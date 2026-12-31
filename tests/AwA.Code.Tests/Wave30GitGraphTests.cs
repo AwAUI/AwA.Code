@@ -14,7 +14,7 @@ using AwAUI.UI;
 namespace AwA.Code.Tests;
 
 [Collection("Test collection for AwA.Code.Tests.WorkbenchTests")]
-public sealed class Wave30GitGraphTests : IDisposable
+public sealed partial class Wave30GitGraphTests : IDisposable
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private readonly List<DirectoryInfo> tempDirectories = [];
@@ -568,7 +568,7 @@ public sealed class Wave30GitGraphTests : IDisposable
         });
     }
 
-    private sealed class GitGraphProbeHost(Workbench shell) : Component
+    private sealed partial class GitGraphProbeHost(Workbench shell) : Component
     {
         protected override Node Build() => new Div
         {

@@ -412,12 +412,10 @@ internal sealed class ManagedTerminalInstance : IAsyncDisposable
             if (Volatile.Read(ref backendDisposed) != 0)
                 return (0, -1);
 
-            // In ManagedVtBackend, matches are ordered top-to-bottom:
-            // PreviousMatch() increments index (down/forward), NextMatch() decrements index (up/previous).
             if (forward)
-                Backend.PreviousMatch();
-            else
                 Backend.NextMatch();
+            else
+                Backend.PreviousMatch();
 
             highlights = Backend.CaptureFrame().Search;
         }

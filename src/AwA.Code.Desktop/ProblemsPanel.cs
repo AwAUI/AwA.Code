@@ -13,7 +13,7 @@ using Text = AwAUI.UI.Text;
 
 namespace AwA.Code.Desktop;
 
-internal sealed class StatusBarProblemsButton(Workbench owner) : Component
+internal sealed partial class StatusBarProblemsButton(Workbench owner) : Component
 {
     private Workbench owner = owner;
 
@@ -67,7 +67,7 @@ internal sealed class StatusBarProblemsButton(Workbench owner) : Component
     }
 }
 
-internal sealed class BottomPanelHost(Workbench owner) : Component
+internal sealed partial class BottomPanelHost(Workbench owner) : Component
 {
     private Workbench owner = owner;
 
@@ -534,7 +534,7 @@ internal readonly struct ProblemsVirtualRow : IUnion
     public static implicit operator ProblemsVirtualRow(ProblemItemRowData value) => new(value);
 }
 
-internal sealed class ProblemsPanel(Workbench owner) : Component
+internal sealed partial class ProblemsPanel(Workbench owner) : Component
 {
     internal const int VirtualizationThreshold = 150;
     private const double VirtualRowHeightPx = 22.0;

@@ -13,7 +13,7 @@ namespace AwA.Code.Desktop;
 /// interactive walkthrough cards with real persisted progress, and a step-by-step Walkthrough Detail view
 /// with live theme previews and "Mark Done" controls.
 /// </summary>
-internal sealed class WelcomeView(Workbench owner) : Component
+internal sealed partial class WelcomeView(Workbench owner) : Component
 {
     private static class PinIconHolder
     {

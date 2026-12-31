@@ -333,7 +333,7 @@ internal readonly record struct ExtensionTreeFlatRow(
 /// (> <see cref="VirtualizationThreshold"/> visible rows), renders crisp 22px Dark Modern rows with mapped ThemeIcons,
 /// and invokes row commands (including built-in <c>vscode.open</c>).
 /// </summary>
-internal sealed class ExtensionTreeView(Workbench owner, string treeViewId, double? maxHeightPx = null) : Component
+internal sealed partial class ExtensionTreeView(Workbench owner, string treeViewId, double? maxHeightPx = null) : Component
 {
     private const string RootKey = "";
     internal const int MaxAutoExpandDepth = 3;
@@ -1147,7 +1147,7 @@ internal sealed record ResolvedExtensionViewDescriptor(
 /// Collapsible VS Code Explorer accordion section hosting an extension-contributed <see cref="ExtensionTreeView"/>
 /// (for example <c>awacode.csharp.solutionExplorer</c> -> <c>C# 项目详细信息</c>) beneath <c>大纲</c> and <c>时间线</c>.
 /// </summary>
-internal sealed class ExplorerExtensionViewAccordion(
+internal sealed partial class ExplorerExtensionViewAccordion(
     Workbench owner,
     ResolvedExtensionViewDescriptor descriptor,
     bool defaultExpanded = false,
@@ -1314,26 +1314,46 @@ internal sealed class ExplorerExtensionViewAccordion(
             !enableDrag &&
             !string.Equals(descriptor.Location, "explorer", StringComparison.OrdinalIgnoreCase);
 
-        var sectionChildren = new NodeList { header };
+        var sectionChildren = new NodeList();
+        if (enableDrag && isExpanded)
+            sectionChildren.Add(owner.BuildExplorerSectionSashOnUi(sectionViewId, growsDown: false));
+        sectionChildren.Add(header);
         if (isExpanded)
         {
+            double? customExtHeight = enableDrag
+                ? owner.GetExplorerSectionBodyHeightOnUi(sectionViewId)
+                : null;
+            string? viewBodyStyle;
+            if (customExtHeight is { } h)
+            {
+                viewBodyStyle = FormattableString.Invariant(
+                    $"display:flex;flex-direction:column;height:{h:0.#}px;min-height:56px;max-height:none;overflow:hidden;padding-bottom:0;");
+            }
+            else if (descriptor.Kind == ExtensionViewKind.Tree)
+            {
+                viewBodyStyle = fillContainerTree
+                    ? "display:flex;flex-direction:column;flex:1;min-height:0;max-height:none;overflow:hidden;padding-bottom:0;"
+                    : "display:flex;flex-direction:column;overflow:hidden;padding-bottom:0;";
+            }
+            else
+            {
+                viewBodyStyle = null;
+            }
+
             var viewBody = new Div
             {
+                Ref = enableDrag ? owner.GetExplorerSectionBodyRef(sectionViewId) : null,
                 Class = descriptor.Kind == ExtensionViewKind.Webview
                     ? "wb-ext-webview-body"
                     : "wb-outline-tree wb-ext-view-body",
-                Style = descriptor.Kind == ExtensionViewKind.Tree
-                    ? (fillContainerTree
-                        ? "display:flex;flex-direction:column;flex:1;min-height:0;max-height:none;overflow:hidden;padding-bottom:0;"
-                        : "display:flex;flex-direction:column;overflow:hidden;padding-bottom:0;")
-                    : null,
+                Style = viewBodyStyle,
                 Children = [descriptor.Kind switch
                 {
                     ExtensionViewKind.Webview => new Workbench.SidebarWebview(owner, descriptor) { Key = "webview:" + descriptor.ViewId },
                     ExtensionViewKind.Tree => new ExtensionTreeView(
                         owner,
                         descriptor.ViewId,
-                        maxHeightPx: fillContainerTree ? null : 280.0) { Key = "tree:" + descriptor.ViewId },
+                        maxHeightPx: fillContainerTree ? null : (customExtHeight ?? 280.0)) { Key = "tree:" + descriptor.ViewId },
                     _ => new Text(owner.L("extensionHost.unsupportedView")),
                 }],
             };

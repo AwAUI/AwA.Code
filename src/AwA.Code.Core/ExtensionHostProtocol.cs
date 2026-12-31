@@ -41,6 +41,8 @@ public static class ExtensionHostCapabilities
     public const string TerminalService = "terminalService";
     public const string Testing = "testing";
     public const string DebugService = "debugService";
+    public const string SecretState = "secretState";
+    public const string ActivateByEvent = "activateByEvent";
     /// <summary>Native hosts: AwA.Code evaluates activation events and sends <c>activate</c>.</summary>
     public const string ExplicitActivation = "explicitActivation";
 
@@ -823,6 +825,13 @@ public enum ExtensionLanguageFeatureKind
     Other = 8,
     DocumentSemanticTokens = 9,
     DocumentRangeSemanticTokens = 10,
+    References = 11,
+    TypeDefinition = 12,
+    Implementation = 13,
+    Declaration = 14,
+    DocumentSymbols = 15,
+    SignatureHelp = 16,
+    Rename = 17,
 }
 
 public sealed record ExtensionSemanticTokensLegend(
@@ -886,6 +895,43 @@ public sealed record ExtensionLocationItem(
     int StartColumn,
     int EndLineNumber,
     int EndColumn);
+
+public sealed record ExtensionDocumentSymbolItem(
+    string Name,
+    string Detail,
+    int Kind,
+    int StartLineNumber,
+    int StartColumn,
+    int EndLineNumber,
+    int EndColumn,
+    int SelectionStartLineNumber,
+    int SelectionStartColumn,
+    int SelectionEndLineNumber,
+    int SelectionEndColumn,
+    IReadOnlyList<ExtensionDocumentSymbolItem> Children);
+
+public sealed record ExtensionSignatureInformationItem(
+    string Label,
+    string? Documentation,
+    IReadOnlyList<string> Parameters);
+
+public sealed record ExtensionSignatureHelpResult(
+    IReadOnlyList<ExtensionSignatureInformationItem> Signatures,
+    int ActiveSignature,
+    int ActiveParameter);
+
+public sealed record ExtensionPrepareRenameResult(
+    bool CanRename,
+    string? Placeholder = null,
+    string? RejectReason = null,
+    int StartLineNumber = 0,
+    int StartColumn = 0,
+    int EndLineNumber = 0,
+    int EndColumn = 0);
+
+public sealed record ExtensionRenameResult(
+    IReadOnlyList<ExtensionTextEdit> Edits,
+    string? RejectReason = null);
 
 public sealed record ExtensionCodeLensItem(
     int StartLineNumber,

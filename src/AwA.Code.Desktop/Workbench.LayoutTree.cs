@@ -2349,7 +2349,7 @@ public sealed partial class Workbench
         return true;
     }
 
-    private sealed class NestedEditorGridHost(Workbench owner) : Component
+    private sealed partial class NestedEditorGridHost(Workbench owner) : Component
     {
         private Workbench owner = owner;
         private UIRoot? mountedRoot;

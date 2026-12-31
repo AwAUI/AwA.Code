@@ -752,7 +752,7 @@ public sealed partial class Workbench
 /// Supports full keyboard navigation (ArrowUp/ArrowDown/Home/End/Enter/Space/Escape), outside-click
 /// dismissal, and viewport edge clamping.
 /// </summary>
-internal sealed class ExplorerAndTabContextMenuOverlay(
+internal sealed partial class ExplorerAndTabContextMenuOverlay(
     Workbench owner,
     ExplorerOrTabContextMenuSession session) : Component
 {
@@ -1000,7 +1000,7 @@ internal sealed class ExplorerAndTabContextMenuOverlay(
 /// Pre-filled with the current entry name, supports Enter to commit via
 /// <see cref="Workbench.RenameWorkspaceEntryAsync"/>, Escape to cancel, and real-time validation feedback.
 /// </summary>
-internal sealed class ExplorerInlineRenameBar(
+internal sealed partial class ExplorerInlineRenameBar(
     Workbench owner,
     ExplorerInlineRenameSession session,
     int depth) : Component

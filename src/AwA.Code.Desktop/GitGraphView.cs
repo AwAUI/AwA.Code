@@ -19,7 +19,7 @@ namespace AwA.Code.Desktop;
 /// branch filtering, pagination, and a bottom commit detail &amp; changed-files inspector that opens
 /// live side-by-side Commit Diff views. Theme-aware across all 9 built-in color themes and 100% AOT-safe.
 /// </summary>
-internal sealed class GitGraphView(Workbench owner) : Component
+internal sealed partial class GitGraphView(Workbench owner) : Component
 {
     private const int RowHeight = 26;
     private const int RowMidY = 13;

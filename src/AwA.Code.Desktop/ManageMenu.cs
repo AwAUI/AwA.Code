@@ -343,7 +343,7 @@ public sealed partial class Workbench
 /// VS Code 1.150.0 bottom-left Manage Gear popover menu (#图1) anchored beside the Activity Bar gear button.
 /// Supports inline Theme and Layout Density submenus, backdrop click and Escape dismissal, and Arc spring entry.
 /// </summary>
-internal sealed class ManageMenuOverlay(Workbench owner) : Component
+internal sealed partial class ManageMenuOverlay(Workbench owner) : Component
 {
     private readonly Ref<Element> menuRef = new();
     private Workbench owner = owner;

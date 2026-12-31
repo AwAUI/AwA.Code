@@ -14,7 +14,7 @@ using AwAUI.UI;
 namespace AwA.Code.Tests;
 
 [Collection("Test collection for AwA.Code.Tests.WorkbenchTests")]
-public sealed class Issues71And73ScmCommitDetailsTests : IDisposable
+public sealed partial class Issues71And73ScmCommitDetailsTests : IDisposable
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private readonly List<DirectoryInfo> tempDirectories = [];
@@ -452,7 +452,7 @@ public sealed class Issues71And73ScmCommitDetailsTests : IDisposable
             inner.CommitAsync(repoRoot, message, ct);
     }
 
-    private sealed class GitGraphProbeHost(Workbench shell) : Component
+    private sealed partial class GitGraphProbeHost(Workbench shell) : Component
     {
         protected override Node Build() => new Div
         {
